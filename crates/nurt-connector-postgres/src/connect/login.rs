@@ -168,7 +168,6 @@ impl Follower {
             OK => Ok(Place::Done),
             CLEARTEXT if !allowed.cleartext => Err(Stop::Refused(Method::Cleartext)),
             MD5 if !allowed.md5 => Err(Stop::Refused(Method::Md5)),
-            _ if rest == 0 => Ok(Place::default_header()),
             _ => Ok(Place::Skip { rest }),
         }
     }

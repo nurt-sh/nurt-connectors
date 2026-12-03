@@ -508,3 +508,74 @@ async fn a_login_that_is_not_the_protocols_is_an_internal_error() {
     assert_eq!(error.code(), None);
     server.await.expect("the stub ends");
 }
+
+#[tokio::test]
+async fn a_server_that_ends_the_connection_is_a_transient_error() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+    let port = listener.local_addr().expect("an address").port();
+    let server = tokio::spawn(async move {
+        // Accepts and ends the connection without a word.
+        drop(listener.accept().await.expect("a client"));
+    });
+    let error = dial(&asked(port, false, &json!({})))
+        .await
+        .expect_err("a connection that ends");
+    assert_eq!(error.kind(), ConnectorErrorKind::Transient);
+    assert_eq!(error.code(), Some("connection_lost"));
+    assert!(error.to_string().starts_with("connecting: "), "{error}");
+    assert!(
+        error.to_string().len() > "connecting: xyzzy".len(),
+        "{error}"
+    );
+    server.await.expect("the stub ends");
+}
+
+#[tokio::test]
+async fn a_password_the_server_asks_for_and_the_configuration_lacks_is_an_auth_error() {
+    let (port, server) = asking(request(3, b""), false).await;
+    let mut config = asked(port, false, &json!({ "allow_cleartext": true }));
+    config.password = None;
+    let error = dial(&config).await.expect_err("no password to give");
+    assert_eq!(error.kind(), ConnectorErrorKind::Auth);
+    assert_eq!(error.code(), Some("login_failed"));
+    server.await.expect("the stub ends");
+}
+
+#[tokio::test]
+async fn a_pool_hands_a_returned_connection_out_again() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let dialer = Dialer::new(&configuration(&database, "localhost", &trusting(&database)))
+        .expect("a dialer");
+    let pool = Pool::new(dialer, purpose(false), 1.try_into().expect("one"));
+    let first = pool.get().await.expect("a connection");
+    let pid: i32 = first
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .expect("a pid")
+        .get(0);
+    drop(first);
+    let second = pool.get().await.expect("a connection");
+    let again: i32 = second
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .expect("a pid")
+        .get(0);
+    assert_eq!(pid, again, "a returned connection was not kept");
+}
+
+#[test]
+fn a_client_identity_that_parses_is_taken() {
+    let certified = generate_simple_self_signed(vec!["client".to_owned()]).expect("a certificate");
+    let config: ConnectionConfig = serde_json::from_value(json!({
+        "host": "localhost",
+        "tls": {
+            "client_cert": certified.cert.pem(),
+            "client_key": certified.signing_key.serialize_pem(),
+        },
+    }))
+    .expect("a document");
+    Dialer::new(&config).expect("a dialer that presents the identity");
+}

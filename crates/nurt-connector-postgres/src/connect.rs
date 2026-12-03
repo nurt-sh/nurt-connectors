@@ -205,7 +205,7 @@ fn refused(error: tokio_postgres::Error, watch: &Watch) -> ConnectorError {
     }
     // The driver's own refusals of a login: a server that asked for a password the configuration
     // lacks, or whose proof of the password did not verify.
-    let text = error.to_string();
+    let text = errors::described(&error);
     if error.as_db_error().is_none()
         && (text.starts_with("authentication error") || text.contains("password missing"))
     {

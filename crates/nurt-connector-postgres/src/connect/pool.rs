@@ -45,7 +45,7 @@ impl Pool {
             // The lock is released at the end of this statement, before any await.
             let idle = self.shared.idle.lock().pop();
             let Some(client) = idle else { break };
-            if !client.is_closed() && client.batch_execute("SELECT 1").await.is_ok() {
+            if client.batch_execute("SELECT 1").await.is_ok() {
                 return Ok(self.pooled(client, place));
             }
         }

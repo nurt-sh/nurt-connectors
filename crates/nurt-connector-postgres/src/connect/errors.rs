@@ -44,13 +44,13 @@ pub(crate) const TLS_UNAVAILABLE: &str = "tls_unavailable";
 pub(crate) fn failed(what: &'static str) -> impl Fn(Error) -> ConnectorError {
     move |error| match error.as_db_error() {
         Some(db) => classified(what, Some(db.code().code()), db.message()),
-        None => classified(what, None, &without_source(&error)),
+        None => classified(what, None, &described(&error)),
     }
 }
 
-/// What a driver error that is not the server's says of itself: its own line, with no cause,
+/// What a driver error that is not the server's says of itself: its own line and its cause,
 /// which for a failed login or a lost connection is an operating system's or the driver's text.
-fn without_source(error: &Error) -> String {
+pub(super) fn described(error: &Error) -> String {
     match error.source() {
         Some(source) => format!("{error}: {source}"),
         None => error.to_string(),
