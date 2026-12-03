@@ -269,6 +269,40 @@ the engine ignores.
 Until Task 2b is merged and pinned, Task 5 parses its timeouts with a private copy of that
 grammar, deleted in the commit that moves the pin.
 
+### Task 2c: `sqlgen`'s change merges and history run on Postgres
+
+Task 8b found three statements `sqlgen` plans that only SQLite takes, each reproduced on
+Postgres 15 and 18:
+
+- **A.** `publish/changes.rs` compares a staged flag byte with `X'01'`, which Postgres reads as a
+  bit string (`42883 operator does not exist: bytea = bit`).
+- **B.** The change merge's and history's compute statement is
+  `INSERT INTO staging … SELECT $5, $6, $7, NULL, … UNION ALL SELECT …`; Postgres types bare
+  placeholders and `NULL` in a `UNION` as text (`42804 column "_nurt_epoch" is of type bigint but
+  expression is of type text`).
+- **C.** `MAX`/`MIN` over the `bytea` sequence column, which Postgres has only from 16
+  (`42883 function max(bytea) does not exist` on 15).
+
+**Files (in `../nurt`):** `crates/nurt-connector/src/sqlgen/` where each statement is planned,
+its tests, and ADR 0028 (the portable forms it lists).
+
+- [ ] **Step 1: Pin each form in a test that fails today:** a planned change merge, history and
+  child-table commit holds no `X'` literal; every placeholder and `NULL` in a `UNION`'s select
+  list is cast to its column's declared type; no `MAX` or `MIN` takes a byte column.
+- [ ] **Step 2: Plan portable forms,** each standard SQL that SQLite also runs, so the existing
+  SQLite tests and the differential tests stay green: a flag compared with a bound one-byte
+  value (or a dialect hook, if a bind does not fit); `CAST(<placeholder or NULL> AS <the
+  dialect's declared type>)`; the greatest or least sequence found without an aggregate over
+  bytes (a window function or a correlated `NOT EXISTS`, as the planner already uses).
+- [ ] **Step 3: Verify on Postgres** from `nurt-connectors`' Task 8b tests, through a local,
+  uncommitted `[patch]` of the engine dependency pointing at this worktree, on Postgres 15 and 18.
+- [ ] **Step 4: `just lint`, `just test`, `just mutants-diff`; commit; `just ready`; push and open
+  the pull request (the owner approved engine pull requests).**
+  `fix(sqlgen): plan change merges that PostgreSQL runs`
+
+Until Task 2c is merged and pinned, Task 8b's change-merge, history, discard/drop and (on 15)
+child-table tests stay red on this branch, and Task 12 cannot pass.
+
 ---
 
 ## Part B: the repository
