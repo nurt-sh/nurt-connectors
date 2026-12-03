@@ -32,7 +32,8 @@ for the destination here: the same planner calls in the same order.
   by a pull request there; any other is filed as an issue.
 - `#![forbid(unsafe_code)]` at the root of every target: library, binary, test, bench, example,
   fuzz target.
-- The engine's `CONTRIBUTING.md`, `STYLE.md` and vocabulary apply here: no `mod.rs`, tests in
+- The engine's `STYLE.md` and vocabulary apply here, `STYLE.md` as a checked copy of the
+  engine's at the pinned commit: no `mod.rs`, tests in
   `<module>/tests.rs`, `#[expect(.., reason = "..")]` never `allow`, `biased;` in every
   `select!`, `parking_lot` locks, the words limit and budget as the engine defines them.
 - Connector id `sh.nurt.postgres`; crate and shipped binary `nurt-connector-postgres`.
@@ -84,7 +85,7 @@ Inputs the spec implies and a user will meet. Each has a test in the task that o
 Cargo.toml                         workspace, the engine pin, the lint table
 rust-toolchain.toml  rustfmt.toml  clippy.toml  taplo.toml  _typos.toml
 committed.toml  deny.toml  mise.toml  mise.lock  justfile  .cargo/config.toml  .gitignore
-LICENSE  README.md  AGENTS.md  CONTRIBUTING.md  SECURITY.md
+LICENSE  README.md  AGENTS.md  CONTRIBUTING.md  STYLE.md  SECURITY.md
 .github/workflows/ci.yml  .github/workflows/nightly.yml
 crates/connectors-testkit/
   src/lib.rs                       re-exports
@@ -266,16 +267,24 @@ crates' sources, plus `crates/nurt-connector-postgres/Cargo.toml` and `src/lib.r
   `typos`, `taplo`, `actionlint`, `pinact`, `shellcheck`, `mold`), at the engine's versions,
   locked in `mise.lock`.
 - `justfile` recipes, with the engine's names: `default`, `fmt`, `lint`, `deny`, `test`,
-  `coverage`, `mutants-diff`, `ready`, `ci`. Later tasks add `certify`, `examples`, `fuzz`,
+  `coverage`, `style-check`, `mutants-diff`, `ready`, `ci`. Later tasks add `certify`, `examples`, `fuzz`,
   `bench`. `just engine <args>` runs the engine's `xtask` from the pinned commit: it reads the
   `rev` from `Cargo.toml`, checks that commit out into `target/engine`, and runs
   `cargo run --quiet --manifest-path target/engine/xtask/Cargo.toml -- <args>`.
 - `just coverage` runs `cargo llvm-cov` with the integration tests and passes its export to
   `just engine coverage-gate <export> --lines 97 --branches 94`.
 - `README.md`: what the repository is, the connectors table (Postgres: in progress), the
-  commands. `AGENTS.md` and `CONTRIBUTING.md`: this repository's notes, and a link to the
-  engine's `CONTRIBUTING.md` and `STYLE.md` at the pinned commit, not a copy. `SECURITY.md`: how
-  to report, and a link to the engine's trust model.
+  commands. `SECURITY.md`: how to report, and a link to the engine's trust model.
+- `STYLE.md`: the engine's, byte for byte, at the pinned commit. `just lint` runs
+  `just style-check`, which compares it with `target/engine/STYLE.md` (the checkout `just
+  engine` keeps) and fails where they differ, saying to copy it again in the commit that moves
+  the pin. Nothing in it is edited here.
+- `CONTRIBUTING.md`: this repository's own, short: the workflow (branches, pull requests,
+  `just ready`), the engine's vocabulary table copied whole, the definition of done as the
+  spec's blueprint checklist, and a link to the engine's `CONTRIBUTING.md` at the pinned commit
+  for its standard of comments, errors and tests, which applies here.
+- `AGENTS.md`: notes for coding agents here: read `STYLE.md` and `CONTRIBUTING.md` first; the
+  engine is pinned and never worked around; integration tests need a container runtime.
 - `ci.yml`: on pull requests, Linux and macOS: `just lint`, `just test`; Linux alone:
   `just coverage`. Actions are named by commit SHA.
 - `lib.rs` holds `#![forbid(unsafe_code)]` and a crate doc comment of one sentence.

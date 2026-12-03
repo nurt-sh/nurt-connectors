@@ -84,8 +84,11 @@ The work has failed, even if it runs, where any of these is true:
 - **The engine is pre-release and unpublished.** This repository depends on it from git, at one
   commit for the whole workspace, named once in the root manifest's `[workspace.dependencies]`.
   Moving the pin is a pull request of its own.
-- **The engine's standard applies.** `CONTRIBUTING.md`, `STYLE.md` and the vocabulary of the
-  engine are this repository's too, by link at the pinned commit, not by copy. The words
+- **The engine's standard applies.** `STYLE.md` and the vocabulary of the engine are this
+  repository's too (owner). `STYLE.md` is carried here as a checked copy: `just lint` fails
+  where it differs from the engine's at the pinned commit, and it changes only in the commit
+  that moves the pin. The engine's `CONTRIBUTING.md` is its own workflow; this repository has a
+  short one that carries the vocabulary table and links to the engine's for the rest. The words
   pipeline, stream, partition, push, checkpoint, segment, commit, epoch, staging and writer mean
   what they mean there.
 - **`unsafe` is forbidden** in every target here: `#![forbid(unsafe_code)]` at each root.
@@ -147,7 +150,7 @@ nurt-connectors/
     connectors/postgres/  the user's guide: setup, configuration, types, limits
   xtask/  justfile  mise.toml  mise.lock  deny.toml  clippy.toml  rustfmt.toml
   .github/workflows/      ci.yml (pull requests), nightly.yml
-  README.md  AGENTS.md  CONTRIBUTING.md  SECURITY.md  LICENSE
+  README.md  AGENTS.md  CONTRIBUTING.md  STYLE.md  SECURITY.md  LICENSE
 ```
 
 - **Names (call).** Connector id `sh.nurt.postgres`, one id for both roles. Crate and binary
