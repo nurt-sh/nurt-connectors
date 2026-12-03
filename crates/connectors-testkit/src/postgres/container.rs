@@ -4,10 +4,10 @@
 use std::{
     env,
     ffi::{OsStr, OsString},
-    fs,
+    fs::{self, DirBuilder},
     net::TcpListener,
-    os::unix::process::CommandExt as _,
-    path::PathBuf,
+    os::unix::{fs::DirBuilderExt as _, process::CommandExt as _},
+    path::{Path, PathBuf},
     process::{self, Stdio},
     time::Duration,
 };
@@ -17,7 +17,7 @@ use tokio::{
     time::{self, Instant},
 };
 
-use super::{Credentials, Target, URL_VARIABLE, Unavailable, connect, tls, token};
+use super::{Credentials, Failure, Target, URL_VARIABLE, connect, tls, token};
 
 #[cfg(test)]
 mod tests;
@@ -51,19 +51,31 @@ const IMAGES: &[(u32, &str)] = &[
     ),
 ];
 
+/// What every container's name, and the directory beside it, starts with; the process that owns the
+/// container follows, then a dash.
+const NAME_PREFIX: &str = "nurt-connectors-testkit-";
+
 /// Marks the containers of this testkit; its value is the process that owns one.
 const LABEL: &str = "sh.nurt.connectors-testkit";
 
+/// How long the runtime may take to answer `info`, and how long any other command may take.
+const INFO_LIMIT: Duration = Duration::from_secs(30);
+const COMMAND_LIMIT: Duration = Duration::from_secs(120);
+/// How long `run` may take, which includes pulling an image.
+const PULL_LIMIT: Duration = Duration::from_secs(600);
 const READY_LIMIT: Duration = Duration::from_secs(90);
 const ATTEMPT_LIMIT: Duration = Duration::from_secs(5);
 const START_ATTEMPTS: u32 = 3;
 
-/// Runs as root so it can hand the key to the `postgres` user, which refuses a key it does not
-/// own, then becomes the image's own entrypoint.
+/// Runs as root, so it can read the mounted directory, which only its owner may enter, and hand
+/// the files to the `postgres` user, which refuses a key it does not own; then it becomes the
+/// image's own entrypoint.
 const START_SCRIPT: &str = "install -m 600 -o postgres -g postgres /testkit/server.key /tmp/server.key \
+    && install -m 644 -o postgres -g postgres /testkit/server.pem /tmp/server.pem \
+    && install -m 644 -o postgres -g postgres /testkit/pg_hba.conf /tmp/pg_hba.conf \
     && exec docker-entrypoint.sh postgres -c listen_addresses=* -c ssl=on \
-    -c ssl_cert_file=/testkit/server.pem -c ssl_key_file=/tmp/server.key \
-    -c hba_file=/testkit/pg_hba.conf -c fsync=off";
+    -c ssl_cert_file=/tmp/server.pem -c ssl_key_file=/tmp/server.key \
+    -c hba_file=/tmp/pg_hba.conf -c fsync=off -c max_connections=500";
 
 /// One `host` line covers connections with TLS and without, which tests of both rely on.
 const PG_HBA: &str = "local all all trust\nhost all all all scram-sha-256\n";
@@ -103,19 +115,19 @@ impl Container {
 
 /// The first container runtime that answers: the one `NURT_CONTAINER_RUNTIME` names, or else
 /// `docker`, or else `podman`.
-pub(super) async fn find_runtime() -> Result<OsString, Unavailable> {
+pub(super) async fn find_runtime() -> Result<OsString, Failure> {
     let candidates: Vec<OsString> = match env::var_os(RUNTIME_VARIABLE) {
         Some(named) => vec![named],
         None => vec!["docker".into(), "podman".into()],
     };
     let mut reasons = Vec::new();
     for candidate in candidates {
-        match run(&candidate, &["info"]).await {
+        match run_within(&candidate, &["info"], INFO_LIMIT).await {
             Ok(_) => return Ok(candidate),
             Err(reason) => reasons.push(format!("{}: {reason}", candidate.to_string_lossy())),
         }
     }
-    Err(Unavailable(format!(
+    Err(Failure::Unavailable(format!(
         "no container runtime answered ({}), and {URL_VARIABLE} is not set",
         reasons.join("; ")
     )))
@@ -150,23 +162,60 @@ pub(super) async fn start(runtime: OsString) -> Result<(Target, Container), Stri
     let owner = process::id();
     sweep(&runtime).await;
 
-    let directory = env::temp_dir().join(format!("nurt-connectors-testkit-{owner}"));
-    let files = tls::write(&directory)?;
-    fs::write(directory.join("pg_hba.conf"), PG_HBA)
-        .map_err(|error| format!("writing pg_hba.conf failed: {error}"))?;
-    let name = format!("nurt-connectors-testkit-{owner}-{}", token());
+    let directory = private_directory()?;
+    let prepared = tls::write(&directory).and_then(|files| {
+        fs::write(directory.join("pg_hba.conf"), PG_HBA)
+            .map_err(|error| format!("writing pg_hba.conf failed: {error}"))
+            .map(|()| files)
+    });
+    let files = match prepared {
+        Ok(files) => files,
+        Err(reason) => {
+            fs::remove_dir_all(&directory).ok();
+            return Err(reason);
+        }
+    };
+    let name = format!("{NAME_PREFIX}{owner}-{}", token());
     let container = Container {
         runtime,
         name,
         directory,
     };
-    watch(&container, owner)?;
+    let started = match watch(&container, owner) {
+        Ok(()) => launch(&container, &image, owner, files.ca).await,
+        Err(reason) => Err(reason),
+    };
+    match started {
+        Ok(target) => Ok((target, container)),
+        Err(reason) => {
+            container.remove().await;
+            Err(reason)
+        }
+    }
+}
 
+/// A directory of this process's own that only its user can enter, made new so that none put there
+/// beforehand, or a link in its place, can redirect what is written into it.
+fn private_directory() -> Result<PathBuf, String> {
+    let path = env::temp_dir().join(format!("{NAME_PREFIX}{}-{}", process::id(), token()));
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&path)
+        .map_err(|error| format!("making {} failed: {error}", path.display()))?;
+    Ok(path)
+}
+
+async fn launch(
+    container: &Container,
+    image: &str,
+    owner: u32,
+    ca: PathBuf,
+) -> Result<Target, String> {
     let password = token();
     let mut attempt = 1;
     let port = loop {
         let port = free_port()?;
-        match run_container(&container, &image, port, &password, owner).await {
+        match run_container(container, image, port, &password, owner).await {
             Ok(()) => break port,
             Err(reason) if attempt < START_ATTEMPTS && is_port_clash(&reason) => {
                 attempt += 1;
@@ -184,10 +233,10 @@ pub(super) async fn start(runtime: OsString) -> Result<(Target, Container), Stri
             user: "postgres".to_owned(),
             password,
         },
-        ca: files.ca,
+        ca,
     };
-    wait_ready(&target, &container).await?;
-    Ok((target, container))
+    wait_ready(&target, container).await?;
+    Ok(target)
 }
 
 async fn run_container(
@@ -221,7 +270,7 @@ async fn run_container(
         ])
         .args(["--entrypoint", "sh", image, "-c", START_SCRIPT])
         .env("POSTGRES_PASSWORD", password);
-    output(command).await.map(drop)
+    output(command, PULL_LIMIT).await.map(drop)
 }
 
 fn is_port_clash(reason: &str) -> bool {
@@ -259,31 +308,56 @@ fn watch(container: &Container, owner: u32) -> Result<(), String> {
 
 /// Removes the containers of processes that are gone, which their own cleanup did not.
 async fn sweep(runtime: &OsStr) {
-    let format = format!("{{{{.ID}}}} {{{{.Label \"{LABEL}\"}}}}");
     let filter = format!("label={LABEL}");
     let Ok(listing) = run(
         runtime,
-        &["ps", "--all", "--filter", &filter, "--format", &format],
+        &[
+            "ps",
+            "--all",
+            "--filter",
+            &filter,
+            "--format",
+            "{{.ID}} {{.Names}}",
+        ],
     )
     .await
     else {
         return;
     };
     for line in listing.lines() {
-        let Some((id, owner)) = line.split_once(' ') else {
+        let Some((id, name)) = line.split_once(' ') else {
             continue;
         };
-        if owner == process::id().to_string() || is_alive(owner).await {
+        let Some(owner) = owner_of(name) else {
+            continue;
+        };
+        if owner == process::id() || is_alive(owner).await {
             continue;
         }
         run(runtime, &["rm", "--force", "--volumes", id]).await.ok();
     }
 }
 
-async fn is_alive(owner: &str) -> bool {
-    let mut command = Command::new("kill");
-    command.args(["-0", owner]);
-    output(command).await.is_ok()
+/// The process a container's name says started it.
+fn owner_of(name: &str) -> Option<u32> {
+    let (owner, _) = name.strip_prefix(NAME_PREFIX)?.split_once('-')?;
+    owner.parse().ok()
+}
+
+/// Whether the process is running. Where that cannot be told, it is: a container is never removed
+/// on a guess.
+async fn is_alive(owner: u32) -> bool {
+    if Path::new("/proc/self").exists() {
+        return Path::new(&format!("/proc/{owner}")).exists();
+    }
+    let status = Command::new("sh")
+        .args(["-c", "kill -0 \"$1\"", "sh", &owner.to_string()])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .status()
+        .await;
+    status.map_or(true, |status| status.success())
 }
 
 /// Waits until the server answers on its port, which it does only after the image has set it up.
@@ -313,18 +387,27 @@ async fn wait_ready(target: &Target, container: &Container) -> Result<(), String
 
 /// Runs the runtime with `arguments`; its standard output, or its standard error where it fails.
 async fn run(runtime: &OsStr, arguments: &[&str]) -> Result<String, String> {
-    let mut command = Command::new(runtime);
-    command.args(arguments);
-    output(command).await
+    run_within(runtime, arguments, COMMAND_LIMIT).await
 }
 
-async fn output(mut command: Command) -> Result<String, String> {
-    let output = command
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output()
+async fn run_within(
+    runtime: &OsStr,
+    arguments: &[&str],
+    limit: Duration,
+) -> Result<String, String> {
+    let mut command = Command::new(runtime);
+    command.args(arguments);
+    output(command, limit).await
+}
+
+/// Runs the command to its end, which it must reach within `limit`: a runtime that does not answer
+/// is a failure to report, not a wait without end.
+async fn output(mut command: Command, limit: Duration) -> Result<String, String> {
+    let waited = command.stdin(Stdio::null()).kill_on_drop(true).output();
+    let output = time::timeout(limit, waited)
         .await
-        .map_err(|error| format!("{error}"))?;
+        .map_err(|_| format!("no end to the command in {limit:?}"))?
+        .map_err(|error| error.to_string())?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     } else {

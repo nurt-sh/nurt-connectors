@@ -103,7 +103,8 @@ test *args:
     cargo test --workspace --all-features --doc
 
 # Measure line and branch coverage of the code that ships, with the integration tests among those
-# that run, the tests, the benches and the fixtures they build on left out, print both totals and
+# that run, the tests, the benches, the fixtures they build on and the testkit (test infrastructure,
+# which the shared server leaves its start-up unrun in) left out, print both totals and
 # apply the engine's gate. Each floor is the total CI's run of this recipe printed, rounded down
 # to a whole percent. Where no crate has a line a test ran, llvm-cov has no data to export and
 # fails; the gate counts a metric with nothing to cover as fully covered, so the recipe says there
@@ -115,7 +116,7 @@ coverage:
     rustup toolchain install {{ nightly }} --profile minimal --component llvm-tools-preview
     mkdir -p target
     rm -f target/coverage.json
-    if ! cargo +{{ nightly }} llvm-cov nextest --failure-mode all --branch --workspace --all-features --no-tests pass --json --summary-only --output-path target/coverage.json --ignore-filename-regex '/tests?(\.rs|/)|/bench|/fixtures(\.rs|/)|/generated/' 2>&1 | tee target/coverage.log; then
+    if ! cargo +{{ nightly }} llvm-cov nextest --failure-mode all --branch --workspace --all-features --no-tests pass --json --summary-only --output-path target/coverage.json --ignore-filename-regex '/tests?(\.rs|/)|/bench|/fixtures(\.rs|/)|/generated/|/crates/connectors-testkit/' 2>&1 | tee target/coverage.log; then
         grep -q 'no coverage data found' target/coverage.log || exit 1
         echo "coverage: no code of this workspace ran in a test, so there is nothing to measure and the gate has nothing to apply" >&2
         exit 0

@@ -4,6 +4,7 @@ use std::{
     collections::hash_map::RandomState,
     env,
     ffi::OsString,
+    fmt,
     hash::BuildHasher as _,
     path::{Path, PathBuf},
     process,
@@ -25,7 +26,9 @@ const URL_VARIABLE: &str = "NURT_TEST_POSTGRES_URL";
 const CA_VARIABLE: &str = "NURT_TEST_POSTGRES_CA";
 const REQUIRE_VARIABLE: &str = "NURT_REQUIRE_POSTGRES";
 
-static SHARED: OnceCell<Option<Postgres>> = OnceCell::const_new();
+/// What starting the shared server came to, kept so a start that failed is not tried again by each
+/// test that follows.
+static SHARED: OnceCell<Result<Postgres, Failure>> = OnceCell::const_new();
 
 /// A running Postgres server tests share.
 ///
@@ -39,7 +42,7 @@ pub struct Postgres {
 }
 
 /// One database of a [`Postgres`] and how to reach it.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Database {
     /// The host to dial.
     pub host: String,
@@ -56,10 +59,35 @@ pub struct Database {
     superuser: Credentials,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Credentials {
     user: String,
     password: String,
+}
+
+impl fmt::Debug for Credentials {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Credentials")
+            .field("user", &self.user)
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
+impl fmt::Debug for Database {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Database")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("name", &self.name)
+            .field("user", &self.user)
+            .field("password", &"<redacted>")
+            .field("ca", &self.ca)
+            .field("superuser", &self.superuser)
+            .finish()
+    }
 }
 
 /// How to reach a server as its superuser.
@@ -71,8 +99,13 @@ struct Target {
     ca: PathBuf,
 }
 
-/// Why no server can run here, which makes a test return early unless a server is required.
-struct Unavailable(String);
+/// Why there is no server to share.
+pub(super) enum Failure {
+    /// None can run here, which makes a test return early unless a server is required.
+    Unavailable(String),
+    /// One that should run did not, or could not be reached.
+    Broken(String),
+}
 
 impl Postgres {
     /// The server of this test process, started on first use; `None` where none can run.
@@ -82,22 +115,18 @@ impl Postgres {
     /// Where `NURT_REQUIRE_POSTGRES=1` and no server can run, and where a server that should
     /// start or be reached does not.
     pub async fn shared() -> Option<&'static Self> {
-        SHARED
-            .get_or_init(|| async {
-                match open().await {
-                    Ok(postgres) => Some(postgres),
-                    Err(Unavailable(reason)) => {
-                        assert!(
-                            env::var(REQUIRE_VARIABLE).as_deref() != Ok("1"),
-                            "{REQUIRE_VARIABLE}=1 and no Postgres can run: {reason}"
-                        );
-                        say(&format!("skipped, no Postgres can run: {reason}"));
-                        None
-                    }
-                }
-            })
-            .await
-            .as_ref()
+        match SHARED.get_or_init(open).await {
+            Ok(postgres) => Some(postgres),
+            Err(Failure::Unavailable(reason)) => {
+                assert!(
+                    env::var(REQUIRE_VARIABLE).as_deref() != Ok("1"),
+                    "{REQUIRE_VARIABLE}=1 and no Postgres can run: {reason}"
+                );
+                say(&format!("skipped, no Postgres can run: {reason}"));
+                None
+            }
+            Err(Failure::Broken(reason)) => panic!("{reason}"),
+        }
     }
 
     /// The server's major version.
@@ -250,28 +279,30 @@ async fn setup(client: &Client, statement: &str) {
         .unwrap_or_else(|error| panic!("setting up a test database failed: {error}"));
 }
 
-async fn open() -> Result<Postgres, Unavailable> {
+async fn open() -> Result<Postgres, Failure> {
     let (target, container) = if let Ok(url) = env::var(URL_VARIABLE) {
-        let target =
-            attached(&url, env::var_os(CA_VARIABLE)).unwrap_or_else(|reason| panic!("{reason}"));
-        (target, None)
+        (
+            attached(&url, env::var_os(CA_VARIABLE)).map_err(Failure::Broken)?,
+            None,
+        )
     } else {
         let runtime = find_runtime().await?;
-        let (target, container) = start(runtime)
-            .await
-            .unwrap_or_else(|reason| panic!("{reason}"));
+        let (target, container) = start(runtime).await.map_err(Failure::Broken)?;
         (target, Some(container))
+    };
+    let broken = |what: &str, error: tokio_postgres::Error| {
+        Failure::Broken(format!("{what} failed: {error}"))
     };
     let client = connect(&target, "postgres")
         .await
-        .unwrap_or_else(|error| panic!("connecting to the Postgres server failed: {error}"));
+        .map_err(|error| broken("connecting to the Postgres server", error))?;
     let row = client
         .query_one(
             "SELECT current_setting('server_version_num')::int / 10000",
             &[],
         )
         .await
-        .unwrap_or_else(|error| panic!("reading the server's version failed: {error}"));
+        .map_err(|error| broken("reading the server's version", error))?;
     let major: i32 = row.get(0);
     let major = u32::try_from(major).expect("a server version is positive");
     Ok(Postgres {
