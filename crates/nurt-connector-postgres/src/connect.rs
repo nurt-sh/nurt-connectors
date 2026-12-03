@@ -98,6 +98,12 @@ impl Dialer {
                 .batch_execute(&settings(purpose, &self.timeouts))
                 .await
                 .map_err(failed("setting up the session"))?;
+            let encoding: String = client
+                .query_one("SHOW server_encoding", &[])
+                .await
+                .map_err(failed("reading the server's encoding"))?
+                .get(0);
+            utf8(&encoding)?;
             Ok(client)
         };
         time::timeout(self.timeouts.connect, dialed)
@@ -263,6 +269,18 @@ fn refused(error: tokio_postgres::Error, watch: &Watch) -> ConnectorError {
         .with_code(errors::LOGIN_FAILED);
     }
     failed("connecting")(error)
+}
+
+/// Whether text is stored in `encoding` as the connector reads it: a name of at most 63 bytes
+/// of UTF-8 may be longer in another encoding than the server keeps.
+fn utf8(encoding: &str) -> Result<()> {
+    if encoding.eq_ignore_ascii_case("UTF8") {
+        return Ok(());
+    }
+    Err(ConnectorError::config(format!(
+        "the server's database stores text as {encoding}, and the connector needs UTF8"
+    ))
+    .with_code(errors::SERVER_ENCODING_UNSUPPORTED))
 }
 
 /// The statements that set a session as `purpose` says, sent in one batch.

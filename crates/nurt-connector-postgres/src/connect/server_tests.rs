@@ -66,6 +66,29 @@ pub(crate) async fn connected(database: &Database) -> tokio_postgres::Client {
         .expect("a connection")
 }
 
+#[tokio::test]
+async fn a_database_that_is_not_utf8_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let admin = database.admin().await;
+    admin
+        .batch_execute(
+            "CREATE DATABASE ascii_text ENCODING 'SQL_ASCII' TEMPLATE template0 \
+             LC_COLLATE 'C' LC_CTYPE 'C'",
+        )
+        .await
+        .expect("a database of another encoding");
+    let mut ascii = database.clone();
+    ascii.name = "ascii_text".to_owned();
+    let error = dial(&configuration(&ascii, "localhost", &trusting(&ascii)))
+        .await
+        .expect_err("a server that is not UTF-8");
+    assert_eq!(error.code(), Some("server_encoding_unsupported"));
+    assert!(error.to_string().contains("SQL_ASCII"), "{error}");
+}
+
 async fn show(client: &tokio_postgres::Client, name: &str) -> String {
     let row = client
         .query_one(&format!("SHOW {name}"), &[])

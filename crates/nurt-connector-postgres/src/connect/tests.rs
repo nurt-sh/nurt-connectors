@@ -172,3 +172,14 @@ async fn a_socket_is_tuned_to_notice_a_peer_that_is_gone() {
         Some(super::USER_TIMEOUT)
     );
 }
+
+#[test]
+fn only_a_utf8_server_is_used() {
+    super::utf8("UTF8").expect("UTF-8");
+    for encoding in ["SQL_ASCII", "LATIN1", "EUC_JP", ""] {
+        let error = super::utf8(encoding).expect_err("not UTF-8");
+        assert_eq!(error.kind(), Config, "{encoding}");
+        assert_eq!(error.code(), Some("server_encoding_unsupported"));
+        assert!(error.to_string().contains(encoding), "{error}");
+    }
+}
