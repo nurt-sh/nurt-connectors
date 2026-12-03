@@ -12,7 +12,7 @@ use nurt_connector::{ConnectorError, Secret};
 use percent_encoding::percent_decode_str;
 use schemars::JsonSchema;
 use serde::Deserialize;
-use url::Url;
+use url::{Host, Url};
 
 pub use login::{ChannelBinding, Login};
 pub use tls::{TlsConfig, TlsMode};
@@ -75,6 +75,7 @@ pub struct ConnectionConfig {
 /// duration: `"30s"`, `"5m"`, `"250ms"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
+#[schemars(transform = timeout_defaults)]
 pub struct Timeouts {
     /// Reaching the server and logging in; 10 seconds.
     #[serde(deserialize_with = "duration::deserialize")]
@@ -92,6 +93,21 @@ pub struct Timeouts {
     #[serde(deserialize_with = "duration::deserialize")]
     #[schemars(schema_with = "duration::schema")]
     pub idle_in_transaction: Duration,
+}
+
+/// Writes each timeout's default into the schema as the text a document writes, where the
+/// derive writes the `Duration` itself, which is no duration of the schema's.
+fn timeout_defaults(schema: &mut schemars::Schema) {
+    for (name, text) in [
+        ("connect", "10s"),
+        ("statement", "30m"),
+        ("lock", "30s"),
+        ("idle_in_transaction", "5m"),
+    ] {
+        if let Some(property) = schema.pointer_mut(&format!("/properties/{name}")) {
+            property["default"] = text.into();
+        }
+    }
 }
 
 impl Default for Timeouts {
@@ -143,17 +159,21 @@ impl ConnectionConfig {
             ));
         }
         self.tls.validate()?;
-        match (&self.dsn, &self.host) {
-            (Some(dsn), _) => parse_dsn(dsn.expose(), self.tls.mode),
-            (None, Some(host)) => Ok(Target {
-                host: host.clone(),
-                port: self.port.unwrap_or(DEFAULT_PORT),
-                database: self.database.clone(),
-                user: self.user.clone(),
-                password: self.password.as_ref().map(Secret::duplicate),
-            }),
-            (None, None) => unreachable!("a missing host was refused above"),
+        if let Some(dsn) = &self.dsn {
+            return parse_dsn(dsn.expose(), self.tls.mode);
         }
+        let host = self.host.clone().unwrap_or_default();
+        Ok(Target {
+            host,
+            port: self.port.unwrap_or(DEFAULT_PORT),
+            database: self.database.clone().filter(|text| !text.is_empty()),
+            user: self.user.clone().filter(|text| !text.is_empty()),
+            password: self
+                .password
+                .as_ref()
+                .filter(|text| !text.expose().is_empty())
+                .map(Secret::duplicate),
+        })
     }
 }
 
@@ -207,8 +227,10 @@ fn parse_dsn(dsn: &str, mode: TlsMode) -> Result<Target, ConnectorError> {
             ));
         }
     }
-    let host = match url.host_str() {
-        Some(host) => decode(host)?,
+    let host = match url.host() {
+        Some(Host::Domain(domain)) => decode(domain)?,
+        Some(Host::Ipv4(address)) => address.to_string(),
+        Some(Host::Ipv6(address)) => address.to_string(),
         None => return Err(invalid("has no host")),
     };
     let path = url.path().strip_prefix('/').unwrap_or_default();

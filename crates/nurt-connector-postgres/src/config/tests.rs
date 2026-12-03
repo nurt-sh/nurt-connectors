@@ -426,3 +426,91 @@ fn the_schema_says_what_a_timeout_is() {
     assert_eq!(connect["type"], "string");
     assert_eq!(connect["pattern"], "^[0-9]{1,29}(ns|us|ms|s|m|h)$");
 }
+
+/// The JSON type names of `value`, as a schema's `type` says them.
+fn type_of(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+/// Every default in `schema`, which must be of a type its own schema allows.
+fn defaults_fit(schema: &Value, found: &mut usize) {
+    match schema {
+        Value::Object(map) => {
+            if let (Some(default), Some(allowed)) = (map.get("default"), map.get("type")) {
+                *found += 1;
+                let allowed: Vec<&str> = match allowed {
+                    Value::String(one) => vec![one.as_str()],
+                    other => other
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect(),
+                };
+                assert!(allowed.contains(&type_of(default)), "{map:?}");
+            }
+            map.values().for_each(|value| defaults_fit(value, found));
+        }
+        Value::Array(items) => items.iter().for_each(|value| defaults_fit(value, found)),
+        _ => {}
+    }
+}
+
+#[test]
+fn every_default_in_the_schema_fits_its_schema() {
+    let schema = serde_json::to_value(schema_for!(ConnectionConfig)).unwrap();
+    let mut found = 0;
+    defaults_fit(&schema, &mut found);
+    assert!(found >= 9, "{found}");
+    let timeouts = &schema["$defs"]["Timeouts"]["properties"];
+    for (name, text) in [
+        ("connect", "10s"),
+        ("statement", "30m"),
+        ("lock", "30s"),
+        ("idle_in_transaction", "5m"),
+    ] {
+        assert_eq!(timeouts[name]["default"], text, "{name}");
+        assert_eq!(duration::span(text), Some(duration_of(name)), "{name}");
+    }
+}
+
+/// The default of the timeout `name`.
+fn duration_of(name: &str) -> Duration {
+    let timeouts = Timeouts::default();
+    match name {
+        "connect" => timeouts.connect,
+        "statement" => timeouts.statement,
+        "lock" => timeouts.lock,
+        _ => timeouts.idle_in_transaction,
+    }
+}
+
+#[test]
+fn an_ipv6_host_is_the_same_in_fields_and_a_dsn() {
+    let fields = config(json!({"host": "::1", "port": 5432, "user": "u", "password": "p"}));
+    let dsn = config(json!({"dsn": "postgres://u:p@[::1]:5432"}));
+    assert_eq!(fields.resolved().unwrap(), dsn.resolved().unwrap());
+    assert_eq!(dsn.resolved().unwrap().host, "::1");
+}
+
+#[test]
+fn an_empty_text_is_none_in_fields_and_a_dsn() {
+    let fields = config(json!({"host": "h", "user": "", "password": "", "database": ""}));
+    let dsn = config(json!({"dsn": "postgres://:@h/"}));
+    let none = Target {
+        host: "h".into(),
+        port: 5432,
+        database: None,
+        user: None,
+        password: None,
+    };
+    assert_eq!(fields.resolved().unwrap(), none);
+    assert_eq!(dsn.resolved().unwrap(), none);
+}
