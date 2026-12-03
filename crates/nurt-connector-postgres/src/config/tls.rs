@@ -48,6 +48,13 @@ impl TlsConfig {
                 "tls.client_cert and tls.client_key are given together or not at all",
             ));
         }
+        if self.mode == TlsMode::Require && self.ca.is_some() {
+            return Err(refusal(
+                super::CONNECTION_AMBIGUOUS,
+                "tls.ca is set but tls.mode is require, which trusts any certificate: \
+                 use verify-ca or verify-full",
+            ));
+        }
         let invalid = |field| {
             refusal(
                 TLS_MATERIAL_INVALID,

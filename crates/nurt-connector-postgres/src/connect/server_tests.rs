@@ -115,10 +115,18 @@ async fn an_unknown_ca_is_refused() {
         assert_eq!(error.kind(), ConnectorErrorKind::Config, "{mode}");
         assert_eq!(error.code(), Some("tls_untrusted"), "{mode}");
     }
-    let connected = dial(&configuration(
+    // A CA is never silently unused: require trusts any certificate, so a CA has no part in it.
+    let unused = Dialer::new(&configuration(
         &database,
         "localhost",
         &json!({ "ca": other, "mode": "require" }),
+    ))
+    .expect_err("a CA that require would not use");
+    assert_eq!(unused.code(), Some("connection_ambiguous"));
+    let connected = dial(&configuration(
+        &database,
+        "localhost",
+        &json!({ "mode": "require" }),
     ))
     .await;
     assert!(connected.is_ok(), "require trusts any certificate");
@@ -906,4 +914,79 @@ async fn a_pool_does_not_wait_on_an_idle_connection_that_never_answers() {
         .query_one("SELECT 1", &[])
         .await
         .expect("an answer");
+}
+
+#[tokio::test]
+async fn a_password_of_any_characters_connects_through_the_fields_and_a_dsn() {
+    use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let password = "p@ss/w%rd: \"q\" 'x' ü?#&=+";
+    database
+        .admin()
+        .await
+        .batch_execute(&format!(
+            "ALTER ROLE \"{}\" PASSWORD '{}'",
+            database.user,
+            password.replace('\'', "''")
+        ))
+        .await
+        .expect("a password");
+    let tls = trusting(&database);
+    let mut fields = configuration(&database, "localhost", &tls);
+    fields.password = Some(nurt_connector::Secret::new(password.to_owned()));
+    let from_dsn = |password: &str| -> ConnectionConfig {
+        serde_json::from_value(json!({
+            "dsn": format!(
+                "postgres://{}:{}@localhost:{}/{}",
+                database.user,
+                utf8_percent_encode(password, NON_ALPHANUMERIC),
+                database.port,
+                database.name
+            ),
+            "tls": tls,
+        }))
+        .expect("a configuration")
+    };
+    for config in [fields, from_dsn(password)] {
+        let client = dial(&config).await.expect("a connection");
+        client.query_one("SELECT 1", &[]).await.expect("an answer");
+    }
+    // A wrong one of such characters is refused, and quoted nowhere.
+    let wrong = "p@ss/w%rd: \"q\" 'y'";
+    let error = dial(&from_dsn(wrong)).await.expect_err("a wrong password");
+    assert_eq!(error.code(), Some("login_failed"));
+    for text in [error.to_string(), format!("{error:?}")] {
+        assert!(
+            !text.contains("p@ss") && !text.contains("w%rd") && !text.contains("w%25rd"),
+            "{text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_never_answers_is_given_up_on_within_the_connect_timeout() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+    let port = listener.local_addr().expect("an address").port();
+    let server = tokio::spawn(async move {
+        // Accepts, and says nothing.
+        let (socket, _) = listener.accept().await.expect("a client");
+        time::sleep(Duration::from_secs(5)).await;
+        drop(socket);
+    });
+    let mut config = asked(port, false, &json!({}));
+    config.timeouts.connect = Duration::from_millis(300);
+    let started = time::Instant::now();
+    let error = dial(&config).await.expect_err("a server that is silent");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(error.kind(), ConnectorErrorKind::Transient);
+    assert_eq!(error.code(), Some("connection_lost"));
+    server.abort();
 }

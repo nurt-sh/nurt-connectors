@@ -514,3 +514,18 @@ fn an_empty_text_is_none_in_fields_and_a_dsn() {
     assert_eq!(fields.resolved().unwrap(), none);
     assert_eq!(dsn.resolved().unwrap(), none);
 }
+
+#[test]
+fn a_ca_is_never_silently_unused() {
+    refused(
+        json!({"host": "h", "tls": {"mode": "require", "ca": PEM}}),
+        CONNECTION_AMBIGUOUS,
+        &["AAAA"],
+    );
+    // Where it is used, it is accepted.
+    for mode in ["verify-ca", "verify-full"] {
+        config(json!({"host": "h", "tls": {"mode": mode, "ca": PEM}}))
+            .resolved()
+            .expect("a CA that is used");
+    }
+}
