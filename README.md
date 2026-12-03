@@ -1,1 +1,32 @@
 # nurt-connectors
+
+The production connectors of [nurt](https://github.com/nurt-sh/nurt), a data-ingestion engine.
+Each connector is a crate of its own that implements the engine's connector contract and ships as
+a binary a host spawns or reaches over mutual TLS. The repository is also the blueprint for later
+connector repositories: its workspace, lints, checks and workflows mirror the engine's.
+
+The engine is a git dependency pinned to one commit, named once in `Cargo.toml`.
+
+## Connectors
+
+| Connector | Crate | Status |
+|---|---|---|
+| Postgres | `nurt-connector-postgres` | in progress |
+
+## Commands
+
+Install the tools with `mise install --locked`, then:
+
+| Command | What it does |
+|---|---|
+| `just lint` | rustfmt, clippy, typos, taplo, cargo-deny, action pins, `STYLE.md` against the engine's, and `committed` over the branch |
+| `just test` | unit, integration and doc tests |
+| `just coverage` | line and branch coverage, held to the engine's limits |
+| `just mutants-diff` | mutation testing of the change |
+| `just ready` | before a push: lint, test and mutants-diff |
+| `just engine <args>` | one of the engine's `xtask` commands, run from the pinned commit |
+
+`just --list` shows every recipe. Integration tests that need a database start one in a container,
+so they need a container runtime.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and the definition of done.

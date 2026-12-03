@@ -1,0 +1,9 @@
+/target
+/crates/*/target
+/mutants.out*
+/fuzz/artifacts
+/fuzz/corpus
+/fuzz/coverage
+*.profraw
+/fuzz/target
+/examples/rust/target

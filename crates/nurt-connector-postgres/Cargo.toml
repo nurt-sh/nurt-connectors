@@ -1,0 +1,12 @@
+[package]
+name = "nurt-connector-postgres"
+description = "A nurt connector for PostgreSQL."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true

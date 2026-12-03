@@ -1,0 +1,8 @@
+[files]
+# The engine checkout `just engine` keeps, and proptest's saved cases, whose comments hold drawn
+# text.
+extend-exclude = ["target/", "proptest-regressions/"]
+
+[default.extend-words]
+# A name split in two on purpose, `Sel ect`, in the plan's tests of quoted names.
+ect = "ect"

@@ -1,0 +1,76 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# Nested workspaces, as the engine lays them out: the examples build into this one's target
+# directory, and the fuzz targets, which need nightly, build on their own.
+exclude = ["examples/rust", "fuzz"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+repository = "https://github.com/nurt-sh/nurt-connectors"
+
+[workspace.dependencies]
+# The engine, at one commit named here and nowhere else: `just engine` reads it from this table,
+# and a change of pin changes every line below and STYLE.md together.
+nurt-connector = { git = "https://github.com/nurt-sh/nurt", rev = "f2b4b081ad8eafd989f5d84e4d8679313535b645" }           # the connector contract: the traits a connector implements, and `Served`, which serves it
+nurt = { git = "https://github.com/nurt-sh/nurt", rev = "f2b4b081ad8eafd989f5d84e4d8679313535b645" }                     # the facade, which tests run a pipeline through
+nurt-certify = { git = "https://github.com/nurt-sh/nurt", rev = "f2b4b081ad8eafd989f5d84e4d8679313535b645" }             # certification as a library, which each connector's certification tests run
+nurt-host = { git = "https://github.com/nurt-sh/nurt", rev = "f2b4b081ad8eafd989f5d84e4d8679313535b645" }                # the host that spawns a connector or reaches it over TLS, for tests
+nurt-connector-reference = { git = "https://github.com/nurt-sh/nurt", rev = "f2b4b081ad8eafd989f5d84e4d8679313535b645" } # the reference connectors, which tests pair with a connector under test
+nurt-testkit = { git = "https://github.com/nurt-sh/nurt", rev = "f2b4b081ad8eafd989f5d84e4d8679313535b645" }             # drawn data and the value model, for tests
+
+[workspace.lints.rust]
+# Every target's root forbids unsafe code, which nothing below it can lift; the engine's lint
+# checks that, and reports the keyword where the compiler does not look: in a macro's body.
+unsafe_code = "deny"
+missing_docs = "warn"
+unreachable_pub = "warn"
+missing_debug_implementations = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unused_qualifications = "warn"
+let_underscore_drop = "warn"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+large_futures = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unused_async_trait_impl = "allow"            # connectors implement async trait methods with `async fn`, awaiting or not
+
+# Tests and debugging need file and line in backtraces, not full debug information: line tables
+# alone link test binaries several times faster and keep target directories a fraction the size.
+[profile.dev]
+debug = "line-tables-only"
+
+# A backtrace needs file and line in this workspace's frames, not in its dependencies': built
+# without line tables, they leave every test binary less to link.
+[profile.dev.package."*"]
+debug = false
+
+# Mutation testing: each mutant rebuilds and relinks the test binaries, which debug info only
+# slows, and incremental builds keep each job's rebuild to the crate the mutant is in.
+[profile.mutants]
+inherits = "dev"
+debug = false
+incremental = true
+
+# Dependencies optimised, as the mutated crates never are: built once a run, they keep the
+# engine's and Arrow's work in tests that bound large inputs from taking seconds.
+[profile.mutants.package."*"]
+opt-level = 2

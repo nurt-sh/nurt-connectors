@@ -1,0 +1,142 @@
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+nightly := "nightly-2026-09-20"
+
+# The engine's repository, and where `just engine` keeps the commit Cargo.toml pins
+engine_repository := "https://github.com/nurt-sh/nurt"
+
+# What a test runs under while mutants are tested: an address space of 6 GiB. A mutant that
+# allocates without end aborts its test there, which catches it, where filling the machine would
+# end the tests beside it and the run with them
+mutant_test_limit := '''
+    if command -v prlimit > /dev/null; then
+        export "CARGO_TARGET_$(rustc -vV | sed -n 's/host: //p' | tr 'a-z-' 'A-Z_')_RUNNER=prlimit --as=6442450944"
+    else
+        echo "no prlimit here: a mutant that allocates without end can fill this machine" >&2
+    fi
+'''
+
+# List the recipes
+default:
+    @just --list
+
+# Format Rust and TOML sources
+fmt:
+    cargo fmt --all
+    taplo fmt
+
+# Run every static check CI runs
+lint: checks pins style-check commits
+
+# Fail when the workspace's lockfile is behind its manifests. It runs before any other cargo
+# command, since each would bring the lockfile up to date instead
+locked:
+    cargo metadata --locked --format-version 1 > /dev/null
+
+# Every static check that needs no credential: these build and run the workspace's and its
+# dependencies' code
+checks: locked
+    cargo fmt --all --check
+    taplo fmt --check
+    typos
+    cargo clippy --workspace --all-targets --all-features -- -D warnings
+    just deny
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
+    RUSTFLAGS="-D warnings" cargo hack check --workspace --each-feature --no-dev-deps
+    actionlint
+
+# Check that each action is pinned to the commit of the version beside it; GITHUB_TOKEN, where
+# set, keeps the lookups within GitHub's rate limit
+pins:
+    pinact run --check --verify-comment
+
+# Check the commits of this branch against `main` (NURT_BASE names another base) with the rules of
+# committed.toml; where `main` is not a local branch, `origin/main` is the base
+commits:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    base="${NURT_BASE:-main}"
+    git rev-parse --verify --quiet "$base" > /dev/null || base="origin/$base"
+    committed "$(git merge-base "$base" HEAD)..HEAD"
+
+# Check the locked dependencies for advisories, bans, licenses and sources; a lockfile behind its
+# manifest fails
+deny: locked
+    cargo deny --locked check
+
+# Check out the engine at the commit Cargo.toml pins, into target/engine: the one place the pin is
+# read, and what `engine` and `style-check` use. Quiet where the checkout is already there
+[private]
+engine-checkout:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    rev=$(sed -n 's/^nurt-connector = .*rev = "\([0-9a-f]\{40\}\)".*/\1/p' Cargo.toml)
+    [[ -n "$rev" ]] || { echo "Cargo.toml pins no engine commit on its nurt-connector line" >&2; exit 1; }
+    [[ "$(git -C target/engine rev-parse HEAD 2> /dev/null || true)" == "$rev" ]] && exit 0
+    [[ -d target/engine/.git ]] || { mkdir -p target/engine; git -C target/engine init --quiet; }
+    git -C target/engine fetch --quiet --depth 1 "{{ engine_repository }}" "$rev"
+    git -C target/engine checkout --quiet --detach FETCH_HEAD
+
+# Run one of the engine's xtask commands from the pinned commit, for example `just engine
+# coverage-gate target/coverage.json --lines 97 --branches 94`
+engine *args: engine-checkout
+    cargo run --quiet --manifest-path target/engine/xtask/Cargo.toml -- {{ args }}
+
+# Fail when STYLE.md differs from the engine's at the pinned commit
+style-check: engine-checkout
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cmp --quiet STYLE.md target/engine/STYLE.md || {
+        echo "STYLE.md differs from the engine's at the pinned commit: copy target/engine/STYLE.md over it, in the commit that moves the pin" >&2
+        exit 1
+    }
+
+# Run the test suite; extra arguments go to nextest. A crate with no tests yet passes
+test *args:
+    cargo nextest run --workspace --all-features --no-tests pass {{ args }}
+    cargo test --workspace --all-features --doc
+
+# Measure line and branch coverage of the code that ships, with the integration tests among those
+# that run, the tests, the benches and the fixtures they build on left out, print both totals and
+# apply the engine's gate. Each floor is the total CI's run of this recipe printed, rounded down
+# to a whole percent. Where no crate has a line a test ran, llvm-cov has no data to export and
+# fails; the gate counts a metric with nothing to cover as fully covered, so the recipe says there
+# is nothing to measure and stops there
+coverage:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    rustup toolchain install {{ nightly }} --profile minimal --component llvm-tools-preview
+    mkdir -p target
+    rm -f target/coverage.json
+    if ! cargo +{{ nightly }} llvm-cov nextest --failure-mode all --branch --workspace --all-features --no-tests pass --json --summary-only --output-path target/coverage.json --ignore-filename-regex '/tests?(\.rs|/)|/bench|/fixtures(\.rs|/)|/generated/' 2>&1 | tee target/coverage.log; then
+        grep -q 'no coverage data found' target/coverage.log || exit 1
+        echo "coverage: no code of this workspace ran in a test, so there is nothing to measure and the gate has nothing to apply" >&2
+        exit 0
+    fi
+    just engine coverage-gate target/coverage.json --lines 97 --branches 94
+
+# Mutation testing over this branch's changes, including uncommitted ones, against `base`, in
+# `jobs` parallel builds; incremental builds are what make rebuilding per mutant cheap. Each
+# changed crate's mutants run its own tests
+mutants-diff base="main" jobs="4":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p target/mutants
+    git diff --src-prefix=a/ --dst-prefix=b/ "$(git merge-base {{ base }} HEAD)" > target/mutants.diff
+    {{ mutant_test_limit }}
+    failed=0
+    for dir in crates/*/; do
+        crate=$(basename "$dir")
+        grep -q "^+++ b/crates/$crate/" target/mutants.diff || continue
+        CARGO_INCREMENTAL=1 cargo mutants --package "$crate" \
+            --in-diff target/mutants.diff -j {{ jobs }} --output "target/mutants/$crate" \
+            -- --profile mutants || failed=1
+    done
+    exit "$failed"
+
+# Everything the pull-request workflow runs
+ci: lint test coverage
+
+# Everything to run before pushing: the checks and tests the pull-request workflow runs, and
+# mutation testing of the change, which CI does not repeat
+ready base="main": lint test (mutants-diff base)

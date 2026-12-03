@@ -1,0 +1,81 @@
+# Contributing to nurt-connectors
+
+This repository holds the production connectors of [nurt](https://github.com/nurt-sh/nurt), each
+in a crate of its own, and is the blueprint a later connector repository copies. It follows the
+engine's code standard: how Rust is written is in [STYLE.md](STYLE.md), the engine's own, copied
+whole and checked against the engine's at the pinned commit; the standard of comments, errors
+and tests is the engine's
+[CONTRIBUTING.md](https://github.com/nurt-sh/nurt/blob/f2b4b081ad8eafd989f5d84e4d8679313535b645/CONTRIBUTING.md) at that commit, and
+applies here as it does there. This file holds what is this repository's own.
+
+## Workflow
+
+- Work on a branch and open a pull request; `main` accepts changes only through pull requests
+  whose checks pass.
+- Commits follow [Conventional Commits](https://www.conventionalcommits.org) with a crate scope:
+  `fix(postgres): release the connection on a failed commit`. Subjects are imperative,
+  lowercase, at most 72 characters. Details go in the body, wrapped at 72.
+- Keep commits small and focused. Every fixed defect gets a regression test in the same change.
+- Run `just ready` before pushing: lint, tests and mutation testing of your change, which CI does
+  not repeat. CI runs `just lint`, `just test` and `just coverage`.
+- The engine is pinned to one commit, named once in `Cargo.toml`. A change of the pin moves
+  `STYLE.md` with it, in the same commit: `just style-check` fails while they differ.
+
+## Vocabulary
+
+Use only these words for these concepts, in code, docs, logs and errors.
+
+| Term | Meaning |
+|---|---|
+| pipeline | A named configuration of one source, one destination, selected streams and their policies |
+| run / attempt | One `start()` of a pipeline / one try within it; each retry is a new attempt |
+| load | The work of one attempt, identified by the epoch of the session it opened |
+| stream | A source-side named sequence of records |
+| partition | A source-defined slice of a stream; the unit of parallel reading and of cursor state |
+| push | One delivery from a source into the engine: an Arrow batch, JSON bytes or a change batch |
+| batch | An Arrow `RecordBatch` |
+| checkpoint | A source-emitted cursor marking a resumable position in a partition |
+| segment | A partition's data between two consecutive checkpoints; the unit of publication |
+| barrier | An engine request asking partitions to checkpoint at their next safe point |
+| commit | The atomic publication of sealed segments with the state they imply |
+| receipt | The destination's acknowledgment of a commit |
+| epoch | The fencing token incremented at every destination open |
+| cursor / state | A partition's resume position / the pipeline's committed cursors, schemas, name maps and epoch |
+| staging | Written but unpublished destination data |
+| table | A destination-side relation |
+| writer | One concurrent destination writer inside the engine; it opens a table writer for each table and schema version it writes |
+| limit | A numeric bound (not "ceiling", "cap" or "gate") |
+| budget | Only the byte-denominated memory backpressure mechanism |
+
+The engine's lint rejects a list of banned words in comments; the list is in the engine's
+`xtask/src/rules.rs`.
+
+## Definition of done
+
+A change is done when `just ready` passes, with no lint allowance lacking a reason (use
+`#[expect(.., reason = "..")]`), its public items are documented, its tests are behavioral and
+cover every defect it fixes, and it uses the vocabulary above.
+
+A connector is done when each line holds. Postgres is the first to meet it.
+
+1. One crate, `nurt-connector-<name>`, with the module cut of the Postgres connector's; one
+   shipped binary whose `main` only serves; one certify binary behind a feature.
+2. A configuration type with a JSON Schema, every credential a `Secret`, unknown fields refused,
+   and every refusal a typed `Config` error that quotes no value.
+3. `check` succeeds exactly when a run can read or write, and names the missing grant when it
+   cannot.
+4. Certification of each role the connector has, in the three placements: in process, spawned,
+   and listening over mutual TLS.
+5. A type table, in the user's guide, generated from or checked by a test: every type of the
+   system, what it lands as, and what is refused.
+6. Fuzz targets for every decoder of bytes the connector does not control.
+7. Fault tests: the connector killed, its connections cut, the system restarted, each converging
+   to every row once.
+8. A secret scan: no credential in any error, log, span or report, checked by a test that plants
+   one at every boundary.
+9. Benchmarks with a bare-system baseline, and a record in `docs/perf` with its machine, method,
+   commit and range.
+10. Examples that run with one command, print what their README shows, and are tested.
+11. A user's guide: setup of the system, least-privilege grants, every configuration field, the
+    type table, and the limits.
+12. A decision record for each choice a later connector would otherwise make again.
