@@ -275,7 +275,9 @@ async fn waits_for_the_schema<T>(database: &Database, operation: impl Future<Out
             let waiters: i64 = watcher
                 .query_one(
                     "SELECT count(*) FROM pg_catalog.pg_locks \
-                     WHERE locktype = 'advisory' AND NOT granted",
+                     WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1 \
+                     AND database = (SELECT oid FROM pg_catalog.pg_database \
+                                     WHERE datname = current_database())",
                     &[],
                 )
                 .await
