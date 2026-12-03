@@ -33,6 +33,9 @@ pub(super) enum Cell {
     Text(String),
     Bytes(Vec<u8>),
     Bool(bool),
+    /// A JSON value, as text.
+    Json(String),
+    Uuid([u8; 16]),
     /// Seconds past 2000-01-01 00:00:00, in a `timestamp`.
     At(i64),
 }
@@ -64,7 +67,7 @@ impl Cell {
             Self::Int(integer) => Some(SqlValue::Integer(*integer)),
             Self::Text(text) => Some(SqlValue::Text(text.clone())),
             Self::Bytes(bytes) => Some(SqlValue::Blob(Bytes::copy_from_slice(bytes))),
-            Self::Bool(_) | Self::At(_) => None,
+            Self::Bool(_) | Self::At(_) | Self::Json(_) | Self::Uuid(_) => None,
         }
     }
 
@@ -94,6 +97,12 @@ impl ToSql for Cell {
             }
             Self::Bytes(bytes) if *ty == Type::BYTEA => out.put_slice(bytes),
             Self::Bool(flag) if *ty == Type::BOOL => out.put_u8(u8::from(*flag)),
+            Self::Json(text) if *ty == Type::JSONB => {
+                out.put_u8(1);
+                out.put_slice(text.as_bytes());
+            }
+            Self::Json(text) if *ty == Type::JSON => out.put_slice(text.as_bytes()),
+            Self::Uuid(bytes) if *ty == Type::UUID => out.put_slice(bytes),
             Self::At(seconds) if *ty == Type::TIMESTAMP || *ty == Type::TIMESTAMPTZ => {
                 out.put_i64(seconds * 1_000_000);
             }
@@ -708,6 +717,7 @@ pub(super) const ORDERS: Fields<'static> = &[
 pub(super) fn pair(id: i64, name: &str) -> Vec<Cell> {
     vec![Cell::Int(id), Cell::text(name)]
 }
+
 /// The columns of a keyed table of `name`s, each row with its sequence.
 pub(super) const KEYED: Fields<'static> = &[
     ("id", LogicalType::Int64, false),

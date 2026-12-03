@@ -4,7 +4,7 @@
 use connectors_testkit::Database;
 use nurt_connector::{ChangeColumns, Deletion, LogicalType, TableRef};
 
-use super::session::{Cell, Op, Session, database, key, seconds, table, timestamp};
+use super::session::{Cell, Fields, Op, Session, database, key, seconds, table, timestamp};
 
 /// A change of `orders`: its key, name and quantity, sequence, deletion time, op, and the columns
 /// it flags unchanged, as bytes over the table's columns.
@@ -240,24 +240,29 @@ async fn truncated(stream: &mut Stream) {
     }
 }
 
-/// Changes sequenced before what the table holds, or before the bound, change nothing; one past
-/// the row applies.
+/// Changes sequenced behind the row they find, or behind the bound, change nothing, however many
+/// the segment holds; one past the row applies, and nothing else moves.
 async fn replayed(stream: &mut Stream) {
-    let changes = [
+    let before = stream.rows().await;
+    let behind = [
         change(1, "old", 1, 9, Op::Update),
         change(6, "older", 1, 29, Op::Update),
-        change(6, "f2", 61, 31, Op::Update),
     ];
-    let (rows, _) = stream.apply(4, &changes).await;
-    let last = &rows[rows.len() - 2..];
+    let (rows, _) = stream.apply(4, &behind).await;
     assert_eq!(
-        last,
-        [stream.live(6, "f2", 61, 31), stream.live(7, "g", 70, 21)]
+        rows, before,
+        "changes behind what the table holds change nothing"
     );
-    assert!(
-        !rows.iter().any(|row| row.contains("'old'")),
-        "a change behind the bound is not applied: {rows:?}"
-    );
+    let (rows, _) = stream
+        .apply(5, &[change(6, "f2", 61, 31, Op::Update)])
+        .await;
+    let mut expected = before;
+    let at = expected
+        .iter()
+        .position(|row| row.starts_with("6, "))
+        .expect("key 6 has a row");
+    expected[at] = stream.live(6, "f2", 61, 31);
+    assert_eq!(rows, expected);
 }
 
 async fn stream(deletion: Deletion) {
@@ -275,6 +280,144 @@ async fn stream(deletion: Deletion) {
 async fn a_change_merge_applies_updates_partial_updates_deletes_and_a_truncate() {
     stream(Deletion::Hard).await;
     stream(Deletion::Soft {
+        at: "deleted_at".into(),
+    })
+    .await;
+}
+
+/// The columns of a table whose partial updates flag columns of types a database may not
+/// aggregate: boolean, json, uuid and bytes.
+const FLAGGED: Fields<'static> = &[
+    ("id", LogicalType::Int64, false),
+    ("flag", LogicalType::Bool, true),
+    ("doc", LogicalType::Json, true),
+    ("uid", LogicalType::Uuid, true),
+    ("blob", LogicalType::Binary, true),
+    ("seq", LogicalType::Binary, false),
+];
+
+/// A change of key 1 with `values` of flag, doc, uid and blob, each null where `unchanged` says
+/// the column keeps its value.
+fn flagged(seq: u8, values: [Cell; 4], unchanged: Option<Vec<u8>>) -> Vec<Cell> {
+    let [flag, doc, uid, blob] = values;
+    let flags = unchanged.map_or(Cell::Null, Cell::Bytes);
+    vec![
+        Cell::Int(1),
+        flag,
+        doc,
+        uid,
+        blob,
+        Cell::seq(seq),
+        Op::Update.cell(),
+        flags,
+    ]
+}
+
+fn uuid(last: u8) -> Cell {
+    let mut bytes = [0; 16];
+    bytes[15] = last;
+    Cell::Uuid(bytes)
+}
+
+fn nulls() -> [Cell; 4] {
+    [Cell::Null, Cell::Null, Cell::Null, Cell::Null]
+}
+
+/// The changes of key 1 that insert, keep, replace and mix.
+fn flag_steps() -> [Vec<Cell>; 4] {
+    [
+        // Inserted whole.
+        flagged(
+            1,
+            [
+                Cell::Bool(true),
+                Cell::Json("{\"a\": 1}".into()),
+                uuid(1),
+                Cell::Bytes(vec![0xaa]),
+            ],
+            None,
+        ),
+        // Every column flagged: each keeps what is stored.
+        flagged(2, nulls(), Some(vec![0, 1, 1, 1, 1])),
+        // None flagged: each takes the new value.
+        flagged(
+            3,
+            [
+                Cell::Bool(false),
+                Cell::Json("{\"b\": 2}".into()),
+                uuid(2),
+                Cell::Bytes(vec![0xbb]),
+            ],
+            None,
+        ),
+        // The boolean and the bytes flagged, the json and the uuid set.
+        flagged(
+            4,
+            [
+                Cell::Null,
+                Cell::Json("{\"c\": 3}".into()),
+                uuid(3),
+                Cell::Null,
+            ],
+            Some(vec![0, 1, 0, 0, 1]),
+        ),
+    ]
+}
+
+async fn flagged_stream(deletion: Deletion) {
+    let Some(database) = database().await else {
+        return;
+    };
+    let mut session = Session::open(&database, "mine").await;
+    let mut merge = key(&["id"]);
+    merge.changes = Some(ChangeColumns {
+        op: "op".into(),
+        unchanged: Some("unchanged".into()),
+        deletion,
+    });
+    let things = table("things", Some(merge));
+    let soft = matches!(
+        things.merge.as_ref().and_then(|m| m.changes.as_ref()),
+        Some(ChangeColumns {
+            deletion: Deletion::Soft { .. },
+            ..
+        })
+    );
+    let mut fields = FLAGGED.to_vec();
+    if soft {
+        fields.push(("deleted_at", timestamp(), true));
+    }
+    session.create(&things, &fields).await;
+    session.ready(&things).await;
+    let mut names = vec!["id", "flag", "doc", "uid", "blob", "seq"];
+    if soft {
+        names.push("deleted_at");
+    }
+    names.extend(["op", "unchanged"]);
+    let steps = flag_steps();
+    let expected = [
+        "1, 1, '{\"a\": 1}', '00000000-0000-0000-0000-000000000001', 'aa'",
+        "1, 1, '{\"a\": 1}', '00000000-0000-0000-0000-000000000001', 'aa'",
+        "1, 0, '{\"b\": 2}', '00000000-0000-0000-0000-000000000002', 'bb'",
+        "1, 0, '{\"c\": 3}', '00000000-0000-0000-0000-000000000003', 'bb'",
+    ];
+    for (at, (step, expected)) in steps.into_iter().zip(expected).enumerate() {
+        let segment = u64::try_from(at).unwrap() + 1;
+        let mut row = step;
+        if soft {
+            row.insert(6, Cell::Null);
+        }
+        session.stage(&things, segment, &names, vec![row]).await;
+        session.publish(&[segment]).await;
+        let sql = "SELECT id, flag::int, doc::text, uid::text, encode(blob, 'hex') FROM things";
+        assert_eq!(session.select(sql).await, [expected], "step {segment}");
+    }
+}
+
+#[tokio::test]
+async fn a_partial_update_keeps_or_sets_flagged_columns_of_every_type() {
+    flagged_stream(Deletion::Hard).await;
+    flagged_stream(Deletion::Soft {
         at: "deleted_at".into(),
     })
     .await;

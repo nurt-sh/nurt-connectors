@@ -222,4 +222,12 @@ async fn a_child_table_follows_its_root() {
     }];
     session.commit(&meta).await;
     assert_eq!(session.select(ITEMS).await, ["1, 'new'"]);
+    let roots = session
+        .select("SELECT id, get_byte(seq, 15) FROM roots ORDER BY id")
+        .await;
+    assert_eq!(
+        roots,
+        ["1, 5", "2, 6"],
+        "each root is its key's winning row"
+    );
 }

@@ -230,7 +230,7 @@ async fn dropped(database: &Database, theirs: &mut Session) {
     let mut meta = owner.meta(&[]);
     meta.drop_tables = vec!["ledger".into(), "sets".into()];
     owner.commit(&meta).await;
-    let kept = [
+    let dropped_names = [
         "ledger".to_owned(),
         tombstones,
         owner.planner.staging_table("ledger"),
@@ -238,7 +238,7 @@ async fn dropped(database: &Database, theirs: &mut Session) {
         owner.planner.staging_table("sets"),
         generation_table,
     ];
-    for name in kept {
+    for name in dropped_names {
         assert!(!owner.exists(&name).await, "{name} was dropped");
     }
     for catalog in ["_nurt_owners", "_nurt_tables", "_nurt_generations"] {
