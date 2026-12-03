@@ -238,6 +238,37 @@ waits for Task 1; Task 13 moves the pin once both are merged.
 
   `feat(sqlgen): plan a bulk stage for destinations that copy rows in`
 
+### Task 2b: duration and size text in the connector SDK
+
+Connector configurations need durations and sizes in the form a pipeline document writes them
+(`10s`, `512MiB`). The engine parses that form in `crates/nurt/src/document/units.rs`, private to
+the facade, so a connector would have to copy it or take `humantime`, which carries an advisory
+the engine ignores.
+
+**Files (in `../nurt`):**
+- Move: `crates/nurt/src/document/units.rs` and its tests into `crates/nurt-connector/src/units.rs`
+  (public), keeping the facade's behaviour by using it from there.
+- Modify: `crates/nurt-connector/src/lib.rs`, `crates/nurt/src/document.rs` and the facade's uses.
+
+**Interfaces:**
+- Produces, public in `nurt_connector::units`: the parse and render functions for sizes and
+  durations, the JSON Schema of each text form, and the serde `with` modules for `u64` bytes and
+  `Duration`, under the names the facade uses today made public. A connector writes
+  `#[serde(with = "nurt_connector::units::duration")] connect: Duration` and gets the
+  document's grammar, its refusals and its schema.
+
+- [ ] **Step 1: Move the module and its tests; make the API public; the facade uses it.**
+- [ ] **Step 2: Add a test in `nurt-connector` that a configuration struct using the serde
+  module deserializes `"10s"` and refuses `"10"` and `"10 s"` as the document refuses them, and
+  that its JSON Schema is the facade's.**
+- [ ] **Step 3: `just lint`, `just test`, `just public-api` (the facade's API must not change),
+  `just mutants-diff`.**
+- [ ] **Step 4: Commit, and ask the owner before pushing.**
+  `refactor(connector): share the document's sizes and durations with connectors`
+
+Until Task 2b is merged and pinned, Task 5 parses its timeouts with a private copy of that
+grammar, deleted in the commit that moves the pin.
+
 ---
 
 ## Part B: the repository
