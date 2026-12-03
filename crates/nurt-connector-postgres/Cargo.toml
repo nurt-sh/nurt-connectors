@@ -12,6 +12,7 @@ publish = false
 workspace = true
 
 [dependencies]
+bytes.workspace = true # a blob's bytes, and the buffer a value is encoded into
 nurt-connector = { workspace = true, features = [
   "sqlgen",
 ] } # `Secret` and `ConnectorError`, and the SQL planner whose dialect this crate writes

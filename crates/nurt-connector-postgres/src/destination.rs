@@ -1,5 +1,6 @@
 //! The Postgres destination: what it declares, and the dialect of the statements it runs.
 
+mod database;
 mod dialect;
 #[cfg(test)]
 mod tests;

@@ -1172,6 +1172,7 @@ dependencies = [
 name = "nurt-connector-postgres"
 version = "0.0.0"
 dependencies = [
+ "bytes",
  "connectors-testkit",
  "nurt-connector",
  "parking_lot",

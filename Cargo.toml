@@ -39,6 +39,7 @@ socket2 = { version = "0.6.5", features = [
   "all",
 ] } # TCP keepalive and a user timeout on the connection's socket, so a peer that vanished is noticed
 parking_lot = "0.12.5" # the pool's idle list, a lock that is never held across an await
+bytes = "1.12.2" # a blob's bytes, which the planner's values hold, and the buffer a value is encoded into
 
 # What the connector's tests are drawn from.
 proptest = "1.11.0" # property tests of the type table, over the logical types the SDK's strategies draw
