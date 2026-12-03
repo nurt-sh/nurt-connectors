@@ -1,0 +1,222 @@
+use std::time::Duration;
+
+use connectors_testkit::{Database, Postgres};
+use rustls::{ClientConfig, RootCertStore};
+use tokio::time;
+use tokio_postgres::{Client, Config, NoTls, SimpleQueryMessage, config::SslMode, error::SqlState};
+use tokio_postgres_rustls::MakeRustlsConnect;
+
+async fn connect_plain(database: &Database) -> Client {
+    let (client, connection) = config(database)
+        .connect(NoTls)
+        .await
+        .expect("a plain connection");
+    tokio::spawn(connection);
+    client
+}
+
+fn config(database: &Database) -> Config {
+    let mut config = Config::new();
+    config
+        .host(&database.host)
+        .port(database.port)
+        .dbname(&database.name)
+        .user(&database.user)
+        .password(&database.password);
+    config
+}
+
+async fn connect_tls(database: &Database, ca: &[u8]) -> Result<Client, tokio_postgres::Error> {
+    let mut roots = RootCertStore::empty();
+    for certificate in certificates(ca) {
+        roots
+            .add(certificate)
+            .expect("a certificate rustls accepts");
+    }
+    let tls = ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let mut config = config(database);
+    config.ssl_mode(SslMode::Require);
+    let (client, connection) = config.connect(MakeRustlsConnect::new(tls)).await?;
+    tokio::spawn(connection);
+    Ok(client)
+}
+
+fn certificates(pem: &[u8]) -> Vec<rustls::pki_types::CertificateDer<'static>> {
+    use rustls::pki_types::{CertificateDer, pem::PemObject};
+    CertificateDer::pem_slice_iter(pem)
+        .map(|certificate| certificate.expect("a PEM certificate"))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_server_is_the_version_asked_for() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let admin = database.admin().await;
+    let row = admin
+        .query_one(
+            "SELECT current_setting('server_version_num')::int / 10000",
+            &[],
+        )
+        .await
+        .unwrap();
+    let major: i32 = row.get(0);
+    assert_eq!(u32::try_from(major).unwrap(), postgres.major());
+}
+
+#[tokio::test]
+async fn a_database_is_its_own() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let (first, second) = (postgres.database().await, postgres.database().await);
+    assert_ne!(first.name, second.name);
+    first
+        .admin()
+        .await
+        .batch_execute("CREATE TABLE t ()")
+        .await
+        .unwrap();
+    let found = second
+        .admin()
+        .await
+        .query_one("SELECT count(*) FROM pg_tables WHERE tablename = 't'", &[])
+        .await
+        .unwrap();
+    assert_eq!(found.get::<_, i64>(0), 0);
+}
+
+#[tokio::test]
+async fn a_databases_role_holds_only_what_a_destination_needs() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let client = connect_plain(&database).await;
+    client
+        .batch_execute("CREATE TABLE public.t ()")
+        .await
+        .unwrap();
+    let refused = client.batch_execute("CREATE SCHEMA s").await.unwrap_err();
+    assert_eq!(refused.code(), Some(&SqlState::INSUFFICIENT_PRIVILEGE));
+    let row = client
+        .query_one(
+            "SELECT rolsuper, rolreplication FROM pg_roles WHERE rolname = current_user",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (row.get::<_, bool>(0), row.get::<_, bool>(1)),
+        (false, false)
+    );
+}
+
+#[tokio::test]
+async fn the_server_speaks_tls_its_ca_verifies() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let ca = std::fs::read(&database.ca).unwrap();
+    let client = connect_tls(&database, &ca).await.unwrap();
+    let ssl = client.query_one(
+        "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()",
+        &[],
+    );
+    assert!(
+        ssl.await.unwrap().get::<_, bool>(0),
+        "the connection is not encrypted"
+    );
+
+    let unrelated = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    let refused = connect_tls(&database, unrelated.cert.pem().as_bytes()).await;
+    assert!(
+        refused.is_err(),
+        "a client trusting an unrelated CA connected"
+    );
+}
+
+#[tokio::test]
+async fn the_certificate_is_for_the_name_localhost_alone() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut database = postgres.database().await;
+    let ca = std::fs::read(&database.ca).unwrap();
+    "127.0.0.1".clone_into(&mut database.host);
+    let refused = connect_tls(&database, &ca).await;
+    assert!(
+        refused.is_err(),
+        "a client dialing an address the certificate lacks connected"
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_speaks_tls_also_speaks_plain() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let client = connect_plain(&database).await;
+    let ssl = client.query_one(
+        "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()",
+        &[],
+    );
+    assert!(!ssl.await.unwrap().get::<_, bool>(0));
+}
+
+#[tokio::test]
+async fn terminate_ends_other_connections() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let (client, connection) = config(&database).connect(NoTls).await.unwrap();
+    let ended = tokio::spawn(connection);
+    client.simple_query("SELECT 1").await.unwrap();
+
+    postgres.terminate(&database).await;
+
+    let ended = time::timeout(Duration::from_secs(10), ended)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ended.unwrap_err().code(), Some(&SqlState::ADMIN_SHUTDOWN));
+    assert!(client.simple_query("SELECT 1").await.is_err());
+    let fresh = connect_plain(&database).await;
+    let rows = fresh.simple_query("SELECT 1").await.unwrap();
+    assert!(
+        rows.iter()
+            .any(|message| matches!(message, SimpleQueryMessage::Row(_)))
+    );
+}
+
+#[tokio::test]
+async fn restart_keeps_the_data() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    if !postgres.restartable() {
+        return;
+    }
+    let database = postgres.database().await;
+    database
+        .admin()
+        .await
+        .batch_execute("CREATE TABLE kept AS SELECT 1 AS n")
+        .await
+        .unwrap();
+    postgres.restart().await;
+    let row = database
+        .admin()
+        .await
+        .query_one("SELECT n FROM kept", &[])
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, i32>(0), 1);
+}

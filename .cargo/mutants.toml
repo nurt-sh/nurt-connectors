@@ -1,0 +1,5 @@
+# The testkit is test infrastructure, as the engine's `nurt-sim` is, and not code that ships. Run
+# against the one server `just mutants-diff` starts, its own start-up, clean-up and refusals are
+# never reached, and a mutant that has `Postgres::shared` find no server makes every test that
+# needs one return early and pass: there is no behaviour the tests could hold it to.
+exclude_globs = ["crates/connectors-testkit/**"]

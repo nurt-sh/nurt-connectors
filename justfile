@@ -117,7 +117,8 @@ coverage:
     just engine coverage-gate target/coverage.json --lines 97 --branches 94
 
 # Mutation testing over this branch's changes, including uncommitted ones, against `base`, in
-# `jobs` parallel builds; incremental builds are what make rebuilding per mutant cheap. Each
+# `jobs` parallel builds, with one Postgres server (the testkit's binary starts it) shared by every
+# mutant's tests; incremental builds are what make rebuilding per mutant cheap. Each
 # changed crate's mutants run its own tests
 mutants-diff base="main" jobs="4":
     #!/usr/bin/env bash
@@ -125,6 +126,25 @@ mutants-diff base="main" jobs="4":
     mkdir -p target/mutants
     git diff --src-prefix=a/ --dst-prefix=b/ "$(git merge-base {{ base }} HEAD)" > target/mutants.diff
     {{ mutant_test_limit }}
+    # One server for every mutant's tests. Its container is removed when this recipe ends; where
+    # no server can start, the tests that need one skip, as they do outside this recipe.
+    if [[ -z "${NURT_TEST_POSTGRES_URL:-}" ]]; then
+        cargo build --quiet -p connectors-testkit --bin connectors-testkit-postgres
+        exports=$(mktemp)
+        "${CARGO_TARGET_DIR:-target}/debug/connectors-testkit-postgres" > "$exports" &
+        server=$!
+        trap 'kill "$server" 2> /dev/null || true; wait "$server" 2> /dev/null || true; rm -f "$exports"' EXIT
+        for _ in $(seq 240); do
+            [[ "$(wc -l < "$exports")" -ge 2 ]] && break
+            kill -0 "$server" 2> /dev/null || break
+            sleep 0.5
+        done
+        if [[ "$(wc -l < "$exports")" -ge 2 ]]; then
+            source "$exports"
+        else
+            echo "no Postgres server started: the tests that need one will skip" >&2
+        fi
+    fi
     failed=0
     for dir in crates/*/; do
         crate=$(basename "$dir")

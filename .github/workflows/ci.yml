@@ -94,13 +94,18 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
 
+  # Linux runs the tests against a Postgres in a container, the default major on `main` and the
+  # oldest and newest supported on a pull request; the tests fail where it cannot start. macOS runs
+  # those that need no server: the integration tests return early there.
   test:
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15]
+      matrix: ${{ fromJSON(github.event_name == 'pull_request' && '{"include":[{"os":"ubuntu-24.04","postgres":"15"},{"os":"ubuntu-24.04","postgres":"19"},{"os":"macos-15","postgres":"18"}]}' || '{"include":[{"os":"ubuntu-24.04","postgres":"18"},{"os":"macos-15","postgres":"18"}]}') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      NURT_POSTGRES_VERSION: ${{ matrix.postgres }}
+      NURT_REQUIRE_POSTGRES: ${{ startsWith(matrix.os, 'ubuntu') && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
