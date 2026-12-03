@@ -40,12 +40,18 @@ socket2 = { version = "0.6.5", features = [
 ] } # TCP keepalive and a user timeout on the connection's socket, so a peer that vanished is noticed
 parking_lot = "0.12.5" # the pool's idle list, a lock that is never held across an await
 bytes = "1.12.2" # a blob's bytes, which the planner's values hold, and the buffer a value is encoded into
+postgres-protocol = "0.6.12" # the binary forms of Postgres's types, which binary COPY's tuples carry both ways
 
 # What the connector's tests are drawn from.
 proptest = "1.11.0" # property tests of the type table, over the logical types the SDK's strategies draw
+futures-util = { version = "0.3.34", default-features = false, features = [
+  "sink",
+] } # the tests' sends into a COPY and reads out of one, which the driver gives as a sink and a stream
 
 # What the connector's destination takes batches in.
 arrow-array = { version = "59.2", default-features = false } # the batch a table writer is given, which the SDK's trait names
+arrow-buffer = "59.2"                                        # the 256-bit integers a wide decimal's values are, and the buffers of a column's values
+arrow-schema = "59.2"                                        # the types and fields of a batch's columns, which binary COPY is written from and read into
 
 # What the connector's configuration is built from.
 serde = { version = "1.0.229", features = [

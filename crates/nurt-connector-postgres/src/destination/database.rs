@@ -13,6 +13,7 @@ mod tests;
 
 use std::error::Error;
 
+use arrow_buffer::i256;
 use bytes::{BufMut as _, BytesMut};
 use nurt_connector::sqlgen::{Column, SqlDialect as _, SqlValue, Statement};
 use nurt_connector::{ConnectorError, Result};
@@ -21,11 +22,7 @@ use tokio_postgres::types::{FromSql, IsNull, ToSql, Type, to_sql_checked};
 
 use super::dialect::Postgres;
 use crate::connect::failed;
-
-/// The sign a numeric carries when it is negative; positive is zero.
-const NUMERIC_NEGATIVE: u16 = 0x4000;
-/// What one base-10000 digit of a numeric counts.
-const NUMERIC_BASE: i128 = 10_000;
+use crate::types;
 
 /// Runs `statement`; returns the number of rows it changed.
 pub(super) async fn run(tx: &Transaction<'_>, statement: &Statement) -> Result<u64> {
@@ -246,29 +243,9 @@ fn encode(value: &SqlValue, ty: &Type, out: &mut BytesMut) -> Result<IsNull> {
     Ok(IsNull::No)
 }
 
-/// Writes `value` as a numeric of scale 0: its digit count, weight, sign and scale, then its
-/// base-10000 digits, the most significant first and without trailing zero digits.
+/// Writes `value` as a numeric of scale 0.
 fn put_numeric(value: i64, out: &mut BytesMut) {
-    let mut rest = value.unsigned_abs();
-    let mut digits: Vec<u16> = Vec::new();
-    while rest > 0 {
-        digits.push(u16::try_from(rest % 10_000).expect("a remainder of 10000 fits 16 bits"));
-        rest /= 10_000;
-    }
-    digits.reverse();
-    let weight = i16::try_from(digits.len().saturating_sub(1)).expect("a 64-bit integer is short");
-    let kept = digits
-        .iter()
-        .rposition(|&digit| digit != 0)
-        .map_or(0, |last| last + 1);
-    digits.truncate(kept);
-    out.put_i16(i16::try_from(digits.len()).expect("a 64-bit integer is short"));
-    out.put_i16(weight);
-    out.put_u16(if value < 0 { NUMERIC_NEGATIVE } else { 0 });
-    out.put_u16(0);
-    for digit in digits {
-        out.put_u16(digit);
-    }
+    types::numeric_to_sql(i256::from(value), 0, 0, out);
 }
 
 /// A value read from a column of a type the planner's values hold.
@@ -323,39 +300,8 @@ fn fixed<const N: usize>(raw: &[u8]) -> Result<[u8; N], Box<dyn Error + Sync + S
 /// The integer a numeric of `raw` holds, an error where it holds anything else: a fraction, NaN,
 /// an infinity or a value past 64 bits.
 fn numeric(raw: &[u8]) -> Result<i64, Box<dyn Error + Sync + Send>> {
-    let field = |at: usize| -> Result<[u8; 2], Box<dyn Error + Sync + Send>> {
-        raw.get(at..at + 2)
-            .and_then(|field| field.try_into().ok())
-            .ok_or_else(|| "a numeric is cut short".into())
-    };
-    let count = usize::from(u16::from_be_bytes(field(0)?));
-    let weight = i16::from_be_bytes(field(2)?);
-    let sign = u16::from_be_bytes(field(4)?);
-    if raw.len() != 8 + 2 * count {
-        return Err("a numeric's length does not fit its digits".into());
-    }
-    if sign != 0 && sign != NUMERIC_NEGATIVE {
-        return Err("a numeric is not a finite number".into());
-    }
-    let mut total: i128 = 0;
-    for position in 0..count {
-        let digit = i128::from(u16::from_be_bytes(field(8 + 2 * position)?));
-        if digit >= NUMERIC_BASE {
-            return Err("a numeric has a digit past its base".into());
-        }
-        if digit == 0 {
-            continue;
-        }
-        let exponent = i64::from(weight) - i64::try_from(position)?;
-        let exponent = u32::try_from(exponent).map_err(|_| "a numeric has a fraction")?;
-        total = NUMERIC_BASE
-            .checked_pow(exponent)
-            .and_then(|place| place.checked_mul(digit))
-            .and_then(|part| total.checked_add(part))
-            .ok_or("a numeric does not fit 64 bits")?;
-    }
-    if sign == NUMERIC_NEGATIVE {
-        total = -total;
-    }
-    Ok(i64::try_from(total).map_err(|_| "a numeric does not fit 64 bits")?)
+    types::numeric_from_sql(raw, 0)?
+        .to_i128()
+        .and_then(|value| i64::try_from(value).ok())
+        .ok_or_else(|| "a numeric does not fit 64 bits".into())
 }

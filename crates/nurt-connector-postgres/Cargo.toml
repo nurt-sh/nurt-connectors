@@ -13,12 +13,15 @@ workspace = true
 
 [dependencies]
 arrow-array.workspace = true # the batch a table writer is given
+arrow-buffer.workspace = true # a wide decimal's 256-bit values, and a column's buffers of values
+arrow-schema.workspace = true # a batch's column types and fields
 bytes.workspace = true # a blob's bytes, and the buffer a value is encoded into
 nurt-connector = { workspace = true, features = [
   "sqlgen",
 ] } # `Secret` and `ConnectorError`, and the SQL planner whose dialect this crate writes
 parking_lot.workspace = true # the pool's idle list
 percent-encoding.workspace = true # a connection string's escaped user, password and database
+postgres-protocol.workspace = true # the binary forms of the types binary COPY carries
 rustls-native-certs.workspace = true # the system's roots, where no CA is configured
 rustls.workspace = true # the TLS client, with aws-lc-rs as the engine's connections have
 schemars.workspace = true # the configuration's JSON Schema
@@ -36,9 +39,11 @@ url.workspace = true # parses a connection string
 
 [dev-dependencies]
 connectors-testkit = { path = "../connectors-testkit" } # a real server for the tests that dial
+futures-util.workspace = true # sends into a COPY and reads out of one
 nurt-connector = { workspace = true, features = [
   "strategy",
 ] } # draws the logical types the type table is tested over
+nurt-testkit.workspace = true # drawn batches of every type and encoding, and what their values mean
 proptest.workspace = true # the type table's property test
 rcgen.workspace = true # a CA the server does not use, for the tests of an untrusted certificate
 serde_json.workspace = true # the configuration as JSON, and its schema

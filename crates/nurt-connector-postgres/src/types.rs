@@ -3,7 +3,29 @@
 //!
 //! A type is named as Postgres's `format_type` prints it, so what a catalog query reads back and
 //! what the dialect declares compare like with like.
+//!
+//! Values cross binary `COPY` both ways: [`encode()`] writes a batch's rows as the tuples Postgres
+//! reads, once [`storable`] found every value one its column stores, and [`Decoder`] reads the
+//! tuples Postgres writes back into batches.
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the read-back reads tables through it, in the changes that follow"
+    )
+)]
+mod decode;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the table writer stages rows through it, in the changes that follow"
+    )
+)]
+mod encode;
+#[cfg(test)]
+mod server_tests;
 #[cfg(test)]
 mod tests;
 
@@ -12,6 +34,45 @@ use std::fmt;
 use nurt_connector::{DecimalType, LogicalType};
 use schemars::JsonSchema;
 use serde::Deserialize;
+
+#[cfg_attr(
+    not(test),
+    expect(
+        unused_imports,
+        reason = "the read-back reads tables through it, in the changes that follow"
+    )
+)]
+pub(crate) use decode::Decoder;
+pub(crate) use decode::numeric_from_sql;
+pub(crate) use encode::numeric_to_sql;
+#[cfg_attr(
+    not(test),
+    expect(
+        unused_imports,
+        reason = "the table writer stages rows through these, in the changes that follow"
+    )
+)]
+pub(crate) use encode::{COPY_HEADER, COPY_TRAILER, encode, storable};
+
+/// The sign of a numeric's binary form where it is negative.
+const NUMERIC_NEGATIVE: u16 = 0x4000;
+
+/// Days from 1970-01-01, which Arrow counts dates from, to 2000-01-01, which Postgres does.
+const POSTGRES_EPOCH_DAYS: i32 = 10_957;
+
+/// Microseconds from 1970-01-01, which Arrow counts instants from, to 2000-01-01, which Postgres
+/// does.
+const POSTGRES_EPOCH_MICROS: i64 = 946_684_800_000_000;
+
+/// The first day Postgres's calendar holds, 4714-11-24 BC, in days since 1970-01-01.
+const FIRST_DAY: i32 = -2_440_588;
+
+/// The last day Postgres's calendar holds, 5874897-12-31, in days since 1970-01-01.
+const LAST_DAY: i32 = 2_145_042_905;
+
+/// The first instant Postgres's calendar holds, 4714-11-24 BC at midnight, in microseconds since
+/// 1970-01-01; its last, before 294277-01-01, lies past every `i64` of them.
+const FIRST_MICROS: i64 = -210_866_803_200_000_000;
 
 /// The column type a JSON value is stored in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
