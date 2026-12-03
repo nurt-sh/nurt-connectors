@@ -1,9 +1,9 @@
 # The connectors repository and its Postgres connector — design
 
-Status: draft for the owner's approval (2026-12-03). Written against nurt at `f2b4b081`.
+Status: approved by the owner (2026-12-03). Written against nurt at `f2b4b081`.
 
 Each decision below is marked **(owner)** where the owner made it in the brainstorm, and
-**(call)** where it is the author's proposal, which the owner may overturn while reading.
+**(call)** where it is the author's proposal, which the owner read and let stand at approval.
 
 ## Intent
 
@@ -242,10 +242,9 @@ A connector is done when each line holds. Postgres is the first to meet it.
   `Auth`; a missing grant or object is `Config`; a value the column refuses is `Data`.
   Anything else is `Internal`. The message keeps the SQLSTATE and Postgres's own text, never
   the statement's parameters.
-- **Versions (call).** Postgres 15 to 19: the versions the PostgreSQL project supports on the
-  day of writing. The owner agreed "14 to 18" in the brainstorm. Since then 14 reached its end
-  of life (2026-11-12) and 19 was released (2026-11-19), so this changes the range and is
-  raised at handover.
+- **Versions (owner).** Postgres 15 to 19: the versions the PostgreSQL project supports on the
+  day of writing. The brainstorm first said "14 to 18"; 14 reached its end of life
+  (2026-11-12) and 19 was released (2026-11-19), and the owner accepted the new range.
 - **Types.** One module converts both ways. The full table is a tested deliverable, not prose
   here. Its rules (call):
   - A Postgres type whose every value fits an Arrow type maps to it natively.
@@ -302,7 +301,7 @@ connector supplies the dialect, runs the statements in its own transactions, and
   witness, reserved column names, `staged_batch` for a change stream's flags) and record the
   segment as the planner says. `sqlgen` plans only a one-row `INSERT` for staging, and the two
   checks are private to it. So `sqlgen` needs an entry for a bulk stage: an engine change,
-  which the owner decides how to sequence ([Engine gaps](#engine-gaps)).
+  made before the writer is built ([Engine gaps](#engine-gaps)).
 - **A flush stages all of a batch or none.** A value its column cannot hold is refused before
   the `COPY` starts where the connector can tell, and by Postgres inside the flush's transaction
   where it cannot. Known refusals carry codes of their own: a NUL in text (`text_unstorable`),
@@ -330,7 +329,7 @@ Which tables a source offers as what depends on whether its configuration names 
 
 A stream has one `StreamSpec`, and the spec says once whether the stream can be read again. A
 replication slot cannot be: it drops what it was told is committed (the engine's ADR 0034). So a
-table is either a change stream or a queried stream, never both in one configuration (call). A
+table is either a change stream or a queried stream, never both in one configuration (owner). A
 pipeline that needs a full read of a published table uses a source without the publication.
 
 - **Configuration.** Beyond the connection: `schemas`, the schemas discovery reads (every
@@ -402,8 +401,7 @@ every decision below follows from them:
 - **Publication and slot (call).** The operator creates both, and the configuration names
   them. The connector creates the slot only where the configuration says `create_slot: true`,
   and never creates a publication: that needs ownership of the tables.
-- **One slot a source configuration, shared by its change streams (call; the owner's to
-  confirm).** A slot per table is exact but costs the source database a WAL sender and a full
+- **One slot a source configuration, shared by its change streams (owner).** A slot per table is exact but costs the source database a WAL sender and a full
   decode of its log for each table, and Postgres allows ten slots by default. See
   [Slot topology](#slot-topology) for what the shared slot costs against the engine's contract.
 - **Replication transport (call, after a spike).** See [Spikes](#spikes-that-open-the-cdc-plan).
@@ -633,14 +631,14 @@ One design, three plans, each written when the one before it has landed:
 
 Known now. Each becomes an issue on the engine; none is worked around here.
 
-One blocks this design's first plan, so the owner decides its sequence:
+One blocks the writer of this design's first plan:
 
 - **`sqlgen` has no entry for a bulk stage.** Staging by `COPY` is the destination's hot path.
   Two ways to have it:
-  - **An engine change first (recommended).** A small addition to `sqlgen`: the staging table,
+  - **An engine change first (chosen, owner).** A small addition to `sqlgen`: the staging table,
     its columns in order and the checks, without the `INSERT`. The destination's plan builds
     everything else meanwhile and takes the writer once the pin moves.
-  - **Interim use of the public API.** The writer calls `SqlPlanner::stage` for its checks,
+  - **Interim use of the public API (not taken).** The writer calls `SqlPlanner::stage` for its checks,
     discards the statement and stages by `COPY`. It works today and is the kind of workaround
     this design otherwise forbids.
 
