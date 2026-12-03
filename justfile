@@ -92,8 +92,13 @@ style-check: engine-checkout
         exit 1
     }
 
-# Run the test suite; extra arguments go to nextest. A crate with no tests yet passes
+# Run the test suite against one Postgres server for the whole run: the testkit's binary starts
+# one where NURT_TEST_POSTGRES_URL names none. Extra arguments go to nextest; a crate with no tests
+# yet passes
 test *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source scripts/postgres-server.sh
     cargo nextest run --workspace --all-features --no-tests pass {{ args }}
     cargo test --workspace --all-features --doc
 
@@ -106,6 +111,7 @@ test *args:
 coverage:
     #!/usr/bin/env bash
     set -euo pipefail
+    source scripts/postgres-server.sh
     rustup toolchain install {{ nightly }} --profile minimal --component llvm-tools-preview
     mkdir -p target
     rm -f target/coverage.json
@@ -126,25 +132,7 @@ mutants-diff base="main" jobs="4":
     mkdir -p target/mutants
     git diff --src-prefix=a/ --dst-prefix=b/ "$(git merge-base {{ base }} HEAD)" > target/mutants.diff
     {{ mutant_test_limit }}
-    # One server for every mutant's tests. Its container is removed when this recipe ends; where
-    # no server can start, the tests that need one skip, as they do outside this recipe.
-    if [[ -z "${NURT_TEST_POSTGRES_URL:-}" ]]; then
-        cargo build --quiet -p connectors-testkit --bin connectors-testkit-postgres
-        exports=$(mktemp)
-        "${CARGO_TARGET_DIR:-target}/debug/connectors-testkit-postgres" > "$exports" &
-        server=$!
-        trap 'kill "$server" 2> /dev/null || true; wait "$server" 2> /dev/null || true; rm -f "$exports"' EXIT
-        for _ in $(seq 240); do
-            [[ "$(wc -l < "$exports")" -ge 2 ]] && break
-            kill -0 "$server" 2> /dev/null || break
-            sleep 0.5
-        done
-        if [[ "$(wc -l < "$exports")" -ge 2 ]]; then
-            source "$exports"
-        else
-            echo "no Postgres server started: the tests that need one will skip" >&2
-        fi
-    fi
+    source scripts/postgres-server.sh
     failed=0
     for dir in crates/*/; do
         crate=$(basename "$dir")
