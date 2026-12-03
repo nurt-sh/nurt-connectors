@@ -1,0 +1,428 @@
+//! The refusals and the readings of the connection's configuration.
+
+use nurt_connector::{ConnectorError, ConnectorErrorKind, Secret};
+use schemars::schema_for;
+use serde_json::{Value, json};
+
+use super::*;
+
+/// The configuration `value` says.
+fn config(value: Value) -> ConnectionConfig {
+    serde_json::from_value(value).expect("a configuration")
+}
+
+/// The refusal of `value`, which must carry `code`, be a `Config` error and quote none of
+/// `secrets`.
+fn refused(value: Value, code: &str, secrets: &[&str]) {
+    let error = config(value).resolved().expect_err("a refusal");
+    assert_eq!(error.kind(), ConnectorErrorKind::Config);
+    assert_eq!(error.code(), Some(code));
+    quotes_none(&error, secrets);
+}
+
+fn quotes_none(error: &ConnectorError, secrets: &[&str]) {
+    let shown = format!("{error} {error:?}");
+    for secret in secrets {
+        assert!(!shown.contains(secret), "the error quotes {secret}");
+    }
+}
+
+const PEM: &str = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+const KEY: &str = "-----BEGIN PRIVATE KEY-----\nAAAAAAAA\n-----END PRIVATE KEY-----\n";
+
+#[test]
+fn a_dsn_with_fields_is_ambiguous() {
+    for field in [
+        json!({"host": "h"}),
+        json!({"port": 1}),
+        json!({"database": "d"}),
+        json!({"user": "u"}),
+        json!({"password": "hunter2"}),
+    ] {
+        let mut value = json!({"dsn": "postgres://u:hunter2@h/d"});
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(field.as_object().unwrap().clone());
+        refused(value, CONNECTION_AMBIGUOUS, &["hunter2", "postgres://"]);
+    }
+}
+
+#[test]
+fn no_target_is_missing() {
+    refused(json!({}), CONNECTION_MISSING, &[]);
+    refused(
+        json!({"user": "u", "password": "hunter2"}),
+        CONNECTION_MISSING,
+        &["hunter2"],
+    );
+}
+
+#[test]
+fn plaintext_needs_its_allowance() {
+    let secrets = ["hunter2"];
+    refused(
+        json!({"host": "h", "password": "hunter2", "tls": {"mode": "disable"}}),
+        PLAINTEXT_REFUSED,
+        &secrets,
+    );
+    let allowed = config(json!({
+        "host": "h", "password": "hunter2", "tls": {"mode": "disable"}, "allow_plaintext": true
+    }));
+    assert!(allowed.resolved().is_ok());
+}
+
+#[test]
+fn a_client_identity_comes_whole() {
+    refused(
+        json!({"host": "h", "tls": {"client_cert": PEM}}),
+        CLIENT_IDENTITY_INCOMPLETE,
+        &[PEM],
+    );
+    refused(
+        json!({"host": "h", "tls": {"client_key": KEY}}),
+        CLIENT_IDENTITY_INCOMPLETE,
+        &[KEY, "AAAAAAAA"],
+    );
+    let whole = config(json!({"host": "h", "tls": {"client_cert": PEM, "client_key": KEY}}));
+    assert!(whole.resolved().is_ok());
+}
+
+#[test]
+fn tls_material_is_pem() {
+    let secret_text = "/etc/nurt/key.pem";
+    refused(
+        json!({"host": "h", "tls": {"ca": secret_text}}),
+        TLS_MATERIAL_INVALID,
+        &[secret_text],
+    );
+    refused(
+        json!({"host": "h", "tls": {"ca": KEY}}),
+        TLS_MATERIAL_INVALID,
+        &["AAAAAAAA"],
+    );
+    refused(
+        json!({"host": "h", "tls": {"client_cert": PEM, "client_key": secret_text}}),
+        TLS_MATERIAL_INVALID,
+        &[secret_text],
+    );
+    refused(
+        json!({"host": "h", "tls": {"client_cert": PEM, "client_key": PEM}}),
+        TLS_MATERIAL_INVALID,
+        &["AAAA"],
+    );
+    for broken in [
+        "",
+        "-----BEGIN CERTIFICATE-----\nAAAA\n",
+        "-----BEGIN CERTIFICATE-----\nAAAA\n-----END PRIVATE KEY-----\n",
+        "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n",
+        "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n",
+        "-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----\n",
+        "junk\n-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+    ] {
+        refused(
+            json!({"host": "h", "tls": {"ca": broken}}),
+            TLS_MATERIAL_INVALID,
+            &[],
+        );
+    }
+    let plus = "-----BEGIN CERTIFICATE-----\nAA+/\n-----END CERTIFICATE-----";
+    assert!(
+        config(json!({"host": "h", "tls": {"ca": plus}}))
+            .resolved()
+            .is_ok()
+    );
+    let chain = format!("{PEM}\n{PEM}");
+    assert!(
+        config(json!({"host": "h", "tls": {"ca": chain}}))
+            .resolved()
+            .is_ok()
+    );
+    let rsa = "-----BEGIN RSA PRIVATE KEY-----\nAA==\n-----END RSA PRIVATE KEY-----";
+    let identity = json!({"client_cert": PEM, "client_key": rsa});
+    assert!(
+        config(json!({"host": "h", "tls": identity}))
+            .resolved()
+            .is_ok()
+    );
+}
+
+#[test]
+fn a_dsn_is_a_postgres_url_with_one_parameter() {
+    for dsn in [
+        "mysql://u:hunter2@h/d",
+        "not a url hunter2",
+        "postgres://u:hunter2@h/d?application_name=x",
+        "postgres://u:hunter2@h/d?sslmode=verify-full&sslmode=verify-full",
+        "postgres://u:hunter2@h/d?sslmode=bogus",
+        "postgres://u:hunter2@h/d#fragment",
+        "postgres://u:hunter2@/d",
+        "postgres:///d",
+        "postgres://",
+        "postgres://u:hunter2@h/d/e",
+        "postgres://u:hunter2@h:99999/d",
+        "postgres://u:hunter2@h/%FF",
+    ] {
+        refused(json!({ "dsn": dsn }), DSN_INVALID, &["hunter2", dsn]);
+    }
+    assert!(config(json!({"dsn": "postgresql://h"})).resolved().is_ok());
+}
+
+#[test]
+fn a_dsn_may_not_weaken_tls() {
+    let dsn = "postgres://u:hunter2@h/d?sslmode=require";
+    refused(
+        json!({ "dsn": dsn }),
+        CONNECTION_AMBIGUOUS,
+        &["hunter2", dsn],
+    );
+    for weak in ["disable", "allow", "prefer"] {
+        let dsn = format!("postgres://u:hunter2@h/d?sslmode={weak}");
+        let tls = json!({"mode": "require"});
+        refused(
+            json!({"dsn": dsn, "tls": tls}),
+            CONNECTION_AMBIGUOUS,
+            &["hunter2"],
+        );
+    }
+    for (sslmode, mode) in [
+        ("verify-full", "verify-full"),
+        ("verify-full", "verify-ca"),
+        ("verify-ca", "verify-ca"),
+        ("require", "require"),
+        ("verify-ca", "require"),
+    ] {
+        let dsn = format!("postgres://h/d?sslmode={sslmode}");
+        let tls = json!({ "mode": mode });
+        assert!(
+            config(json!({"dsn": dsn, "tls": tls})).resolved().is_ok(),
+            "{sslmode} {mode}"
+        );
+    }
+    let weaker = json!({"dsn": "postgres://h/d?sslmode=verify-ca"});
+    refused(weaker, CONNECTION_AMBIGUOUS, &[]);
+}
+
+fn target(host: &str, port: u16, database: &str, user: &str, password: &str) -> Target {
+    Target {
+        host: host.into(),
+        port,
+        database: Some(database.into()),
+        user: Some(user.into()),
+        password: Some(Secret::new(password.into())),
+    }
+}
+
+#[test]
+fn fields_and_a_dsn_name_the_same_target() {
+    let fields =
+        config(json!({"host": "h", "port": 6432, "database": "d", "user": "u", "password": "p"}));
+    let dsn = config(json!({"dsn": "postgres://u:p@h:6432/d"}));
+    assert_eq!(fields.resolved().unwrap(), dsn.resolved().unwrap());
+    assert_eq!(fields.resolved().unwrap(), target("h", 6432, "d", "u", "p"));
+}
+
+#[test]
+fn the_port_defaults() {
+    let fields = config(json!({"host": "h"})).resolved().unwrap();
+    let dsn = config(json!({"dsn": "postgres://h"})).resolved().unwrap();
+    assert_eq!(fields.port, 5432);
+    assert_eq!(dsn.port, 5432);
+    assert_eq!(dsn.database, None);
+    assert_eq!(dsn.user, None);
+    assert_eq!(dsn.password, None);
+}
+
+#[test]
+fn credentials_keep_their_characters() {
+    let user = "a@b:c";
+    let password = "p@ss/w%rd :'\"";
+    let fields = config(json!({"host": "h", "user": user, "password": password}));
+    assert_eq!(
+        fields.resolved().unwrap(),
+        Target {
+            database: None,
+            ..target("h", 5432, "", user, password)
+        }
+    );
+    let dsn = config(json!({
+        "dsn": "postgres://a%40b%3Ac:p%40ss%2Fw%25rd%20%3A%27%22@h/my%20db"
+    }));
+    assert_eq!(
+        dsn.resolved().unwrap(),
+        target("h", 5432, "my db", user, password)
+    );
+}
+
+#[test]
+fn an_unknown_field_is_refused() {
+    for value in [
+        json!({"host": "h", "hots": "x"}),
+        json!({"host": "h", "tls": {"mod": "require"}}),
+        json!({"host": "h", "login": {"allow_md": true}}),
+        json!({"host": "h", "timeouts": {"patience": "1s"}}),
+    ] {
+        assert!(serde_json::from_value::<ConnectionConfig>(value).is_err());
+    }
+}
+
+#[test]
+fn defaults_are_the_safe_ones() {
+    let config = config(json!({"host": "h"}));
+    assert_eq!(config.tls.mode, TlsMode::VerifyFull);
+    assert_eq!(config.login.channel_binding, ChannelBinding::Prefer);
+    assert!(!config.login.allow_md5 && !config.login.allow_cleartext);
+    assert!(!config.allow_plaintext);
+    assert_eq!(config.timeouts.connect, Duration::from_secs(10));
+    assert_eq!(config.timeouts.statement, Duration::from_mins(30));
+    assert_eq!(config.timeouts.lock, Duration::from_secs(30));
+    assert_eq!(
+        config.timeouts.idle_in_transaction,
+        Duration::from_secs(300)
+    );
+}
+
+#[test]
+fn modes_are_kebab_case() {
+    let config = config(json!({
+        "host": "h",
+        "tls": {"mode": "verify-ca"},
+        "login": {"channel_binding": "require"}
+    }));
+    assert_eq!(config.tls.mode, TlsMode::VerifyCa);
+    assert_eq!(config.login.channel_binding, ChannelBinding::Require);
+}
+
+#[test]
+fn timeouts_are_written_as_a_document_writes_durations() {
+    let config = config(json!({
+        "host": "h",
+        "timeouts": {"connect": "250ms", "statement": "5m", "lock": "2h", "idle_in_transaction": "0s"}
+    }));
+    assert_eq!(config.timeouts.connect, Duration::from_millis(250));
+    assert_eq!(config.timeouts.statement, Duration::from_mins(5));
+    assert_eq!(config.timeouts.lock, Duration::from_secs(7200));
+    assert_eq!(config.timeouts.idle_in_transaction, Duration::ZERO);
+}
+
+#[test]
+fn a_timeout_the_grammar_refuses_quotes_nothing() {
+    for bad in [
+        json!("10"),
+        json!("s"),
+        json!("1.5s"),
+        json!("10 s"),
+        json!("-1s"),
+        json!("10d"),
+        json!("1s "),
+        json!(""),
+        json!("99999999999999999999999999999999999999h"),
+        json!(10),
+        json!(-10),
+        json!(1.5),
+        json!(true),
+        json!(null),
+        json!(["10s"]),
+    ] {
+        let value = json!({"host": "h", "timeouts": {"connect": bad}});
+        let error = serde_json::from_value::<ConnectionConfig>(value).expect_err("refused");
+        let shown = error.to_string();
+        assert!(shown.contains("a duration such as 10s"), "{shown}");
+        for part in ["10d", "99999", "1.5", "10 s"] {
+            assert!(!shown.contains(part), "{shown}");
+        }
+    }
+}
+
+#[test]
+fn units_span_what_the_grammar_says() {
+    use duration::span;
+    assert_eq!(span("1ns"), Some(Duration::from_nanos(1)));
+    assert_eq!(span("1us"), Some(Duration::from_micros(1)));
+    assert_eq!(span("1h"), Some(Duration::from_secs(3600)));
+    assert_eq!(span("1500ms"), Some(Duration::from_millis(1500)));
+    assert_eq!(
+        span("18446744073709551615s"),
+        Some(Duration::from_secs(u64::MAX))
+    );
+    assert_eq!(span("18446744073709551616s"), None);
+}
+
+#[test]
+fn debug_prints_no_secret() {
+    let config = config(json!({
+        "host": "h", "user": "u", "password": "hunter2",
+        "tls": {"client_cert": PEM, "client_key": KEY}
+    }));
+    let shown = format!("{config:?}");
+    assert!(
+        !shown.contains("hunter2") && !shown.contains("AAAAAAAA"),
+        "{shown}"
+    );
+    let dsn = self::config(json!({"dsn": "postgres://u:hunter2@h/d"}));
+    let shown = format!("{dsn:?} {:?}", dsn.resolved().unwrap());
+    assert!(
+        !shown.contains("hunter2") && !shown.contains("postgres://"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn the_schema_marks_secrets() {
+    let schema = serde_json::to_value(schema_for!(ConnectionConfig)).unwrap();
+    let secret = serde_json::to_value(schema_for!(Secret<String>)).unwrap();
+    let mut secret = secret.as_object().unwrap().clone();
+    secret.remove("$schema");
+    secret.remove("title");
+    let rendered = |property: &Value| {
+        // `Option<Secret<String>>` renders the secret's schema, or it beside a null.
+        let mut found = property.clone();
+        if let Some(any) = property.get("anyOf") {
+            found = any[0].clone();
+        }
+        if let Some(reference) = found.get("$ref").and_then(Value::as_str) {
+            let name = reference.rsplit('/').next().unwrap();
+            found = schema["$defs"][name].clone();
+        }
+        found
+    };
+    let password = rendered(&schema["properties"]["password"]);
+    let dsn = rendered(&schema["properties"]["dsn"]);
+    let key = rendered(&schema["$defs"]["TlsConfig"]["properties"]["client_key"]);
+    for found in [password, dsn, key] {
+        for (name, value) in &secret {
+            assert_eq!(found.get(name), Some(value), "{name}");
+        }
+    }
+    assert_ne!(
+        schema["properties"]["host"],
+        schema["properties"]["password"]
+    );
+}
+
+#[test]
+fn a_timeout_is_not_read_from_other_types() {
+    use serde::de::IntoDeserializer as _;
+    use serde::de::value::{BytesDeserializer, Error};
+    assert!(
+        duration::deserialize(
+            1u128.into_deserializer() as serde::de::value::U128Deserializer<Error>
+        )
+        .is_err()
+    );
+    assert!(
+        duration::deserialize(
+            1i128.into_deserializer() as serde::de::value::I128Deserializer<Error>
+        )
+        .is_err()
+    );
+    assert!(duration::deserialize(BytesDeserializer::<Error>::new(b"10s")).is_err());
+}
+
+#[test]
+fn the_schema_says_what_a_timeout_is() {
+    let schema = serde_json::to_value(schema_for!(ConnectionConfig)).unwrap();
+    let connect = &schema["$defs"]["Timeouts"]["properties"]["connect"];
+    assert_eq!(connect["type"], "string");
+    assert_eq!(connect["pattern"], "^[0-9]{1,29}(ns|us|ms|s|m|h)$");
+}

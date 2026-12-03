@@ -10,3 +10,13 @@ publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+nurt-connector.workspace = true   # `Secret` and `ConnectorError`
+percent-encoding.workspace = true # a connection string's escaped user, password and database
+schemars.workspace = true         # the configuration's JSON Schema
+serde.workspace = true            # reads the configuration
+url.workspace = true              # parses a connection string
+
+[dev-dependencies]
+serde_json.workspace = true # the configuration as JSON, and its schema

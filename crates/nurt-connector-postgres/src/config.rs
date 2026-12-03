@@ -1,0 +1,232 @@
+//! The configuration both roles of the connector share to reach a PostgreSQL server.
+
+mod duration;
+mod login;
+#[cfg(test)]
+mod tests;
+mod tls;
+
+use std::time::Duration;
+
+use nurt_connector::{ConnectorError, Secret};
+use percent_encoding::percent_decode_str;
+use schemars::JsonSchema;
+use serde::Deserialize;
+use url::Url;
+
+pub use login::{ChannelBinding, Login};
+pub use tls::{TlsConfig, TlsMode};
+
+/// The code of a configuration that names a target by a `dsn` and by fields.
+pub(crate) const CONNECTION_AMBIGUOUS: &str = "connection_ambiguous";
+/// The code of a configuration that names no target.
+pub(crate) const CONNECTION_MISSING: &str = "connection_missing";
+/// The code of a configuration that turns TLS off without allowing plaintext.
+pub(crate) const PLAINTEXT_REFUSED: &str = "plaintext_refused";
+/// The code of a configuration with a client certificate or key, but not both.
+pub(crate) const CLIENT_IDENTITY_INCOMPLETE: &str = "client_identity_incomplete";
+/// The code of TLS material that is not PEM.
+pub(crate) const TLS_MATERIAL_INVALID: &str = "tls_material_invalid";
+/// The code of a `dsn` that is not a URL this connector reads.
+pub(crate) const DSN_INVALID: &str = "dsn_invalid";
+
+/// The port a server listens on where the configuration names none.
+const DEFAULT_PORT: u16 = 5432;
+
+/// A `Config` error with `code` and a message that quotes no value of the configuration.
+fn refusal(code: &'static str, message: impl Into<String>) -> ConnectorError {
+    ConnectorError::config(message).with_code(code)
+}
+
+/// How to reach a PostgreSQL server: its address and login as fields or as one `dsn`, and the
+/// TLS, login policy and timeouts that apply to either.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionConfig {
+    /// The server's host name or address.
+    pub host: Option<String>,
+    /// The server's port; 5432 where absent.
+    pub port: Option<u16>,
+    /// The database to connect to.
+    pub database: Option<String>,
+    /// The user to log in as.
+    pub user: Option<String>,
+    /// The user's password.
+    pub password: Option<Secret<String>>,
+    /// A whole connection string, in place of the five fields above: a `postgres://` or
+    /// `postgresql://` URL whose only parameter is `sslmode`, which may not be weaker than
+    /// `tls.mode`.
+    pub dsn: Option<Secret<String>>,
+    /// How the connection is secured.
+    #[serde(default)]
+    pub tls: TlsConfig,
+    /// Which ways of logging in are accepted.
+    #[serde(default)]
+    pub login: Login,
+    /// How long each step of a connection may take.
+    #[serde(default)]
+    pub timeouts: Timeouts,
+    /// Allow `tls.mode` `disable`, which sends everything, the password included, in the clear.
+    #[serde(default)]
+    pub allow_plaintext: bool,
+}
+
+/// How long each step of a connection may take, written as a pipeline document writes a
+/// duration: `"30s"`, `"5m"`, `"250ms"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct Timeouts {
+    /// Reaching the server and logging in; 10 seconds.
+    #[serde(deserialize_with = "duration::deserialize")]
+    #[schemars(schema_with = "duration::schema")]
+    pub connect: Duration,
+    /// Running one statement; 30 minutes.
+    #[serde(deserialize_with = "duration::deserialize")]
+    #[schemars(schema_with = "duration::schema")]
+    pub statement: Duration,
+    /// Waiting for one lock; 30 seconds.
+    #[serde(deserialize_with = "duration::deserialize")]
+    #[schemars(schema_with = "duration::schema")]
+    pub lock: Duration,
+    /// Holding a transaction open without a statement; 5 minutes.
+    #[serde(deserialize_with = "duration::deserialize")]
+    #[schemars(schema_with = "duration::schema")]
+    pub idle_in_transaction: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            connect: Duration::from_secs(10),
+            statement: Duration::from_mins(30),
+            lock: Duration::from_secs(30),
+            idle_in_transaction: Duration::from_mins(5),
+        }
+    }
+}
+
+/// The server a connection reaches and the login it makes: host, port, database, user and
+/// password, from the fields or parsed from the `dsn`.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Target {
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) database: Option<String>,
+    pub(crate) user: Option<String>,
+    pub(crate) password: Option<Secret<String>>,
+}
+
+impl ConnectionConfig {
+    /// The connection this configuration names, or a `Config` error that quotes no value.
+    pub(crate) fn resolved(&self) -> Result<Target, ConnectorError> {
+        let fields = self.host.is_some()
+            || self.port.is_some()
+            || self.database.is_some()
+            || self.user.is_some()
+            || self.password.is_some();
+        if self.dsn.is_some() && fields {
+            return Err(refusal(
+                CONNECTION_AMBIGUOUS,
+                "give the connection as a dsn or as fields, not both",
+            ));
+        }
+        if self.dsn.is_none() && self.host.as_deref().is_none_or(str::is_empty) {
+            return Err(refusal(
+                CONNECTION_MISSING,
+                "the connection needs a dsn or a host",
+            ));
+        }
+        if self.tls.mode == TlsMode::Disable && !self.allow_plaintext {
+            return Err(refusal(
+                PLAINTEXT_REFUSED,
+                "tls.mode disable sends the password in the clear: set allow_plaintext to accept it",
+            ));
+        }
+        self.tls.validate()?;
+        match (&self.dsn, &self.host) {
+            (Some(dsn), _) => parse_dsn(dsn.expose(), self.tls.mode),
+            (None, Some(host)) => Ok(Target {
+                host: host.clone(),
+                port: self.port.unwrap_or(DEFAULT_PORT),
+                database: self.database.clone(),
+                user: self.user.clone(),
+                password: self.password.as_ref().map(Secret::duplicate),
+            }),
+            (None, None) => unreachable!("a missing host was refused above"),
+        }
+    }
+}
+
+/// How far a `sslmode` or a TLS mode checks the server, weakest first.
+fn strength(sslmode: &str) -> Option<u8> {
+    Some(match sslmode {
+        "disable" => 0,
+        "allow" | "prefer" => 1,
+        "require" => 2,
+        "verify-ca" => 3,
+        "verify-full" => 4,
+        _ => return None,
+    })
+}
+
+/// The target a `postgres://` or `postgresql://` URL names, refused where it is anything else
+/// or where its `sslmode` checks the server less than `mode`.
+fn parse_dsn(dsn: &str, mode: TlsMode) -> Result<Target, ConnectorError> {
+    let invalid = |why: &'static str| refusal(DSN_INVALID, format!("the dsn {why}"));
+    let url = Url::parse(dsn).map_err(|_| invalid("is not a URL"))?;
+    if !matches!(url.scheme(), "postgres" | "postgresql") {
+        return Err(invalid("is not a postgres:// or postgresql:// URL"));
+    }
+    if url.fragment().is_some() {
+        return Err(invalid("has a fragment"));
+    }
+    let decode = |text: &str| -> Result<String, ConnectorError> {
+        percent_decode_str(text)
+            .decode_utf8()
+            .map(std::borrow::Cow::into_owned)
+            .map_err(|_| invalid("has escapes that are not UTF-8"))
+    };
+    let mut sslmode = None;
+    for (name, value) in url.query_pairs() {
+        if name != "sslmode" || sslmode.replace(value).is_some() {
+            return Err(invalid("has a parameter other than one sslmode"));
+        }
+    }
+    if let Some(sslmode) = sslmode {
+        let wanted = match mode {
+            TlsMode::Disable => 0,
+            TlsMode::Require => 2,
+            TlsMode::VerifyCa => 3,
+            TlsMode::VerifyFull => 4,
+        };
+        let given = strength(&sslmode).ok_or_else(|| invalid("has an sslmode that is unknown"))?;
+        if given < wanted {
+            return Err(refusal(
+                CONNECTION_AMBIGUOUS,
+                "the dsn's sslmode is weaker than tls.mode, which decides: drop the sslmode",
+            ));
+        }
+    }
+    let host = match url.host_str() {
+        Some(host) => decode(host)?,
+        None => return Err(invalid("has no host")),
+    };
+    let path = url.path().strip_prefix('/').unwrap_or_default();
+    if path.contains('/') {
+        return Err(invalid("names a database with a slash"));
+    }
+    let present = |text: &str| -> Result<Option<String>, ConnectorError> {
+        if text.is_empty() {
+            Ok(None)
+        } else {
+            decode(text).map(Some)
+        }
+    };
+    Ok(Target {
+        host,
+        port: url.port().unwrap_or(DEFAULT_PORT),
+        database: present(path)?,
+        user: present(url.username())?,
+        password: url.password().map_or(Ok(None), present)?.map(Secret::new),
+    })
+}

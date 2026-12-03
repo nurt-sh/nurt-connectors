@@ -32,6 +32,15 @@ rustls = { version = "0.23.45", default-features = false, features = [
 ] } # the client side of TLS in tests, trusting only the testkit's CA
 tokio-postgres-rustls = "0.14.0" # tokio-postgres over rustls, for tests that dial with verification on
 
+# What the connector's configuration is built from.
+serde = { version = "1.0.229", features = [
+  "derive",
+] } # reads the configuration a pipeline document gives
+serde_json = "1.0.151" # the configuration as JSON, in tests and in the schema's checks
+schemars = "1.2.2" # the configuration's JSON Schema, as the engine renders its own
+url = "2.5.8" # parses a connection string's URL
+percent-encoding = "2.3.2" # reads the characters a connection string's user and password escape
+
 [workspace.lints.rust]
 # Every target's root forbids unsafe code, which nothing below it can lift; the engine's lint
 # checks that, and reports the keyword where the compiler does not look: in a macro's body.
