@@ -8,6 +8,6 @@ vocabulary and the definition of done, which `just lint` enforces in part.
   commit (`just style-check` fails while they differ).
 - `just engine <args>` runs the engine's `xtask` from the pinned commit, checked out into
   `target/engine`. That directory is the engine's, not this repository's: do not edit it.
-- Run `just ready` before you push: lint, tests and mutation testing of your change.
+- Run `just ready` before you push: lint, pins, tests and mutation testing of your change.
 - Integration tests need a container runtime. A test that needs a database skips where none can
   start, unless `NURT_REQUIRE_POSTGRES=1` makes it fail.

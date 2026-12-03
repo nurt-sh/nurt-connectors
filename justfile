@@ -25,8 +25,8 @@ fmt:
     cargo fmt --all
     taplo fmt
 
-# Run every static check CI runs
-lint: checks pins style-check commits
+# Run every static check CI runs, apart from the pins' (`pins`), which CI runs in a job of its own
+lint: checks commits
 
 # Fail when the workspace's lockfile is behind its manifests. It runs before any other cargo
 # command, since each would bring the lockfile up to date instead
@@ -35,7 +35,7 @@ locked:
 
 # Every static check that needs no credential: these build and run the workspace's and its
 # dependencies' code
-checks: locked
+checks: locked style-check
     cargo fmt --all --check
     taplo fmt --check
     typos
@@ -46,7 +46,8 @@ checks: locked
     actionlint
 
 # Check that each action is pinned to the commit of the version beside it; GITHUB_TOKEN, where
-# set, keeps the lookups within GitHub's rate limit
+# set, keeps the lookups within GitHub's rate limit. CI runs this in a job of its own, the only
+# one given the token, so it builds nothing
 pins:
     pinact run --check --verify-comment
 
@@ -135,8 +136,8 @@ mutants-diff base="main" jobs="4":
     exit "$failed"
 
 # Everything the pull-request workflow runs
-ci: lint test coverage
+ci: lint pins test coverage
 
-# Everything to run before pushing: the checks and tests the pull-request workflow runs, and
+# Everything to run before pushing: the checks, pins and tests the pull-request workflow runs, and
 # mutation testing of the change, which CI does not repeat
-ready base="main": lint test (mutants-diff base)
+ready base="main": lint pins test (mutants-diff base)

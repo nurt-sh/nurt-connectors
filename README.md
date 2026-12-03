@@ -19,11 +19,12 @@ Install the tools with `mise install --locked`, then:
 
 | Command | What it does |
 |---|---|
-| `just lint` | rustfmt, clippy, typos, taplo, cargo-deny, action pins, `STYLE.md` against the engine's, and `committed` over the branch |
+| `just lint` | rustfmt, clippy, typos, taplo, cargo-deny, `STYLE.md` against the engine's, and `committed` over the branch |
+| `just pins` | that each action in the workflows is pinned to the commit of the version beside it |
 | `just test` | unit, integration and doc tests |
 | `just coverage` | line and branch coverage, held to the engine's limits |
 | `just mutants-diff` | mutation testing of the change |
-| `just ready` | before a push: lint, test and mutants-diff |
+| `just ready` | before a push: lint, pins, test and mutants-diff |
 | `just engine <args>` | one of the engine's `xtask` commands, run from the pinned commit |
 
 `just --list` shows every recipe. Integration tests that need a database start one in a container,

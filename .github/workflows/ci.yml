@@ -3,7 +3,8 @@ name: CI
 on:
   pull_request:
 
-# Every job's token can read the repository and nothing else.
+# Every job's token can read the repository and nothing else. Only the `pins` job, which builds
+# nothing, has it in a step's environment.
 permissions:
   contents: read
 
@@ -29,12 +30,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
-      # The pull request's own head with its history, not the merge of it into its base: `commits`
-      # checks the commits the branch adds to the base, and a merge commit is none of them.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
           persist-credentials: false
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
         timeout-minutes: 5
@@ -42,16 +39,57 @@ jobs:
           version: ${{ env.SETUP_MISE_VERSION }}
           sha256: ${{ runner.os == 'macOS' && env.SETUP_MISE_SHA256_MACOS || env.SETUP_MISE_SHA256_LINUX }}
           github_token: ""
-          install_args: --locked just typos taplo cargo-deny actionlint shellcheck pinact github:crate-ci/committed github:taiki-e/cargo-hack
+          install_args: --locked just typos taplo cargo-deny actionlint shellcheck github:taiki-e/cargo-hack
           cache_key_prefix: mise-v1-lint
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # The token, read-only, keeps pinact's lookups within GitHub's rate limit.
-      - run: just lint
+      - run: just checks
+
+  # The token, which keeps the lookups within GitHub's rate limit, goes to this job alone. It
+  # installs `just` and `pinact` as the lockfile holds them and runs them: no build script, proc
+  # macro or program of the workspace runs beside the token.
+  pins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just pinact
+          cache_key_prefix: mise-v1-pins
+      - run: just pins
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          NURT_BASE: origin/${{ github.base_ref }}
+
+  # The commits the pull request adds to its base, not the merge of the two, which is a commit
+  # `committed` refuses.
+  commits:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked github:crate-ci/committed
+          cache_key_prefix: mise-v1-commits
+      - run: committed "origin/${BASE_REF}..${HEAD_SHA}"
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
 
   test:
     strategy:
