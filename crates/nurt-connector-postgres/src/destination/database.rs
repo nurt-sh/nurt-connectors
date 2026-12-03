@@ -257,9 +257,11 @@ fn put_numeric(value: i64, out: &mut BytesMut) {
     }
     digits.reverse();
     let weight = i16::try_from(digits.len().saturating_sub(1)).expect("a 64-bit integer is short");
-    while digits.last() == Some(&0) {
-        digits.pop();
-    }
+    let kept = digits
+        .iter()
+        .rposition(|&digit| digit != 0)
+        .map_or(0, |last| last + 1);
+    digits.truncate(kept);
     out.put_i16(i16::try_from(digits.len()).expect("a 64-bit integer is short"));
     out.put_i16(weight);
     out.put_u16(if value < 0 { NUMERIC_NEGATIVE } else { 0 });
