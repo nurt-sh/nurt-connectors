@@ -2,6 +2,8 @@ name: CI
 
 on:
   pull_request:
+  push:
+    branches: [main]
 
 # Every job's token can read the repository and nothing else. Only the `pins` job, which builds
 # nothing, has it in a step's environment.
@@ -10,7 +12,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -71,6 +73,7 @@ jobs:
   # The commits the pull request adds to its base, not the merge of the two, which is a commit
   # `committed` refuses.
   commits:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
