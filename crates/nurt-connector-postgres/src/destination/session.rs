@@ -20,7 +20,7 @@ use nurt_connector::{
 use parking_lot::Mutex;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
-use super::database::{columns, integer, query, run_all, text};
+use super::database::{columns, integer, query, run, run_all, text};
 use super::dialect::Postgres;
 use crate::connect::{PERMISSION_DENIED, Pool, SCHEMA_MISSING, failed};
 use owners::{catalog, changed, created, discard, distinct};
@@ -38,6 +38,7 @@ pub struct PostgresSession {
     )]
     staging: Pool,
     planner: Arc<SqlPlanner<Postgres>>,
+    schema: String,
     pipeline: PipelineId,
     epoch: Epoch,
     #[expect(
@@ -140,9 +141,25 @@ pub(super) async fn begin(client: &mut Client) -> Result<Transaction<'_>> {
         .map_err(failed("starting a transaction"))
 }
 
-/// Refuses a `schema` that is missing, or that the role may not use or create in, and a database
-/// that takes the name of a catalog table for another table; then creates the catalog's tables
-/// where they are missing.
+/// Takes the lock every transaction that changes a table's or the catalog's schema in `schema`
+/// takes first, which the transaction's end releases: two such transactions run one after the
+/// other, so neither meets a table or a type the other is creating.
+pub(super) async fn serialize(tx: &Transaction<'_>, schema: &str) -> Result<()> {
+    let lock = Statement {
+        sql: "SELECT pg_catalog.pg_advisory_xact_lock(\
+              pg_catalog.hashtextextended($1::pg_catalog.text, 0))"
+            .to_owned(),
+        params: vec![SqlValue::Text(format!("{LOCK_NAMESPACE}{schema}"))],
+    };
+    run(tx, &lock).await.map(drop)
+}
+
+/// What the text a schema's lock is taken on starts with, so it is no other program's lock.
+const LOCK_NAMESPACE: &str = "sh.nurt.postgres/";
+
+/// Takes the schema's lock, then refuses a `schema` that is missing, or that the role may not use
+/// or create in, and a database that takes the name of a catalog table for another table; then
+/// creates the catalog's tables where they are missing.
 ///
 /// `check` and `open` both start here, so they refuse alike.
 pub(super) async fn prepared(
@@ -150,6 +167,7 @@ pub(super) async fn prepared(
     planner: &SqlPlanner<Postgres>,
     schema: &str,
 ) -> Result<()> {
+    serialize(tx, schema).await?;
     granted(tx, schema).await?;
     catalog(tx, planner).await?;
     run_all(tx, &planner.bootstrap()).await
@@ -283,6 +301,7 @@ impl PostgresSession {
                 client,
                 staging,
                 planner,
+                schema: schema.to_owned(),
                 pipeline,
                 epoch: fence.epoch,
                 written: Written::default(),
@@ -301,6 +320,7 @@ impl Session for PostgresSession {
     async fn apply_schema(&mut self, change: &TableChange) -> Result<()> {
         let planner = &*self.planner;
         let tx = begin(&mut self.client).await?;
+        serialize(&tx, &self.schema).await?;
         let table = change.table();
         let owned = if matches!(change, TableChange::Create { .. }) {
             let created = created(&tx, planner, &self.pipeline, self.epoch, table).await?;

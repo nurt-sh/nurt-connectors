@@ -744,3 +744,71 @@ async fn a_writer_and_a_commit_are_not_yet_supported() {
     };
     assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_first_opens_all_succeed() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let destination: Arc<dyn Destination> = Arc::from(connected(&database).await);
+    let opens: Vec<_> = (0..8)
+        .map(|index| {
+            let destination = Arc::clone(&destination);
+            tokio::spawn(async move { open(&*destination, &format!("racing-{index}")).await })
+        })
+        .collect();
+    for open in opens {
+        let opened = open
+            .await
+            .expect("the task ends")
+            .unwrap_or_else(|error| panic!("an open of a fresh schema fails: {error:?}"));
+        opened.session.close().await.expect("the session closes");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn racing_creates_of_one_table_leave_one_owner() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let destination = connected(&database).await;
+    let (first, second) = (
+        opened(&*destination, "left").await,
+        opened(&*destination, "right").await,
+    );
+    let change = create("contested", &[("id", LogicalType::Int64)]);
+    let race = |mut opened: OpenedSession| {
+        let change = change.clone();
+        tokio::spawn(async move { opened.session.apply_schema(&change).await })
+    };
+    let (left, right) = (race(first), race(second));
+    let results = [
+        left.await.expect("the task ends"),
+        right.await.expect("the task ends"),
+    ];
+    let failures: Vec<&ConnectorError> = results.iter().filter_map(|r| r.as_ref().err()).collect();
+    assert_eq!(
+        failures.len(),
+        1,
+        "exactly one create succeeds: {results:?}"
+    );
+    assert_eq!(failures[0].kind(), ConnectorErrorKind::Config);
+    assert_eq!(failures[0].code(), Some("table_owned"));
+    assert_eq!(
+        columns(&database, "contested").await,
+        [("id".to_owned(), "bigint".to_owned())]
+    );
+    let owners: i64 = database
+        .admin()
+        .await
+        .query_one(
+            "SELECT count(*) FROM _nurt_owners WHERE name = 'contested'",
+            &[],
+        )
+        .await
+        .expect("the owners are counted")
+        .get(0);
+    assert_eq!(owners, 1);
+}
