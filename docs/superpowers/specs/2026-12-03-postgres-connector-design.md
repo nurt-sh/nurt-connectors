@@ -44,18 +44,24 @@ The engine's ADR 0001 and ADR 0006 already put production connectors and the Pos
 
 ## Non-goals
 
-Left out of this round, each for a later one:
+Left out of this round, each for a later one. The first is the owner's; the rest are calls the
+owner has not yet seen.
 
 - Logins of managed services (IAM tokens of RDS, Cloud SQL, Azure), and tests against managed
   services. The authentication layer is shaped so one slots in (owner).
-- SSH tunnels.
-- Incremental reads by `xmin`. Incremental reads use a cursor column the pipeline names.
-- Decoding plugins other than `pgoutput`.
+- SSH tunnels (call).
+- Incremental reads by `xmin` (call). Incremental reads use a cursor column the source's
+  configuration names.
+- Decoding plugins other than `pgoutput` (call).
 - Streaming of transactions still in progress (`pgoutput` protocol 2 and later) and two-phase
-  transactions. A transaction is read once it commits.
-- Native array or composite columns in the destination. Lists and structs land as JSON.
-- Tables of one pipeline landing in several destination schemas.
-- Windows, and a Python version of the connector.
+  transactions (call). A transaction is read once it commits.
+- Native array or composite columns in the destination (call). Lists and structs land as JSON:
+  a Postgres array holds only rectangular lists of scalars, and the engine's capabilities say
+  whether a destination stores lists, not which lists.
+- Unlogged staging tables (call). They would cut a load's WAL, but `sqlgen` writes
+  `CREATE TABLE` itself; see [Engine gaps](#engine-gaps).
+- Tables of one pipeline landing in several destination schemas (call).
+- Windows, and a Python version of the connector (call).
 
 ## Anti-goals
 
@@ -64,8 +70,10 @@ The work has failed, even if it runs, where any of these is true:
 - A value changes on the way and nothing says so.
 - A replication slot moves before the destination's commit lands, or to anywhere but the cursor
   the engine told.
-- The connector works around a gap in the engine. A missing primitive stops the work and
-  becomes an issue on the engine (owner); [Engine gaps](#engine-gaps) lists those known now.
+- The connector works around a gap in the engine. The engine provides every primitive and the
+  connector implements them properly (owner). So a missing primitive stops the work that needs
+  it and becomes an issue on the engine (call); [Engine gaps](#engine-gaps) lists those known
+  now.
 - A shared SQL framework is extracted before a second SQL connector exists to shape it.
 - A performance claim has no baseline, no method or no record.
 - A secret, or any part of a connection string, reaches an error, a log line, a span or a
@@ -234,13 +242,24 @@ A connector is done when each line holds. Postgres is the first to meet it.
   `Auth`; a missing grant or object is `Config`; a value the column refuses is `Data`.
   Anything else is `Internal`. The message keeps the SQLSTATE and Postgres's own text, never
   the statement's parameters.
-- **Versions (call).** Postgres 15 to 19: the versions the project supports on the day of
-  writing. The owner agreed "14 to 18" in the brainstorm; 14 reached its end of life on
-  2026-11-12, so this changes the range and is raised at handover.
-- **Types.** One module converts both ways. The rule: a Postgres type maps to an Arrow type
-  natively only where every value of it fits; otherwise it lands as text or JSON in its exact
-  canonical form. The full table is a tested deliverable, not prose here. Cases the table must
-  settle, each with a test:
+- **Versions (call).** Postgres 15 to 19: the versions the PostgreSQL project supports on the
+  day of writing. The owner agreed "14 to 18" in the brainstorm. Since then 14 reached its end
+  of life (2026-11-12) and 19 was released (2026-11-19), so this changes the range and is
+  raised at handover.
+- **Types.** One module converts both ways. The full table is a tested deliverable, not prose
+  here. Its rules (call):
+  - A Postgres type whose every value fits an Arrow type maps to it natively.
+  - A type whose ordinary values fit, and which admits a few special values that do not, also
+    maps natively: `date`, `timestamp` and `timestamptz`, which hold `infinity` and
+    `-infinity`, and `numeric(p,s)`, which holds `NaN`. A special value is then refused with a
+    typed `Data` error, coded `value_unrepresentable`, naming the table, the column and the row's
+    key, and naming the way out. It is never changed to a null or to the type's largest value.
+  - The way out is `as_text`: a column the source's configuration lists is read as its exact
+    Postgres text, special values included. Text everywhere by default would turn every date
+    column of every table into text for the sake of a rare value.
+  - Any other type lands as text or JSON in its exact canonical form.
+
+  Cases the table must settle, each with a test:
   - `numeric` with and without precision, `NaN` and the infinities;
   - `timestamp` and `timestamptz` at their extremes and `infinity`; `date` likewise;
   - `time`, `timetz`, `interval`;
@@ -279,10 +298,11 @@ connector supplies the dialect, runs the statements in its own transactions, and
   `max_parallel_writers`, which the configuration sets (8 by default, call).
 - **Staging by `COPY`.** A flush sends its batches to the staging table with
   `COPY … FROM STDIN (FORMAT binary)`, the staging columns first, encoded straight from Arrow
-  with no row objects between. It runs the same checks `SqlPlanner::stage` runs (ownership,
-  reserved column names, `staged_batch` for a change stream's flags) and records the segment as
-  the planner says. `sqlgen` has no entry for a bulk stage yet; see
-  [Engine gaps](#engine-gaps) for how this is done meanwhile.
+  with no row objects between. It must run the checks `SqlPlanner::stage` runs (the ownership
+  witness, reserved column names, `staged_batch` for a change stream's flags) and record the
+  segment as the planner says. `sqlgen` plans only a one-row `INSERT` for staging, and the two
+  checks are private to it. So `sqlgen` needs an entry for a bulk stage: an engine change,
+  which the owner decides how to sequence ([Engine gaps](#engine-gaps)).
 - **A flush stages all of a batch or none.** A value its column cannot hold is refused before
   the `COPY` starts where the connector can tell, and by Postgres inside the flush's transaction
   where it cannot. Known refusals carry codes of their own: a NUL in text (`text_unstorable`),
@@ -290,13 +310,12 @@ connector supplies the dialect, runs the statements in its own transactions, and
 - **Commit.** One transaction: read the fence row `FOR UPDATE`, answer through
   `nurt_connector::answer`, publish, write state, write the landed key. A receipt is returned
   only after Postgres reports the commit durable; `synchronous_commit` is left on.
-- **JSON columns (call).** `jsonb` by default, since it is what users query and index. `jsonb`
-  does not keep a document's text (key order, repeated keys, spacing), which the engine's
-  certification compares by meaning. A configuration switch selects `json` for those who need
-  the text.
-- **Unlogged staging (call, to be measured).** Staging tables may be `UNLOGGED`, which removes
-  about half of a load's WAL. It is adopted only with a crash test proving that a commit never
-  publishes from staging that crash recovery emptied, and only if the bench shows the gain.
+- **JSON columns (call, open).** `jsonb` is preferred as the default, since it is what users
+  query and index, with a configuration switch to `json`. `jsonb` does not keep a document's
+  text (key order, repeated keys, spacing). Whether that passes depends on how certification
+  compares a JSON value read back, by meaning or by text, which this design has not verified.
+  The first task of the destination's plan checks it; if the comparison is by text, `json` is
+  the default and `jsonb` the switch.
 - **Read-back.** `ReadBack`, behind the `certify` feature, reads a published table on a
   read-only connection and creates nothing.
 
@@ -314,28 +333,53 @@ replication slot cannot be: it drops what it was told is committed (the engine's
 table is either a change stream or a queried stream, never both in one configuration (call). A
 pipeline that needs a full read of a published table uses a source without the publication.
 
+- **Configuration.** Beyond the connection: `schemas`, the schemas discovery reads (every
+  schema but the system's by default); `publication`, `slot` and `create_slot` for CDC; and
+  `tables`, settings a table: its `cursor` column, and `as_text`, columns read as text
+  ([Types](#what-the-two-roles-share)). A table or column the configuration names that the
+  database lacks is a `Config` error.
 - **Discovery.** One stream a table, named `<schema>.<table>`, with its columns, exact types and
-  primary key. Partitioned tables are one stream at their root. System schemas are left out.
-  A table the role cannot `SELECT` is left out, and `check` says which selected tables are.
+  primary key. Partitioned tables are one stream at their root. System schemas are left out, and
+  so is a table the role cannot `SELECT`.
+- **`check`** sees the source's configuration, not the pipeline's selection of streams. It
+  verifies the connection, the login, and what the configuration names: that the publication and
+  slot exist and the role may read from them, that every published table can be selected and
+  has a usable replica identity, and each table under `tables`. A selected stream the role
+  cannot read fails where the pipeline is built, as a stream the catalog lacks.
 - **Limits.** The catalog, a row and a value are held to the engine's limits
   (`Emitter::limits`). A value past them is a typed `Data` error naming its table and column,
   never a cut value.
 
 ### Queried streams: full and incremental
 
+The engine does not tell a read which mode its run is in: a `ReadRequest` carries a stream, a
+partition, a cursor and the excluded columns. A stream is therefore read one way, whatever the
+mode, and what differs between a full and an incremental run is the cursor the engine hands it.
+The source's configuration decides the way, a table at a time:
+
+| The configuration | Read modes offered | How the table is read |
+|---|---|---|
+| Names no cursor column for the table | `full` | Ranges of the primary key, in parallel |
+| Names a cursor column for the table | `full`, `incremental` | One partition, in the order of the cursor column and then the key |
+
 - **Reading.** `COPY (SELECT …) TO STDOUT (FORMAT binary)`, decoded straight into Arrow
   builders, pushed with `Emitter::batch`. Excluded columns are left out of the query.
-- **Partitions.** A table with a primary key is split into ranges of its key, sized from the
-  planner's statistics. Each partition's cursor is the last key read, and a checkpoint follows
-  each batch, so a failed attempt resumes mid-table.
+- **Key ranges.** A table with a primary key and no cursor column is split into ranges of its
+  key. Each partition's cursor is the last key read, and a checkpoint follows each batch, so a
+  failed attempt resumes mid-table.
+- **A partition's rows are a function of its id alone.** A plan made again within one read
+  names the same partitions with the same rows, or a resumed read would leave gaps or read rows
+  twice. So a range's bounds travel in its partition id, and are never worked out again from
+  statistics that may have moved. A key whose bounds do not fit an id reads as one partition.
 - **Tables without a key** are read as one partition, in one transaction, with no checkpoint
   before the end. A resumed read would run under a new snapshot, in which a row's physical
   place may have moved, so rows could be missed. Such a table starts again if interrupted. The
   user's guide says so.
-- **Incremental.** The pipeline names a cursor column. The read orders by that column and then
-  the key, and checkpoints only between rows of different cursor values, so rows sharing a
-  value are never split across a resume. The guide states what every cursor-column read
-  assumes: values only grow, and a row committed late with an old value is missed.
+- **Cursor column.** The read orders by that column and then the key, and checkpoints only
+  between rows of different cursor values, so rows sharing a value are never split across a
+  resume. Every read ends on a checkpoint, as a stream read both in full and incrementally
+  must. The guide states what every cursor-column read assumes: values only grow, a row
+  committed late with an old value is missed, and the column wants an index.
 - **Consistency.** A full read's partitions each read a consistent snapshot, not one shared by
   the table. Rows are complete; they are not all as of one instant. CDC is the mode that gives
   one consistent history.
@@ -362,10 +406,7 @@ every decision below follows from them:
   confirm).** A slot per table is exact but costs the source database a WAL sender and a full
   decode of its log for each table, and Postgres allows ten slots by default. See
   [Slot topology](#slot-topology) for what the shared slot costs against the engine's contract.
-- **Replication transport (call, after a spike).** The spike tries `pgwire-replication`
-  (tokio, rustls, SCRAM). It is kept only if it gives exact control of standby feedback, is
-  safe to cancel, and passes cargo-deny. Otherwise the connector writes the transport itself.
-  The plan for CDC starts with this spike and records its outcome as a decision.
+- **Replication transport (call, after a spike).** See [Spikes](#spikes-that-open-the-cdc-plan).
 - **Decoder.** The connector owns the `pgoutput` decoder (protocol 1): relation, begin, commit,
   insert, update, delete, truncate, type and origin messages. It is fuzzed, since it reads bytes
   a database sends.
@@ -391,31 +432,44 @@ every decision below follows from them:
 
 **The snapshot, and its handoff to changes**
 
-- **An exact pair.** A snapshot is useful only with the exact LSN it is consistent with.
-  Postgres gives that pair in one place: creating a logical slot exports a snapshot together
-  with its consistent point. The pipeline's first snapshot gets its pair from creating the main
-  slot, or where the slot already exists, from a temporary slot. A later snapshot (a table
-  added to the pipeline, or a snapshot resumed after a failed attempt) gets its pair from a
-  temporary slot.
-- **Snapshot rows carry their snapshot's LSN as their sequence.** The destination's sequence
-  guard then drops a replayed change at or before a row's snapshot and applies one after it.
-  This is what makes partitions read under different snapshots exact together.
-- **Partitions** are ranges of the primary key, read in parallel under the exported snapshot
-  (`SET TRANSACTION SNAPSHOT`), by binary `COPY` as queried streams are. Ranges of the key,
-  never of physical position: a row keeps its key range across snapshots, so a resumed snapshot
-  misses none.
-- **A snapshot partition's cursor** holds the stream's start LSN, the snapshot LSN its rows
-  were read under, the last key read, and whether it is done. A finished partition ends on a
-  checkpoint that says done, as the reference change source's does, so the cursor stays in
-  state.
-- **The changes phase starts at the stream's start LSN,** the LSN of its first snapshot,
-  which `plan` reads from the snapshot partitions' cursors in state (rule 2). The same plan
-  after a failed attempt therefore names the same start.
-- **The slot never passes a stream that has not joined.** The position reported to Postgres is
-  the least of: every following stream's last told cursor, and the start LSN of every change
-  stream still in its snapshot. A stream registers its start with the hub when it is planned.
-  When a stream joins below the hub's position, the hub restarts streaming from the least
-  position, and each subscriber drops transactions at or before its own cursor.
+Four invariants, which hold whatever mechanism keeps them:
+
+- **I1. Every snapshot row carries the exact position its snapshot is consistent with,** as its
+  sequence. The destination's sequence guard then drops a replayed change the snapshot already
+  holds and applies every change it does not. This is what makes partitions read under
+  different snapshots exact together.
+- **I2. A snapshot can be resumed.** A failed attempt reads on from each partition's cursor,
+  under a new snapshot where the old one died with its connection, and no row is missed.
+- **I3. The changes phase starts at the stream's start position,** the position of its first
+  snapshot, which `plan` reads from committed state alone (rule 2). The same plan after a
+  failed attempt names the same start.
+- **I4. The slot never passes a stream that has not joined it.** From a stream's first
+  snapshot until its `changes` partition reads from the slot, the slot's confirmed position
+  stays at or before the stream's start, through crashes of the connector and of the run.
+
+The mechanisms proposed for them (call), each to be proven by a spike before the CDC plan
+builds on it ([Spikes](#spikes-that-open-the-cdc-plan)):
+
+- **For I1, an exact pair from slot creation.** Creating a logical slot exports a snapshot
+  together with its consistent point. The pipeline's first snapshot gets its pair from creating
+  the main slot, or from a temporary slot where the main slot already exists. A later snapshot
+  (a table added to the pipeline, or a snapshot resumed) gets its pair from a temporary slot.
+- **For I2, partitions are ranges of the primary key,** read in parallel under the exported
+  snapshot (`SET TRANSACTION SNAPSHOT`), by binary `COPY` as queried streams are, with bounds
+  in the partition id as queried streams carry them. Ranges of the key, never of physical
+  position: a row keeps its key range across snapshots, so a resumed snapshot misses none.
+- **For I3, the cursor carries the start.** A snapshot partition's cursor holds the stream's
+  start LSN, the snapshot LSN its rows were read under, the last key read, and whether it is
+  done. A finished partition ends on a checkpoint that says done, as the reference change
+  source's does, so the cursor stays in state.
+- **For I4, the hub holds the slot back.** The position reported to Postgres is the least of
+  every following stream's last told cursor and the start LSN of every change stream still in
+  its snapshot. This rests on the hub knowing every such stream before it reports anything,
+  which depends on the order the engine plans and tells in. Where that order does not hold,
+  the fallback is a slot of the stream's own, kept from its snapshot until it joins the shared
+  slot, then dropped.
+- **Joining.** When a stream joins below the hub's position, the hub restarts streaming from
+  the least position, and each subscriber drops transactions at or before its own cursor.
 - **A table without a primary key** is refused as a change stream unless its replica identity
   is `FULL`, and then it loads only as a change log (`cdc` with `append`), since a merge needs
   a key.
@@ -430,6 +484,15 @@ every decision below follows from them:
   history table (the engine's ADR 0035) unless the table's replica identity is `FULL`.
 - **A changed key.** An update of the key arrives with the old key; it is sent as a delete of
   the old key and an insert of the new, at consecutive ordinals of one transaction.
+- **A changed key with an unchanged TOAST value (call).** Postgres then sends neither the old
+  value nor the new, and the insert of the new key would land a null where the row holds a
+  value. The connector refuses the change with a typed `Data` error, coded
+  `key_change_incomplete`, naming the table and column and pointing at replica identity `FULL`,
+  under which the case cannot arise. It does not fetch the value again from the table, which
+  would land a value from another instant. The guide warns of it for tables whose keys are
+  updated, and the engine has no change that moves a row to a new key
+  ([Engine gaps](#engine-gaps)). The CDC plan confirms what `pgoutput` sends here with a test
+  before it builds on this.
 - **Schema changes.** A relation message that differs from the last one seen changes the
   stream's schema from that transaction on: the next batch carries the new schema, and the
   engine's schema policy decides what follows.
@@ -452,6 +515,18 @@ every decision below follows from them:
 - **Idle databases.** The hub answers keepalives and reports its position on a timer, so a
   slot on a quiet database does not hold WAL written by other databases of the cluster longer
   than the report interval.
+
+### Spikes that open the CDC plan
+
+Throwaway code against a real Postgres, each ending in a decision record. The CDC plan is
+written from their outcomes.
+
+| Spike | Passes when |
+|---|---|
+| Transport: `pgwire-replication` (tokio, rustls, SCRAM) | It reports exactly the flush position it is given and nothing on its own, a read dropped mid-message leaves the connection usable or cleanly closed, and it passes cargo-deny. Otherwise the connector writes the transport itself. |
+| Exact pairs | A temporary logical slot created beside a live main slot exports a snapshot and a consistent point. A transaction committing just before and one just after the point are told apart, and the test fixes how a snapshot row's sequence compares with a commit at the same LSN. The cost on a database with a long-running transaction is measured. |
+| Confirmed position | Standby feedback of an LSN sets `confirmed_flush_lsn` to exactly that LSN, and a read started before it does not silently start later. |
+| Hold-back | The engine plans every selected stream before it tells any stream a cursor, on a first attempt and on a retry. If not, the fallback of I4 is taken. A fault test kills the connector between every two steps of a join and finds the slot never past a stream's start. |
 
 ### Slot topology
 
@@ -552,21 +627,36 @@ One design, three plans, each written when the one before it has landed:
 1. **The repository and the destination.** The destination has the smaller contract and forces
    the test, certification, bench and example scaffolding into being.
 2. **The queried source:** discovery, types in the read direction, full and incremental reads.
-3. **CDC,** starting with the transport spike.
+3. **CDC,** starting with its four spikes.
 
 ## Engine gaps
 
 Known now. Each becomes an issue on the engine; none is worked around here.
 
+One blocks this design's first plan, so the owner decides its sequence:
+
+- **`sqlgen` has no entry for a bulk stage.** Staging by `COPY` is the destination's hot path.
+  Two ways to have it:
+  - **An engine change first (recommended).** A small addition to `sqlgen`: the staging table,
+    its columns in order and the checks, without the `INSERT`. The destination's plan builds
+    everything else meanwhile and takes the writer once the pin moves.
+  - **Interim use of the public API.** The writer calls `SqlPlanner::stage` for its checks,
+    discards the statement and stages by `COPY`. It works today and is the kind of workaround
+    this design otherwise forbids.
+
+The rest limit what the connector offers until they close:
+
 | Gap | Effect here until it closes |
 |---|---|
 | `xtask lint` finds its root at compile time | The engine's comment and structure rules are reviewed by hand |
-| `sqlgen` has no entry for a bulk stage | The writer calls `SqlPlanner::stage` for its checks and discards its statement, then stages by `COPY` |
-| `sqlgen` writes `CREATE TABLE` itself | Unlogged staging needs an `ALTER TABLE` after creation |
+| `sqlgen` writes `CREATE TABLE` itself | No unlogged staging |
 | `sqlgen` names a table by one identifier | One destination schema a pipeline |
+| Capabilities say whether a destination stores lists, not which | Lists land as JSON, not as arrays (to be confirmed against the engine before it is filed) |
+| A read is not told its run's mode | A table is read by key ranges or by cursor column, as the source's configuration says, not as the pipeline's read mode says |
 | A stream that cannot be read again cannot be reset, and a pipeline whose state reads cannot be reset whole | One CDC table cannot be snapshotted again; only a new pipeline does it |
-| A run follows fewer unbounded partitions than its read slots, and a served source has 198 | A continuous run follows at most 197 CDC tables through a spawned or remote connector |
+| A run follows fewer unbounded partitions than its read slots: 16 by default (`resources.partitions`), and at most 198 through a served source | A continuous run follows 15 CDC tables by default, and at most 197 through a spawned or remote connector however the pipeline is configured |
 | ADR 0030 wants each partition at exactly its told cursor | A shared slot stands at the least told ([Slot topology](#slot-topology)) |
+| No change moves a row to a new key keeping its unchanged columns | An update of a key that leaves a TOAST value untouched is refused, unless the table's replica identity is `FULL` |
 | ADR 0035: no partial updates into a history table | CDC into `history` needs replica identity `FULL` |
 | ADR 0023: change streams are not normalized | CDC tables keep nested values whole |
 | ADR 0023: a table a full merge filled cannot take changes | Moving a table to CDC needs a new table |
