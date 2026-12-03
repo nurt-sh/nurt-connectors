@@ -92,14 +92,12 @@ impl Default for Follower {
 
 impl Follower {
     /// Follows `bytes`, the next ones the server sent, under what `allowed` says.
-    pub(super) fn follow(&mut self, mut bytes: &[u8], allowed: Allowed) -> Result<Progress, Stop> {
-        while !bytes.is_empty() {
+    pub(super) fn follow(&mut self, bytes: &[u8], allowed: Allowed) -> Result<Progress, Stop> {
+        for &byte in bytes {
             match &mut self.place {
-                Place::Done => return Ok(Progress::Done),
+                Place::Done => break,
                 Place::Skip { rest } => {
-                    let taken = u32::try_from(bytes.len()).map_or(*rest, |len| len.min(*rest));
-                    *rest -= taken;
-                    bytes = &bytes[usize::try_from(taken).unwrap_or(bytes.len())..];
+                    *rest -= 1;
                     if *rest == 0 {
                         self.place = Place::default_header();
                     }
@@ -108,10 +106,8 @@ impl Follower {
                     bytes: header,
                     held,
                 } => {
-                    let take = bytes.len().min(header.len() - *held);
-                    header[*held..*held + take].copy_from_slice(&bytes[..take]);
-                    *held += take;
-                    bytes = &bytes[take..];
+                    header[*held] = byte;
+                    *held += 1;
                     if *held == header.len() {
                         self.place = Self::after_header(*header)?;
                     }
@@ -121,10 +117,8 @@ impl Follower {
                     held,
                     rest,
                 } => {
-                    let take = bytes.len().min(code.len() - *held);
-                    code[*held..*held + take].copy_from_slice(&bytes[..take]);
-                    *held += take;
-                    bytes = &bytes[take..];
+                    code[*held] = byte;
+                    *held += 1;
                     if *held == code.len() {
                         let rest = *rest;
                         self.place = Self::after_code(i32::from_be_bytes(*code), rest, allowed)?;
@@ -146,11 +140,7 @@ impl Follower {
         let payload = u32::try_from(length.checked_sub(4).ok_or(Stop::Malformed)?)
             .map_err(|_| Stop::Malformed)?;
         if header[0] != b'R' {
-            return Ok(if payload == 0 {
-                Place::default_header()
-            } else {
-                Place::Skip { rest: payload }
-            });
+            return Ok(Place::skip(payload));
         }
         if length > LONGEST_AUTHENTICATION || payload < 4 {
             return Err(Stop::Malformed);
@@ -168,12 +158,21 @@ impl Follower {
             OK => Ok(Place::Done),
             CLEARTEXT if !allowed.cleartext => Err(Stop::Refused(Method::Cleartext)),
             MD5 if !allowed.md5 => Err(Stop::Refused(Method::Md5)),
-            _ => Ok(Place::Skip { rest }),
+            _ => Ok(Place::skip(rest)),
         }
     }
 }
 
 impl Place {
+    /// Passing `rest` bytes of a message that is not decided here, none of them where it is over.
+    fn skip(rest: u32) -> Self {
+        if rest == 0 {
+            Self::default_header()
+        } else {
+            Self::Skip { rest }
+        }
+    }
+
     fn default_header() -> Self {
         Self::Header {
             bytes: [0; 5],
