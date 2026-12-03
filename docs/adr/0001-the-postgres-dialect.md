@@ -54,28 +54,51 @@ because Postgres stores time and timestamp as microseconds whatever the unit the
 from, and the Arrow batch says the unit of its own values. `json` and `jsonb` are two native
 types, since their binary forms differ.
 
-A type is native only where the column holds every value of it:
+A type is native where Postgres stores the values of it:
 
 - a decimal of any precision and scale the engine allows is `numeric(p,s)`;
-- a time or timestamp of seconds, milliseconds or microseconds is native, nanoseconds are not,
-  which the engine lowers;
-- a timestamp is `timestamp with time zone` for the zone `UTC` and `timestamp without time zone`
-  for none; any other zone is not native, because the column would lose it;
+- a time of any unit is `time without time zone` and a timestamp of any unit and no zone is
+  `timestamp without time zone`; Postgres keeps microseconds, so a value exact to the microsecond
+  is stored as itself, and a finer one is refused where it is written, as a `Data` error coded
+  `value_unrepresentable`;
+- a timestamp with the zone `UTC` is `timestamp with time zone`; any other zone is not native,
+  because the column would lose it. The planner refuses it, before any row, as `Unsupported` with
+  the engine's message that the destination does not store the type; that message names the type,
+  zone included, and not the column;
 - `Null`, `Duration`, structs and lists are not native.
+
+The engine's capabilities declare a kind, not its parameters, so the engine cannot lower a zone
+other than `UTC` to text for this destination.
 
 **A type read back is understood as written.** `declares` parses what `format_type` printed,
 parameters included, and answers the table's own rendering or nothing. `json` and `jsonb` are
 both declared whichever is the default, since a table made under the other setting keeps its
 columns.
 
+**A column holds what fits it.** `holds` says whether a column declared as `declared` holds every
+value of a logical type, and the planner reads it to leave a column alone: a type holds itself;
+`smallint` fits `integer`, which fits `bigint`; `real` fits `double precision`; `numeric(p,s)`
+holds `numeric(p2,s2)` where `s >= s2` and `p - s >= p2 - s2`; and `json` and `jsonb` each hold
+a JSON value. A create or a widen to a type narrower than the column plans nothing, so a column
+is never narrowed or rounded, and switching the JSON setting does not conflict with the columns
+that exist. The encoder takes a column's native type from what the catalog reports for it, not
+from the logical type of the data.
+
 **Widening names a statement only for the targets that widen exactly.** `SqlDialect::widen` is
 given the target type and not the column's current one, so the dialect answers
 `ALTER TABLE … ALTER COLUMN … TYPE …` only for a target some native type widens to without
 changing a value: `integer`, `bigint`, `double precision` and `numeric(p,s)`; and only for a
-rendering the dialect itself declares. The pairs are the capabilities': `smallint` to `integer`
-or `bigint`, `integer` to `bigint`, `real` to `double precision`, and `numeric(p,s)` to
-`numeric(p2,s2)` where `s2 >= s` and `p2 - s2 >= p - s`. The planner asks for a widen only where
-the engine's lattice makes one, and the capabilities declare no other kind.
+rendering the dialect itself declares. The pairs are the capabilities': `smallint` to `integer` or
+`bigint`, `integer` to `bigint`, `real` to `double precision`, and `numeric(p,s)` to
+`numeric(p2,s2)` where `s2 >= s` and `p2 - s2 >= p - s`; and `Int8` to `Int16`, which are both
+`smallint` and so change nothing.
+
+The dialect cannot check the pair rule, since it is not given the column's current type. It does
+not need to for committed data: a commit records the schema with its rows, so committed rows
+always fit the engine's recorded widening from one type to the one above it, and
+`ALTER … TYPE <to>` loses none of them, even where a failed attempt left the column widened along
+another branch; the staging of a failed epoch is discarded. Passing the current type to `widen`
+would let a dialect enforce the rule itself, which the engine does not yet allow.
 
 **Identifiers are kept as given.** Postgres folds an unquoted name, and the planner always quotes,
 so names compare as written: `IdentifierCase::Preserve`, up to 63 bytes, any character. The
@@ -92,7 +115,11 @@ that name in the current schema, in name order, each once.
 
 - A destination reading a JSON column under `jsonb` gets normalized text back; one that needs the
   exact text sets `json`.
-- Changing the setting does not rewrite columns that exist: they are declared as they are, and a
-  column that does not hold the type now wanted is a schema conflict the planner reports.
+- Changing the JSON setting leaves the columns that exist as they are, and both hold JSON.
 - A column whose type the dialect does not declare (a domain, an array, an unconstrained
   `numeric`) is reported by `columns` and refused where the planner would copy it.
+- The connector refuses a server whose database does not store text as UTF-8, since a name of 63
+  bytes of UTF-8 may exceed Postgres's limit in another encoding.
+- A name longer than 63 bytes is reserved, since Postgres would cut it and two names might become
+  one. The array type Postgres makes beside a table or a type is not a name `resolves` answers:
+  creating a table of its name moves it aside.

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use nurt_connector::{DecimalType, Field, Fields, LogicalType, TimeUnit};
 
-use super::{JsonColumn, Native, declared, native};
+use crate::types::{self, JsonColumn, Native};
 
 fn decimal(precision: u8, scale: u8) -> LogicalType {
     LogicalType::Decimal(DecimalType::new(precision, scale).expect("a valid decimal"))
@@ -81,6 +81,11 @@ fn times() -> Vec<Row> {
         ),
         (T::Time(micro), Native::Time, "time without time zone"),
         (
+            T::Time(U::Nanosecond),
+            Native::Time,
+            "time without time zone",
+        ),
+        (
             T::Timestamp(U::Second, None),
             Native::Timestamp,
             "timestamp without time zone",
@@ -101,6 +106,21 @@ fn times() -> Vec<Row> {
             "timestamp with time zone",
         ),
         (
+            T::Timestamp(U::Nanosecond, None),
+            Native::Timestamp,
+            "timestamp without time zone",
+        ),
+        (
+            zoned(U::Millisecond, "UTC"),
+            Native::TimestampTz,
+            "timestamp with time zone",
+        ),
+        (
+            zoned(U::Nanosecond, "UTC"),
+            Native::TimestampTz,
+            "timestamp with time zone",
+        ),
+        (
             zoned(micro, "UTC"),
             Native::TimestampTz,
             "timestamp with time zone",
@@ -114,18 +134,24 @@ fn the_type_table() {
     let rows = rows();
     for json in [JsonColumn::Jsonb, JsonColumn::Json] {
         for (logical, expected, text) in &rows {
-            let found = native(logical, json);
+            let found = types::native(logical, json);
             assert_eq!(found, Some(*expected), "{logical:?}");
             assert_eq!(expected.to_string(), *text, "{logical:?}");
-            assert_eq!(declared(text), Some(*expected), "{text}");
+            assert_eq!(types::declared(text), Some(*expected), "{text}");
         }
     }
-    assert_eq!(native(&T::Json, JsonColumn::Jsonb), Some(Native::Jsonb));
-    assert_eq!(native(&T::Json, JsonColumn::Json), Some(Native::Json));
+    assert_eq!(
+        types::native(&T::Json, JsonColumn::Jsonb),
+        Some(Native::Jsonb)
+    );
+    assert_eq!(
+        types::native(&T::Json, JsonColumn::Json),
+        Some(Native::Json)
+    );
     assert_eq!(Native::Jsonb.to_string(), "jsonb");
     assert_eq!(Native::Json.to_string(), "json");
-    assert_eq!(declared("jsonb"), Some(Native::Jsonb));
-    assert_eq!(declared("json"), Some(Native::Json));
+    assert_eq!(types::declared("jsonb"), Some(Native::Jsonb));
+    assert_eq!(types::declared("json"), Some(Native::Json));
 }
 
 #[test]
@@ -139,17 +165,15 @@ fn what_is_not_native_is_refused() {
         T::Duration(U::Microsecond),
         T::Struct(Fields::new(Vec::new()).expect("no fields")),
         T::List(Box::new(item)),
-        T::Time(U::Nanosecond),
-        T::Timestamp(U::Nanosecond, None),
-        zoned(U::Nanosecond, "UTC"),
         zoned(U::Microsecond, "America/New_York"),
+        zoned(U::Nanosecond, "Asia/Tokyo"),
         zoned(U::Microsecond, "+00:00"),
         zoned(U::Microsecond, "utc"),
         zoned(U::Microsecond, ""),
     ];
     for json in [JsonColumn::Jsonb, JsonColumn::Json] {
         for logical in &not_native {
-            assert_eq!(native(logical, json), None, "{logical:?}");
+            assert_eq!(types::native(logical, json), None, "{logical:?}");
         }
     }
 }
@@ -185,7 +209,7 @@ fn only_what_format_type_prints_is_declared() {
         "interval",
     ];
     for text in refused {
-        assert_eq!(declared(text), None, "{text:?}");
+        assert_eq!(types::declared(text), None, "{text:?}");
     }
 }
 
@@ -214,7 +238,11 @@ fn a_native_type_is_named_as_it_is_read() {
         Native::Jsonb,
     ];
     for native in types {
-        assert_eq!(declared(&native.to_string()), Some(native), "{native}");
+        assert_eq!(
+            types::declared(&native.to_string()),
+            Some(native),
+            "{native}"
+        );
     }
 }
 
@@ -226,4 +254,55 @@ fn the_default_json_column_is_jsonb() {
     assert_eq!(read("\"json\""), JsonColumn::Json);
     assert!(serde_json::from_str::<JsonColumn>("\"JSONB\"").is_err());
     assert!(serde_json::from_str::<JsonColumn>("\"text\"").is_err());
+}
+
+fn numeric(precision: u8, scale: u8) -> Native {
+    Native::Numeric { precision, scale }
+}
+
+#[test]
+fn a_type_holds_what_fits_it() {
+    let holds = [
+        (Native::SmallInt, Native::SmallInt),
+        (Native::Integer, Native::SmallInt),
+        (Native::Integer, Native::Integer),
+        (Native::BigInt, Native::SmallInt),
+        (Native::BigInt, Native::Integer),
+        (Native::Double, Native::Real),
+        (Native::Real, Native::Real),
+        (Native::Json, Native::Jsonb),
+        (Native::Jsonb, Native::Json),
+        (Native::Jsonb, Native::Jsonb),
+        (numeric(10, 2), numeric(10, 2)),
+        (numeric(12, 4), numeric(10, 2)),
+        (numeric(76, 76), numeric(1, 1)),
+        (numeric(76, 40), numeric(38, 10)),
+        (numeric(5, 0), numeric(1, 0)),
+    ];
+    for (column, wanted) in holds {
+        assert!(column.holds(wanted), "{column} holds {wanted}");
+    }
+    let not = [
+        (Native::SmallInt, Native::Integer),
+        (Native::Integer, Native::BigInt),
+        (Native::SmallInt, Native::BigInt),
+        (Native::Real, Native::Double),
+        (Native::BigInt, Native::Double),
+        (Native::Integer, numeric(10, 0)),
+        (Native::Double, Native::BigInt),
+        (Native::Text, Native::Jsonb),
+        (Native::Jsonb, Native::Text),
+        (Native::Timestamp, Native::TimestampTz),
+        (Native::Time, Native::Timestamp),
+        // Fewer digits after the point, or fewer before it, rounds or overflows.
+        (numeric(10, 2), numeric(12, 4)),
+        (numeric(10, 2), numeric(10, 3)),
+        (numeric(10, 2), numeric(11, 3)),
+        (numeric(10, 2), numeric(11, 2)),
+        (numeric(10, 2), numeric(10, 0)),
+        (numeric(5, 5), numeric(5, 0)),
+    ];
+    for (column, wanted) in not {
+        assert!(!column.holds(wanted), "{column} does not hold {wanted}");
+    }
 }

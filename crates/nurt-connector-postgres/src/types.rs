@@ -9,7 +9,7 @@ mod tests;
 
 use std::fmt;
 
-use nurt_connector::{DecimalType, LogicalType, TimeUnit};
+use nurt_connector::{DecimalType, LogicalType};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -85,14 +85,46 @@ const NAMED: [(Native, &str); 15] = [
     (Native::Jsonb, "jsonb"),
 ];
 
-/// The prefix of a numeric's name, and its end.
-const NUMERIC: (&str, &str) = ("numeric(", ")");
+/// What a numeric's name starts with.
+const NUMERIC_OPEN: &str = "numeric(";
+/// What a numeric's name ends with.
+const NUMERIC_CLOSE: &str = ")";
+
+impl Native {
+    /// Whether a column of this type holds every value of a column of `wanted`: a type holds
+    /// itself, an integer the narrower ones, `double precision` a `real`, a numeric the numerics
+    /// that need no more digits on either side of the point, and either JSON type the other's
+    /// values, which are JSON.
+    pub(crate) fn holds(self, wanted: Self) -> bool {
+        match (self, wanted) {
+            (Self::Integer, Self::SmallInt)
+            | (Self::BigInt, Self::SmallInt | Self::Integer)
+            | (Self::Double, Self::Real)
+            | (Self::Json | Self::Jsonb, Self::Json | Self::Jsonb) => true,
+            (
+                Self::Numeric { precision, scale },
+                Self::Numeric {
+                    precision: wanted_precision,
+                    scale: wanted_scale,
+                },
+            ) => {
+                scale >= wanted_scale
+                    && precision.saturating_sub(scale)
+                        >= wanted_precision.saturating_sub(wanted_scale)
+            }
+            (held, wanted) => held == wanted,
+        }
+    }
+}
 
 impl fmt::Display for Native {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Numeric { precision, scale } => {
-                write!(formatter, "{}{precision},{scale}{}", NUMERIC.0, NUMERIC.1)
+                write!(
+                    formatter,
+                    "{NUMERIC_OPEN}{precision},{scale}{NUMERIC_CLOSE}"
+                )
             }
             named => {
                 let (_, name) = NAMED
@@ -105,12 +137,12 @@ impl fmt::Display for Native {
     }
 }
 
-/// The type a column storing `logical` is declared with, where Postgres stores every value of it.
+/// The type a column storing `logical` is declared with, where Postgres stores its values.
 ///
-/// Time and timestamps are native at microseconds or coarser, and a timestamp with a zone only
+/// Time and timestamps of any unit are native: a value exact to the microsecond is stored as
+/// itself, and a finer one is refused where it is written. A timestamp with a zone is native only
 /// for `UTC`, since the column would lose any other.
 pub(crate) fn native(logical: &LogicalType, json: JsonColumn) -> Option<Native> {
-    let coarse = |unit: &TimeUnit| !matches!(unit, TimeUnit::Nanosecond);
     Some(match logical {
         LogicalType::Bool => Native::Boolean,
         LogicalType::Int8 | LogicalType::Int16 => Native::SmallInt,
@@ -125,8 +157,8 @@ pub(crate) fn native(logical: &LogicalType, json: JsonColumn) -> Option<Native> 
         LogicalType::Utf8 => Native::Text,
         LogicalType::Binary => Native::Bytea,
         LogicalType::Date => Native::Date,
-        LogicalType::Time(unit) if coarse(unit) => Native::Time,
-        LogicalType::Timestamp(unit, zone) if coarse(unit) => match zone.as_deref() {
+        LogicalType::Time(_) => Native::Time,
+        LogicalType::Timestamp(_, zone) => match zone.as_deref() {
             None => Native::Timestamp,
             Some("UTC") => Native::TimestampTz,
             Some(_) => return None,
@@ -139,9 +171,7 @@ pub(crate) fn native(logical: &LogicalType, json: JsonColumn) -> Option<Native> 
         LogicalType::Null
         | LogicalType::Duration(_)
         | LogicalType::Struct(_)
-        | LogicalType::List(_)
-        | LogicalType::Time(_)
-        | LogicalType::Timestamp(..) => return None,
+        | LogicalType::List(_) => return None,
     })
 }
 
@@ -151,7 +181,9 @@ pub(crate) fn declared(text: &str) -> Option<Native> {
     if let Some((native, _)) = NAMED.iter().find(|(_, name)| *name == text) {
         return Some(*native);
     }
-    let parameters = text.strip_prefix(NUMERIC.0)?.strip_suffix(NUMERIC.1)?;
+    let parameters = text
+        .strip_prefix(NUMERIC_OPEN)?
+        .strip_suffix(NUMERIC_CLOSE)?;
     let (precision, scale) = parameters.split_once(',')?;
     let (precision, scale) = (precision.parse().ok()?, scale.parse().ok()?);
     let decimal = DecimalType::new(precision, scale).ok()?;

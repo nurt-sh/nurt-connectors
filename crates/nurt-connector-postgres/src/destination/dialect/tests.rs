@@ -1,6 +1,11 @@
-use nurt_connector::sqlgen::{SqlDialect as _, SqlPlanner, SqlValue, Upserts};
+use nurt_connector::sqlgen::{
+    Column, Owned, SqlDialect as _, SqlPlanner, SqlValue, Statement, Upserts,
+};
 use nurt_connector::strategy;
-use nurt_connector::{DecimalType, LogicalType, TimeUnit};
+use nurt_connector::{
+    DecimalType, Field, LogicalType, PipelineId, SchemaVersion, TableChange, TablePath, TableRef,
+    TableSchema, TimeUnit,
+};
 use proptest::prelude::*;
 
 use super::Postgres;
@@ -77,6 +82,170 @@ fn a_column_holds_what_its_declared_type_holds() {
     assert!(!dialect.holds("integer", &LogicalType::Int64));
     assert!(!dialect.holds("text", &LogicalType::Json));
     assert!(dialect.holds("jsonb", &LogicalType::Json));
+}
+
+#[test]
+fn a_column_holds_every_value_that_fits_it() {
+    let decimal = |precision, scale| {
+        LogicalType::Decimal(DecimalType::new(precision, scale).expect("a decimal"))
+    };
+    let dialect = Postgres::default();
+    let holds = [
+        ("bigint", LogicalType::Int8),
+        ("bigint", LogicalType::Int16),
+        ("bigint", LogicalType::Int32),
+        ("integer", LogicalType::Int16),
+        ("integer", LogicalType::Int32),
+        ("smallint", LogicalType::Int8),
+        ("double precision", LogicalType::Float32),
+        ("numeric(12,4)", decimal(10, 2)),
+        ("numeric(12,4)", decimal(8, 4)),
+        ("json", LogicalType::Json),
+        ("jsonb", LogicalType::Json),
+    ];
+    for (declared, logical) in &holds {
+        assert!(
+            dialect.holds(declared, logical),
+            "{declared} holds {logical:?}"
+        );
+    }
+    let not = [
+        ("integer", LogicalType::Int64),
+        ("smallint", LogicalType::Int32),
+        ("real", LogicalType::Float64),
+        ("bigint", LogicalType::Float64),
+        ("numeric(10,2)", decimal(12, 4)),
+        ("numeric(10,2)", decimal(10, 3)),
+        ("numeric", decimal(10, 2)),
+        ("text[]", LogicalType::Utf8),
+        ("text", LogicalType::Json),
+        ("bigint", LogicalType::Null),
+    ];
+    for (declared, logical) in &not {
+        assert!(
+            !dialect.holds(declared, logical),
+            "{declared} holds {logical:?}"
+        );
+    }
+}
+
+fn owned(planner: &SqlPlanner<Postgres>, name: &str) -> Owned<'static> {
+    let pipeline = PipelineId::parse("orders").expect("a pipeline");
+    let owner = [vec![SqlValue::Text(pipeline.to_string())]];
+    let found = [vec![SqlValue::Text(name.to_owned())]];
+    planner
+        .check(name)
+        .expect("a name the destination may take")
+        .answered(&(), &owner, &found)
+        .expect("the answers")
+        .owned(&pipeline)
+        .expect("a table the pipeline owns")
+}
+
+fn table(name: &str) -> TableRef {
+    TableRef {
+        path: TablePath::new([name]).expect("a path"),
+        name: name.into(),
+        version: SchemaVersion(1),
+        generation: None,
+        merge: None,
+    }
+}
+
+fn column(declared: &str) -> Column {
+    Column {
+        name: "n".to_owned(),
+        declared: declared.to_owned(),
+    }
+}
+
+/// What the planner plans for `change` of the table `t` whose target and staging have `declared`.
+fn plan(dialect: Postgres, change: &TableChange, declared: &str) -> Vec<Statement> {
+    let planner = SqlPlanner::try_new(dialect).expect("a planner");
+    let owned = owned(&planner, "t");
+    let columns = [column(declared)];
+    planner
+        .change(&owned, change, [&columns, &columns, &[]])
+        .expect("a change the table reflects")
+}
+
+fn create(logical: LogicalType) -> TableChange {
+    TableChange::Create {
+        table: table("t"),
+        schema: TableSchema::new(vec![Field::new("n", logical, true)]).expect("a schema"),
+    }
+}
+
+fn widen(from: LogicalType, to: LogicalType) -> TableChange {
+    TableChange::Widen {
+        table: table("t"),
+        column: "n".into(),
+        from,
+        to,
+    }
+}
+
+fn alters(plan: &[Statement]) -> Vec<&str> {
+    plan.iter()
+        .map(|statement| statement.sql.as_str())
+        .filter(|sql| sql.starts_with("ALTER") || sql.starts_with("CREATE TABLE"))
+        .collect()
+}
+
+#[test]
+fn a_narrower_type_changes_no_column_that_holds_it() {
+    let decimal = |precision, scale| {
+        LogicalType::Decimal(DecimalType::new(precision, scale).expect("a decimal"))
+    };
+    let dialect = Postgres::default();
+    // Certification applies a create of the narrow type over the wide column, and a widen to it.
+    let cases = [
+        ("bigint", LogicalType::Int32, LogicalType::Int16),
+        ("bigint", LogicalType::Int16, LogicalType::Int8),
+        ("integer", LogicalType::Int16, LogicalType::Int8),
+        (
+            "double precision",
+            LogicalType::Float32,
+            LogicalType::Float32,
+        ),
+        ("numeric(12,4)", decimal(10, 2), decimal(8, 2)),
+    ];
+    for (declared, narrow, narrower) in cases {
+        let created = plan(dialect, &create(narrow.clone()), declared);
+        assert_eq!(
+            alters(&created),
+            Vec::<&str>::new(),
+            "{declared}: {created:?}"
+        );
+        let widened = plan(dialect, &widen(narrower, narrow), declared);
+        assert_eq!(widened, Vec::new(), "{declared}");
+    }
+    // A column of the other JSON type holds JSON too.
+    for (setting, declared) in [(JsonColumn::Jsonb, "json"), (JsonColumn::Json, "jsonb")] {
+        let dialect = Postgres::new(setting);
+        let created = plan(dialect, &create(LogicalType::Json), declared);
+        assert_eq!(alters(&created), Vec::<&str>::new(), "{declared}");
+    }
+}
+
+#[test]
+fn a_column_that_does_not_hold_the_type_is_widened() {
+    let dialect = Postgres::default();
+    let widened = plan(
+        dialect,
+        &widen(LogicalType::Int32, LogicalType::Int64),
+        "integer",
+    );
+    let sql: Vec<&str> = widened
+        .iter()
+        .map(|statement| statement.sql.as_str())
+        .collect();
+    assert_eq!(sql.len(), 2, "{sql:?}");
+    assert_eq!(sql[0], "ALTER TABLE \"t\" ALTER COLUMN \"n\" TYPE bigint");
+    assert!(
+        sql[1].ends_with("ALTER COLUMN \"n\" TYPE bigint"),
+        "{sql:?}"
+    );
 }
 
 #[test]
@@ -180,6 +349,11 @@ fn a_name_under_pg_is_reserved() {
     for name in ["pg_", "pg_x", "pg_catalog", "PG_x", "Pg_x", "pG_X", "pg_é"] {
         assert!(dialect.reserves_table(name), "{name}");
     }
+    // Postgres cuts a name past 63 bytes, so two such names may be one.
+    assert!(!dialect.reserves_table(&"a".repeat(63)));
+    assert!(dialect.reserves_table(&"a".repeat(64)));
+    assert!(!dialect.reserves_table(&format!("{}x", "é".repeat(31))));
+    assert!(dialect.reserves_table(&"é".repeat(32)));
     for name in [
         "", "p", "pg", "pgx", "pg-x", "xpg_", "_pg_x", "public", "Pé_", "é", "éé", "ünï", "a_pg_",
     ] {

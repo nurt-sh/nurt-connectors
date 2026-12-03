@@ -17,7 +17,7 @@ use crate::JsonColumn;
 use crate::types;
 
 /// The longest identifier Postgres keeps, in bytes.
-const MAX_IDENTIFIER: NonZeroU16 = NonZeroU16::new(63).expect("63 is non-zero");
+pub(crate) const MAX_IDENTIFIER: NonZeroU16 = NonZeroU16::new(63).expect("63 is non-zero");
 
 /// What the destination stores: every type of the native type table, widened in place only where
 /// no value changes, with names kept as given.

@@ -4,8 +4,8 @@ use std::num::NonZeroU16;
 use nurt_connector::sqlgen::{STAGING_COLUMNS, TABLE_PREFIX};
 use nurt_connector::{LogicalType, TimeUnit, TypeKind};
 
-use super::capabilities;
 use crate::JsonColumn;
+use crate::destination;
 
 fn writers(count: u16) -> NonZeroU16 {
     NonZeroU16::new(count).expect("a non-zero count")
@@ -15,7 +15,7 @@ fn writers(count: u16) -> NonZeroU16 {
 fn the_destination_declares_what_postgres_stores() {
     use TypeKind as K;
     for json in [JsonColumn::Jsonb, JsonColumn::Json] {
-        let declared = capabilities(json, writers(4));
+        let declared = destination::capabilities(json, writers(4));
         assert!(declared.write_modes.append);
         assert!(declared.write_modes.replace);
         assert!(declared.write_modes.merge);
@@ -51,7 +51,7 @@ fn the_destination_declares_what_postgres_stores() {
         assert_eq!(declared.max_parallel_writers, writers(4));
     }
     assert_eq!(
-        capabilities(JsonColumn::default(), writers(1)).max_parallel_writers,
+        destination::capabilities(JsonColumn::default(), writers(1)).max_parallel_writers,
         writers(1)
     );
 }
@@ -59,7 +59,7 @@ fn the_destination_declares_what_postgres_stores() {
 #[test]
 fn what_is_declared_is_what_the_table_stores() {
     // A kind is declared exactly where the table stores the types of it the engine lowers to.
-    let declared = capabilities(JsonColumn::Jsonb, writers(1));
+    let declared = destination::capabilities(JsonColumn::Jsonb, writers(1));
     let stored = |logical: LogicalType| declared.types.contains(&logical.kind());
     assert!(stored(LogicalType::Time(TimeUnit::Microsecond)));
     assert!(stored(LogicalType::Timestamp(TimeUnit::Microsecond, None)));
@@ -70,7 +70,7 @@ fn what_is_declared_is_what_the_table_stores() {
 #[test]
 fn the_widenings_are_the_exact_ones() {
     use TypeKind as K;
-    let declared = capabilities(JsonColumn::Jsonb, writers(1));
+    let declared = destination::capabilities(JsonColumn::Jsonb, writers(1));
     assert!(declared.schema_changes.add_column);
     assert_eq!(
         declared.schema_changes.widenings,
@@ -94,7 +94,7 @@ fn the_widenings_are_the_exact_ones() {
 #[test]
 fn identifiers_are_kept_as_given() {
     use nurt_connector::{IdentifierCase, IdentifierChars};
-    let rules = capabilities(JsonColumn::Jsonb, writers(1)).identifiers;
+    let rules = destination::capabilities(JsonColumn::Jsonb, writers(1)).identifiers;
     assert_eq!(rules.case, IdentifierCase::Preserve);
     assert_eq!(rules.max_len.get(), 63);
     assert_eq!(rules.chars, IdentifierChars::Any);

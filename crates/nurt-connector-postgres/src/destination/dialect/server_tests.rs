@@ -6,17 +6,22 @@ use std::sync::Arc;
 use connectors_testkit::{Database, Postgres as Server};
 use nurt_connector::sqlgen::{SqlDialect as _, SqlPlanner, SqlValue, Statement};
 use nurt_connector::{DecimalType, LogicalType, TimeUnit};
-use tokio_postgres::{Client, types::ToSql};
+use tokio_postgres::Client;
+use tokio_postgres::types::ToSql;
 
 use super::Postgres;
-use crate::{JsonColumn, connect::server_tests::connected};
+use crate::JsonColumn;
+use crate::connect::server_tests;
 
 /// A database of its own, as the role a destination logs in as, and a superuser's client of it for
 /// the setup a destination's role cannot make.
 async fn fixture() -> Option<(Client, Client)> {
     let server = Server::shared().await?;
     let database: Database = server.database().await;
-    Some((connected(&database).await, database.admin().await))
+    Some((
+        server_tests::connected(&database).await,
+        database.admin().await,
+    ))
 }
 
 /// The rows `statement` answers, each column as text.
@@ -216,6 +221,10 @@ async fn a_name_resolves_to_whatever_holds_it() {
              CREATE SEQUENCE sequenced; \
              CREATE TYPE composed AS (a integer); \
              CREATE TYPE enumerated AS ENUM ('a'); \
+             CREATE DOMAIN domained AS bigint; \
+             CREATE MATERIALIZED VIEW materialized AS SELECT id FROM tabled; \
+             CREATE TABLE parted (id bigint) PARTITION BY RANGE (id); \
+             CREATE TABLE parted_one PARTITION OF parted FOR VALUES FROM (0) TO (10); \
              CREATE SCHEMA other; \
              CREATE TABLE other.elsewhere (id bigint)",
         )
@@ -409,4 +418,25 @@ async fn a_widen_keeps_every_value() {
             "{narrow} to {wide}"
         );
     }
+}
+
+#[tokio::test]
+async fn the_array_type_made_beside_a_table_does_not_take_its_name() {
+    let Some((client, _)) = fixture().await else {
+        return;
+    };
+    let dialect = Postgres::default();
+    client
+        .batch_execute("CREATE TABLE x (id bigint)")
+        .await
+        .expect("a table");
+    // Creating x made the array type _x, which creating a table _x moves aside.
+    let found = answers(&client, &dialect.resolves("_x")).await;
+    assert!(found.is_empty(), "{found:?}");
+    client
+        .batch_execute("CREATE TABLE \"_x\" (id bigint)")
+        .await
+        .expect("a table of the array type's name");
+    assert_eq!(answers(&client, &dialect.resolves("_x")).await, [["_x"]]);
+    assert_eq!(answers(&client, &dialect.resolves("x")).await, [["x"]]);
 }

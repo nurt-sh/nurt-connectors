@@ -8,14 +8,12 @@ mod tests;
 use nurt_connector::LogicalType;
 use nurt_connector::sqlgen::{SqlDialect, SqlValue, Statement, Upserts};
 
+use super::MAX_IDENTIFIER;
 use crate::JsonColumn;
 use crate::types::{self, Native};
 
 /// The most values one statement binds: the protocol counts them in 16 bits.
 const MAX_PARAMS: usize = 65_535;
-
-/// The longest identifier Postgres keeps, in bytes.
-const MAX_IDENTIFIER: usize = 63;
 
 /// The prefix of the names Postgres keeps for its own relations.
 const RESERVED_PREFIX: &str = "pg_";
@@ -49,6 +47,13 @@ impl SqlDialect for Postgres {
 
     fn column_type(&self, logical: &LogicalType) -> Option<String> {
         types::native(logical, self.json).map(|native| native.to_string())
+    }
+
+    fn holds(&self, declared: &str, logical: &LogicalType) -> bool {
+        match (types::declared(declared), types::native(logical, self.json)) {
+            (Some(column), Some(wanted)) => column.holds(wanted),
+            _ => false,
+        }
     }
 
     fn declares(&self, declared: &str) -> Option<String> {
@@ -86,7 +91,8 @@ impl SqlDialect for Postgres {
     fn resolves(&self, name: &str) -> Statement {
         // A table, a view, an index and a sequence are rows of `pg_class`, a composite type is one
         // of it and of `pg_type`, and an enum or a domain is one of `pg_type` alone: each of them
-        // takes the name, once, whichever catalog says it.
+        // takes the name, once, whichever catalog says it. The array type made beside a table or
+        // a type is left out, since creating a table of its name moves it aside.
         Statement {
             sql: format!(
                 "SELECT _nurt_c.relname::pg_catalog.text FROM pg_catalog.pg_class _nurt_c \
@@ -96,6 +102,8 @@ impl SqlDialect for Postgres {
                  SELECT _nurt_t.typname::pg_catalog.text FROM pg_catalog.pg_type _nurt_t \
                  WHERE _nurt_t.typname = $1::pg_catalog.text \
                  AND _nurt_t.typnamespace = {CURRENT_SCHEMA} \
+                 AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type _nurt_e \
+                                 WHERE _nurt_e.typarray = _nurt_t.oid) \
                  ORDER BY 1"
             ),
             params: vec![SqlValue::Text(name.to_owned())],
@@ -111,7 +119,7 @@ impl SqlDialect for Postgres {
     }
 
     fn max_identifier(&self) -> Option<usize> {
-        Some(MAX_IDENTIFIER)
+        Some(usize::from(MAX_IDENTIFIER.get()))
     }
 
     fn max_params(&self) -> usize {
@@ -119,7 +127,10 @@ impl SqlDialect for Postgres {
     }
 
     fn reserves_table(&self, name: &str) -> bool {
-        name.get(..RESERVED_PREFIX.len())
-            .is_some_and(|start| start.eq_ignore_ascii_case(RESERVED_PREFIX))
+        // Postgres cuts a longer name, so two names may become one.
+        name.len() > usize::from(MAX_IDENTIFIER.get())
+            || name
+                .get(..RESERVED_PREFIX.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(RESERVED_PREFIX))
     }
 }
