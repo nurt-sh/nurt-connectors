@@ -13,25 +13,40 @@ use tokio_postgres::tls::{ChannelBinding, TlsStream};
 
 use super::login::{Allowed, Follower, Stop};
 
+#[cfg(test)]
+mod tests;
+
 /// What one dial's stream saw of the login, shared with the dial, which reads it where the
 /// connection failed to say why.
 #[derive(Clone, Debug)]
 pub(super) struct Watch {
     allowed: Allowed,
-    stopped: Arc<Mutex<Option<Stop>>>,
+    seen: Arc<Mutex<Seen>>,
+}
+
+/// What the stream has seen of the login.
+#[derive(Clone, Copy, Debug, Default)]
+struct Seen {
+    stopped: Option<Stop>,
+    asked_for_password: bool,
 }
 
 impl Watch {
     pub(super) fn new(allowed: Allowed) -> Self {
         Self {
             allowed,
-            stopped: Arc::new(Mutex::new(None)),
+            seen: Arc::new(Mutex::new(Seen::default())),
         }
     }
 
     /// Why the stream ended the connection, where it did.
     pub(super) fn stopped(&self) -> Option<Stop> {
-        *self.stopped.lock()
+        self.seen.lock().stopped
+    }
+
+    /// Whether the server asked for a password, in any way.
+    pub(super) fn asked_for_password(&self) -> bool {
+        self.seen.lock().asked_for_password
     }
 
     /// `stream` as the stream the protocol runs over.
@@ -69,20 +84,23 @@ impl<S: AsyncRead + Unpin> AsyncRead for Watched<S> {
         buffer: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = &mut *self;
+        if this.watch.stopped().is_some() {
+            // A login that ended is not read on from.
+            return Poll::Ready(Err(io::Error::other("the login was ended")));
+        }
         let before = buffer.filled().len();
         let read = Pin::new(&mut this.stream).poll_read(context, buffer);
         if matches!(read, Poll::Ready(Ok(()))) {
-            match this
+            let followed = this
                 .follower
-                .follow(&buffer.filled()[before..], this.watch.allowed)
-            {
-                Ok(_) => {}
-                Err(stop) => {
-                    *this.watch.stopped.lock() = Some(stop);
-                    // Nothing of what was read reaches the driver.
-                    buffer.set_filled(before);
-                    return Poll::Ready(Err(io::Error::other("the login was ended")));
-                }
+                .follow(&buffer.filled()[before..], this.watch.allowed);
+            let mut seen = this.watch.seen.lock();
+            seen.asked_for_password = this.follower.asked_for_password();
+            if let Err(stop) = followed {
+                seen.stopped = Some(stop);
+                // Nothing of what was read reaches the driver.
+                buffer.set_filled(before);
+                return Poll::Ready(Err(io::Error::other("the login was ended")));
             }
         }
         read

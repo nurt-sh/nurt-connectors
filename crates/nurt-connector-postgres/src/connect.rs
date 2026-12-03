@@ -26,9 +26,9 @@ use tokio_postgres::{
 };
 
 use self::{
-    errors::classified,
+    errors::{Failure, classify},
     login::{Allowed, Method, Stop},
-    tls::Tls,
+    tls::{Cause, Tls},
     watch::Watch,
 };
 use crate::{
@@ -96,7 +96,7 @@ impl Dialer {
         };
         time::timeout(self.timeouts.connect, dialed)
             .await
-            .unwrap_or_else(|_| Err(classified("connecting", None, "it took too long")))
+            .unwrap_or_else(|_| Err(classify("connecting", Failure::Lost("it took too long"))))
     }
 
     /// The connection, logged in, before its session is set.
@@ -146,7 +146,12 @@ impl Dialer {
 
     /// A TCP connection to the first address of the host that accepts one.
     async fn socket(&self) -> Result<TcpStream> {
-        let lost = || classified("connecting", None, "the server could not be reached");
+        let lost = || {
+            classify(
+                "connecting",
+                Failure::Lost("the server could not be reached"),
+            )
+        };
         let addresses = tokio::net::lookup_host((self.target.host.as_str(), self.target.port))
             .await
             .map_err(|_| lost())?;
@@ -193,9 +198,24 @@ fn refused(error: tokio_postgres::Error, watch: &Watch) -> ConnectorError {
         }
         None => {}
     }
-    if tls::untrusted(&error) {
-        return ConnectorError::config("connecting: the server's certificate does not verify")
-            .with_code(errors::TLS_UNTRUSTED);
+    match tls::cause(&error) {
+        Some(Cause::Certificate) => {
+            return ConnectorError::config("connecting: the server's certificate does not verify")
+                .with_code(errors::TLS_UNTRUSTED);
+        }
+        Some(Cause::Protocol) => {
+            return ConnectorError::config(
+                "connecting: the server ended the TLS handshake, for a reason other than its certificate",
+            )
+            .with_code(errors::TLS_HANDSHAKE_FAILED);
+        }
+        Some(Cause::Io) => {
+            return classify(
+                "connecting",
+                Failure::Lost("the connection failed during the TLS handshake"),
+            );
+        }
+        None => {}
     }
     if tls::unavailable(&error) {
         return ConnectorError::config(
@@ -203,12 +223,9 @@ fn refused(error: tokio_postgres::Error, watch: &Watch) -> ConnectorError {
         )
         .with_code(errors::TLS_UNAVAILABLE);
     }
-    // The driver's own refusals of a login: a server that asked for a password the configuration
-    // lacks, or whose proof of the password did not verify.
-    let text = errors::described(&error);
-    if error.as_db_error().is_none()
-        && (text.starts_with("authentication error") || text.contains("password missing"))
-    {
+    // The driver refused the login itself, which it does where the server asked for a password
+    // the configuration lacks, or proved it does not know the one given: the login failed.
+    if error.as_db_error().is_none() && !errors::lost(&error) && watch.asked_for_password() {
         return ConnectorError::new(
             ConnectorErrorKind::Auth,
             "connecting: the login did not complete",
@@ -220,7 +237,11 @@ fn refused(error: tokio_postgres::Error, watch: &Watch) -> ConnectorError {
 
 /// The statements that set a session as `purpose` says, sent in one batch.
 fn settings(purpose: &Purpose, timeouts: &Timeouts) -> String {
-    let milliseconds = |duration: Duration| duration.as_millis().min(u128::from(i32::MAX as u32));
+    let milliseconds = |duration: Duration| {
+        duration
+            .as_millis()
+            .min(u128::from(i32::MAX.unsigned_abs()))
+    };
     let read_only = if purpose.read_only { "on" } else { "off" };
     format!(
         "SET search_path TO {schema}; \

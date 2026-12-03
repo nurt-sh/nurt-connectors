@@ -21,6 +21,9 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 use super::watch::{Watch, Watched};
 use crate::config::{TLS_MATERIAL_INVALID, TlsConfig, TlsMode};
 
+#[cfg(test)]
+mod tests;
+
 /// The TLS client of one connection configuration, which dials with a handshake of its own.
 #[derive(Clone)]
 pub(super) struct Tls {
@@ -37,18 +40,30 @@ impl fmt::Debug for Tls {
 pub(super) type Stream =
     <<MakeRustlsConnect as MakeTlsConnect<TcpStream>>::TlsConnect as TlsConnect<TcpStream>>::Stream;
 
-/// A handshake that did not complete, and whether the certificate is why.
+/// Why a handshake did not complete.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Cause {
+    /// The server's certificate does not verify.
+    Certificate,
+    /// The server ended the handshake for another reason of TLS's: it asks for a client
+    /// certificate there is none of, or shares no protocol version.
+    Protocol,
+    /// The connection failed under the handshake.
+    Io,
+}
+
+/// A handshake that did not complete, and why.
 #[derive(Debug)]
 pub(super) struct Refused {
-    pub(super) untrusted: bool,
+    pub(super) cause: Cause,
 }
 
 impl fmt::Display for Refused {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(if self.untrusted {
-            "the server's certificate does not verify"
-        } else {
-            "the TLS handshake failed"
+        formatter.write_str(match self.cause {
+            Cause::Certificate => "the server's certificate does not verify",
+            Cause::Protocol => "the TLS handshake was ended",
+            Cause::Io => "the connection failed during the TLS handshake",
         })
     }
 }
@@ -73,10 +88,11 @@ impl TlsConnect<TcpStream> for Secured {
                 .connect(stream)
                 .await
                 .map_err(|error| Refused {
-                    untrusted: matches!(
-                        rustls_error(&error),
-                        Some(RustlsError::InvalidCertificate(_))
-                    ),
+                    cause: match rustls_error(&error) {
+                        Some(RustlsError::InvalidCertificate(_)) => Cause::Certificate,
+                        Some(_) => Cause::Protocol,
+                        None => Cause::Io,
+                    },
                 })?;
             Ok(self.watch.over(stream))
         })
@@ -102,10 +118,19 @@ impl Tls {
         let builder = ClientConfig::builder_with_provider(Arc::clone(&provider))
             .with_safe_default_protocol_versions()
             .map_err(|_| invalid("mode"))?;
+        let no_roots = || {
+            ConnectorError::config(
+                "tls.ca is not set and the system holds no trusted roots to check the server with",
+            )
+            .with_code(TLS_MATERIAL_INVALID)
+        };
         let wanted = match tls.mode {
             TlsMode::Require => None,
             TlsMode::Disable | TlsMode::VerifyCa | TlsMode::VerifyFull => Some(Arc::new(
-                roots(tls.ca.as_deref()).map_err(|()| invalid("ca"))?,
+                roots(tls.ca.as_deref()).map_err(|bad| match bad {
+                    Roots::Invalid => invalid("ca"),
+                    Roots::Empty => no_roots(),
+                })?,
             )),
         };
         let builder = match (tls.mode, wanted) {
@@ -115,7 +140,7 @@ impl Tls {
             (TlsMode::VerifyCa, Some(roots)) => {
                 let inner = WebPkiServerVerifier::builder_with_provider(roots, provider)
                     .build()
-                    .map_err(|_| invalid("ca"))?;
+                    .map_err(|_| no_roots())?;
                 builder
                     .dangerous()
                     .with_custom_certificate_verifier(Arc::new(IgnoreName { inner }))
@@ -154,20 +179,33 @@ impl Tls {
     }
 }
 
+/// Why there are no roots to trust.
+enum Roots {
+    /// The PEM text configured is not certificates rustls accepts.
+    Invalid,
+    /// None is configured, and the system holds none.
+    Empty,
+}
+
 /// The certificates `pem` holds, or the system's where there is none.
-fn roots(pem: Option<&str>) -> Result<RootCertStore, ()> {
+fn roots(pem: Option<&str>) -> Result<RootCertStore, Roots> {
     let mut roots = RootCertStore::empty();
-    match pem {
-        Some(pem) => {
-            for certificate in CertificateDer::pem_slice_iter(pem.as_bytes()) {
-                roots.add(certificate.map_err(|_| ())?).map_err(|_| ())?;
-            }
+    if let Some(pem) = pem {
+        for certificate in CertificateDer::pem_slice_iter(pem.as_bytes()) {
+            roots
+                .add(certificate.map_err(|_| Roots::Invalid)?)
+                .map_err(|_| Roots::Invalid)?;
         }
-        None => {
-            roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+        if roots.is_empty() {
+            return Err(Roots::Invalid);
+        }
+    } else {
+        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+        if roots.is_empty() {
+            return Err(Roots::Empty);
         }
     }
-    if roots.is_empty() { Err(()) } else { Ok(roots) }
+    Ok(roots)
 }
 
 /// The private key `pem` holds, in any form rustls reads.
@@ -270,16 +308,16 @@ impl ServerCertVerifier for AnyCertificate {
     }
 }
 
-/// Whether `error`'s causes include a handshake refused for its certificate.
-pub(super) fn untrusted(error: &tokio_postgres::Error) -> bool {
+/// Why the handshake `error` ended failed, where it did.
+pub(super) fn cause(error: &tokio_postgres::Error) -> Option<Cause> {
     let mut cause = error.source();
     while let Some(next) = cause {
         if let Some(refused) = next.downcast_ref::<Refused>() {
-            return refused.untrusted;
+            return Some(refused.cause);
         }
         cause = next.source();
     }
-    false
+    None
 }
 
 /// Whether `error` is the driver's report that the server answered a request for TLS with no.

@@ -1,157 +1,145 @@
 use nurt_connector::ConnectorErrorKind::{Auth, Config, Data, Internal, Transient};
 
-use super::errors::classified;
+use super::errors::{Failure, Objects, classify};
+
+fn server<'a>(sqlstate: &'a str, message: &'a str) -> Failure<'a> {
+    Failure::Server {
+        sqlstate,
+        message,
+        objects: Objects::default(),
+    }
+}
 
 #[test]
 fn the_sqlstate_map() {
     let table = [
-        (None, Transient, Some("connection_lost")),
-        (Some("08000"), Transient, Some("connection_lost")),
-        (Some("08006"), Transient, Some("connection_lost")),
-        (Some("57P01"), Transient, Some("connection_lost")),
-        (Some("57P02"), Transient, Some("connection_lost")),
-        (Some("57P03"), Transient, Some("connection_lost")),
-        (Some("40001"), Transient, Some("serialization_failed")),
-        (Some("40P01"), Transient, Some("deadlock")),
-        (Some("55P03"), Transient, Some("lock_timeout")),
-        (Some("53100"), Transient, Some("disk_full")),
-        (Some("53300"), Transient, Some("too_many_connections")),
-        (Some("57014"), Transient, Some("statement_timeout")),
-        (Some("28000"), Auth, Some("login_failed")),
-        (Some("28P01"), Auth, Some("login_failed")),
-        (Some("42501"), Config, Some("permission_denied")),
-        (Some("3D000"), Config, Some("database_missing")),
-        (Some("3F000"), Config, Some("schema_missing")),
-        (Some("22001"), Data, Some("value_refused")),
-        (Some("22P02"), Data, Some("value_refused")),
-        (Some("23505"), Data, Some("value_refused")),
-        (Some("23502"), Data, Some("value_refused")),
-        (Some("42P01"), Internal, None),
-        (Some("40002"), Internal, None),
-        (Some("57P04"), Internal, None),
-        (Some("53200"), Internal, None),
-        (Some("X"), Internal, None),
+        ("08000", Transient, Some("connection_lost")),
+        ("08006", Transient, Some("connection_lost")),
+        ("57P01", Transient, Some("connection_lost")),
+        ("57P02", Transient, Some("connection_lost")),
+        ("57P03", Transient, Some("connection_lost")),
+        ("40001", Transient, Some("serialization_failed")),
+        ("40P01", Transient, Some("deadlock")),
+        ("55P03", Transient, Some("lock_timeout")),
+        ("53100", Transient, Some("disk_full")),
+        ("53300", Transient, Some("too_many_connections")),
+        ("57014", Transient, Some("statement_timeout")),
+        ("28000", Auth, Some("login_failed")),
+        ("28P01", Auth, Some("login_failed")),
+        ("42501", Config, Some("permission_denied")),
+        ("3D000", Config, Some("database_missing")),
+        ("3F000", Config, Some("schema_missing")),
+        ("22001", Data, Some("value_refused")),
+        ("22P02", Data, Some("value_refused")),
+        ("23505", Data, Some("value_refused")),
+        ("23502", Data, Some("value_refused")),
+        ("42P01", Internal, None),
+        ("40002", Internal, None),
+        ("57P04", Internal, None),
+        ("53200", Internal, None),
+        ("P0001", Internal, None),
+        ("X", Internal, None),
     ];
     for (sqlstate, kind, code) in table {
-        let error = classified("running a statement", sqlstate, "the text");
-        assert_eq!(error.kind(), kind, "{sqlstate:?}");
-        assert_eq!(error.code(), code, "{sqlstate:?}");
+        let error = classify("running a statement", server(sqlstate, "the text"));
+        assert_eq!(error.kind(), kind, "{sqlstate}");
+        assert_eq!(error.code(), code, "{sqlstate}");
+    }
+}
+
+/// A failure that is not the server's is retried only where the connection is what failed.
+#[test]
+fn a_failure_that_is_not_the_servers_is_retried_only_where_the_connection_failed() {
+    let lost = classify("running a statement", Failure::Lost("connection closed"));
+    assert_eq!(lost.kind(), Transient);
+    assert_eq!(lost.code(), Some("connection_lost"));
+    for text in [
+        "error serializing parameter 1",
+        "error deserializing column 2",
+        "query returned an unexpected number of rows",
+        "invalid configuration",
+        "unexpected message from server",
+        "error encoding message to server",
+    ] {
+        let driver = classify("running a statement", Failure::Driver(text));
+        assert_eq!(driver.kind(), Internal, "{text}");
+        assert_eq!(driver.code(), None, "{text}");
+        assert_eq!(driver.to_string(), format!("running a statement: {text}"));
     }
 }
 
 #[test]
-fn a_message_starts_with_what_was_done_and_holds_the_state_and_the_text() {
-    let error = classified("running a statement", Some("23505"), "duplicate key");
+fn a_message_starts_with_what_was_done() {
     assert_eq!(
-        error.to_string(),
-        "running a statement: 23505: duplicate key"
+        classify("connecting", Failure::Lost("connection closed")).to_string(),
+        "connecting: connection closed"
     );
-    let error = classified("connecting", None, "connection closed");
-    assert_eq!(error.to_string(), "connecting: connection closed");
+    assert_eq!(
+        classify("inserting", server("23505", "duplicate key")).to_string(),
+        "inserting: 23505: duplicate key"
+    );
 }
 
-mod stream {
-    use std::{
-        io,
-        pin::Pin,
-        task::{Context, Poll},
-    };
-
-    use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
-
-    use super::super::{login::Allowed, tls::Refused, watch::Watch};
-
-    /// A sink that counts what is flushed and shut down.
-    #[derive(Default)]
-    struct Counting {
-        flushes: u32,
-        shutdowns: u32,
-        written: Vec<u8>,
-    }
-
-    impl AsyncWrite for Counting {
-        fn poll_write(
-            mut self: Pin<&mut Self>,
-            _: &mut Context<'_>,
-            bytes: &[u8],
-        ) -> Poll<io::Result<usize>> {
-            self.written.extend(bytes);
-            Poll::Ready(Ok(bytes.len()))
-        }
-
-        fn poll_flush(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-            self.flushes += 1;
-            Poll::Ready(Ok(()))
-        }
-
-        fn poll_shutdown(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-            self.shutdowns += 1;
-            Poll::Ready(Ok(()))
-        }
-    }
-
-    #[tokio::test]
-    async fn the_stream_passes_writes_flushes_and_shutdowns_on() {
-        let mut watched = Watch::new(Allowed::default()).over(Counting::default());
-        watched.write_all(b"startup").await.expect("a write");
-        watched.flush().await.expect("a flush");
-        watched.shutdown().await.expect("a shutdown");
-        let Counting {
-            flushes,
-            shutdowns,
-            written,
-        } = &watched_into_inner(watched);
-        assert_eq!(written, b"startup");
-        assert_eq!((*flushes, *shutdowns), (1, 1));
-    }
-
-    fn watched_into_inner(watched: super::super::watch::Watched<Counting>) -> Counting {
-        watched.into_inner()
-    }
-
-    #[tokio::test]
-    async fn the_stream_passes_reads_on_unchanged_and_ends_a_refused_login() {
-        let ok = [b'R', 0, 0, 0, 8, 0, 0, 0, 0, b'Z', 0, 0, 0, 5, b'I'];
-        let (mut server, client) = tokio::io::duplex(64);
-        let watch = Watch::new(Allowed::default());
-        let mut watched = watch.over(client);
-        server.write_all(&ok).await.expect("a write");
-        let mut read = [0_u8; 15];
-        watched.read_exact(&mut read).await.expect("a read");
-        assert_eq!(read, ok);
-        assert_eq!(watch.stopped(), None);
-
-        // The login is over: what follows is not followed.
-        server
-            .write_all(&[b'R', 0, 0, 0, 12, 0, 0, 0, 5])
-            .await
-            .expect("a write");
-        let mut read = [0_u8; 9];
-        watched.read_exact(&mut read).await.expect("a read");
-
-        let (mut server, client) = tokio::io::duplex(64);
-        let watch = Watch::new(Allowed::default());
-        let mut watched = watch.over(client);
-        server
-            .write_all(&[b'R', 0, 0, 0, 12, 0, 0, 0, 5, 1, 2, 3, 4])
-            .await
-            .expect("a write");
-        let mut read = [0_u8; 13];
-        let error = watched
-            .read_exact(&mut read)
-            .await
-            .expect_err("a refused login");
-        assert_eq!(error.kind(), io::ErrorKind::Other);
-        assert!(watch.stopped().is_some());
-    }
-
-    #[test]
-    fn a_refusal_says_why() {
-        assert_ne!(
-            Refused { untrusted: true }.to_string(),
-            Refused { untrusted: false }.to_string()
+#[test]
+fn the_text_of_a_class_that_names_no_value_is_kept() {
+    for sqlstate in [
+        "08006", "0A000", "23505", "25P02", "40001", "42P01", "53100", "54000", "55P03", "57014",
+        "58030",
+    ] {
+        let error = classify("running", server(sqlstate, "the server's own text"));
+        assert_eq!(
+            error.to_string(),
+            format!("running: {sqlstate}: the server's own text")
         );
-        assert!(!Refused { untrusted: true }.to_string().is_empty());
-        assert!(!Refused { untrusted: false }.to_string().is_empty());
     }
+}
+
+#[test]
+fn the_text_of_any_other_class_is_not() {
+    for (sqlstate, condition) in [
+        ("22P02", "invalid_text_representation"),
+        ("22003", "numeric_value_out_of_range"),
+        ("22999", "data_exception"),
+        ("28P01", "invalid_password"),
+        ("28000", "invalid_authorization_specification"),
+        ("3D000", "invalid_catalog_name"),
+        ("3F000", "invalid_schema_name"),
+        ("P0001", "raise_exception"),
+        ("P0002", "plpgsql_error"),
+        ("XX001", "internal_error"),
+        ("99999", "error"),
+        ("0B000", "error"),
+    ] {
+        let error = classify(
+            "running",
+            server(sqlstate, "invalid input syntax: \"nurt-secret-value\""),
+        );
+        assert_eq!(
+            error.to_string(),
+            format!("running: {sqlstate} {condition}")
+        );
+        assert!(!format!("{error:?}").contains("nurt-secret-value"));
+    }
+}
+
+#[test]
+fn the_objects_a_server_names_are_kept_and_nothing_else() {
+    let error = classify(
+        "running",
+        Failure::Server {
+            sqlstate: "22001",
+            message: "value too long for type character varying(3): \"nurt-secret-value\"",
+            objects: Objects {
+                schema: Some("public"),
+                table: Some("t"),
+                column: Some("c"),
+                constraint: None,
+                datatype: Some("varchar"),
+            },
+        },
+    );
+    assert_eq!(
+        error.to_string(),
+        "running: 22001 string_data_right_truncation; schema \"public\", table \"t\", column \"c\", data type \"varchar\""
+    );
 }

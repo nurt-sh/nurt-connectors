@@ -225,6 +225,8 @@ async fn a_wrong_password_is_an_auth_error_that_does_not_quote_it() {
     for text in [error.to_string(), format!("{error:?}")] {
         assert!(!text.contains(password), "{text}");
         assert!(!text.contains("wr@ng"), "{text}");
+        assert!(!text.contains(&database.user), "{text}");
+        assert!(!text.contains(&database.name), "{text}");
     }
 }
 
@@ -640,4 +642,129 @@ async fn a_cleartext_role_is_refused_unless_allowed() {
         .await
         .expect("a clear-text login that is allowed");
     client.query_one("SELECT 1", &[]).await.expect("an answer");
+}
+
+#[tokio::test]
+async fn a_server_message_that_quotes_a_value_is_not_kept() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let client = dial(&configuration(&database, "localhost", &trusting(&database)))
+        .await
+        .expect("a connection");
+    let error = client
+        .batch_execute("SELECT 'nurt-secret-value'::int")
+        .await
+        .map_err(super::errors::failed("running"))
+        .expect_err("text that is not an integer");
+    assert_eq!(error.kind(), ConnectorErrorKind::Data);
+    assert_eq!(
+        error.to_string(),
+        "running: 22P02 invalid_text_representation"
+    );
+    for text in [error.to_string(), format!("{error:?}")] {
+        assert!(!text.contains("nurt-secret-value"), "{text}");
+    }
+    // A class whose text names a schema object keeps it.
+    let error = client
+        .batch_execute("SELECT * FROM no_such_table")
+        .await
+        .map_err(super::errors::failed("running"))
+        .expect_err("a table that is not there");
+    assert!(error.to_string().contains("no_such_table"), "{error}");
+}
+
+#[tokio::test]
+async fn a_database_that_is_not_there_is_named_by_no_message() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let mut config = configuration(&database, "localhost", &trusting(&database));
+    config.database = Some("nurt_no_such_database".to_owned());
+    let error = dial(&config)
+        .await
+        .expect_err("a database that is not there");
+    // The role may not connect to it, or it is not there: either is the server's refusal.
+    assert!(
+        matches!(error.code(), Some("database_missing" | "login_failed")),
+        "{error}"
+    );
+    for text in [error.to_string(), format!("{error:?}")] {
+        assert!(!text.contains("nurt_no_such_database"), "{text}");
+        assert!(!text.contains(&database.user), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_failure_of_the_driver_is_not_retried() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let client = dial(&configuration(&database, "localhost", &trusting(&database)))
+        .await
+        .expect("a connection");
+    // A parameter that cannot be encoded as the statement's type.
+    let unencodable = client
+        .query("SELECT $1::int4", &[&"not an integer"])
+        .await
+        .map_err(super::errors::failed("running"))
+        .expect_err("a value that is not an integer");
+    assert_eq!(unencodable.kind(), ConnectorErrorKind::Internal);
+    assert_eq!(unencodable.code(), None);
+    // A query that returns no row where one is asked for.
+    let none = client
+        .query_one("SELECT 1 WHERE false", &[])
+        .await
+        .map_err(super::errors::failed("running"))
+        .expect_err("no row");
+    assert_eq!(none.kind(), ConnectorErrorKind::Internal);
+    assert_eq!(none.code(), None);
+    // The connection is not what failed, and still answers.
+    client.query_one("SELECT 1", &[]).await.expect("an answer");
+}
+
+/// A server that agrees to TLS, then says `after` instead of a handshake.
+async fn agreeing_then(after: &'static [u8]) -> (u16, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+    let port = listener.local_addr().expect("an address").port();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("a client");
+        let mut request = [0_u8; 8];
+        socket
+            .read_exact(&mut request)
+            .await
+            .expect("an SSLRequest");
+        socket.write_all(b"S").await.expect("an answer");
+        socket.write_all(after).await.expect("a reply");
+        // Holds the connection until the client has answered, or ends it where there is nothing.
+        if !after.is_empty() {
+            time::sleep(Duration::from_millis(500)).await;
+        }
+    });
+    (port, server)
+}
+
+#[tokio::test]
+async fn a_handshake_the_server_ends_is_told_from_one_the_connection_fails() {
+    let (port, server) = agreeing_then(b"\x16\x03\x03\x00\x05garbage").await;
+    let error = dial(&asked(port, true, &json!({})))
+        .await
+        .expect_err("a handshake that is not TLS's");
+    assert_eq!(error.kind(), ConnectorErrorKind::Config);
+    assert_eq!(error.code(), Some("tls_handshake_failed"));
+    server.await.expect("the stub ends");
+
+    // The connection ends under the handshake.
+    let (port, server) = agreeing_then(b"").await;
+    let mut config = asked(port, true, &json!({}));
+    config.timeouts.connect = Duration::from_millis(200);
+    let error = dial(&config)
+        .await
+        .expect_err("a handshake that does not come");
+    assert_eq!(error.kind(), ConnectorErrorKind::Transient);
+    assert_eq!(error.code(), Some("connection_lost"));
+    server.await.expect("the stub ends");
 }

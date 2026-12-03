@@ -1,6 +1,14 @@
 //! What Postgres's errors are to the engine: a kind and a code, and a message that holds no value.
+//!
+//! A server's message text can quote what it was given: a value that is not an integer, the
+//! user a login failed for, the database that does not exist. So its text is kept only for the
+//! classes of SQLSTATE whose messages name schema objects and conditions, which [`TEXT_CLASSES`]
+//! lists, and every other class, and any class that is not listed, is described by its SQLSTATE
+//! and the condition's name, with the identifiers of the schema objects the server names in
+//! fields of their own. The `DETAIL`, `HINT` and `WHERE` fields are never kept, and no driver
+//! error is attached as a cause, since its `Debug` holds them.
 
-use std::error::Error as _;
+use std::{error::Error as _, io};
 
 use nurt_connector::{ConnectorError, ConnectorErrorKind};
 use tokio_postgres::Error;
@@ -35,21 +43,108 @@ pub(crate) const VALUE_REFUSED: &str = "value_refused";
 pub(crate) const TLS_UNTRUSTED: &str = "tls_untrusted";
 /// The code of a server that offers no TLS where the configuration requires it.
 pub(crate) const TLS_UNAVAILABLE: &str = "tls_unavailable";
+/// The code of a TLS handshake the server ended for a reason that is not its certificate: it
+/// asks for a client certificate the configuration lacks, or shares no protocol version.
+pub(crate) const TLS_HANDSHAKE_FAILED: &str = "tls_handshake_failed";
+
+/// The classes of SQLSTATE whose message text is kept: connection and feature conditions, the
+/// violations of constraints (their values are in `DETAIL`, which is dropped), transaction
+/// states and aborts, syntax and access rule violations, resource limits and operator
+/// interventions, and system errors.
+const TEXT_CLASSES: [&str; 11] = [
+    "08", "0A", "23", "25", "40", "42", "53", "54", "55", "57", "58",
+];
+
+/// The names of the conditions most often met, by SQLSTATE; a class's own name stands for the
+/// others.
+const CONDITIONS: [(&str, &str); 14] = [
+    ("22001", "string_data_right_truncation"),
+    ("22003", "numeric_value_out_of_range"),
+    ("22007", "invalid_datetime_format"),
+    ("22008", "datetime_field_overflow"),
+    ("22012", "division_by_zero"),
+    ("22021", "character_not_in_repertoire"),
+    ("22P02", "invalid_text_representation"),
+    ("22P05", "untranslatable_character"),
+    ("28000", "invalid_authorization_specification"),
+    ("28P01", "invalid_password"),
+    ("3D000", "invalid_catalog_name"),
+    ("3F000", "invalid_schema_name"),
+    ("P0001", "raise_exception"),
+    ("XX000", "internal_error"),
+];
+
+/// The names of the classes.
+const CLASSES: [(&str, &str); 6] = [
+    ("22", "data_exception"),
+    ("28", "invalid_authorization_specification"),
+    ("3D", "invalid_catalog_name"),
+    ("3F", "invalid_schema_name"),
+    ("P0", "plpgsql_error"),
+    ("XX", "internal_error"),
+];
+
+/// The schema objects a server names in fields of their own, which hold identifiers and no value.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Objects<'a> {
+    pub(super) schema: Option<&'a str>,
+    pub(super) table: Option<&'a str>,
+    pub(super) column: Option<&'a str>,
+    pub(super) constraint: Option<&'a str>,
+    pub(super) datatype: Option<&'a str>,
+}
+
+/// What failed, as far as the connector tells apart.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Failure<'a> {
+    /// The server answered with an error.
+    Server {
+        sqlstate: &'a str,
+        message: &'a str,
+        objects: Objects<'a>,
+    },
+    /// The connection ended, or could not be used: an I/O error, or the driver's report that it
+    /// is closed. Its text is the operating system's or the driver's.
+    Lost(&'a str),
+    /// The driver refused to do what was asked, as it does for a value it cannot encode or a
+    /// row that is not the shape asked for: a mistake of the caller's or of the connector's,
+    /// which retrying does not mend.
+    Driver(&'a str),
+}
 
 /// `error` as the connector's error for `what` was being done, which the message starts with.
-///
-/// The message is `what`, then the SQLSTATE and Postgres's own message text. It never holds the
-/// `DETAIL` field, which quotes row values, nor any parameter, and no source is attached, since
-/// a driver error's `Debug` holds both.
 pub(crate) fn failed(what: &'static str) -> impl Fn(Error) -> ConnectorError {
     move |error| match error.as_db_error() {
-        Some(db) => classified(what, Some(db.code().code()), db.message()),
-        None => classified(what, None, &described(&error)),
+        Some(db) => classify(
+            what,
+            Failure::Server {
+                sqlstate: db.code().code(),
+                message: db.message(),
+                objects: Objects {
+                    schema: db.schema(),
+                    table: db.table(),
+                    column: db.column(),
+                    constraint: db.constraint(),
+                    datatype: db.datatype(),
+                },
+            },
+        ),
+        None if lost(&error) => classify(what, Failure::Lost(&described(&error))),
+        // The driver's own line only: the cause of a value it could not encode is the value's
+        // type's to word.
+        None => classify(what, Failure::Driver(&error.to_string())),
     }
 }
 
-/// What a driver error that is not the server's says of itself: its own line and its cause,
-/// which for a failed login or a lost connection is an operating system's or the driver's text.
+/// Whether `error` is the connection's: the driver's report that it is closed, or an I/O error.
+pub(super) fn lost(error: &Error) -> bool {
+    error.is_closed()
+        || error
+            .source()
+            .is_some_and(<dyn std::error::Error>::is::<io::Error>)
+}
+
+/// What a driver error says of itself: its own line and its cause.
 pub(super) fn described(error: &Error) -> String {
     match error.source() {
         Some(source) => format!("{error}: {source}"),
@@ -57,36 +152,90 @@ pub(super) fn described(error: &Error) -> String {
     }
 }
 
-/// The error for `what` that the server answered `sqlstate` and `text` to, or, with no SQLSTATE,
-/// that the connection failed with `text`.
-pub(super) fn classified(what: &str, sqlstate: Option<&str>, text: &str) -> ConnectorError {
-    let (kind, code) = match sqlstate {
-        None => (ConnectorErrorKind::Transient, Some(CONNECTION_LOST)),
-        Some(state) => match (state, state.get(..2).unwrap_or_default()) {
-            ("57P01" | "57P02" | "57P03", _) | (_, "08") => {
-                (ConnectorErrorKind::Transient, Some(CONNECTION_LOST))
-            }
-            ("40001", _) => (ConnectorErrorKind::Transient, Some(SERIALIZATION_FAILED)),
-            ("40P01", _) => (ConnectorErrorKind::Transient, Some(DEADLOCK)),
-            ("55P03", _) => (ConnectorErrorKind::Transient, Some(LOCK_TIMEOUT)),
-            ("53100", _) => (ConnectorErrorKind::Transient, Some(DISK_FULL)),
-            ("53300", _) => (ConnectorErrorKind::Transient, Some(TOO_MANY_CONNECTIONS)),
-            ("57014", _) => (ConnectorErrorKind::Transient, Some(STATEMENT_TIMEOUT)),
-            (_, "28") => (ConnectorErrorKind::Auth, Some(LOGIN_FAILED)),
-            ("42501", _) => (ConnectorErrorKind::Config, Some(PERMISSION_DENIED)),
-            ("3D000", _) => (ConnectorErrorKind::Config, Some(DATABASE_MISSING)),
-            ("3F000", _) => (ConnectorErrorKind::Config, Some(SCHEMA_MISSING)),
-            (_, "22" | "23") => (ConnectorErrorKind::Data, Some(VALUE_REFUSED)),
-            _ => (ConnectorErrorKind::Internal, None),
-        },
+/// The kind and the code of an error the server answered `sqlstate` to.
+fn kind_and_code(sqlstate: &str) -> (ConnectorErrorKind, Option<&'static str>) {
+    use ConnectorErrorKind::{Auth, Config, Data, Internal, Transient};
+    match (sqlstate, class(sqlstate)) {
+        ("57P01" | "57P02" | "57P03", _) | (_, "08") => (Transient, Some(CONNECTION_LOST)),
+        ("40001", _) => (Transient, Some(SERIALIZATION_FAILED)),
+        ("40P01", _) => (Transient, Some(DEADLOCK)),
+        ("55P03", _) => (Transient, Some(LOCK_TIMEOUT)),
+        ("53100", _) => (Transient, Some(DISK_FULL)),
+        ("53300", _) => (Transient, Some(TOO_MANY_CONNECTIONS)),
+        ("57014", _) => (Transient, Some(STATEMENT_TIMEOUT)),
+        (_, "28") => (Auth, Some(LOGIN_FAILED)),
+        ("42501", _) => (Config, Some(PERMISSION_DENIED)),
+        ("3D000", _) => (Config, Some(DATABASE_MISSING)),
+        ("3F000", _) => (Config, Some(SCHEMA_MISSING)),
+        (_, "22" | "23") => (Data, Some(VALUE_REFUSED)),
+        _ => (Internal, None),
+    }
+}
+
+/// The class of a SQLSTATE: its first two characters.
+fn class(sqlstate: &str) -> &str {
+    sqlstate.get(..2).unwrap_or_default()
+}
+
+/// The condition `sqlstate` names, as the server's documentation does.
+fn condition(sqlstate: &str) -> &'static str {
+    let named = |table: &[(&'static str, &'static str)], key: &str| {
+        table
+            .iter()
+            .find(|(state, _)| *state == key)
+            .map(|(_, name)| *name)
     };
-    let message = match sqlstate {
-        Some(state) => format!("{what}: {state}: {text}"),
-        None => format!("{what}: {text}"),
+    named(&CONDITIONS, sqlstate)
+        .or_else(|| named(&CLASSES, class(sqlstate)))
+        .unwrap_or("error")
+}
+
+/// The error for `what` that `failure` came to.
+pub(super) fn classify(what: &str, failure: Failure<'_>) -> ConnectorError {
+    use ConnectorErrorKind::{Internal, Transient};
+    let (kind, code, message) = match failure {
+        Failure::Lost(text) => (Transient, Some(CONNECTION_LOST), format!("{what}: {text}")),
+        Failure::Driver(text) => (Internal, None, format!("{what}: {text}")),
+        Failure::Server {
+            sqlstate,
+            message,
+            objects,
+        } => {
+            let (kind, code) = kind_and_code(sqlstate);
+            let text = if TEXT_CLASSES.contains(&class(sqlstate)) {
+                format!("{what}: {sqlstate}: {message}")
+            } else {
+                format!(
+                    "{what}: {sqlstate} {}{}",
+                    condition(sqlstate),
+                    named_objects(objects)
+                )
+            };
+            (kind, code, text)
+        }
     };
     let error = ConnectorError::new(kind, message);
     match code {
         Some(code) => error.with_code(code),
         None => error,
+    }
+}
+
+/// The objects the server named, as `; table "t", column "c"`, or nothing.
+fn named_objects(objects: Objects<'_>) -> String {
+    let named: Vec<String> = [
+        ("schema", objects.schema),
+        ("table", objects.table),
+        ("column", objects.column),
+        ("constraint", objects.constraint),
+        ("data type", objects.datatype),
+    ]
+    .into_iter()
+    .filter_map(|(what, name)| name.map(|name| format!("{what} {name:?}")))
+    .collect();
+    if named.is_empty() {
+        String::new()
+    } else {
+        format!("; {}", named.join(", "))
     }
 }

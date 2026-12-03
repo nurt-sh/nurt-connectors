@@ -209,3 +209,57 @@ fn a_long_message_that_is_not_authentication_is_skipped_not_held() {
     assert_eq!(follow_whole(&bytes, NOTHING), Ok(Progress::Done));
     assert_split_alike(&bytes[..300], NOTHING);
 }
+
+#[test]
+fn a_weak_request_after_sasl_began_is_refused() {
+    let mut bytes = authentication(10, b"SCRAM-SHA-256\0\0");
+    bytes.extend(authentication(11, b"r=abc,s=def,i=4096"));
+    bytes.extend(authentication(3, b""));
+    bytes.extend(authentication(0, b""));
+    assert_eq!(
+        follow_whole(&bytes, NOTHING),
+        Err(Stop::Refused(Method::Cleartext))
+    );
+    assert_split_alike(&bytes, NOTHING);
+    let mut bytes = authentication(10, b"SCRAM-SHA-256\0\0");
+    bytes.extend(authentication(5, &[1, 2, 3, 4]));
+    assert_eq!(
+        follow_whole(&bytes, NOTHING),
+        Err(Stop::Refused(Method::Md5))
+    );
+}
+
+#[test]
+fn a_stop_is_kept() {
+    let bad = [b'R', 0xff, 0xff, 0xff, 0xff];
+    let refused = authentication(5, &[1, 2, 3, 4]);
+    for (bytes, stop) in [
+        (bad.to_vec(), Stop::Malformed),
+        (refused, Stop::Refused(Method::Md5)),
+    ] {
+        let mut follower = Follower::default();
+        assert_eq!(follower.follow(&bytes, NOTHING), Err(stop));
+        // Whatever follows, in any amount, is the same stop and no panic.
+        for later in [&b""[..], b"x", &bytes, &[0; 64]] {
+            assert_eq!(follower.follow(later, NOTHING), Err(stop), "{later:?}");
+        }
+    }
+}
+
+#[test]
+fn the_follower_knows_whether_a_password_was_asked_for() {
+    let mut follower = Follower::default();
+    follower
+        .follow(&message(b'N', b"SNOTICE\0\0"), NOTHING)
+        .expect("a notice");
+    assert!(!follower.asked_for_password());
+    follower
+        .follow(&authentication(10, b"SCRAM-SHA-256\0\0"), NOTHING)
+        .expect("sasl");
+    assert!(follower.asked_for_password());
+    let mut follower = Follower::default();
+    follower
+        .follow(&authentication(0, b""), NOTHING)
+        .expect("trust");
+    assert!(!follower.asked_for_password());
+}

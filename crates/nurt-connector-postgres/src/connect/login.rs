@@ -17,6 +17,7 @@ const LONGEST_AUTHENTICATION: i32 = 8 * 1024;
 const CLEARTEXT: i32 = 3;
 const MD5: i32 = 5;
 const OK: i32 = 0;
+const SASL: i32 = 10;
 
 /// Which of the two weaker ways of logging in the configuration allows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,6 +69,8 @@ enum Place {
     Skip { rest: u32 },
     /// `AuthenticationOk` went by.
     Done,
+    /// Following ended with this, which every later call answers with again.
+    Stopped(Stop),
 }
 
 /// The state of following one connection's backend messages.
@@ -77,6 +80,7 @@ enum Place {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Follower {
     place: Place,
+    asked: bool,
 }
 
 impl Default for Follower {
@@ -86,16 +90,26 @@ impl Default for Follower {
                 bytes: [0; 5],
                 held: 0,
             },
+            asked: false,
         }
     }
 }
 
 impl Follower {
+    /// Whether the server has asked for a password, in any way.
+    pub(super) fn asked_for_password(&self) -> bool {
+        self.asked
+    }
+
     /// Follows `bytes`, the next ones the server sent, under what `allowed` says.
     pub(super) fn follow(&mut self, bytes: &[u8], allowed: Allowed) -> Result<Progress, Stop> {
+        if let Place::Stopped(stop) = self.place {
+            return Err(stop);
+        }
         for &byte in bytes {
             match &mut self.place {
                 Place::Done => break,
+                Place::Stopped(stop) => return Err(*stop),
                 Place::Skip { rest } => {
                     *rest -= 1;
                     if *rest == 0 {
@@ -109,7 +123,11 @@ impl Follower {
                     header[*held] = byte;
                     *held += 1;
                     if *held == header.len() {
-                        self.place = Self::after_header(*header)?;
+                        let (place, stop) = Self::settle(Self::after_header(*header));
+                        self.place = place;
+                        if let Some(stop) = stop {
+                            return Err(stop);
+                        }
                     }
                 }
                 Place::Code {
@@ -121,7 +139,13 @@ impl Follower {
                     *held += 1;
                     if *held == code.len() {
                         let rest = *rest;
-                        self.place = Self::after_code(i32::from_be_bytes(*code), rest, allowed)?;
+                        let code = i32::from_be_bytes(*code);
+                        self.asked |= matches!(code, CLEARTEXT | MD5 | SASL);
+                        let (place, stop) = Self::settle(Self::after_code(code, rest, allowed));
+                        self.place = place;
+                        if let Some(stop) = stop {
+                            return Err(stop);
+                        }
                     }
                 }
             }
@@ -131,6 +155,14 @@ impl Follower {
         } else {
             Progress::Following
         })
+    }
+
+    /// The place a step came to, which is a stop that is kept, and the stop where it is one.
+    fn settle(step: Result<Place, Stop>) -> (Place, Option<Stop>) {
+        match step {
+            Ok(next) => (next, None),
+            Err(why) => (Place::Stopped(why), Some(why)),
+        }
     }
 
     /// Where a message goes on from its type and length.
