@@ -30,6 +30,9 @@ rustls = { version = "0.23.45", default-features = false, features = [
   "aws_lc_rs",
   "std",
 ] } # the client side of TLS: the connector's, with the engine's provider (aws-lc-rs), and the tests'
+tokio-rustls = { version = "0.26.5", default-features = false, features = [
+  "aws_lc_rs",
+] } # the server side of TLS in the tests that stand in for a server that asks for a weaker login
 tokio-postgres-rustls = "0.14.0" # tokio-postgres over rustls: the TLS handshake the connector dials with, and the tests'
 rustls-native-certs = { version = "0.8.5", default-features = false } # the system's trusted roots, which a connection trusts where its configuration names no CA
 parking_lot = "0.12.5" # the pool's idle list, a lock that is never held across an await

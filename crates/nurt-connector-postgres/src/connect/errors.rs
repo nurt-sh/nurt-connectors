@@ -21,6 +21,8 @@ pub(crate) const TOO_MANY_CONNECTIONS: &str = "too_many_connections";
 pub(crate) const STATEMENT_TIMEOUT: &str = "statement_timeout";
 /// The code of a login the server refused.
 pub(crate) const LOGIN_FAILED: &str = "login_failed";
+/// The code of a server that asked for a way of logging in the configuration does not allow.
+pub(crate) const LOGIN_METHOD_REFUSED: &str = "login_method_refused";
 /// The code of a statement the role is not allowed.
 pub(crate) const PERMISSION_DENIED: &str = "permission_denied";
 /// The code of a database that does not exist.

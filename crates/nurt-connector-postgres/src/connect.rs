@@ -2,12 +2,14 @@
 //! settings. The destination and the sources dial only through this.
 
 mod errors;
+mod login;
 mod pool;
 #[cfg(test)]
 mod server_tests;
 #[cfg(test)]
 mod tests;
 mod tls;
+mod watch;
 
 use std::{sync::Arc, time::Duration};
 
@@ -23,7 +25,12 @@ use tokio_postgres::{
     tls::TlsStream,
 };
 
-use self::{errors::classified, tls::Tls};
+use self::{
+    errors::classified,
+    login::{Allowed, Method, Stop},
+    tls::Tls,
+    watch::Watch,
+};
 use crate::{
     ConnectionConfig, Timeouts,
     config::{CONNECTION_MISSING, Target},
@@ -48,6 +55,7 @@ pub(crate) struct Dialer {
     /// `None` where the configuration allows plaintext and asks for no TLS.
     tls: Option<Tls>,
     channel_binding: ChannelBinding,
+    allowed: Allowed,
     timeouts: Timeouts,
 }
 
@@ -67,6 +75,10 @@ impl Dialer {
                 crate::ChannelBinding::Prefer => ChannelBinding::Prefer,
                 crate::ChannelBinding::Require => ChannelBinding::Require,
                 crate::ChannelBinding::Disable => ChannelBinding::Disable,
+            },
+            allowed: Allowed {
+                cleartext: config.login.allow_cleartext,
+                md5: config.login.allow_md5,
             },
             timeouts: config.timeouts,
         })
@@ -110,16 +122,22 @@ impl Dialer {
             config.password(password.expose());
         }
         let stream = self.socket().await?;
-        // The one place the stream the protocol runs over is made: TLS wraps the socket, or in
-        // plaintext the socket itself is it.
+        // The one place the stream the protocol runs over is made: above TLS, or in plaintext
+        // the socket itself, and either way one that watches the login go by.
+        let watch = Watch::new(self.allowed);
         let client = if let Some(tls) = &self.tls {
-            let secured = tls.connector(&self.target.host);
-            let (client, connection) =
-                config.connect_raw(stream, secured).await.map_err(refused)?;
+            let secured = tls.connector(&self.target.host, watch.clone());
+            let (client, connection) = config
+                .connect_raw(stream, secured)
+                .await
+                .map_err(|error| refused(error, &watch))?;
             drive(connection);
             client
         } else {
-            let (client, connection) = config.connect_raw(stream, NoTls).await.map_err(refused)?;
+            let (client, connection) = config
+                .connect_raw(watch.over(stream), NoTls)
+                .await
+                .map_err(|error| refused(error, &watch))?;
             drive(connection);
             client
         };
@@ -153,9 +171,28 @@ where
     });
 }
 
-/// `error`, which ended a login, as the connector's: a certificate that does not verify, a
+/// `error`, which ended a login, as the connector's: a login method refused, a certificate that does not verify, a
 /// server with no TLS, a login that did not complete, or as `failed` has it.
-fn refused(error: tokio_postgres::Error) -> ConnectorError {
+fn refused(error: tokio_postgres::Error, watch: &Watch) -> ConnectorError {
+    match watch.stopped() {
+        Some(Stop::Refused(method)) => {
+            let (way, setting) = match method {
+                Method::Cleartext => ("the password in the clear", "login.allow_cleartext"),
+                Method::Md5 => ("an MD5 login", "login.allow_md5"),
+            };
+            return ConnectorError::new(
+                ConnectorErrorKind::Auth,
+                format!("connecting: the server asked for {way}, which {setting} does not allow"),
+            )
+            .with_code(errors::LOGIN_METHOD_REFUSED);
+        }
+        Some(Stop::Malformed) => {
+            return ConnectorError::internal(
+                "connecting: the server's messages of the login are not the protocol's",
+            );
+        }
+        None => {}
+    }
     if tls::untrusted(&error) {
         return ConnectorError::config("connecting: the server's certificate does not verify")
             .with_code(errors::TLS_UNTRUSTED);

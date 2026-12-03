@@ -1,16 +1,23 @@
 //! The tests of dialing that need a server: the testkit's, which they skip where none can run.
 
-use std::{fs, time::Duration};
+use std::{fs, sync::Arc, time::Duration};
 
 use connectors_testkit::{Database, Postgres};
 use nurt_connector::{ConnectorError, ConnectorErrorKind};
-use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair, generate_simple_self_signed};
+use rustls::{
+    ServerConfig,
+    crypto::aws_lc_rs,
+    pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
+};
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
     net::TcpListener,
+    task::JoinHandle,
     time,
 };
+use tokio_rustls::TlsAcceptor;
 
 use super::{Dialer, Purpose, pool::Pool};
 use crate::ConnectionConfig;
@@ -347,4 +354,157 @@ async fn a_pool_does_not_keep_a_broken_connection() {
         .expect("a pid")
         .get(0);
     assert_ne!(pid, again, "a broken connection was handed out again");
+}
+
+/// What a stub server read of the client after its request, if anything, in 500 milliseconds.
+async fn converse<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, request: &[u8]) -> Vec<u8> {
+    let mut length = [0_u8; 4];
+    stream.read_exact(&mut length).await.expect("a startup");
+    let size = usize::try_from(u32::from_be_bytes(length)).expect("a size");
+    stream
+        .read_exact(&mut vec![0_u8; size - 4])
+        .await
+        .expect("a startup");
+    stream.write_all(request).await.expect("a request");
+    stream.flush().await.expect("a request");
+    let mut sent = [0_u8; 256];
+    match time::timeout(Duration::from_millis(500), stream.read(&mut sent)).await {
+        Ok(Ok(count)) => sent[..count].to_vec(),
+        _ => Vec::new(),
+    }
+}
+
+/// A TLS server's side for the name `localhost`.
+fn acceptor() -> TlsAcceptor {
+    let certified =
+        generate_simple_self_signed(vec!["localhost".to_owned()]).expect("a certificate");
+    let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(
+        certified.signing_key.serialize_der(),
+    ));
+    let config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_no_client_auth()
+        .with_single_cert(vec![certified.cert.der().clone()], key)
+        .expect("a server configuration");
+    TlsAcceptor::from(Arc::new(config))
+}
+
+/// A server that answers a startup with `request`, an authentication request, and says what the
+/// client sent next, if anything. It speaks TLS where `tls` is set.
+async fn asking(request: Vec<u8>, tls: bool) -> (u16, JoinHandle<Vec<u8>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+    let port = listener.local_addr().expect("an address").port();
+    let acceptor = tls.then(acceptor);
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("a client");
+        let Some(acceptor) = acceptor else {
+            return converse(&mut socket, &request).await;
+        };
+        let mut ssl_request = [0_u8; 8];
+        socket
+            .read_exact(&mut ssl_request)
+            .await
+            .expect("an SSLRequest");
+        socket.write_all(b"S").await.expect("an answer");
+        let mut stream = acceptor.accept(socket).await.expect("a handshake");
+        converse(&mut stream, &request).await
+    });
+    (port, server)
+}
+
+fn asked(port: u16, tls: bool, login: &Value) -> ConnectionConfig {
+    let mut config: ConnectionConfig = serde_json::from_value(json!({
+        "host": "127.0.0.1", "port": port, "user": "u", "password": "secret-password",
+        "tls": { "mode": if tls { "require" } else { "disable" } },
+        "login": login,
+    }))
+    .expect("a configuration");
+    config.allow_plaintext = !tls;
+    config
+}
+
+/// An authentication request: `code`, and `rest` after it.
+fn request(code: i32, rest: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![b'R'];
+    bytes.extend(i32::try_from(8 + rest.len()).expect("short").to_be_bytes());
+    bytes.extend(code.to_be_bytes());
+    bytes.extend(rest);
+    bytes
+}
+
+#[tokio::test]
+async fn a_weak_login_is_refused_unless_allowed() {
+    let cases = [
+        ("allow_cleartext", request(3, b""), "login.allow_cleartext"),
+        ("allow_md5", request(5, b"salt"), "login.allow_md5"),
+    ];
+    for tls in [false, true] {
+        for (allow, bytes, setting) in &cases {
+            let (port, server) = asking(bytes.clone(), tls).await;
+            let error = dial(&asked(port, tls, &json!({})))
+                .await
+                .expect_err("a login the configuration does not allow");
+            assert_eq!(error.kind(), ConnectorErrorKind::Auth, "{allow} tls {tls}");
+            assert_eq!(
+                error.code(),
+                Some("login_method_refused"),
+                "{allow} tls {tls}"
+            );
+            assert!(error.to_string().contains(setting), "{error}");
+            for text in [error.to_string(), format!("{error:?}")] {
+                assert!(!text.contains("secret-password"), "{text}");
+            }
+            assert!(
+                server.await.expect("the stub ends").is_empty(),
+                "the client answered a request that is refused: {allow} tls {tls}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_weak_login_is_taken_where_allowed() {
+    let cases = [
+        (
+            "allow_cleartext",
+            request(3, b""),
+            b"secret-password".as_slice(),
+        ),
+        ("allow_md5", request(5, b"salt"), b"md5".as_slice()),
+    ];
+    for tls in [false, true] {
+        for (allow, bytes, sent) in &cases {
+            let (port, server) = asking(bytes.clone(), tls).await;
+            let config = asked(port, tls, &json!({ *allow: true }));
+            let dialing = tokio::spawn(async move { dial(&config).await.map(|_| ()) });
+            let answer = server.await.expect("the stub ends");
+            dialing.abort();
+            assert_eq!(answer.first(), Some(&b'p'), "{allow} tls {tls}");
+            assert!(
+                answer.windows(sent.len()).any(|window| window == *sent),
+                "{allow} tls {tls}"
+            );
+        }
+        // The other weak way stays refused.
+        let (port, server) = asking(request(5, b"salt"), tls).await;
+        let error = dial(&asked(port, tls, &json!({ "allow_cleartext": true })))
+            .await
+            .expect_err("md5 is not cleartext");
+        assert_eq!(error.code(), Some("login_method_refused"));
+        server.await.expect("the stub ends");
+    }
+}
+
+#[tokio::test]
+async fn a_login_that_is_not_the_protocols_is_an_internal_error() {
+    let mut bytes = vec![b'R'];
+    bytes.extend(i32::MAX.to_be_bytes());
+    let (port, server) = asking(bytes, false).await;
+    let error = dial(&asked(port, false, &json!({})))
+        .await
+        .expect_err("a message that is not the protocol's");
+    assert_eq!(error.kind(), ConnectorErrorKind::Internal);
+    assert_eq!(error.code(), None);
+    server.await.expect("the stub ends");
 }

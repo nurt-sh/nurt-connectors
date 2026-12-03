@@ -18,6 +18,7 @@ use tokio::net::TcpStream;
 use tokio_postgres::tls::{MakeTlsConnect, TlsConnect};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
+use super::watch::{Watch, Watched};
 use crate::config::{TLS_MATERIAL_INVALID, TlsConfig, TlsMode};
 
 /// The TLS client of one connection configuration, which dials with a handshake of its own.
@@ -56,22 +57,28 @@ impl Error for Refused {}
 
 /// A handshake over one TCP stream, to be given to the driver.
 pub(super) struct Secured {
+    watch: Watch,
     connect: <MakeRustlsConnect as MakeTlsConnect<TcpStream>>::TlsConnect,
 }
 
 impl TlsConnect<TcpStream> for Secured {
-    type Stream = Stream;
+    type Stream = Watched<Stream>;
     type Error = Refused;
-    type Future = Pin<Box<dyn Future<Output = Result<Stream, Refused>> + Send>>;
+    type Future = Pin<Box<dyn Future<Output = Result<Watched<Stream>, Refused>> + Send>>;
 
     fn connect(self, stream: TcpStream) -> Self::Future {
         Box::pin(async move {
-            self.connect.connect(stream).await.map_err(|error| Refused {
-                untrusted: matches!(
-                    rustls_error(&error),
-                    Some(RustlsError::InvalidCertificate(_))
-                ),
-            })
+            let stream = self
+                .connect
+                .connect(stream)
+                .await
+                .map_err(|error| Refused {
+                    untrusted: matches!(
+                        rustls_error(&error),
+                        Some(RustlsError::InvalidCertificate(_))
+                    ),
+                })?;
+            Ok(self.watch.over(stream))
         })
     }
 }
@@ -138,10 +145,10 @@ impl Tls {
     }
 
     /// The handshake with the server `host`, whose name verification checks.
-    pub(super) fn connector(&self, host: &str) -> Secured {
+    pub(super) fn connector(&self, host: &str, watch: Watch) -> Secured {
         let mut make = self.make.clone();
         match MakeTlsConnect::<TcpStream>::make_tls_connect(&mut make, host) {
-            Ok(connect) => Secured { connect },
+            Ok(connect) => Secured { watch, connect },
             Err(never) => match never {},
         }
     }

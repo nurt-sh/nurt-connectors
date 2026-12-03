@@ -38,3 +38,4 @@ tokio = { workspace = true, features = [
   "macros",
   "rt-multi-thread",
 ] } # the tests' runtime, and a stub server
+tokio-rustls.workspace = true # the stub server's TLS
