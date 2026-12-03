@@ -1,11 +1,11 @@
 //! Starts one Postgres as `Postgres::shared` does, prints the variables that make tests use it
-//! as `export` lines, and removes it when interrupted, or when the process that started it ends.
+//! as `export` lines, and removes it when interrupted, or when the process that started it ends, a start in progress included.
 //!
 //! `just mutants-diff` runs it once, so every mutant's tests share one server.
 
 #![forbid(unsafe_code)]
 
-use std::{os::unix::process::parent_id, process::ExitCode, time::Duration};
+use std::{env, os::unix::process::parent_id, process::ExitCode, time::Duration};
 
 use connectors_testkit::Postgres;
 use tokio::{
@@ -23,7 +23,29 @@ use tokio::{
 )]
 #[expect(clippy::print_stderr, reason = "a refusal is for whoever ran it")]
 async fn main() -> ExitCode {
-    let Some(postgres) = Postgres::shared().await else {
+    // Taken before anything else, from the caller where it says who it is, so that a caller that
+    // ends while the server is still starting, a pull included, is noticed too.
+    let expected = env::args()
+        .nth(1)
+        .and_then(|pid| pid.parse().ok())
+        .unwrap_or_else(parent_id);
+    let orphaned = async {
+        while parent_id() == expected {
+            time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    tokio::pin!(orphaned);
+
+    let started = tokio::select! {
+        biased;
+        () = &mut orphaned => None,
+        postgres = Postgres::shared() => Some(postgres),
+    };
+    let Some(started) = started else {
+        eprintln!("the process that started this has ended: the server's start is abandoned");
+        return ExitCode::FAILURE;
+    };
+    let Some(postgres) = started else {
         return ExitCode::FAILURE;
     };
     if !postgres.restartable() {
@@ -34,17 +56,11 @@ async fn main() -> ExitCode {
     println!("export NURT_TEST_POSTGRES_CA='{}'", postgres.ca().display());
 
     let mut terminated = unix::signal(SignalKind::terminate()).expect("listening for SIGTERM");
-    let parent = parent_id();
-    let orphaned = async {
-        while parent_id() == parent {
-            time::sleep(Duration::from_secs(1)).await;
-        }
-    };
     tokio::select! {
         biased;
         _ = signal::ctrl_c() => {}
         _ = terminated.recv() => {}
-        () = orphaned => {}
+        () = &mut orphaned => {}
     }
     postgres.remove().await;
     ExitCode::SUCCESS

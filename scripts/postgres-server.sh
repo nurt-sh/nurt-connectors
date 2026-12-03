@@ -3,13 +3,13 @@
 # Where NURT_TEST_POSTGRES_URL is set, that server is used. Otherwise the testkit's binary starts
 # one, its two `export` lines are sourced, and it is stopped when the recipe ends, however it
 # ends: the trap stops it, and where the recipe is killed outright the binary notices its parent
-# is gone and removes the container itself. Where none can start, the tests that need one skip, or
-# the recipe fails under NURT_REQUIRE_POSTGRES=1.
+# is gone, a start in progress included, and removes the container itself. Where none can start,
+# the tests that need one skip, or the recipe fails under NURT_REQUIRE_POSTGRES=1.
 
 if [[ -z "${NURT_TEST_POSTGRES_URL:-}" ]]; then
     cargo build --quiet -p connectors-testkit --bin connectors-testkit-postgres
     postgres_exports=$(mktemp)
-    "${CARGO_TARGET_DIR:-target}/debug/connectors-testkit-postgres" > "$postgres_exports" &
+    "${CARGO_TARGET_DIR:-target}/debug/connectors-testkit-postgres" "$$" > "$postgres_exports" &
     postgres_server=$!
     # shellcheck disable=SC2154 # set above, read when the recipe ends
     trap 'kill "$postgres_server" 2> /dev/null || true; wait "$postgres_server" 2> /dev/null || true; rm -f "$postgres_exports"' EXIT
