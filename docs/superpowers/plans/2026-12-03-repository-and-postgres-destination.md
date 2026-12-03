@@ -115,8 +115,8 @@ crates/nurt-connector-postgres/
   src/bin/nurt-connector-postgres-certify.rs
   tests/it/main.rs  tests/it/*.rs  integration tests against a real Postgres
   benches/destination.rs
-  fuzz/                            a workspace of its own
-examples/postgres/load/            a workspace of its own under examples/
+examples/rust/postgres-load/       examples/rust is a workspace of its own, as in the engine
+fuzz/                              one workspace for every connector's fuzz targets
 docs/adr/  docs/perf/  docs/connectors/postgres/
 ```
 
@@ -249,7 +249,9 @@ crates' sources, plus `crates/nurt-connector-postgres/Cargo.toml` and `src/lib.r
 `.github/workflows/ci.yml`.
 
 **Decisions:**
-- `Cargo.toml`: `resolver = "3"`, `members = ["crates/*"]`, `exclude = ["examples", "crates/nurt-connector-postgres/fuzz"]`.
+- `Cargo.toml`: `resolver = "3"`, `members = ["crates/*"]`, `exclude = ["examples/rust", "fuzz"]`: the engine's layout for nested workspaces, which the
+  engine's lint knows. `examples/rust/.cargo/config.toml` builds the examples into the root's
+  `target`, as the engine's does.
   `[workspace.package]`: `version = "0.0.0"`, `edition = "2024"`, `rust-version = "1.98"`,
   `license = "Apache-2.0"`, `repository = "https://github.com/nurt-sh/nurt-connectors"`.
 - The engine pin, once:
@@ -1257,19 +1259,20 @@ for how a `Target` is built for each placement, and
 ### Task 18: fuzzing
 
 **Files:**
-- Create: `crates/nurt-connector-postgres/fuzz/Cargo.toml`, `fuzz/fuzz_targets/copy_decode.rs`,
-  `fuzz/fuzz_targets/config.rs`, `fuzz/seeds/`
+- Create: `fuzz/Cargo.toml` (a workspace of its own at the root, as the engine's),
+  `fuzz/fuzz_targets/postgres_copy_decode.rs`, `fuzz/fuzz_targets/postgres_config.rs`,
+  `fuzz/seeds/`
 - Modify: `crates/nurt-connector-postgres/Cargo.toml` (a `fuzzing` feature that makes
   `Decoder` and `ConnectionConfig::resolved` reachable), `justfile` (`fuzz`), `nightly.yml`
 
-- [ ] **Step 1: Write the two targets.** `copy_decode` feeds arbitrary bytes, cut at arbitrary
+- [ ] **Step 1: Write the two targets.** `postgres_copy_decode` feeds arbitrary bytes, cut at arbitrary
   points, to `Decoder` for a schema drawn from the input, and requires an answer without a
   panic, an allocation past the decoder's bound, or a batch that fails `RecordBatch::validate_full`.
-  `config` feeds arbitrary JSON to the configuration and requires that `resolved` returns
+  `postgres_config` feeds arbitrary JSON to the configuration and requires that `resolved` returns
   without a panic and that an error's text holds no substring of length 8 or more of any string
   value in the input.
-- [ ] **Step 2: Seed each** from the unit tests' bytes, and run `just fuzz copy_decode 300` and
-  `just fuzz config 300`. Fix what they find, each with a regression test from the input.
+- [ ] **Step 2: Seed each** from the unit tests' bytes, and run `just fuzz postgres_copy_decode 300`
+  and `just fuzz postgres_config 300`. Fix what they find, each with a regression test from the input.
 - [ ] **Step 3: Add both to `nightly.yml`,** 1,200 s a target, and commit.
   `test(postgres): fuzz the COPY decoder and the configuration`
 
@@ -1313,14 +1316,15 @@ for how a `Target` is built for each placement, and
 ### Task 20: the example, the guide and the decisions
 
 **Files:**
-- Create: `examples/Cargo.toml`, `examples/README.md`, `examples/postgres/load/` (`Cargo.toml`,
+- Create: `examples/rust/Cargo.toml`, `examples/rust/.cargo/config.toml`, `examples/README.md`,
+  `examples/rust/postgres-load/` (`Cargo.toml`,
   `src/main.rs`, `nurt.yaml`, `compose.yaml`, `README.md`, `tests/it/main.rs`)
 - Create: `docs/connectors/postgres/README.md`, `destination.md`, `types.md`
 - Create: `docs/adr/0002-…` to `0005-…` (below), `docs/blueprint.md`
 - Modify: `justfile` (`examples`), `ci.yml`, `README.md`
 
 **Decisions:**
-- `postgres/load` loads the reference generator's rows into Postgres four times, once in each
+- `postgres-load` loads the reference generator's rows into Postgres four times, once in each
   write mode, and prints each table's row count; run again, it prints what a second run does
   in each mode. `compose.yaml` starts the Postgres it uses. Its test runs it against the
   testkit's server and compares its output with the README's.

@@ -140,10 +140,10 @@ nurt-connectors/
           nurt-connector-postgres-certify.rs   the same with certification's probes
       tests/it/           integration tests against a real Postgres
       benches/
-      fuzz/               a workspace of its own, as in the engine
     connectors-testkit/   a Postgres in a container, certification helpers, bench method
-  examples/               a workspace of its own
-    postgres/
+  examples/rust/          a workspace of its own, as in the engine
+    postgres-load/
+  fuzz/                   one workspace for every connector's fuzz targets, as in the engine
   docs/
     adr/                  this repository's decisions
     perf/                 performance records
