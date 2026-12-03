@@ -12,7 +12,9 @@ publish = false
 workspace = true
 
 [dependencies]
-nurt-connector.workspace = true # `Secret` and `ConnectorError`
+nurt-connector = { workspace = true, features = [
+  "sqlgen",
+] } # `Secret` and `ConnectorError`, and the SQL planner whose dialect this crate writes
 parking_lot.workspace = true # the pool's idle list
 percent-encoding.workspace = true # a connection string's escaped user, password and database
 rustls-native-certs.workspace = true # the system's roots, where no CA is configured
@@ -32,6 +34,10 @@ url.workspace = true # parses a connection string
 
 [dev-dependencies]
 connectors-testkit = { path = "../connectors-testkit" } # a real server for the tests that dial
+nurt-connector = { workspace = true, features = [
+  "strategy",
+] } # draws the logical types the type table is tested over
+proptest.workspace = true # the type table's property test
 rcgen.workspace = true # a CA the server does not use, for the tests of an untrusted certificate
 serde_json.workspace = true # the configuration as JSON, and its schema
 tokio = { workspace = true, features = [

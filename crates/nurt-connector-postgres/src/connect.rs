@@ -5,7 +5,7 @@ mod errors;
 mod login;
 mod pool;
 #[cfg(test)]
-mod server_tests;
+pub(crate) mod server_tests;
 #[cfg(test)]
 mod tests;
 mod tls;

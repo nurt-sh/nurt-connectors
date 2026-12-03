@@ -59,6 +59,13 @@ async fn dial(config: &ConnectionConfig) -> Result<tokio_postgres::Client, Conne
     Dialer::new(config)?.dial(&purpose(false)).await
 }
 
+/// A connection of the role `database` made for a destination, over TLS that trusts the server.
+pub(crate) async fn connected(database: &Database) -> tokio_postgres::Client {
+    dial(&configuration(database, "localhost", &trusting(database)))
+        .await
+        .expect("a connection")
+}
+
 async fn show(client: &tokio_postgres::Client, name: &str) -> String {
     let row = client
         .query_one(&format!("SHOW {name}"), &[])

@@ -40,6 +40,9 @@ socket2 = { version = "0.6.5", features = [
 ] } # TCP keepalive and a user timeout on the connection's socket, so a peer that vanished is noticed
 parking_lot = "0.12.5" # the pool's idle list, a lock that is never held across an await
 
+# What the connector's tests are drawn from.
+proptest = "1.11.0" # property tests of the type table, over the logical types the SDK's strategies draw
+
 # What the connector's configuration is built from.
 serde = { version = "1.0.229", features = [
   "derive",
