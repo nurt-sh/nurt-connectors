@@ -529,3 +529,10 @@ fn a_ca_is_never_silently_unused() {
             .expect("a CA that is used");
     }
 }
+
+#[test]
+fn require_without_a_ca_is_taken() {
+    config(json!({"host": "h", "tls": {"mode": "require"}}))
+        .resolved()
+        .expect("require with no CA");
+}

@@ -990,3 +990,29 @@ async fn a_server_that_never_answers_is_given_up_on_within_the_connect_timeout()
     assert_eq!(error.code(), Some("connection_lost"));
     server.abort();
 }
+
+#[tokio::test]
+async fn a_connection_that_ends_during_a_login_is_transient_where_a_password_was_asked_for() {
+    // The server asks for SCRAM, and ends the connection where the client answers.
+    let (port, server) = asking(request(10, b"SCRAM-SHA-256\0\0"), false).await;
+    let error = dial(&asked(port, false, &json!({})))
+        .await
+        .expect_err("a login that ends");
+    assert_eq!(error.kind(), ConnectorErrorKind::Transient);
+    assert_eq!(error.code(), Some("connection_lost"));
+    server.await.expect("the stub ends");
+}
+
+#[tokio::test]
+async fn a_driver_refusal_where_no_password_was_asked_for_is_not_a_login_failure() {
+    // A login that needs no password, then a message that is not the protocol's at that point.
+    let mut bytes = request(0, b"");
+    bytes.extend([b'C', 0, 0, 0, 6, b'x', 0]);
+    let (port, server) = asking(bytes, false).await;
+    let error = dial(&asked(port, false, &json!({})))
+        .await
+        .expect_err("a message out of its place");
+    assert_eq!(error.kind(), ConnectorErrorKind::Internal);
+    assert_eq!(error.code(), None);
+    server.await.expect("the stub ends");
+}
