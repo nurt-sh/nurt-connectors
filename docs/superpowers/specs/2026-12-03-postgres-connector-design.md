@@ -71,9 +71,9 @@ The work has failed, even if it runs, where any of these is true:
 - A replication slot moves before the destination's commit lands, or to anywhere but the cursor
   the engine told.
 - The connector works around a gap in the engine. The engine provides every primitive and the
-  connector implements them properly (owner). So a missing primitive stops the work that needs
-  it and becomes an issue on the engine (call); [Engine gaps](#engine-gaps) lists those known
-  now.
+  connector implements them properly (owner). A missing primitive is fixed in the engine
+  itself where the fix improves downstream connectors (owner), and is otherwise filed as an
+  issue on it; [Engine gaps](#engine-gaps) lists those known now.
 - A shared SQL framework is extracted before a second SQL connector exists to shape it.
 - A performance claim has no baseline, no method or no record.
 - A secret, or any part of a connection string, reaches an error, a log line, a span or a
@@ -190,9 +190,9 @@ repositories (call).
   `NURT_REQUIRE_SANDBOX`.
 - **The engine's own lint** (`cargo xtask lint`: comment rules, banned words, no `mod.rs`,
   `biased;` in every `select!`, where `unsafe` may be) finds its root at compile time, so it
-  cannot run here. Until the engine lets it take a root ([Engine gaps](#engine-gaps)), this
-  repository copies the configuration files and reviews by hand against `STYLE.md`. It does not
-  fork the lint.
+  cannot run here as it is. The first plan gives it a root to take, in the engine
+  ([Engine gaps](#engine-gaps)), and `just lint` here then runs it from the pinned engine
+  commit. This repository does not fork the lint.
 
 ### The blueprint checklist
 
@@ -629,7 +629,12 @@ One design, three plans, each written when the one before it has landed:
 
 ## Engine gaps
 
-Known now. Each becomes an issue on the engine; none is worked around here.
+Known now. None is worked around here. A gap whose fix improves downstream connectors is fixed
+in the engine, by a pull request there, as part of the plan that meets it (owner); the others
+are filed as issues.
+
+The first plan fixes two: the bulk stage below, and `xtask lint` taking a root, so that this
+repository and every later one runs the engine's own lint.
 
 One blocks the writer of this design's first plan:
 
@@ -646,7 +651,7 @@ The rest limit what the connector offers until they close:
 
 | Gap | Effect here until it closes |
 |---|---|
-| `xtask lint` finds its root at compile time | The engine's comment and structure rules are reviewed by hand |
+| `xtask lint` finds its root at compile time | Fixed in the engine by the first plan; until then the engine's comment and structure rules are reviewed by hand |
 | `sqlgen` writes `CREATE TABLE` itself | No unlogged staging |
 | `sqlgen` names a table by one identifier | One destination schema a pipeline |
 | Capabilities say whether a destination stores lists, not which | Lists land as JSON, not as arrays (to be confirmed against the engine before it is filed) |
