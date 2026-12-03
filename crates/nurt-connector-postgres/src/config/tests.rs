@@ -536,3 +536,22 @@ fn require_without_a_ca_is_taken() {
         .resolved()
         .expect("require with no CA");
 }
+
+#[test]
+fn no_tls_material_is_silently_unused_under_disable() {
+    for tls in [
+        json!({"mode": "disable", "ca": PEM}),
+        json!({"mode": "disable", "client_cert": PEM}),
+        json!({"mode": "disable", "client_key": KEY}),
+        json!({"mode": "disable", "client_cert": PEM, "client_key": KEY}),
+    ] {
+        refused(
+            json!({"host": "h", "allow_plaintext": true, "tls": tls}),
+            CONNECTION_AMBIGUOUS,
+            &["AAAA"],
+        );
+    }
+    config(json!({"host": "h", "allow_plaintext": true, "tls": {"mode": "disable"}}))
+        .resolved()
+        .expect("disable with no material");
+}

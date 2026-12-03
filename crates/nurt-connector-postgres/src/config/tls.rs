@@ -39,9 +39,17 @@ pub struct TlsConfig {
 }
 
 impl TlsConfig {
-    /// Refuses a client certificate without its key or the reverse, and any material that is
-    /// not PEM of the kind its field holds.
+    /// Refuses material that the mode would not use, a client certificate without its key or the
+    /// reverse, and any material that is not PEM of the kind its field holds.
     pub(super) fn validate(&self) -> Result<(), ConnectorError> {
+        if self.mode == TlsMode::Disable
+            && (self.ca.is_some() || self.client_cert.is_some() || self.client_key.is_some())
+        {
+            return Err(refusal(
+                super::CONNECTION_AMBIGUOUS,
+                "TLS material is set but tls.mode is disable, which uses none",
+            ));
+        }
         if self.client_cert.is_some() != self.client_key.is_some() {
             return Err(refusal(
                 super::CLIENT_IDENTITY_INCOMPLETE,
