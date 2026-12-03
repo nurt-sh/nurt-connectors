@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use connectors_testkit::{Database, Postgres};
 use nurt_connector::{
-    ConnectContext, ConnectorError, ConnectorErrorKind, DecimalType, Destination, Field,
-    LogicalType, OpenContext, OpenedSession, PipelineId, SchemaVersion, TableChange, TablePath,
-    TableRef, TableSchema, TimeUnit, destination_factory,
+    CommitKey, CommitMeta, ConnectContext, ConnectorError, ConnectorErrorKind, DecimalType,
+    Destination, Field, LogicalType, OpenContext, OpenedSession, PipelineId, SchemaVersion,
+    SegmentSet, TableChange, TablePath, TableRef, TableSchema, TimeUnit, destination_factory,
 };
 use nurt_connector_postgres::PostgresDestination;
 use serde_json::{Value, json};
@@ -507,6 +507,27 @@ async fn odd_table_names_are_created_or_refused() {
             "{name:?}"
         );
     }
+    // The staging table's name is longer than Postgres keeps, so the planner fits it.
+    let fitted: i64 = database
+        .admin()
+        .await
+        .query_one(
+            "SELECT count(*) FROM pg_class WHERE relname LIKE '\\_nurt\\_fit\\_%' AND relkind = 'r'",
+            &[],
+        )
+        .await
+        .expect("the catalog answers")
+        .get(0);
+    assert!(fitted >= 1, "a fitted staging table exists");
+    session
+        .session
+        .apply_schema(&TableChange::AddColumn {
+            table: table(&long),
+            field: Field::new("more", LogicalType::Utf8, true),
+        })
+        .await
+        .expect("a column is added to the table with the long name");
+    assert_eq!(columns(&database, &long).await.len(), 2);
     for name in ["pg_x", "_nurt_x"] {
         let error = refused(
             session
@@ -687,9 +708,16 @@ async fn an_unknown_field_is_refused() {
         "host": "localhost", "port": 1, "user": "u", "password": "p",
         "tls": { "mode": "disable" }, "allow_plaintext": true,
     });
+    connect(config.clone())
+        .await
+        .expect("the same configuration without the field is accepted");
     config["colour"] = json!("red");
     let error = rejected(connect(config).await);
     assert_eq!(error.kind(), ConnectorErrorKind::Config);
+    let message = error.to_string();
+    // The engine's message names no field and quotes no value of the configuration.
+    assert!(message.contains("no such field"), "{message}");
+    assert!(!message.contains("red"), "{message}");
 }
 
 #[tokio::test]
@@ -743,6 +771,77 @@ async fn a_writer_and_a_commit_are_not_yet_supported() {
         panic!("a writer is not supplied yet");
     };
     assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
+    let key = CommitKey {
+        epoch: session.epoch,
+        seq: 1,
+    };
+    let meta = CommitMeta {
+        key,
+        after: None,
+        segments: SegmentSet::new(),
+        abandoned: SegmentSet::new(),
+        state_delta: Vec::new(),
+        finish_generations: Vec::new(),
+        child_tables: Vec::new(),
+        drop_tables: Vec::new(),
+    };
+    let Err(error) = session.session.commit(&meta).await else {
+        panic!("a commit is not supplied yet");
+    };
+    assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
+}
+
+#[tokio::test]
+async fn a_json_column_is_declared_as_configured() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let mut configured = config(&database);
+    configured["json"] = json!("json");
+    let destination = connect(configured).await.expect("a destination");
+    let mut session = opened(&*destination, "texts").await;
+    session
+        .session
+        .apply_schema(&create("documents", &[("body", LogicalType::Json)]))
+        .await
+        .expect("the table is created");
+    assert_eq!(
+        columns(&database, "documents").await,
+        [("body".to_owned(), "json".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn close_ends_the_sessions_connection() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let destination = connected(&database).await;
+    let counted = || async {
+        database
+            .admin()
+            .await
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = $1 \
+                 AND application_name = 'nurt-postgres-destination'",
+                &[&database.name],
+            )
+            .await
+            .expect("the backends are counted")
+            .get::<_, i64>(0)
+    };
+    let session = opened(&*destination, "closing").await;
+    assert_eq!(counted().await, 1, "an open session holds one connection");
+    session.session.close().await.expect("the session closes");
+    for _ in 0..200 {
+        if counted().await == 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the connection outlives the session");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

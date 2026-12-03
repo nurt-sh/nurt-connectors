@@ -6,6 +6,7 @@ mod login;
 mod tests;
 mod tls;
 
+use std::fmt;
 use std::time::Duration;
 
 use nurt_connector::{ConnectorError, Secret};
@@ -123,13 +124,20 @@ impl Default for Timeouts {
 
 /// The server a connection reaches and the login it makes: host, port, database, user and
 /// password, from the fields or parsed from the `dsn`.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct Target {
     pub(crate) host: String,
     pub(crate) port: u16,
     pub(crate) database: Option<String>,
     pub(crate) user: Option<String>,
     pub(crate) password: Option<Secret<String>>,
+}
+
+impl fmt::Debug for Target {
+    /// Names nothing of the connection: its parts are those of a connection string.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("Target").finish_non_exhaustive()
+    }
 }
 
 impl ConnectionConfig {

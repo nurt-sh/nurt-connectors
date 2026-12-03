@@ -350,6 +350,7 @@ impl Session for PostgresSession {
 
     async fn discard_staged(&mut self) -> Result<()> {
         let tx = begin(&mut self.client).await?;
+        serialize(&tx, &self.schema).await?;
         discard(&tx, &self.planner, &self.pipeline, self.epoch).await?;
         tx.commit().await.map_err(failed("discarding staging"))
     }

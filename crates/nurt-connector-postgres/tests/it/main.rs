@@ -1,6 +1,8 @@
 //! The connector's tests that go through its public surface, as the engine does, against a real
 //! server.
 
+#![forbid(unsafe_code)]
+
 mod session;
 
 use std::fs;

@@ -1,19 +1,22 @@
 use std::collections::BTreeSet;
 use std::fs;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
+use arrow_array::{RecordBatch, StructArray};
 use bytes::Bytes;
 use connectors_testkit::{Database, Postgres as Server};
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{self, SqlPlanner};
 use nurt_connector::{
-    CommitKey, Epoch, PipelineId, SchemaVersion, SegmentId, SegmentSet, StateChange, StateRecord,
-    TablePath,
+    CommitKey, Epoch, Field, PipelineId, SchemaVersion, SegmentId, SegmentSet, StateChange,
+    StateRecord, TablePath,
 };
 use serde_json::json;
+use tokio::time;
 
-use super::{Written, quoted};
+use super::{PostgresWriter, Written, quoted};
 use crate::connect::server_tests;
 use crate::destination::database::run_all;
 use crate::destination::dialect::Postgres;
@@ -220,4 +223,147 @@ async fn a_discard_releases_a_table_whose_staging_is_gone() {
         .await
         .expect("an open");
     assert!(released.owned.is_empty(), "{:?}", released.owned);
+}
+
+#[tokio::test]
+async fn a_writer_refuses_until_it_is_supplied() {
+    let mut writer = PostgresWriter;
+    let batch = RecordBatch::from(&StructArray::new_empty_fields(0, None));
+    let error = writer
+        .write(SegmentId(1), batch)
+        .await
+        .expect_err("a write is refused");
+    assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
+    let error = writer.flush().await.expect_err("a flush is refused");
+    assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
+}
+
+#[tokio::test]
+async fn a_destination_and_a_session_name_nothing_of_the_connection() {
+    let Some(server) = Server::shared().await else {
+        return;
+    };
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    let opened = destination.open(&context("quiet")).await.expect("an open");
+    for shown in [format!("{destination:?}"), format!("{:?}", opened.session)] {
+        for secret in [
+            "localhost",
+            &database.name,
+            &database.user,
+            &database.password,
+        ] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
+    }
+}
+
+/// Runs `operation` while another connection holds the lock of schema `public`: it must be seen
+/// waiting for the lock, and finishes once the lock is released.
+async fn waits_for_the_schema<T>(database: &Database, operation: impl Future<Output = T>) -> T {
+    let holder = database.admin().await;
+    holder
+        .batch_execute(
+            "BEGIN; SELECT pg_catalog.pg_advisory_xact_lock(\
+             pg_catalog.hashtextextended('sh.nurt.postgres/public', 0))",
+        )
+        .await
+        .expect("the lock is held");
+    let watcher = database.admin().await;
+    let waiting = async {
+        loop {
+            let waiters: i64 = watcher
+                .query_one(
+                    "SELECT count(*) FROM pg_catalog.pg_locks \
+                     WHERE locktype = 'advisory' AND NOT granted",
+                    &[],
+                )
+                .await
+                .expect("the locks are counted")
+                .get(0);
+            if waiters > 0 {
+                return;
+            }
+            time::sleep(Duration::from_millis(25)).await;
+        }
+    };
+    tokio::pin!(operation, waiting);
+    tokio::select! {
+        biased;
+        _ = &mut operation => panic!("the operation ran past a lock held on its schema"),
+        seen = time::timeout(Duration::from_secs(60), &mut waiting) => {
+            seen.expect("the operation waits for the schema's lock");
+        }
+    }
+    holder
+        .batch_execute("COMMIT")
+        .await
+        .expect("the lock is released");
+    time::timeout(Duration::from_secs(60), operation)
+        .await
+        .expect("the operation finishes once the lock is released")
+}
+
+fn creates(name: &str) -> TableChange {
+    TableChange::Create {
+        table: table(name, None),
+        schema: TableSchema::new(vec![Field::new("id", LogicalType::Int64, true)])
+            .expect("a schema"),
+    }
+}
+
+#[tokio::test]
+async fn a_check_waits_for_the_schemas_lock() {
+    let Some(server) = Server::shared().await else {
+        return;
+    };
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    waits_for_the_schema(&database, destination.check())
+        .await
+        .expect("the check passes");
+}
+
+#[tokio::test]
+async fn an_open_waits_for_the_schemas_lock() {
+    let Some(server) = Server::shared().await else {
+        return;
+    };
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    waits_for_the_schema(&database, destination.open(&context("waiting")))
+        .await
+        .expect("the open succeeds");
+}
+
+#[tokio::test]
+async fn a_schema_change_waits_for_the_schemas_lock() {
+    let Some(server) = Server::shared().await else {
+        return;
+    };
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    let mut opened = destination
+        .open(&context("changing"))
+        .await
+        .expect("an open");
+    waits_for_the_schema(&database, opened.session.apply_schema(&creates("t")))
+        .await
+        .expect("the change applies");
+}
+
+#[tokio::test]
+async fn a_discard_waits_for_the_schemas_lock() {
+    let Some(server) = Server::shared().await else {
+        return;
+    };
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    let mut opened = destination
+        .open(&context("discarding"))
+        .await
+        .expect("an open");
+    waits_for_the_schema(&database, opened.session.discard_staged())
+        .await
+        .expect("the discard runs");
 }

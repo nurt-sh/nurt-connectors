@@ -110,6 +110,8 @@ pub(super) async fn catalog(tx: &Transaction<'_>, planner: &SqlPlanner<Postgres>
 
 /// Removes what sessions of `pipeline` older than `epoch` staged in the tables it owns, and
 /// releases an owner record of its that stands for no staging table, which no create left.
+///
+/// The caller holds the schema's lock, so no other discard releases a record meanwhile.
 pub(super) async fn discard(
     tx: &Transaction<'_>,
     planner: &SqlPlanner<Postgres>,
@@ -119,6 +121,9 @@ pub(super) async fn discard(
     let mut staged = Vec::new();
     for row in query(tx, &planner.owned_by(pipeline)).await? {
         let name = row.first().map_or(Ok(String::new()), text)?;
+        // The model skips a record whose table the database takes for another; here a name is
+        // compared exactly, so only a record released since `owned_by` could fail the check, and
+        // the schema's lock, which the caller holds, rules that out.
         let table = owned(tx, planner, pipeline, &name).await?;
         let staging = planner.staging_table(&name);
         if columns(tx, planner.dialect(), &staging).await?.is_empty() {
