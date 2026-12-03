@@ -77,8 +77,17 @@ const START_SCRIPT: &str = "install -m 600 -o postgres -g postgres /testkit/serv
     -c ssl_cert_file=/tmp/server.pem -c ssl_key_file=/tmp/server.key \
     -c hba_file=/tmp/pg_hba.conf -c fsync=off -c max_connections=500";
 
-/// One `host` line covers connections with TLS and without, which tests of both rely on.
-const PG_HBA: &str = "local all all trust\nhost all all all scram-sha-256\n";
+/// The roles whose members the server asks for an MD5 digest and for the password in the clear,
+/// where its default is SCRAM-SHA-256.
+pub(super) const MD5_GROUP: &str = "nurt_testkit_md5";
+pub(super) const PASSWORD_GROUP: &str = "nurt_testkit_password";
+
+/// One `host` line covers connections with TLS and without, which tests of both rely on. The
+/// first line that matches decides, so the two of the groups come before the general one.
+const PG_HBA: &str = "local all all trust\n\
+    host all +nurt_testkit_md5 all md5\n\
+    host all +nurt_testkit_password all password\n\
+    host all all all scram-sha-256\n";
 
 /// Waits for the owning process to end, then removes what it left: its containers and its files.
 const WATCHDOG: &str = r#"while kill -0 "$1" 2>/dev/null; do sleep 1; done

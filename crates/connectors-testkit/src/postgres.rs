@@ -41,6 +41,25 @@ pub struct Postgres {
     container: Option<Container>,
 }
 
+/// The way a server asks a role to log in, where it is not its default, SCRAM-SHA-256.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Login {
+    /// An MD5 digest of the password, which the role's password is also stored as.
+    Md5,
+    /// The password itself, in the clear.
+    Password,
+}
+
+impl Login {
+    /// The role whose members the server's `pg_hba.conf` asks to log in this way.
+    pub(super) const fn group(self) -> &'static str {
+        match self {
+            Self::Md5 => container::MD5_GROUP,
+            Self::Password => container::PASSWORD_GROUP,
+        }
+    }
+}
+
 /// One database of a [`Postgres`] and how to reach it.
 #[derive(Clone)]
 pub struct Database {
@@ -160,14 +179,58 @@ impl Postgres {
     ///
     /// Where the server cannot be reached or refuses the setup.
     pub async fn database(&self) -> Database {
+        self.create(None)
+            .await
+            .expect("a role the server's default login method asks for is always created")
+    }
+
+    /// Like [`database`](Self::database), with a role whose login the server asks for in the
+    /// way `login` says, where the server the testkit started is concerned: it keeps one line
+    /// of its `pg_hba.conf` for each, which matches the members of a role of its own.
+    ///
+    /// The server's message is the error where it refuses to make the role, as a server that
+    /// no longer stores MD5 passwords does for [`Login::Md5`]; a test returns early then.
+    ///
+    /// # Panics
+    ///
+    /// Where the server cannot be reached or refuses any other part of the setup.
+    pub async fn database_with(&self, login: Login) -> Result<Database, String> {
+        self.create(Some(login)).await
+    }
+
+    async fn create(&self, login: Option<Login>) -> Result<Database, String> {
         let id = token();
         let (name, user, password) = (format!("nurt_{id}"), format!("nurt_{id}"), token());
         let maintenance = self.superuser_client("postgres").await;
-        setup(
-            &maintenance,
-            &format!("CREATE ROLE \"{user}\" LOGIN PASSWORD '{password}'"),
-        )
-        .await;
+        let create = match login {
+            None => format!("CREATE ROLE \"{user}\" LOGIN PASSWORD '{password}'"),
+            Some(login) => format!(
+                "CREATE ROLE \"{user}\" LOGIN PASSWORD '{password}' IN ROLE {}",
+                login.group()
+            ),
+        };
+        if login == Some(Login::Md5) {
+            maintenance
+                .batch_execute("SET password_encryption = 'md5'")
+                .await
+                .map_err(|error| {
+                    error
+                        .as_db_error()
+                        .map_or_else(|| error.to_string(), |db| db.message().to_owned())
+                })?;
+        }
+        let created = maintenance.batch_execute(&create).await;
+        if login == Some(Login::Md5) {
+            maintenance
+                .batch_execute("RESET password_encryption")
+                .await
+                .expect("resetting the password encryption failed");
+        }
+        if let Err(error) = created {
+            return Err(error
+                .as_db_error()
+                .map_or_else(|| error.to_string(), |db| db.message().to_owned()));
+        }
         setup(&maintenance, &format!("CREATE DATABASE \"{name}\"")).await;
         setup(
             &maintenance,
@@ -185,7 +248,7 @@ impl Postgres {
             &format!("GRANT USAGE, CREATE ON SCHEMA public TO \"{user}\""),
         )
         .await;
-        Database {
+        Ok(Database {
             host: self.target.host.clone(),
             port: self.target.port,
             name,
@@ -193,7 +256,7 @@ impl Postgres {
             password,
             ca: self.target.ca.clone(),
             superuser: self.target.superuser.clone(),
-        }
+        })
     }
 
     /// Ends every connection of `database`, but the one this call makes, as
@@ -305,6 +368,17 @@ async fn open() -> Result<Postgres, Failure> {
         .map_err(|error| broken("reading the server's version", error))?;
     let major: i32 = row.get(0);
     let major = u32::try_from(major).expect("a server version is positive");
+    // The roles whose members log in the ways of `Login`; a server not started by the testkit
+    // has no `pg_hba.conf` lines for them, which only a test of `database_with` would find.
+    for group in [container::MD5_GROUP, container::PASSWORD_GROUP] {
+        client
+            .batch_execute(&format!(
+                "DO $$ BEGIN CREATE ROLE {group} NOLOGIN; \
+                 EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$"
+            ))
+            .await
+            .map_err(|error| broken("making a role of the testkit", error))?;
+    }
     Ok(Postgres {
         target,
         major,

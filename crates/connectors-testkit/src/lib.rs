@@ -8,4 +8,4 @@
 
 mod postgres;
 
-pub use postgres::{Database, Postgres};
+pub use postgres::{Database, Login, Postgres};

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use connectors_testkit::{Database, Postgres};
+use connectors_testkit::{Database, Login, Postgres};
 use rustls::{ClientConfig, RootCertStore};
 use tokio::time;
 use tokio_postgres::{Client, Config, NoTls, SimpleQueryMessage, config::SslMode, error::SqlState};
@@ -219,4 +219,33 @@ async fn restart_keeps_the_data() {
         .await
         .unwrap();
     assert_eq!(row.get::<_, i32>(0), 1);
+}
+
+#[tokio::test]
+async fn a_role_logs_in_the_way_it_was_made_for() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    for login in [Login::Password, Login::Md5] {
+        let database = match postgres.database_with(login).await {
+            Ok(database) => database,
+            Err(reason) => {
+                assert_eq!(login, Login::Md5, "{reason}");
+                continue;
+            }
+        };
+        let client = connect_plain(&database).await;
+        client.simple_query("SELECT 1").await.expect("an answer");
+        let admin = database.admin().await;
+        let method: String = admin
+            .query_one(
+                "SELECT CASE WHEN rolpassword LIKE 'md5%' THEN 'md5' ELSE 'other' END \
+                 FROM pg_authid WHERE rolname = $1",
+                &[&database.user],
+            )
+            .await
+            .expect("the role")
+            .get(0);
+        assert_eq!(method == "md5", login == Login::Md5);
+    }
 }

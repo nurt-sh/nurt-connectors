@@ -580,3 +580,64 @@ fn a_client_identity_that_parses_is_taken() {
     let dialer = Dialer::new(&config).expect("a dialer that presents the identity");
     assert!(format!("{dialer:?}").contains("Tls"));
 }
+
+/// A database whose role the server asks to log in as `login` says, or `None` where the server
+/// refuses to make one, after saying why.
+async fn asked_for(postgres: &Postgres, login: connectors_testkit::Login) -> Option<Database> {
+    match postgres.database_with(login).await {
+        Ok(database) => Some(database),
+        Err(reason) => {
+            assert_eq!(login, connectors_testkit::Login::Md5, "{reason}");
+            eprintln!("skipped, the server makes no role that logs in with MD5: {reason}");
+            None
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_md5_role_is_refused_unless_allowed() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let Some(database) = asked_for(postgres, connectors_testkit::Login::Md5).await else {
+        return;
+    };
+    let tls = trusting(&database);
+    let mut config = configuration(&database, "localhost", &tls);
+    let error = dial(&config).await.expect_err("an MD5 login not allowed");
+    assert_eq!(error.kind(), ConnectorErrorKind::Auth);
+    assert_eq!(error.code(), Some("login_method_refused"));
+    assert!(!error.to_string().contains(&database.password), "{error}");
+    config.login.allow_md5 = true;
+    let client = dial(&config).await.expect("an MD5 login that is allowed");
+    client.query_one("SELECT 1", &[]).await.expect("an answer");
+}
+
+#[tokio::test]
+async fn a_cleartext_role_is_refused_unless_allowed() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let Some(database) = asked_for(postgres, connectors_testkit::Login::Password).await else {
+        return;
+    };
+    let tls = trusting(&database);
+    let mut config = configuration(&database, "localhost", &tls);
+    let error = dial(&config)
+        .await
+        .expect_err("a clear-text login not allowed");
+    assert_eq!(error.kind(), ConnectorErrorKind::Auth);
+    assert_eq!(error.code(), Some("login_method_refused"));
+    assert!(!error.to_string().contains(&database.password), "{error}");
+    // MD5 being allowed is not clear-text being allowed.
+    config.login.allow_md5 = true;
+    assert_eq!(
+        dial(&config).await.expect_err("still refused").code(),
+        Some("login_method_refused")
+    );
+    config.login.allow_cleartext = true;
+    let client = dial(&config)
+        .await
+        .expect("a clear-text login that is allowed");
+    client.query_one("SELECT 1", &[]).await.expect("an answer");
+}
