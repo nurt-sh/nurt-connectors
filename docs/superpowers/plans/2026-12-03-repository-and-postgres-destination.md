@@ -49,6 +49,16 @@ for the destination here: the same planner calls in the same order.
 - Pushing a branch and opening a pull request, in either repository, need the owner's go-ahead
   the first time. Commit locally until then.
 
+## Branches and pull requests
+
+- Each engine task is a pull request of its own on `nurt-sh/nurt`.
+- Here, four pull requests, each from a branch of its own, in order: Part B; Part C; Tasks 7
+  to 13 (the destination, certified in process); Tasks 14 to 20.
+- `just mutants-diff` runs as the last step of every task that adds code, against the task's
+  own change, so no pull request meets its mutants for the first time at its end.
+- Nothing is pinned to an unmerged engine commit. Task 11 and the engine lint wait for the
+  owner to merge Tasks 2 and 1; Parts B and C and Tasks 7 to 10 do not.
+
 ## Review focus
 
 Inputs the spec implies and a user will meet. Each has a test in the task that owns the code.
@@ -289,8 +299,20 @@ crates' sources, plus `crates/nurt-connector-postgres/Cargo.toml` and `src/lib.r
   whichever `NURT_CONTAINER_RUNTIME` names or `PATH` holds, in that order. Image
   `docker.io/library/postgres:<major>`, pinned by digest in one table in `postgres.rs`.
 - `NURT_TEST_POSTGRES_URL`, where set, names a superuser connection to a server already
-  running, and no container is started. `just mutants-diff` starts one container and sets it,
-  so mutants share a server.
+  running, and no container is started. `NURT_TEST_POSTGRES_CA` then names the PEM file of the
+  CA that signed that server's certificate; a URL without it is refused with a message saying
+  so.
+- The testkit has a binary, `connectors-testkit-postgres`, that starts the container exactly
+  as `Postgres::shared` does, prints the two variables as `export` lines, and stops the
+  container when it is interrupted. `just mutants-diff` runs it once and exports what it
+  prints, so every mutant shares one server.
+- A server the testkit did not start cannot be restarted by it. `Postgres::restart` panics
+  there, and `Postgres::restartable` says which case holds, so a test that restarts returns
+  early where it cannot.
+- **macOS.** CI's macOS job runs lint and the tests that need no server; it does not set
+  `NURT_REQUIRE_POSTGRES`, so the integration tests return early there. Check first whether
+  GitHub's macOS runners can start a container; if they can, set it there too. A developer on
+  macOS with a container runtime runs everything.
 - `NURT_POSTGRES_VERSION` picks the major, `18` by default.
 - Where neither a URL nor a container runtime is found, `Postgres::shared` returns `None` and
   the calling test returns early, printing why. With `NURT_REQUIRE_POSTGRES=1` it panics
@@ -317,7 +339,10 @@ crates' sources, plus `crates/nurt-connector-postgres/Cargo.toml` and `src/lib.r
       pub async fn database(&self) -> Database;
       /// Ends every connection of `database` but the caller's, as `pg_terminate_backend` does.
       pub async fn terminate(&self, database: &Database);
-      /// Stops the server and starts it again, keeping its data.
+      /// Whether the testkit started this server, and so can restart it.
+      pub fn restartable(&self) -> bool;
+      /// Stops the server and starts it again, keeping its data; panics where it is not
+      /// [`restartable`](Self::restartable).
       pub async fn restart(&self);
   }
 
@@ -381,9 +406,12 @@ crates' sources, plus `crates/nurt-connector-postgres/Cargo.toml` and `src/lib.r
   }
   pub struct TlsConfig {
       pub mode: TlsMode,                  // VerifyFull by default
-      pub ca: Option<PathBuf>,            // the system's roots where absent
-      pub client_cert: Option<PathBuf>,
-      pub client_key: Option<Secret<String>>,   // PEM text, through a secret reference
+      /// PEM text of the CA certificates to trust; the system's roots where absent.
+      pub ca: Option<String>,
+      /// PEM text of the client's certificate chain.
+      pub client_cert: Option<String>,
+      /// PEM text of the client's key.
+      pub client_key: Option<Secret<String>>,
   }
   pub enum TlsMode { VerifyFull, VerifyCa, Require, Disable }   // serde: kebab-case
   pub struct Login {
@@ -407,6 +435,10 @@ crates' sources, plus `crates/nurt-connector-postgres/Cargo.toml` and `src/lib.r
   pub(crate) struct Target { /* host, port, database, user, password: Option<Secret<String>> */ }
   ```
 
+- **TLS material is PEM text, never a path.** The host resolves a reference such as
+  `"${file:/etc/nurt/pg-ca.pem}"` before the connector sees its configuration, so a sandboxed
+  connector needs no read grant for it, and the three fields are given one way. A value that
+  is not PEM is refused as `tls_material_invalid`. Later connectors copy this.
 - Refusals, each a `Config` error with the code given, none quoting a value:
   - `dsn` together with any of the five fields: `connection_ambiguous`
   - neither `dsn` nor `host`: `connection_missing`
@@ -664,6 +696,43 @@ kind; `identifiers` is case `Preserve` (or the SDK's name for it), 63 bytes, any
 - [ ] **Step 4: Run them.**
 - [ ] **Step 5: Commit.** `feat(postgres): run sqlgen's statements on a transaction`
 
+### Task 8b: `sqlgen`'s plans run on Postgres
+
+`sqlgen`'s statements have only ever run on SQLite. This task runs every kind of them on
+Postgres before a session is built on them, with the planner's own row `stage`, so it needs
+neither Task 2 nor Task 9.
+
+**Files:**
+- Test: `tests/it/plans.rs`
+
+**Interfaces:**
+- Consumes: `Postgres` the dialect (Task 7); `run`, `run_all`, `query`, `columns` (Task 8).
+- Produces: nothing later tasks call. Its helpers stay in the test.
+
+**Model:** `../nurt/crates/nurt-connector/src/sqlgen/tests.rs` and
+`sqlgen/publish/*/tests.rs`, which drive the planner against SQLite through `rusqlite`. Port
+the driving, not the cases: one small case a plan.
+
+- [ ] **Step 1: Write the tests,** each on one connection, in transactions, driving
+  `SqlPlanner<Postgres>` by hand as the SQLite session does (`check` and `answered` for the
+  witness; `change`; `stage`; `record_segment`; `staged`; `publish`; `land`):
+  - `an_append_table_is_created_staged_and_published`
+  - `a_merge_replaces_the_rows_of_its_keys`
+  - `a_change_merge_applies_updates_partial_updates_deletes_and_a_truncate`, hard and soft
+  - `a_history_table_opens_and_closes_versions`
+  - `a_child_table_follows_its_root`
+  - `a_generation_is_created_filled_and_swapped_in`
+  - `staging_is_discarded_and_a_table_is_dropped`
+  - `state_is_written_and_read`, with as many records as take `state_changes` past one
+    statement's `max_params`
+- [ ] **Step 2: Run them on majors 15 and 19.** A statement Postgres refuses, or a result that
+  differs from SQLite's for the same plan, is one of three things, in this order of
+  likelihood: the dialect's (fix Task 7's code); the binding's (fix Task 8's); or `sqlgen`'s,
+  which wrote something only SQLite takes. The last is fixed in the engine, by a pull request
+  there with a test that runs the statement's form on SQLite as well, and a pin move here. It
+  is never fixed by rewriting the planner's SQL in the connector.
+- [ ] **Step 3: Commit.** `test(postgres): sqlgen's plans run on Postgres`
+
 ### Task 9: the session: open, check, schema changes, discard
 
 **Files:**
@@ -713,7 +782,8 @@ one transaction where SQLite uses one. What differs is stated here.
 
 - Produces, for every later integration test, in `tests/it/main.rs`:
   `fn config(database: &Database) -> serde_json::Value`, the destination's configuration for a
-  testkit database: its five fields, `tls.ca`, and the defaults.
+  testkit database: its five fields, `tls.ca` as the PEM text read from `Database::ca`, and
+  the defaults.
 
 - **Connections.** A session dials one connection of its own and keeps it for its life; it is
   never taken from the pool and never dialed again. A session whose connection is lost fails
@@ -729,6 +799,10 @@ one transaction where SQLite uses one. What differs is stated here.
 - **Transactions** run at `READ COMMITTED`. The fence row's `FOR UPDATE` is what orders two
   sessions.
 - **`close`** ends the session's connection.
+- **So that this task compiles and passes alone,** it adds `PostgresWriter` as an empty struct
+  whose `write` and `flush`, and the session's `writer` and `commit`, each return a
+  `ConnectorError` of kind `Unsupported` saying which task supplies it. Tasks 11 and 12
+  replace them. No `todo!()`: the lint table refuses it.
 
 - [ ] **Step 1: Write the failing tests** in `tests/it/session.rs` (each opens through
   `nurt_connector::destination_factory::<PostgresDestination>()`, as the engine does):
@@ -1027,10 +1101,11 @@ session's connection.
 - [ ] **Step 2: Run it and see it fail,** since nothing reads back.
 - [ ] **Step 3: Implement `ReadBack` and the probe.**
 - [ ] **Step 4: Run it, and work through the report.** Every clause is expected to pass and
-  none to be inapplicable. A clause that fails or does not apply is a finding: fix the
-  destination, or, where the destination is right and the expectation wrong, correct the
-  expected list in this test and in the spec's Acceptance table, with the reason in the commit.
-  A clause is never made to pass by declaring less.
+  none to be inapplicable. A clause that fails or does not apply is a finding, of one of three
+  kinds. The destination is wrong: fix it. The expectation is wrong: correct the expected list
+  in this test and in the spec's Acceptance table, with the reason in the commit. `sqlgen`
+  plans something Postgres does differently from SQLite: fix it in the engine, as Task 8b
+  says, and move the pin. A clause is never made to pass by declaring less.
 - [ ] **Step 5: Run it on every major, 15 to 19.**
 - [ ] **Step 6: Add `just certify`** (this test, for now) and run it in `ci.yml`. Commit.
   `feat(postgres): read back what was published; certify the destination in process`
