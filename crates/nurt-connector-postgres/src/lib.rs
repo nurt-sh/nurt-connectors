@@ -13,21 +13,10 @@ mod config;
 mod connect;
 
 pub use config::{ChannelBinding, ConnectionConfig, Login, Timeouts, TlsConfig, TlsMode};
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the destination's session and writers use these, in the changes that follow"
-    )
-)]
 mod destination;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the destination's statements and its binary COPY read this, in the changes that follow"
-    )
-)]
 mod types;
 
+pub use destination::{
+    PostgresDestination, PostgresDestinationConfig, PostgresSession, PostgresWriter,
+};
 pub use types::JsonColumn;

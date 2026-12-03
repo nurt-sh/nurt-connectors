@@ -36,7 +36,8 @@ use crate::{
     ConnectionConfig, Timeouts,
     config::{CONNECTION_MISSING, Target},
 };
-pub(crate) use errors::failed;
+pub(crate) use errors::{PERMISSION_DENIED, SCHEMA_MISSING, failed};
+pub(crate) use pool::Pool;
 
 /// What a connection is for, which decides its session settings.
 #[derive(Clone, Debug)]

@@ -1,0 +1,344 @@
+//! A Postgres session: its own connection, the epoch it opened at, and the schema changes and
+//! discards that run on it, each one transaction at `READ COMMITTED`.
+//!
+//! The fence row's `FOR UPDATE` orders two sessions: a transaction that reads it waits for the
+//! one that holds it, then sees what that one committed.
+
+mod owners;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use arrow_array::RecordBatch;
+use nurt_connector::prelude::*;
+use nurt_connector::sqlgen::{self, SqlPlanner, SqlValue, Statement};
+use nurt_connector::{
+    ConnectorErrorKind, Epoch, Fence, GenerationId, PipelineId, SegmentId, SegmentSet, StateRecord,
+};
+use parking_lot::Mutex;
+use tokio_postgres::{Client, IsolationLevel, Transaction};
+
+use super::database::{columns, integer, query, run_all, text};
+use super::dialect::Postgres;
+use crate::connect::{PERMISSION_DENIED, Pool, SCHEMA_MISSING, failed};
+use owners::{catalog, changed, created, discard, distinct};
+
+/// A [`PostgresDestination`](super::PostgresDestination) session, on a connection of its own.
+///
+/// The connection is dialed when the session opens and kept for its life. Where it is lost every
+/// later call fails as `Transient`, and the engine's next attempt opens a new session.
+#[derive(Debug)]
+pub struct PostgresSession {
+    client: Client,
+    #[expect(
+        dead_code,
+        reason = "the table writers take their staging connections from it, in the change that follows"
+    )]
+    staging: Pool,
+    planner: Arc<SqlPlanner<Postgres>>,
+    pipeline: PipelineId,
+    epoch: Epoch,
+    #[expect(
+        dead_code,
+        reason = "the table writers note what they staged in it, in the change that follows"
+    )]
+    written: Written,
+}
+
+/// Stages one table's rows. It is supplied with the staging of rows; until then a write is
+/// refused.
+#[derive(Debug)]
+pub struct PostgresWriter;
+
+impl TableWriter for PostgresWriter {
+    async fn write(&mut self, _segment: SegmentId, _batch: RecordBatch) -> Result<()> {
+        Err(not_yet("staging rows is supplied by task 11"))
+    }
+
+    async fn flush(&mut self) -> Result<WriteStats> {
+        Err(not_yet("staging rows is supplied by task 11"))
+    }
+}
+
+fn not_yet(message: &str) -> ConnectorError {
+    ConnectorError::new(ConnectorErrorKind::Unsupported, message)
+}
+
+/// The columns the session's table writers staged rows with, by segment, then by table and the
+/// generation of it the rows fill.
+///
+/// A commit publishes only what its own session staged, and the catalog records no columns of
+/// it.
+#[derive(Clone, Debug, Default)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the table writers and the commit use it, in the changes that follow"
+    )
+)]
+pub(super) struct Written(Arc<Mutex<BTreeMap<SegmentId, Columns>>>);
+
+/// The columns rows of each table, and of each generation of it, were staged with.
+pub(super) type Columns = BTreeMap<(String, Option<GenerationId>), BTreeSet<String>>;
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the table writers and the commit use it, in the changes that follow"
+    )
+)]
+impl Written {
+    /// Notes that rows of `table` were staged in `segment` with `columns`.
+    pub(super) fn note(
+        &self,
+        table: &TableRef,
+        segment: SegmentId,
+        columns: impl IntoIterator<Item = String>,
+    ) {
+        let staging = (table.name.to_string(), table.generation);
+        let mut noted = self.0.lock();
+        let noted = noted
+            .entry(segment)
+            .or_default()
+            .entry(staging)
+            .or_default();
+        noted.extend(columns);
+    }
+
+    /// The columns noted of each table and generation in `segments`.
+    pub(super) fn of(&self, segments: &SegmentSet) -> Columns {
+        let mut columns = Columns::new();
+        let noted = self.0.lock();
+        for (_, of_segment) in noted.iter().filter(|(id, _)| segments.contains(**id)) {
+            for (staging, names) in of_segment {
+                let held = columns.entry(staging.clone()).or_default();
+                held.extend(names.iter().cloned());
+            }
+        }
+        columns
+    }
+
+    /// Forgets what was noted in `segments`, which a commit published or abandoned.
+    pub(super) fn forget(&self, segments: &SegmentSet) {
+        self.0
+            .lock()
+            .retain(|segment, _| !segments.contains(*segment));
+    }
+}
+
+/// A transaction on `client` at `READ COMMITTED`, which a server's default does not decide.
+pub(super) async fn begin(client: &mut Client) -> Result<Transaction<'_>> {
+    client
+        .build_transaction()
+        .isolation_level(IsolationLevel::ReadCommitted)
+        .start()
+        .await
+        .map_err(failed("starting a transaction"))
+}
+
+/// Refuses a `schema` that is missing, or that the role may not use or create in, and a database
+/// that takes the name of a catalog table for another table; then creates the catalog's tables
+/// where they are missing.
+///
+/// `check` and `open` both start here, so they refuse alike.
+pub(super) async fn prepared(
+    tx: &Transaction<'_>,
+    planner: &SqlPlanner<Postgres>,
+    schema: &str,
+) -> Result<()> {
+    granted(tx, schema).await?;
+    catalog(tx, planner).await?;
+    run_all(tx, &planner.bootstrap()).await
+}
+
+/// Refuses `schema` where it is missing, or where the role lacks `USAGE` or `CREATE` on it, as a
+/// `Config` error that names the schema and the grant.
+async fn granted(tx: &Transaction<'_>, schema: &str) -> Result<()> {
+    let privilege = |privilege: &str| {
+        format!(
+            "CASE WHEN pg_catalog.has_schema_privilege(current_user, _nurt_n.oid, '{privilege}') \
+             THEN 1 ELSE 0 END"
+        )
+    };
+    let asked = Statement {
+        sql: format!(
+            "SELECT {}, {} FROM pg_catalog.pg_namespace _nurt_n \
+             WHERE _nurt_n.nspname = $1::pg_catalog.text",
+            privilege("USAGE"),
+            privilege("CREATE")
+        ),
+        params: vec![SqlValue::Text(schema.to_owned())],
+    };
+    let rows = query(tx, &asked).await?;
+    let Some(row) = rows.first() else {
+        return Err(
+            ConnectorError::config(format!("the schema {schema:?} does not exist"))
+                .with_code(SCHEMA_MISSING),
+        );
+    };
+    let [usage, create] = &row[..] else {
+        return Err(ConnectorError::internal(
+            "the answer about a schema's grants is not two values",
+        ));
+    };
+    for (grant, held) in [("USAGE", usage), ("CREATE", create)] {
+        if integer(held)? == 0 {
+            return Err(ConnectorError::config(format!(
+                "the role the connection logs in as lacks {grant} on the schema {schema:?}: \
+                 GRANT {grant} ON SCHEMA {} TO it",
+                quoted(schema)
+            ))
+            .with_code(PERMISSION_DENIED));
+        }
+    }
+    Ok(())
+}
+
+/// `name` as one quoted identifier.
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// `pipeline`'s fence row: its epoch and the receipt of its last commit that landed, read under
+/// the transaction's row lock.
+pub(super) async fn fence(
+    tx: &Transaction<'_>,
+    planner: &SqlPlanner<Postgres>,
+    pipeline: &PipelineId,
+) -> Result<Fence> {
+    let rows = query(tx, &planner.fence(pipeline)).await?;
+    let Some(row) = rows.first() else {
+        return Err(ConnectorError::internal(format!(
+            "pipeline {pipeline} has no fence row"
+        )));
+    };
+    let [epoch, landed @ ..] = &row[..] else {
+        return Err(ConnectorError::internal("a fence row has no epoch"));
+    };
+    let epoch = Epoch(sqlgen::unsigned(integer(epoch)?));
+    let landed = match landed {
+        [
+            SqlValue::Null,
+            SqlValue::Null,
+            SqlValue::Null,
+            SqlValue::Null,
+            SqlValue::Null,
+        ] => None,
+        [key, seq, at, rows, bytes] => Some(sqlgen::receipt(
+            integer(key)?,
+            integer(seq)?,
+            integer(at)?,
+            integer(rows)?,
+            integer(bytes)?,
+        )),
+        _ => {
+            return Err(ConnectorError::internal("a fence row has missing fields"));
+        }
+    };
+    Ok(Fence { epoch, landed })
+}
+
+impl PostgresSession {
+    /// Creates the catalog where it is missing, increments `pipeline`'s epoch and reads its last
+    /// commit that landed, its state and the tables it owns, on `client`, which the session keeps.
+    pub(super) async fn open(
+        mut client: Client,
+        staging: Pool,
+        planner: Arc<SqlPlanner<Postgres>>,
+        schema: &str,
+        pipeline: PipelineId,
+    ) -> Result<Opened<Self>> {
+        let tx = begin(&mut client).await?;
+        prepared(&tx, &planner, schema).await?;
+        run_all(&tx, &planner.open(&pipeline)).await?;
+        let fence = fence(&tx, &planner, &pipeline).await?;
+        let state = query(&tx, &planner.state(&pipeline))
+            .await?
+            .into_iter()
+            .map(|row| match &row[..] {
+                [key, SqlValue::Blob(value)] => Ok(StateRecord {
+                    key: text(key)?,
+                    value: value.clone(),
+                }),
+                _ => Err(ConnectorError::internal("a state record is not bytes")),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let owned = query(&tx, &planner.owned_by(&pipeline))
+            .await?
+            .iter()
+            .map(|row| match &row[..] {
+                [name] => text(name).map(Arc::from),
+                _ => Err(ConnectorError::internal(
+                    "an owned table's row is not its name",
+                )),
+            })
+            .collect::<Result<Vec<Arc<str>>>>()?;
+        tx.commit().await.map_err(failed("opening a session"))?;
+        Ok(Opened {
+            session: Self {
+                client,
+                staging,
+                planner,
+                pipeline,
+                epoch: fence.epoch,
+                written: Written::default(),
+            },
+            epoch: fence.epoch,
+            landed: fence.landed,
+            state,
+            owned,
+        })
+    }
+}
+
+impl Session for PostgresSession {
+    type Writer = PostgresWriter;
+
+    async fn apply_schema(&mut self, change: &TableChange) -> Result<()> {
+        let planner = &*self.planner;
+        let tx = begin(&mut self.client).await?;
+        let table = change.table();
+        let owned = if matches!(change, TableChange::Create { .. }) {
+            let created = created(&tx, planner, &self.pipeline, self.epoch, table).await?;
+            distinct(&tx, planner, table).await?;
+            created
+        } else {
+            changed(&tx, planner, &self.pipeline, self.epoch, &table.name).await?
+        };
+        let target = columns(&tx, planner.dialect(), &planner.target(table)).await?;
+        let staging = columns(&tx, planner.dialect(), &planner.staging_table(&table.name)).await?;
+        let tombstones = columns(
+            &tx,
+            planner.dialect(),
+            &planner.tombstone_table(&table.name),
+        )
+        .await?;
+        let plan = planner.change(&owned, change, [&target, &staging, &tombstones])?;
+        run_all(&tx, &plan).await?;
+        tx.commit()
+            .await
+            .map_err(failed("committing a schema change"))
+    }
+
+    async fn writer(&mut self, _table: &TableRef) -> Result<PostgresWriter> {
+        Err(not_yet("table writers are supplied by task 11"))
+    }
+
+    async fn discard_staged(&mut self) -> Result<()> {
+        let tx = begin(&mut self.client).await?;
+        discard(&tx, &self.planner, &self.pipeline, self.epoch).await?;
+        tx.commit().await.map_err(failed("discarding staging"))
+    }
+
+    async fn commit(&mut self, _meta: &CommitMeta) -> Result<Receipt> {
+        Err(not_yet("commits are supplied by task 12"))
+    }
+
+    async fn close(self) -> Result<()> {
+        Ok(())
+    }
+}

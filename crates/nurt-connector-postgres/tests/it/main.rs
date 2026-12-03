@@ -1,0 +1,22 @@
+//! The connector's tests that go through its public surface, as the engine does, against a real
+//! server.
+
+mod session;
+
+use std::fs;
+
+use connectors_testkit::Database;
+use serde_json::{Value, json};
+
+/// The destination's configuration for `database`: its five fields, the CA that signed the
+/// server's certificate as PEM text, and the defaults.
+fn config(database: &Database) -> Value {
+    json!({
+        "host": "localhost",
+        "port": database.port,
+        "database": database.name,
+        "user": database.user,
+        "password": database.password,
+        "tls": { "ca": fs::read_to_string(&database.ca).expect("the CA file") },
+    })
+}

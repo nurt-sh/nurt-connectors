@@ -4,23 +4,143 @@ mod database;
 mod dialect;
 #[cfg(test)]
 mod server_tests;
+mod session;
 #[cfg(test)]
 mod tests;
 
 use std::collections::BTreeSet;
 use std::num::NonZeroU16;
+use std::sync::Arc;
 
-use nurt_connector::sqlgen::{STAGING_COLUMNS, TABLE_PREFIX};
+use nurt_connector::prelude::*;
+use nurt_connector::sqlgen::{STAGING_COLUMNS, SqlPlanner, TABLE_PREFIX};
 use nurt_connector::{
-    Capabilities, DecimalType, DeleteModes, IdentifierCase, IdentifierChars, IdentifierRules,
-    LogicalType, NestedSupport, SchemaChanges, TimeUnit, TypeKind, WriteModes,
+    DecimalType, DeleteModes, IdentifierCase, IdentifierChars, IdentifierRules, LogicalType,
+    NestedSupport, SchemaChanges, TimeUnit, TypeKind, WriteModes,
 };
+use schemars::JsonSchema;
+use serde::Deserialize;
 
-use crate::JsonColumn;
+use crate::connect::{Dialer, Pool, Purpose, failed};
 use crate::types;
+use crate::{ConnectionConfig, JsonColumn};
+use dialect::Postgres;
+pub use session::{PostgresSession, PostgresWriter};
+
+/// The code of a schema the destination refuses to write in: one Postgres keeps for itself.
+pub(crate) const SCHEMA_RESERVED: &str = "schema_reserved";
+
+/// The name the server shows for the destination's connections.
+const APPLICATION_NAME: &str = "nurt-postgres-destination";
 
 /// The longest identifier Postgres keeps, in bytes.
 pub(crate) const MAX_IDENTIFIER: NonZeroU16 = NonZeroU16::new(63).expect("63 is non-zero");
+
+/// Configuration of [`PostgresDestination`].
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PostgresDestinationConfig {
+    /// How to reach the server.
+    #[serde(flatten)]
+    pub connection: ConnectionConfig,
+    /// The schema tables are created in.
+    #[serde(default = "public")]
+    pub schema: String,
+    /// The most table writers staging at once.
+    #[serde(default = "eight")]
+    pub writers: NonZeroU16,
+    /// The type a JSON column is declared with.
+    #[serde(default)]
+    pub json: JsonColumn,
+}
+
+fn public() -> String {
+    "public".to_owned()
+}
+
+fn eight() -> NonZeroU16 {
+    NonZeroU16::new(8).expect("8 is non-zero")
+}
+
+/// Loads into a PostgreSQL database: each commit is one transaction that reads the pipeline's
+/// fence row, publishes the staged rows, writes the state and writes its receipt into the row,
+/// fenced by the pipeline's epoch and the key that landed last.
+///
+/// Every table has a staging table beside it, in the configured schema.
+#[derive(Debug)]
+pub struct PostgresDestination {
+    dialer: Dialer,
+    staging: Pool,
+    planner: Arc<SqlPlanner<Postgres>>,
+    schema: String,
+    json: JsonColumn,
+    writers: NonZeroU16,
+}
+
+#[destination(id = "sh.nurt.postgres")]
+impl DestinationConnector for PostgresDestination {
+    type Config = PostgresDestinationConfig;
+    type Session = PostgresSession;
+
+    fn capabilities(&self) -> Capabilities {
+        capabilities(self.json, self.writers)
+    }
+
+    async fn connect(config: PostgresDestinationConfig, _context: &ConnectContext) -> Result<Self> {
+        reserved(&config.schema)?;
+        let dialer = Dialer::new(&config.connection)?;
+        let staging = Pool::new(dialer.clone(), purpose(&config.schema), config.writers);
+        Ok(Self {
+            dialer,
+            staging,
+            planner: Arc::new(SqlPlanner::try_new(Postgres::new(config.json))?),
+            schema: config.schema,
+            json: config.json,
+            writers: config.writers,
+        })
+    }
+
+    async fn check(&self) -> Result<()> {
+        let mut client = self.dialer.dial(&purpose(&self.schema)).await?;
+        let tx = session::begin(&mut client).await?;
+        session::prepared(&tx, &self.planner, &self.schema).await?;
+        tx.rollback().await.map_err(failed("ending a check"))
+    }
+
+    async fn open(&self, context: &OpenContext) -> Result<Opened<PostgresSession>> {
+        let client = self.dialer.dial(&purpose(&self.schema)).await?;
+        PostgresSession::open(
+            client,
+            self.staging.clone(),
+            Arc::clone(&self.planner),
+            &self.schema,
+            context.pipeline.clone(),
+        )
+        .await
+    }
+}
+
+/// How connections are made: one purpose for every one the destination holds, whose bare names
+/// reach `schema` alone.
+fn purpose(schema: &str) -> Purpose {
+    Purpose {
+        application_name: APPLICATION_NAME,
+        search_path: schema.to_owned(),
+        read_only: false,
+    }
+}
+
+/// Refuses a `schema` that starts with `pg_` or is `information_schema`, which Postgres keeps for
+/// itself, as a `Config` error coded `schema_reserved`.
+fn reserved(schema: &str) -> Result<()> {
+    if schema.starts_with("pg_") || schema == "information_schema" {
+        return Err(ConnectorError::config(format!(
+            "the schema {schema:?} is one Postgres keeps for itself"
+        ))
+        .with_code(SCHEMA_RESERVED));
+    }
+    Ok(())
+}
 
 /// What the destination stores: every type of the native type table, widened in place only where
 /// no value changes, with names kept as given.

@@ -1,0 +1,746 @@
+//! A session: what a destination opens, checks, creates and discards.
+
+use std::sync::Arc;
+
+use connectors_testkit::{Database, Postgres};
+use nurt_connector::{
+    ConnectContext, ConnectorError, ConnectorErrorKind, DecimalType, Destination, Field,
+    LogicalType, OpenContext, OpenedSession, PipelineId, SchemaVersion, TableChange, TablePath,
+    TableRef, TableSchema, TimeUnit, destination_factory,
+};
+use nurt_connector_postgres::PostgresDestination;
+use serde_json::{Value, json};
+
+use super::config;
+
+async fn connect(config: Value) -> Result<Box<dyn Destination>, ConnectorError> {
+    destination_factory::<PostgresDestination>()
+        .connect(config, ConnectContext::new())
+        .await
+}
+
+async fn connected(database: &Database) -> Box<dyn Destination> {
+    connect(config(database)).await.expect("a destination")
+}
+
+async fn open(
+    destination: &dyn Destination,
+    pipeline: &str,
+) -> Result<OpenedSession, ConnectorError> {
+    let pipeline = PipelineId::parse(pipeline).expect("a pipeline id");
+    destination.open(&OpenContext { pipeline }).await
+}
+
+async fn opened(destination: &dyn Destination, pipeline: &str) -> OpenedSession {
+    open(destination, pipeline).await.expect("an open session")
+}
+
+fn table(name: &str) -> TableRef {
+    TableRef {
+        path: TablePath::new([name]).expect("a table path"),
+        name: name.into(),
+        version: SchemaVersion(1),
+        generation: None,
+        merge: None,
+    }
+}
+
+fn fields(fields: &[(&str, LogicalType)]) -> TableSchema {
+    let fields = fields
+        .iter()
+        .map(|(name, logical)| Field::new(*name, logical.clone(), true))
+        .collect();
+    TableSchema::new(fields).expect("a schema")
+}
+
+fn create(name: &str, columns: &[(&str, LogicalType)]) -> TableChange {
+    TableChange::Create {
+        table: table(name),
+        schema: fields(columns),
+    }
+}
+
+fn rejected(result: Result<Box<dyn Destination>, ConnectorError>) -> ConnectorError {
+    match result {
+        Err(error) => error,
+        Ok(_) => panic!("the configuration is refused"),
+    }
+}
+
+fn refused(result: Result<(), ConnectorError>) -> ConnectorError {
+    result.expect_err("the change is refused")
+}
+
+/// The columns of the table `name` in schema `public`, in order, as `format_type` prints them.
+async fn columns(database: &Database, name: &str) -> Vec<(String, String)> {
+    let admin = database.admin().await;
+    admin
+        .query(
+            "SELECT a.attname::text, format_type(a.atttypid, a.atttypmod) \
+             FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \
+             WHERE c.relname = $1 AND c.relnamespace = 'public'::regnamespace \
+             AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum",
+            &[&name],
+        )
+        .await
+        .expect("the catalog answers")
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect()
+}
+
+/// How many relations the destination keeps (`_nurt_` tables) the database holds.
+async fn kept(database: &Database) -> i64 {
+    database
+        .admin()
+        .await
+        .query_one(
+            "SELECT count(*) FROM pg_class WHERE relname LIKE '\\_nurt\\_%' \
+             AND relnamespace = 'public'::regnamespace",
+            &[],
+        )
+        .await
+        .expect("the catalog answers")
+        .get(0)
+}
+
+async fn execute(database: &Database, sql: &str) {
+    database
+        .admin()
+        .await
+        .batch_execute(sql)
+        .await
+        .expect("the statement runs");
+}
+
+/// A database whose role has `USAGE` but not `CREATE` on `public`.
+async fn without_create(postgres: &Postgres) -> Database {
+    let database = postgres.database().await;
+    execute(
+        &database,
+        &format!("REVOKE CREATE ON SCHEMA public FROM \"{}\"", database.user),
+    )
+    .await;
+    database
+}
+
+#[tokio::test]
+async fn each_open_raises_the_epoch() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let destination = connected(&database).await;
+    let first = opened(&*destination, "raising").await;
+    let second = opened(&*destination, "raising").await;
+    let third = opened(&*destination, "raising").await;
+    assert!(first.epoch < second.epoch);
+    assert!(second.epoch < third.epoch);
+    let other = opened(&*destination, "another").await;
+    assert_eq!(other.epoch, first.epoch, "a pipeline's epochs are its own");
+    let again = opened(&*destination, "raising").await;
+    assert!(third.epoch < again.epoch);
+    for session in [first, second, third, other, again] {
+        session.session.close().await.expect("the session closes");
+    }
+}
+
+#[tokio::test]
+async fn an_open_answers_what_was_committed() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let destination = connected(&database).await;
+    let opened = opened(&*destination, "empty").await;
+    assert!(opened.landed.is_none());
+    assert!(opened.state.is_empty());
+    assert!(opened.owned.is_empty());
+}
+
+#[tokio::test]
+async fn an_open_lists_the_tables_the_pipeline_owns() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let destination = connected(&database).await;
+    let mut first = opened(&*destination, "owning").await;
+    first
+        .session
+        .apply_schema(&create("mine", &[("id", LogicalType::Int64)]))
+        .await
+        .expect("the table is created");
+    let mut other = opened(&*destination, "other").await;
+    other
+        .session
+        .apply_schema(&create("theirs", &[("id", LogicalType::Int64)]))
+        .await
+        .expect("the table is created");
+    let again = opened(&*destination, "owning").await;
+    assert_eq!(again.owned, vec![Arc::<str>::from("mine")]);
+}
+
+/// The three roles `check` and `open` are held to: both grants, no `CREATE`, and a schema that is
+/// missing, each with the configuration that reaches it.
+async fn roles(postgres: &Postgres) -> [(&'static str, Database, Value); 3] {
+    let granted = postgres.database().await;
+    let stripped = without_create(postgres).await;
+    let absent = postgres.database().await;
+    let (granted_config, stripped_config) = (config(&granted), config(&stripped));
+    let mut absent_config = config(&absent);
+    absent_config["schema"] = json!("nobody_made_this");
+    [
+        ("granted", granted, granted_config),
+        ("stripped", stripped, stripped_config),
+        ("absent", absent, absent_config),
+    ]
+}
+
+#[tokio::test]
+async fn check_names_a_missing_grant() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let [
+        (_, granted, passing),
+        (_, stripped, no_create),
+        (_, absent, no_schema),
+    ] = roles(postgres).await;
+
+    connect(passing)
+        .await
+        .expect("a destination")
+        .check()
+        .await
+        .expect("a role with both grants passes");
+    assert_eq!(kept(&granted).await, 0, "a check leaves nothing behind");
+
+    let error = connect(no_create)
+        .await
+        .expect("a destination")
+        .check()
+        .await
+        .expect_err("a role without CREATE fails");
+    assert_eq!(error.kind(), ConnectorErrorKind::Config);
+    assert_eq!(error.code(), Some("permission_denied"));
+    let message = error.to_string();
+    assert!(message.contains("public"), "{message}");
+    assert!(
+        message.contains("GRANT CREATE ON SCHEMA \"public\""),
+        "{message}"
+    );
+    assert!(!message.contains(&stripped.user), "{message}");
+    assert_eq!(kept(&stripped).await, 0);
+
+    let error = connect(no_schema)
+        .await
+        .expect("a destination")
+        .check()
+        .await
+        .expect_err("a schema that does not exist fails");
+    assert_eq!(error.kind(), ConnectorErrorKind::Config);
+    assert_eq!(error.code(), Some("schema_missing"));
+    assert!(error.to_string().contains("nobody_made_this"));
+    assert_eq!(kept(&absent).await, 0);
+}
+
+#[tokio::test]
+async fn check_names_a_missing_usage() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    execute(&database, "CREATE SCHEMA locked").await;
+    let mut configured = config(&database);
+    configured["schema"] = json!("locked");
+    let error = connect(configured)
+        .await
+        .expect("a destination")
+        .check()
+        .await
+        .expect_err("a role without USAGE fails");
+    assert_eq!(error.kind(), ConnectorErrorKind::Config);
+    assert_eq!(error.code(), Some("permission_denied"));
+    let message = error.to_string();
+    assert!(
+        message.contains("GRANT USAGE ON SCHEMA \"locked\""),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn check_passes_exactly_when_open_does() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    for (name, database, config) in roles(postgres).await {
+        let destination = connect(config).await.expect("a destination");
+        let checked = destination.check().await;
+        let opened = open(&*destination, "either").await;
+        assert_eq!(
+            checked.is_ok(),
+            opened.is_ok(),
+            "{name}: check and open disagree"
+        );
+        assert_eq!(
+            name == "granted",
+            opened.is_ok(),
+            "{name}: only the role with both grants opens"
+        );
+        if let (Err(checked), Err(opened)) = (checked, opened) {
+            assert_eq!(checked.code(), opened.code(), "{name}");
+        }
+        if name != "granted" {
+            assert_eq!(kept(&database).await, 0, "{name}: nothing is left behind");
+        }
+    }
+}
+
+/// A column of every type the destination stores, and the type Postgres declares it with.
+fn every_type() -> Vec<(&'static str, LogicalType, &'static str)> {
+    let micro = TimeUnit::Microsecond;
+    let decimal = DecimalType::new(10, 2).expect("a decimal");
+    vec![
+        ("a_bool", LogicalType::Bool, "boolean"),
+        ("a_small", LogicalType::Int16, "smallint"),
+        ("an_int", LogicalType::Int32, "integer"),
+        ("a_big", LogicalType::Int64, "bigint"),
+        ("a_real", LogicalType::Float32, "real"),
+        ("a_double", LogicalType::Float64, "double precision"),
+        ("a_decimal", LogicalType::Decimal(decimal), "numeric(10,2)"),
+        ("a_text", LogicalType::Utf8, "text"),
+        ("a_blob", LogicalType::Binary, "bytea"),
+        ("a_date", LogicalType::Date, "date"),
+        ("a_time", LogicalType::Time(micro), "time without time zone"),
+        (
+            "a_stamp",
+            LogicalType::Timestamp(micro, None),
+            "timestamp without time zone",
+        ),
+        (
+            "a_zoned",
+            LogicalType::Timestamp(micro, Some("UTC".into())),
+            "timestamp with time zone",
+        ),
+        ("a_uuid", LogicalType::Uuid, "uuid"),
+        ("a_json", LogicalType::Json, "jsonb"),
+    ]
+}
+
+#[tokio::test]
+async fn a_table_is_created_with_its_staging() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let destination = connected(&database).await;
+    let mut session = opened(&*destination, "wide").await;
+    let every = every_type();
+    let declared: Vec<(&str, LogicalType)> = every
+        .iter()
+        .map(|(name, logical, _)| (*name, logical.clone()))
+        .collect();
+    session
+        .session
+        .apply_schema(&create("every", &declared))
+        .await
+        .expect("the table is created");
+    let expected: Vec<(String, String)> = every
+        .iter()
+        .map(|(name, _, native)| ((*name).to_owned(), (*native).to_owned()))
+        .collect();
+    assert_eq!(columns(&database, "every").await, expected);
+    let staging = columns(&database, "_nurt_staging__every").await;
+    let kept: Vec<&str> = staging[..4].iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        kept,
+        [
+            "_nurt_pipeline",
+            "_nurt_epoch",
+            "_nurt_segment",
+            "_nurt_generation"
+        ]
+    );
+    assert_eq!(staging[4..], expected[..]);
+}
+
+#[tokio::test]
+async fn a_schema_change_is_applied_once() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let destination = connected(&database).await;
+    let mut session = opened(&*destination, "changing").await;
+    session
+        .session
+        .apply_schema(&create("grown", &[("id", LogicalType::Int32)]))
+        .await
+        .expect("the table is created");
+    let add = TableChange::AddColumn {
+        table: table("grown"),
+        field: Field::new("note", LogicalType::Utf8, true),
+    };
+    for _ in 0..2 {
+        session
+            .session
+            .apply_schema(&add)
+            .await
+            .expect("the column is added, or already is");
+    }
+    assert_eq!(
+        columns(&database, "grown").await,
+        [
+            ("id".to_owned(), "integer".to_owned()),
+            ("note".to_owned(), "text".to_owned())
+        ]
+    );
+    execute(&database, "INSERT INTO grown (id) VALUES (1), (2147483647)").await;
+    let widen = TableChange::Widen {
+        table: table("grown"),
+        column: "id".into(),
+        from: LogicalType::Int32,
+        to: LogicalType::Int64,
+    };
+    for _ in 0..2 {
+        session
+            .session
+            .apply_schema(&widen)
+            .await
+            .expect("the column is widened, or already is");
+    }
+    assert_eq!(columns(&database, "grown").await[0].1, "bigint");
+    assert_eq!(
+        columns(&database, "_nurt_staging__grown").await[4].1,
+        "bigint"
+    );
+    let rows: Vec<i64> = database
+        .admin()
+        .await
+        .query("SELECT id FROM grown ORDER BY id", &[])
+        .await
+        .expect("the rows are read")
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(rows, [1, 2_147_483_647]);
+}
+
+#[tokio::test]
+async fn another_pipelines_table_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let destination = connected(&database).await;
+    let mut owner = opened(&*destination, "owner").await;
+    let mut other = opened(&*destination, "intruder").await;
+    owner
+        .session
+        .apply_schema(&create("shared", &[("id", LogicalType::Int64)]))
+        .await
+        .expect("the table is created");
+    let before = columns(&database, "shared").await;
+    let widened = create(
+        "shared",
+        &[("id", LogicalType::Int64), ("extra", LogicalType::Utf8)],
+    );
+    let add = TableChange::AddColumn {
+        table: table("shared"),
+        field: Field::new("extra", LogicalType::Utf8, true),
+    };
+    for change in [widened, add] {
+        let error = refused(other.session.apply_schema(&change).await);
+        assert_eq!(error.kind(), ConnectorErrorKind::Config);
+        assert_eq!(error.code(), Some("table_owned"));
+    }
+    assert_eq!(columns(&database, "shared").await, before);
+    assert_eq!(
+        columns(&database, "_nurt_staging__shared").await.len(),
+        before.len() + 4
+    );
+}
+
+#[tokio::test]
+async fn a_table_nobody_created_is_not_adopted() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    execute(&database, "CREATE TABLE by_hand (id integer)").await;
+    let destination = connected(&database).await;
+    let mut session = opened(&*destination, "adopting").await;
+    let error = refused(
+        session
+            .session
+            .apply_schema(&create("by_hand", &[("id", LogicalType::Int32)]))
+            .await,
+    );
+    assert_eq!(error.kind(), ConnectorErrorKind::Config);
+    assert_eq!(error.code(), Some("table_unowned"));
+    assert_eq!(
+        columns(&database, "by_hand").await,
+        [("id".to_owned(), "integer".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn odd_table_names_are_created_or_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let destination = connected(&database).await;
+    let mut session = opened(&*destination, "odd").await;
+    let long = format!("{}e", "é".repeat(31));
+    assert_eq!(long.len(), 63);
+    for name in ["a\"b", long.as_str()] {
+        session
+            .session
+            .apply_schema(&create(name, &[("id", LogicalType::Int64)]))
+            .await
+            .unwrap_or_else(|error| panic!("{name:?} is created: {error}"));
+        assert_eq!(
+            columns(&database, name).await,
+            [("id".to_owned(), "bigint".to_owned())],
+            "{name:?}"
+        );
+    }
+    for name in ["pg_x", "_nurt_x"] {
+        let error = refused(
+            session
+                .session
+                .apply_schema(&create(name, &[("id", LogicalType::Int64)]))
+                .await,
+        );
+        assert_eq!(error.kind(), ConnectorErrorKind::Config, "{name}");
+        assert_eq!(error.code(), Some("table_name_reserved"), "{name}");
+    }
+}
+
+/// Plants a row staged by `pipeline` at `epoch` in the staging table of `table`.
+async fn plant(database: &Database, table: &str, pipeline: &str, epoch: u64) {
+    execute(
+        database,
+        &format!(
+            "INSERT INTO \"_nurt_staging__{table}\" \
+             (_nurt_pipeline, _nurt_epoch, _nurt_segment, _nurt_generation, id) \
+             VALUES ('{pipeline}', {epoch}, 1, NULL, {epoch})"
+        ),
+    )
+    .await;
+}
+
+/// Who staged each row of the staging table of `table`, and at which epoch.
+async fn staged(database: &Database, table: &str) -> Vec<(String, i64)> {
+    database
+        .admin()
+        .await
+        .query(
+            &format!(
+                "SELECT _nurt_pipeline, _nurt_epoch FROM \"_nurt_staging__{table}\" ORDER BY 1, 2"
+            ),
+            &[],
+        )
+        .await
+        .expect("the staging is read")
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect()
+}
+
+#[tokio::test]
+async fn discard_removes_only_older_sessions_staging() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let destination = connected(&database).await;
+    let mut first = opened(&*destination, "discarding").await;
+    let mut bystander = opened(&*destination, "bystander").await;
+    first
+        .session
+        .apply_schema(&create("staged", &[("id", LogicalType::Int64)]))
+        .await
+        .expect("the table is created");
+    bystander
+        .session
+        .apply_schema(&create("kept", &[("id", LogicalType::Int64)]))
+        .await
+        .expect("the table is created");
+    let older = first.epoch.0;
+    plant(&database, "staged", "discarding", older).await;
+    plant(&database, "staged", "discarding", older + 2).await;
+    plant(&database, "staged", "bystander", older).await;
+    plant(&database, "kept", "bystander", older).await;
+    let second = opened(&*destination, "discarding").await;
+    assert_eq!(second.epoch.0, older + 1);
+    let (older, newer) = (
+        older.try_into().expect("an epoch"),
+        (older + 2).try_into().expect("an epoch"),
+    );
+    // The session of epoch 2 discards epoch 1's rows and keeps epoch 3's, and touches no other
+    // pipeline's.
+    assert_eq!(
+        staged(&database, "staged").await,
+        [
+            ("bystander".to_owned(), older),
+            ("discarding".to_owned(), newer)
+        ]
+    );
+    assert_eq!(
+        staged(&database, "kept").await,
+        [("bystander".to_owned(), older)]
+    );
+}
+
+#[tokio::test]
+async fn a_fenced_session_claims_nothing() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let destination = connected(&database).await;
+    let mut older = opened(&*destination, "fencing").await;
+    let newer = opened(&*destination, "fencing").await;
+    let error = refused(
+        older
+            .session
+            .apply_schema(&create("claimed", &[("id", LogicalType::Int64)]))
+            .await,
+    );
+    assert_eq!(error.kind(), ConnectorErrorKind::Fenced);
+    assert!(columns(&database, "claimed").await.is_empty());
+    assert!(
+        columns(&database, "_nurt_staging__claimed")
+            .await
+            .is_empty()
+    );
+    // Nothing was claimed, so the newer session's own claim stands.
+    let mut newer = newer;
+    newer
+        .session
+        .apply_schema(&create("claimed", &[("id", LogicalType::Int64)]))
+        .await
+        .expect("the newer session creates the table");
+}
+
+#[tokio::test]
+async fn a_lost_connection_is_transient() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let destination = connected(&database).await;
+    let mut session = opened(&*destination, "lost").await;
+    postgres.terminate(&database).await;
+    for _ in 0..2 {
+        let error = refused(
+            session
+                .session
+                .apply_schema(&create("never", &[("id", LogicalType::Int64)]))
+                .await,
+        );
+        assert_eq!(error.kind(), ConnectorErrorKind::Transient);
+        assert_eq!(error.code(), Some("connection_lost"));
+    }
+    // The next attempt opens a session of its own.
+    opened(&*destination, "lost").await;
+}
+
+#[tokio::test]
+async fn a_reserved_schema_is_refused_before_any_connection() {
+    // The server is not there: `connect` validates and dials nothing.
+    let unreachable = json!({
+        "host": "localhost", "port": 1, "database": "d", "user": "u", "password": "p",
+        "tls": { "mode": "disable" }, "allow_plaintext": true,
+    });
+    connect(unreachable.clone())
+        .await
+        .expect("a configuration is no connection");
+    for schema in ["pg_catalog", "pg_", "information_schema"] {
+        let mut config = unreachable.clone();
+        config["schema"] = json!(schema);
+        let error = rejected(connect(config).await);
+        assert_eq!(error.kind(), ConnectorErrorKind::Config, "{schema}");
+        assert_eq!(error.code(), Some("schema_reserved"), "{schema}");
+    }
+    for schema in [
+        "pg",
+        "information_schemas",
+        "public",
+        "PG_x",
+        "Information_Schema",
+    ] {
+        let mut config = unreachable.clone();
+        config["schema"] = json!(schema);
+        connect(config)
+            .await
+            .unwrap_or_else(|error| panic!("{schema} is a schema a pipeline may use: {error}"));
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_field_is_refused() {
+    let mut config = json!({
+        "host": "localhost", "port": 1, "user": "u", "password": "p",
+        "tls": { "mode": "disable" }, "allow_plaintext": true,
+    });
+    config["colour"] = json!("red");
+    let error = rejected(connect(config).await);
+    assert_eq!(error.kind(), ConnectorErrorKind::Config);
+}
+
+#[tokio::test]
+async fn tables_are_created_in_the_configured_schema() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    execute(
+        &database,
+        &format!(
+            "CREATE SCHEMA mine; GRANT USAGE, CREATE ON SCHEMA mine TO \"{}\"",
+            database.user
+        ),
+    )
+    .await;
+    let mut configured = config(&database);
+    configured["schema"] = json!("mine");
+    let destination = connect(configured).await.expect("a destination");
+    destination.check().await.expect("the schema is usable");
+    let mut session = opened(&*destination, "elsewhere").await;
+    session
+        .session
+        .apply_schema(&create("here", &[("id", LogicalType::Int64)]))
+        .await
+        .expect("the table is created");
+    let found: i64 = database
+        .admin()
+        .await
+        .query_one(
+            "SELECT count(*) FROM pg_class WHERE relname = 'here' \
+             AND relnamespace = 'mine'::regnamespace",
+            &[],
+        )
+        .await
+        .expect("the catalog answers")
+        .get(0);
+    assert_eq!(found, 1);
+    assert!(columns(&database, "here").await.is_empty(), "not in public");
+}
+
+#[tokio::test]
+async fn a_writer_and_a_commit_are_not_yet_supported() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let destination = connected(&database).await;
+    let mut session = opened(&*destination, "unsupported").await;
+    let Err(error) = session.session.writer(&table("t")).await else {
+        panic!("a writer is not supplied yet");
+    };
+    assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
+}

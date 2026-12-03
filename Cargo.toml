@@ -44,6 +44,9 @@ bytes = "1.12.2" # a blob's bytes, which the planner's values hold, and the buff
 # What the connector's tests are drawn from.
 proptest = "1.11.0" # property tests of the type table, over the logical types the SDK's strategies draw
 
+# What the connector's destination takes batches in.
+arrow-array = { version = "59.2", default-features = false } # the batch a table writer is given, which the SDK's trait names
+
 # What the connector's configuration is built from.
 serde = { version = "1.0.229", features = [
   "derive",
