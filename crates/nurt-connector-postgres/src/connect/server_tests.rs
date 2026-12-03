@@ -22,6 +22,14 @@ use tokio_rustls::TlsAcceptor;
 use super::{Dialer, Purpose, pool::Pool};
 use crate::ConnectionConfig;
 
+/// What a stub server came to, which it does within seconds or its client never reached it.
+async fn ends<T>(stub: JoinHandle<T>) -> T {
+    time::timeout(Duration::from_secs(10), stub)
+        .await
+        .expect("the stub's client reached it")
+        .expect("the stub ends")
+}
+
 fn purpose(read_only: bool) -> Purpose {
     Purpose {
         application_name: "nurt-postgres-destination",
@@ -198,7 +206,7 @@ async fn a_server_without_tls_is_refused_where_tls_is_required() {
     let error = dial(&config).await.expect_err("no TLS offered");
     assert_eq!(error.kind(), ConnectorErrorKind::Config);
     assert_eq!(error.code(), Some("tls_unavailable"));
-    server.await.expect("the stub ends");
+    ends(server).await;
 }
 
 #[test]
@@ -441,7 +449,7 @@ async fn a_weak_login_is_refused_unless_allowed() {
                 assert!(!text.contains("secret-password"), "{text}");
             }
             assert!(
-                server.await.expect("the stub ends").is_empty(),
+                ends(server).await.is_empty(),
                 "the client answered a request that is refused: {allow} tls {tls}"
             );
         }
@@ -463,7 +471,7 @@ async fn a_weak_login_is_taken_where_allowed() {
             let (port, server) = asking(bytes.clone(), tls).await;
             let config = asked(port, tls, &json!({ *allow: true }));
             let dialing = tokio::spawn(async move { dial(&config).await.map(|_| ()) });
-            let answer = server.await.expect("the stub ends");
+            let answer = ends(server).await;
             dialing.abort();
             assert_eq!(answer.first(), Some(&b'p'), "{allow} tls {tls}");
             assert!(
@@ -477,7 +485,7 @@ async fn a_weak_login_is_taken_where_allowed() {
             .await
             .expect_err("md5 is not cleartext");
         assert_eq!(error.code(), Some("login_method_refused"));
-        server.await.expect("the stub ends");
+        ends(server).await;
     }
 }
 
@@ -491,7 +499,7 @@ async fn a_login_that_is_not_the_protocols_is_an_internal_error() {
         .expect_err("a message that is not the protocol's");
     assert_eq!(error.kind(), ConnectorErrorKind::Internal);
     assert_eq!(error.code(), None);
-    server.await.expect("the stub ends");
+    ends(server).await;
 }
 
 #[tokio::test]
@@ -512,7 +520,7 @@ async fn a_server_that_ends_the_connection_is_a_transient_error() {
         error.to_string().len() > "connecting: xyzzy".len(),
         "{error}"
     );
-    server.await.expect("the stub ends");
+    ends(server).await;
 }
 
 #[tokio::test]
@@ -523,7 +531,7 @@ async fn a_password_the_server_asks_for_and_the_configuration_lacks_is_an_auth_e
     let error = dial(&config).await.expect_err("no password to give");
     assert_eq!(error.kind(), ConnectorErrorKind::Auth);
     assert_eq!(error.code(), Some("login_failed"));
-    server.await.expect("the stub ends");
+    ends(server).await;
 }
 
 #[tokio::test]
@@ -738,7 +746,7 @@ async fn a_handshake_the_server_ends_is_told_from_one_the_connection_fails() {
         .expect_err("a handshake that is not TLS's");
     assert_eq!(error.kind(), ConnectorErrorKind::Config);
     assert_eq!(error.code(), Some("tls_handshake_failed"));
-    server.await.expect("the stub ends");
+    ends(server).await;
 
     // The connection ends under the handshake.
     let (port, server) = agreeing_then(b"").await;
@@ -749,7 +757,7 @@ async fn a_handshake_the_server_ends_is_told_from_one_the_connection_fails() {
         .expect_err("a handshake that does not come");
     assert_eq!(error.kind(), ConnectorErrorKind::Transient);
     assert_eq!(error.code(), Some("connection_lost"));
-    server.await.expect("the stub ends");
+    ends(server).await;
 }
 
 async fn backend_pid(client: &tokio_postgres::Client) -> i32 {
@@ -1000,7 +1008,7 @@ async fn a_connection_that_ends_during_a_login_is_transient_where_a_password_was
         .expect_err("a login that ends");
     assert_eq!(error.kind(), ConnectorErrorKind::Transient);
     assert_eq!(error.code(), Some("connection_lost"));
-    server.await.expect("the stub ends");
+    ends(server).await;
 }
 
 #[tokio::test]
@@ -1014,5 +1022,5 @@ async fn a_driver_refusal_where_no_password_was_asked_for_is_not_a_login_failure
         .expect_err("a message out of its place");
     assert_eq!(error.kind(), ConnectorErrorKind::Internal);
     assert_eq!(error.code(), None);
-    server.await.expect("the stub ends");
+    ends(server).await;
 }
