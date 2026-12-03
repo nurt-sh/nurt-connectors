@@ -1,0 +1,212 @@
+//! Opening connections to the server a configuration names: TLS, the login, then the session's
+//! settings. The destination and the sources dial only through this.
+
+mod errors;
+mod pool;
+#[cfg(test)]
+mod server_tests;
+#[cfg(test)]
+mod tests;
+mod tls;
+
+use std::{sync::Arc, time::Duration};
+
+use nurt_connector::{ConnectorError, ConnectorErrorKind, Result};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::TcpStream,
+    time,
+};
+use tokio_postgres::{
+    Client, Connection, NoTls,
+    config::{ChannelBinding, SslMode},
+    tls::TlsStream,
+};
+
+use self::{errors::classified, tls::Tls};
+use crate::{
+    ConnectionConfig, Timeouts,
+    config::{CONNECTION_MISSING, Target},
+};
+pub(crate) use errors::failed;
+
+/// What a connection is for, which decides its session settings.
+#[derive(Clone, Debug)]
+pub(crate) struct Purpose {
+    /// The name the server shows for the session.
+    pub application_name: &'static str,
+    /// The one schema a bare name may reach.
+    pub search_path: String,
+    /// Whether the session's transactions are read only unless they say otherwise.
+    pub read_only: bool,
+}
+
+/// Opens connections one way: TLS, login, then the session's settings.
+#[derive(Clone, Debug)]
+pub(crate) struct Dialer {
+    target: Arc<Target>,
+    /// `None` where the configuration allows plaintext and asks for no TLS.
+    tls: Option<Tls>,
+    channel_binding: ChannelBinding,
+    timeouts: Timeouts,
+}
+
+impl Dialer {
+    /// The dialer for `config`, which is refused where it is invalid, or where its TLS material
+    /// is not usable.
+    pub(crate) fn new(config: &ConnectionConfig) -> Result<Self> {
+        let target = config.resolved()?;
+        let tls = match config.tls.mode {
+            crate::TlsMode::Disable => None,
+            _ => Some(Tls::new(&config.tls)?),
+        };
+        Ok(Self {
+            target: Arc::new(target),
+            tls,
+            channel_binding: match config.login.channel_binding {
+                crate::ChannelBinding::Prefer => ChannelBinding::Prefer,
+                crate::ChannelBinding::Require => ChannelBinding::Require,
+                crate::ChannelBinding::Disable => ChannelBinding::Disable,
+            },
+            timeouts: config.timeouts,
+        })
+    }
+
+    /// A connection whose driver task is spawned and ends with it.
+    pub(crate) async fn dial(&self, purpose: &Purpose) -> Result<Client> {
+        let dialed = async {
+            let client = self.open().await?;
+            client
+                .batch_execute(&settings(purpose, &self.timeouts))
+                .await
+                .map_err(failed("setting up the session"))?;
+            Ok(client)
+        };
+        time::timeout(self.timeouts.connect, dialed)
+            .await
+            .unwrap_or_else(|_| Err(classified("connecting", None, "it took too long")))
+    }
+
+    /// The connection, logged in, before its session is set.
+    async fn open(&self) -> Result<Client> {
+        let Some(user) = &self.target.user else {
+            return Err(
+                ConnectorError::config("the connection needs a user").with_code(CONNECTION_MISSING)
+            );
+        };
+        let mut config = tokio_postgres::Config::new();
+        config
+            .user(user)
+            .channel_binding(self.channel_binding)
+            .ssl_mode(if self.tls.is_some() {
+                SslMode::Require
+            } else {
+                SslMode::Disable
+            });
+        if let Some(database) = &self.target.database {
+            config.dbname(database);
+        }
+        if let Some(password) = &self.target.password {
+            config.password(password.expose());
+        }
+        let stream = self.socket().await?;
+        // The one place the stream the protocol runs over is made: TLS wraps the socket, or in
+        // plaintext the socket itself is it.
+        let client = if let Some(tls) = &self.tls {
+            let secured = tls.connector(&self.target.host);
+            let (client, connection) =
+                config.connect_raw(stream, secured).await.map_err(refused)?;
+            drive(connection);
+            client
+        } else {
+            let (client, connection) = config.connect_raw(stream, NoTls).await.map_err(refused)?;
+            drive(connection);
+            client
+        };
+        Ok(client)
+    }
+
+    /// A TCP connection to the first address of the host that accepts one.
+    async fn socket(&self) -> Result<TcpStream> {
+        let lost = || classified("connecting", None, "the server could not be reached");
+        let addresses = tokio::net::lookup_host((self.target.host.as_str(), self.target.port))
+            .await
+            .map_err(|_| lost())?;
+        for address in addresses {
+            if let Ok(stream) = TcpStream::connect(address).await {
+                stream.set_nodelay(true).map_err(|_| lost())?;
+                return Ok(stream);
+            }
+        }
+        Err(lost())
+    }
+}
+
+/// Runs `connection` in a task of its own, which ends with it.
+fn drive<S, T>(connection: Connection<S, T>)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    T: TlsStream + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        connection.await.ok();
+    });
+}
+
+/// `error`, which ended a login, as the connector's: a certificate that does not verify, a
+/// server with no TLS, a login that did not complete, or as `failed` has it.
+fn refused(error: tokio_postgres::Error) -> ConnectorError {
+    if tls::untrusted(&error) {
+        return ConnectorError::config("connecting: the server's certificate does not verify")
+            .with_code(errors::TLS_UNTRUSTED);
+    }
+    if tls::unavailable(&error) {
+        return ConnectorError::config(
+            "connecting: the server offers no TLS, which the configuration requires",
+        )
+        .with_code(errors::TLS_UNAVAILABLE);
+    }
+    // The driver's own refusals of a login: a server that asked for a password the configuration
+    // lacks, or whose proof of the password did not verify.
+    let text = error.to_string();
+    if error.as_db_error().is_none()
+        && (text.starts_with("authentication error") || text.contains("password missing"))
+    {
+        return ConnectorError::new(
+            ConnectorErrorKind::Auth,
+            "connecting: the login did not complete",
+        )
+        .with_code(errors::LOGIN_FAILED);
+    }
+    failed("connecting")(error)
+}
+
+/// The statements that set a session as `purpose` says, sent in one batch.
+fn settings(purpose: &Purpose, timeouts: &Timeouts) -> String {
+    let milliseconds = |duration: Duration| duration.as_millis().min(u128::from(i32::MAX as u32));
+    let read_only = if purpose.read_only { "on" } else { "off" };
+    format!(
+        "SET search_path TO {schema}; \
+         SET application_name TO '{name}'; \
+         SET statement_timeout TO {statement}; \
+         SET lock_timeout TO {lock}; \
+         SET idle_in_transaction_session_timeout TO {idle}; \
+         SET default_transaction_read_only TO {read_only}; \
+         SET standard_conforming_strings TO on; \
+         SET client_encoding TO 'UTF8'; \
+         SET TimeZone TO 'UTC'; \
+         SET DateStyle TO 'ISO'; \
+         SET IntervalStyle TO 'iso_8601'; \
+         SET extra_float_digits TO 3",
+        schema = quoted(&purpose.search_path),
+        name = purpose.application_name.replace('\'', "''"),
+        statement = milliseconds(timeouts.statement),
+        lock = milliseconds(timeouts.lock),
+        idle = milliseconds(timeouts.idle_in_transaction),
+    )
+}
+
+/// `name` as one quoted identifier.
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}

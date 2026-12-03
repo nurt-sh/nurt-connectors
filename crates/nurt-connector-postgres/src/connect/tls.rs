@@ -1,0 +1,283 @@
+//! The TLS a connection runs over: the roots it trusts, how far it checks the server, and the
+//! handshake whose failure says which of the two it was.
+
+use std::{error::Error, fmt, future::Future, io, pin::Pin, sync::Arc};
+
+use nurt_connector::{ConnectorError, Secret};
+use rustls::{
+    CertificateError, ClientConfig, DigitallySignedStruct, Error as RustlsError, RootCertStore,
+    SignatureScheme,
+    client::{
+        WebPkiServerVerifier,
+        danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    },
+    crypto::{WebPkiSupportedAlgorithms, aws_lc_rs},
+    pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime, pem::PemObject},
+};
+use tokio::net::TcpStream;
+use tokio_postgres::tls::{MakeTlsConnect, TlsConnect};
+use tokio_postgres_rustls::MakeRustlsConnect;
+
+use crate::config::{TLS_MATERIAL_INVALID, TlsConfig, TlsMode};
+
+/// The TLS client of one connection configuration, which dials with a handshake of its own.
+#[derive(Clone)]
+pub(super) struct Tls {
+    make: MakeRustlsConnect,
+}
+
+impl fmt::Debug for Tls {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("Tls").finish_non_exhaustive()
+    }
+}
+
+/// The stream a handshake over a TCP stream makes.
+pub(super) type Stream =
+    <<MakeRustlsConnect as MakeTlsConnect<TcpStream>>::TlsConnect as TlsConnect<TcpStream>>::Stream;
+
+/// A handshake that did not complete, and whether the certificate is why.
+#[derive(Debug)]
+pub(super) struct Refused {
+    pub(super) untrusted: bool,
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(if self.untrusted {
+            "the server's certificate does not verify"
+        } else {
+            "the TLS handshake failed"
+        })
+    }
+}
+
+impl Error for Refused {}
+
+/// A handshake over one TCP stream, to be given to the driver.
+pub(super) struct Secured {
+    connect: <MakeRustlsConnect as MakeTlsConnect<TcpStream>>::TlsConnect,
+}
+
+impl TlsConnect<TcpStream> for Secured {
+    type Stream = Stream;
+    type Error = Refused;
+    type Future = Pin<Box<dyn Future<Output = Result<Stream, Refused>> + Send>>;
+
+    fn connect(self, stream: TcpStream) -> Self::Future {
+        Box::pin(async move {
+            self.connect.connect(stream).await.map_err(|error| Refused {
+                untrusted: matches!(
+                    rustls_error(&error),
+                    Some(RustlsError::InvalidCertificate(_))
+                ),
+            })
+        })
+    }
+}
+
+/// The rustls error an I/O error wraps, which `source` would skip.
+fn rustls_error(error: &io::Error) -> Option<&RustlsError> {
+    error.get_ref()?.downcast_ref::<RustlsError>()
+}
+
+impl Tls {
+    /// The client that checks the server as `tls.mode` says, trusting `tls.ca` or the system's
+    /// roots, and presenting `tls.client_cert` where there is one.
+    pub(super) fn new(tls: &TlsConfig) -> Result<Self, ConnectorError> {
+        let provider = Arc::new(aws_lc_rs::default_provider());
+        let invalid = |field: &str| {
+            ConnectorError::config(format!(
+                "tls.{field} is not usable PEM of the kind it holds"
+            ))
+            .with_code(TLS_MATERIAL_INVALID)
+        };
+        let builder = ClientConfig::builder_with_provider(Arc::clone(&provider))
+            .with_safe_default_protocol_versions()
+            .map_err(|_| invalid("mode"))?;
+        let wanted = match tls.mode {
+            TlsMode::Require => None,
+            TlsMode::Disable | TlsMode::VerifyCa | TlsMode::VerifyFull => Some(Arc::new(
+                roots(tls.ca.as_deref()).map_err(|()| invalid("ca"))?,
+            )),
+        };
+        let builder = match (tls.mode, wanted) {
+            (TlsMode::VerifyFull | TlsMode::Disable, Some(roots)) => {
+                builder.with_root_certificates((*roots).clone())
+            }
+            (TlsMode::VerifyCa, Some(roots)) => {
+                let inner = WebPkiServerVerifier::builder_with_provider(roots, provider)
+                    .build()
+                    .map_err(|_| invalid("ca"))?;
+                builder
+                    .dangerous()
+                    .with_custom_certificate_verifier(Arc::new(IgnoreName { inner }))
+            }
+            _ => {
+                let algorithms = provider.signature_verification_algorithms;
+                builder
+                    .dangerous()
+                    .with_custom_certificate_verifier(Arc::new(AnyCertificate { algorithms }))
+            }
+        };
+        let config = match (&tls.client_cert, &tls.client_key) {
+            (Some(certificate), Some(key)) => {
+                let chain = CertificateDer::pem_slice_iter(certificate.as_bytes())
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| invalid("client_cert"))?;
+                let key = private_key(key).ok_or_else(|| invalid("client_key"))?;
+                builder
+                    .with_client_auth_cert(chain, key)
+                    .map_err(|_| invalid("client_key"))?
+            }
+            _ => builder.with_no_client_auth(),
+        };
+        Ok(Self {
+            make: MakeRustlsConnect::new(config),
+        })
+    }
+
+    /// The handshake with the server `host`, whose name verification checks.
+    pub(super) fn connector(&self, host: &str) -> Secured {
+        let mut make = self.make.clone();
+        match MakeTlsConnect::<TcpStream>::make_tls_connect(&mut make, host) {
+            Ok(connect) => Secured { connect },
+            Err(never) => match never {},
+        }
+    }
+}
+
+/// The certificates `pem` holds, or the system's where there is none.
+fn roots(pem: Option<&str>) -> Result<RootCertStore, ()> {
+    let mut roots = RootCertStore::empty();
+    match pem {
+        Some(pem) => {
+            for certificate in CertificateDer::pem_slice_iter(pem.as_bytes()) {
+                roots.add(certificate.map_err(|_| ())?).map_err(|_| ())?;
+            }
+        }
+        None => {
+            roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+        }
+    }
+    if roots.is_empty() { Err(()) } else { Ok(roots) }
+}
+
+/// The private key `pem` holds, in any form rustls reads.
+fn private_key(pem: &Secret<String>) -> Option<PrivateKeyDer<'static>> {
+    PrivateKeyDer::from_pem_slice(pem.expose().as_bytes()).ok()
+}
+
+/// A verifier that checks the chain and the signatures as the default does, and accepts a
+/// certificate that is not for the name dialed.
+#[derive(Debug)]
+struct IgnoreName {
+    inner: Arc<WebPkiServerVerifier>,
+}
+
+impl ServerCertVerifier for IgnoreName {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, RustlsError> {
+        match self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        ) {
+            Err(RustlsError::InvalidCertificate(
+                CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
+            )) => Ok(ServerCertVerified::assertion()),
+            other => other,
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, RustlsError> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, RustlsError> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
+/// A verifier that trusts whatever certificate the server shows, and checks only that the
+/// server holds its key.
+#[derive(Debug)]
+struct AnyCertificate {
+    algorithms: WebPkiSupportedAlgorithms,
+}
+
+impl ServerCertVerifier for AnyCertificate {
+    fn verify_server_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, RustlsError> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, RustlsError> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, RustlsError> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
+}
+
+/// Whether `error`'s causes include a handshake refused for its certificate.
+pub(super) fn untrusted(error: &tokio_postgres::Error) -> bool {
+    let mut cause = error.source();
+    while let Some(next) = cause {
+        if let Some(refused) = next.downcast_ref::<Refused>() {
+            return refused.untrusted;
+        }
+        cause = next.source();
+    }
+    false
+}
+
+/// Whether `error` is the driver's report that the server answered a request for TLS with no.
+pub(super) fn unavailable(error: &tokio_postgres::Error) -> bool {
+    error
+        .source()
+        .is_some_and(|cause| cause.to_string() == "server does not support TLS")
+}

@@ -22,15 +22,17 @@ nurt-host = { git = "https://github.com/nurt-sh/nurt", rev = "f2b4b081ad8eafd989
 nurt-connector-reference = { git = "https://github.com/nurt-sh/nurt", rev = "f2b4b081ad8eafd989f5d84e4d8679313535b645" } # the reference connectors, which tests pair with a connector under test
 nurt-testkit = { git = "https://github.com/nurt-sh/nurt", rev = "f2b4b081ad8eafd989f5d84e4d8679313535b645" }             # drawn data and the value model, for tests
 
-# What the testkit and the tests that use it build on.
-tokio = { version = "1.53.3", default-features = false } # async runtime: the container CLI's child processes, the waits for a server, and the tests' tasks
+# What the testkit, the connector's dialing and the tests that use them build on.
+tokio = { version = "1.53.3", default-features = false } # async runtime: the container CLI's child processes, the waits for a server, the connector's sockets, timeouts and pool, and the tests' tasks
 tokio-postgres = "0.7.18" # the client the testkit and the connector talk to a server with
 rcgen = "0.14.10" # the CA and server certificate the testkit's Postgres serves TLS with, made at test time
 rustls = { version = "0.23.45", default-features = false, features = [
   "aws_lc_rs",
   "std",
-] } # the client side of TLS in tests, trusting only the testkit's CA
-tokio-postgres-rustls = "0.14.0" # tokio-postgres over rustls, for tests that dial with verification on
+] } # the client side of TLS: the connector's, with the engine's provider (aws-lc-rs), and the tests'
+tokio-postgres-rustls = "0.14.0" # tokio-postgres over rustls: the TLS handshake the connector dials with, and the tests'
+rustls-native-certs = { version = "0.8.5", default-features = false } # the system's trusted roots, which a connection trusts where its configuration names no CA
+parking_lot = "0.12.5" # the pool's idle list, a lock that is never held across an await
 
 # What the connector's configuration is built from.
 serde = { version = "1.0.229", features = [

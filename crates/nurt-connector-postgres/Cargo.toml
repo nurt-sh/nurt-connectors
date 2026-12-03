@@ -12,11 +12,29 @@ publish = false
 workspace = true
 
 [dependencies]
-nurt-connector.workspace = true   # `Secret` and `ConnectorError`
+nurt-connector.workspace = true # `Secret` and `ConnectorError`
+parking_lot.workspace = true # the pool's idle list
 percent-encoding.workspace = true # a connection string's escaped user, password and database
-schemars.workspace = true         # the configuration's JSON Schema
-serde.workspace = true            # reads the configuration
-url.workspace = true              # parses a connection string
+rustls-native-certs.workspace = true # the system's roots, where no CA is configured
+rustls.workspace = true # the TLS client, with aws-lc-rs as the engine's connections have
+schemars.workspace = true # the configuration's JSON Schema
+serde.workspace = true # reads the configuration
+tokio = { workspace = true, features = [
+  "net",
+  "rt",
+  "sync",
+  "time",
+] } # sockets, the connection's driver task, its timeout and the pool's places
+tokio-postgres.workspace = true # the client, over a stream this crate opens
+tokio-postgres-rustls.workspace = true # the TLS handshake over that stream
+url.workspace = true # parses a connection string
 
 [dev-dependencies]
+connectors-testkit = { path = "../connectors-testkit" } # a real server for the tests that dial
+rcgen.workspace = true # a CA the server does not use, for the tests of an untrusted certificate
 serde_json.workspace = true # the configuration as JSON, and its schema
+tokio = { workspace = true, features = [
+  "io-util",
+  "macros",
+  "rt-multi-thread",
+] } # the tests' runtime, and a stub server
