@@ -18,6 +18,7 @@ percent-encoding.workspace = true # a connection string's escaped user, password
 rustls-native-certs.workspace = true # the system's roots, where no CA is configured
 rustls.workspace = true # the TLS client, with aws-lc-rs as the engine's connections have
 schemars.workspace = true # the configuration's JSON Schema
+socket2.workspace = true # keepalive and a user timeout on the socket
 serde.workspace = true # reads the configuration
 tokio = { workspace = true, features = [
   "net",

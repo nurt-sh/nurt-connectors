@@ -11,9 +11,10 @@ mod tests;
 mod tls;
 mod watch;
 
-use std::{sync::Arc, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 
 use nurt_connector::{ConnectorError, ConnectorErrorKind, Result};
+use socket2::{SockRef, TcpKeepalive};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::TcpStream,
@@ -82,6 +83,11 @@ impl Dialer {
             },
             timeouts: config.timeouts,
         })
+    }
+
+    /// How long a connection may take to be made, and to answer where a pool asks.
+    pub(super) fn connect_timeout(&self) -> Duration {
+        self.timeouts.connect
     }
 
     /// A connection whose driver task is spawned and ends with it.
@@ -157,12 +163,36 @@ impl Dialer {
             .map_err(|_| lost())?;
         for address in addresses {
             if let Ok(stream) = TcpStream::connect(address).await {
-                stream.set_nodelay(true).map_err(|_| lost())?;
+                tune(&stream).map_err(|_| lost())?;
                 return Ok(stream);
             }
         }
         Err(lost())
     }
+}
+
+/// How long a connection is idle before the first probe of a peer that may have gone, and how
+/// long between probes; the driver's own are two hours, which this replaces.
+const KEEPALIVE_IDLE: Duration = Duration::from_secs(60);
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+/// How long written data may go unacknowledged before the system ends the connection.
+#[cfg(target_os = "linux")]
+const USER_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Sets the socket as every connection's is: no delay, keepalive probes, and on Linux a user
+/// timeout, so that a peer that vanished without a word ends the connection, and with it the
+/// statement that waits on it, in minutes, not in the system's default of a quarter of an hour.
+fn tune(stream: &TcpStream) -> io::Result<()> {
+    stream.set_nodelay(true)?;
+    let socket = SockRef::from(stream);
+    socket.set_tcp_keepalive(
+        &TcpKeepalive::new()
+            .with_time(KEEPALIVE_IDLE)
+            .with_interval(KEEPALIVE_INTERVAL),
+    )?;
+    #[cfg(target_os = "linux")]
+    socket.set_tcp_user_timeout(Some(USER_TIMEOUT))?;
+    Ok(())
 }
 
 /// Runs `connection` in a task of its own, which ends with it.

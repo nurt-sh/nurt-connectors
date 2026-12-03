@@ -143,3 +143,32 @@ fn the_objects_a_server_names_are_kept_and_nothing_else() {
         "running: 22001 string_data_right_truncation; schema \"public\", table \"t\", column \"c\", data type \"varchar\""
     );
 }
+
+#[tokio::test]
+async fn a_socket_is_tuned_to_notice_a_peer_that_is_gone() {
+    use socket2::SockRef;
+    use tokio::net::{TcpListener, TcpStream};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+    let port = listener.local_addr().expect("an address").port();
+    let stream = TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("a connection");
+    super::tune(&stream).expect("a tuned socket");
+    assert!(stream.nodelay().expect("nodelay"));
+    let socket = SockRef::from(&stream);
+    assert!(socket.keepalive().expect("keepalive"));
+    assert_eq!(
+        socket.tcp_keepalive_time().expect("a time"),
+        super::KEEPALIVE_IDLE
+    );
+    assert_eq!(
+        socket.tcp_keepalive_interval().expect("an interval"),
+        super::KEEPALIVE_INTERVAL
+    );
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        socket.tcp_user_timeout().expect("a user timeout"),
+        Some(super::USER_TIMEOUT)
+    );
+}
