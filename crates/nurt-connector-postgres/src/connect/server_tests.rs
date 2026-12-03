@@ -577,5 +577,6 @@ fn a_client_identity_that_parses_is_taken() {
         },
     }))
     .expect("a document");
-    Dialer::new(&config).expect("a dialer that presents the identity");
+    let dialer = Dialer::new(&config).expect("a dialer that presents the identity");
+    assert!(format!("{dialer:?}").contains("Tls"));
 }

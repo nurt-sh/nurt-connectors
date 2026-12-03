@@ -11,7 +11,7 @@ use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_postgres::tls::{ChannelBinding, TlsStream};
 
-use super::login::{Allowed, Follower, Progress, Stop};
+use super::login::{Allowed, Follower, Stop};
 
 /// What one dial's stream saw of the login, shared with the dial, which reads it where the
 /// connection failed to say why.
@@ -40,7 +40,6 @@ impl Watch {
             stream,
             watch: self.clone(),
             follower: Follower::default(),
-            progress: Progress::Following,
         }
     }
 }
@@ -53,7 +52,6 @@ pub(super) struct Watched<S> {
     stream: S,
     watch: Watch,
     follower: Follower,
-    progress: Progress,
 }
 
 #[cfg(test)]
@@ -73,12 +71,12 @@ impl<S: AsyncRead + Unpin> AsyncRead for Watched<S> {
         let this = &mut *self;
         let before = buffer.filled().len();
         let read = Pin::new(&mut this.stream).poll_read(context, buffer);
-        if matches!(read, Poll::Ready(Ok(()))) && this.progress == Progress::Following {
+        if matches!(read, Poll::Ready(Ok(()))) {
             match this
                 .follower
                 .follow(&buffer.filled()[before..], this.watch.allowed)
             {
-                Ok(progress) => this.progress = progress,
+                Ok(_) => {}
                 Err(stop) => {
                     *this.watch.stopped.lock() = Some(stop);
                     // Nothing of what was read reaches the driver.
