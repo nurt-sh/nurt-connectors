@@ -70,7 +70,7 @@ impl Pool {
 
     fn pooled(&self, client: Client, place: OwnedSemaphorePermit) -> Pooled {
         Pooled {
-            client: Some(client),
+            client,
             shared: Arc::clone(&self.shared),
             _place: place,
         }
@@ -88,7 +88,7 @@ impl Pool {
 /// [`release`](Self::release) returns it to the pool.
 #[derive(Debug)]
 pub(crate) struct Pooled {
-    client: Option<Client>,
+    client: Client,
     shared: Arc<Shared>,
     _place: OwnedSemaphorePermit,
 }
@@ -98,14 +98,16 @@ impl Pooled {
     /// answering within the connect timeout.
     ///
     /// Where it is not, it is ended instead.
-    pub(crate) async fn release(mut self) {
-        let Some(client) = self.client.take() else {
-            return;
-        };
-        let timeout = self.shared.dialer.connect_timeout();
+    pub(crate) async fn release(self) {
+        let Self {
+            client,
+            shared,
+            _place,
+        } = self;
+        let timeout = shared.dialer.connect_timeout();
         if let Ok(true) = time::timeout(timeout, outside_transaction(&client)).await {
             // The place is released after the connection is in the list.
-            self.shared.idle.lock().push(client);
+            shared.idle.lock().push(client);
         }
     }
 }
@@ -124,12 +126,12 @@ impl Deref for Pooled {
     type Target = Client;
 
     fn deref(&self) -> &Client {
-        self.client.as_ref().expect("a client until it is released")
+        &self.client
     }
 }
 
 impl DerefMut for Pooled {
     fn deref_mut(&mut self) -> &mut Client {
-        self.client.as_mut().expect("a client until it is released")
+        &mut self.client
     }
 }
