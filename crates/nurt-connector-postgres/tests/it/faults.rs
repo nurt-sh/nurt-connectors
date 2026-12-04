@@ -52,17 +52,18 @@ const CONNECTION_LOST: &str = "connection_lost";
 /// The code of an error of a statement that ran longer than the session allows.
 const STATEMENT_TIMEOUT: &str = "statement_timeout";
 
-/// The statement timeout of the test that stalls a `COPY` past it.
+/// The statement timeout of the test that holds a `COPY` past it.
 ///
 /// The session's timeout covers every statement of the load, so it is set far above the longest
 /// ordinary one: on a machine at a load average of 20 to 30, with the whole suite running beside
 /// it, that statement, an `INSERT` of a commit's rows, took 1.5 s, so the timeout is nearly seven
-/// times that. The stalled `COPY` meets it alone, and the test lasts about this long beyond what
-/// a load takes.
+/// times that. The held `COPY` meets it alone, and the test lasts about this long beyond what a
+/// load takes.
 const STALLED_STATEMENT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long past the timeout the stalled `COPY` is held, which leaves the server that long to
-/// cancel it on a machine too busy to do so at once.
+/// How long past the timeout the held `COPY`'s data is held back: the server sees that the
+/// timeout passed only once data comes, so this leaves its timer that long to go off on a machine
+/// too busy to keep time.
 const PAST_THE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A merge of [`ROWS`] generated rows into `destination`, a commit due every ten thousand rows.
@@ -203,8 +204,9 @@ async fn converged(database: &Database) {
     assert_eq!(staged, [], "rows left in staging, by epoch");
 }
 
-/// Whether a backend of the database `admin` is connected to, other than its own, runs a `COPY`
-/// and waits for the client to send it rows.
+/// Whether a backend of the database `admin` is connected to, other than its own, is in a `COPY`
+/// and waits for its client: for its rows, or, where a stall fell between the messages of the
+/// `COPY`, for the next of them.
 async fn copying(admin: &Client) -> bool {
     copying_for(admin, Duration::ZERO).await
 }
@@ -250,21 +252,30 @@ async fn cut_while_copying(proxy: &Proxy, database: &Database, ending: Ending) {
     proxy.stall(false);
 }
 
-/// Holds every byte through `proxy` back until the server's timeout has cancelled the `COPY` a
-/// stall keeps waiting for its rows.
+/// Holds the rows of the next `COPY` into staging through `proxy` back until the server's
+/// timeout has passed on it, while every other statement goes on.
+///
+/// Only the `COPY`'s rows are held, once the server is inside it: a stall of every byte can fall
+/// between the messages a client sent at once, where the timeout passing aborts the transaction
+/// out of step with the client, whose next statement then meets a transaction it was never told
+/// was aborted.
 ///
 /// The hold ends once the server shows a `COPY` that has run for `STALLED_STATEMENT_TIMEOUT` and
-/// `PAST_THE_TIMEOUT` more. The server goes on showing it, as it waits for the client's next
-/// message, which the proxy holds, so the hold ends by the server's clock of the statement, not
-/// by a clock of the test's.
-async fn stall_until_the_server_gives_up(proxy: &Proxy, database: &Database, ending: Ending) {
-    stall_at_a_copy(proxy, database, &ending).await;
+/// `PAST_THE_TIMEOUT` more. The server goes on showing it, as it waits for the rows, which the
+/// proxy holds, so the hold ends by the server's clock of the statement, not by a clock of the
+/// test's.
+async fn hold_a_copy_past_the_timeout(proxy: &Proxy, database: &Database, ending: Ending) {
+    let held = proxy.hold_copy();
+    while !held.held() {
+        ending.before("a COPY's rows were held");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     let admin = database.admin().await;
     while !copying_for(&admin, STALLED_STATEMENT_TIMEOUT + PAST_THE_TIMEOUT).await {
-        ending.before("the server cancelled the stalled COPY");
+        ending.before("the timeout passed on the held COPY");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    proxy.stall(false);
+    held.release();
 }
 
 /// Holds the run's first commit before it publishes: locks the table it publishes into, in a
@@ -449,13 +460,12 @@ async fn the_server_stalls_past_the_statement_timeout() {
     let database = postgres.database().await;
     let proxy = Proxy::before(&database).await;
     // The connector sets the session's timeout, so no role or database setting can confine it to
-    // the stalled statement: it is wide enough that no other meets it. The stall holds a
-    // connection made meanwhile too, so the time to connect outlasts it, or that fails the attempt.
+    // the held statement: it is wide enough that no other meets it.
     let statement = STALLED_STATEMENT_TIMEOUT.as_secs();
     let mut config = plain(&proxy.database());
-    config["timeouts"] = json!({ "statement": format!("{statement}s"), "connect": "60s" });
+    config["timeouts"] = json!({ "statement": format!("{statement}s") });
     let destination = Side::new(Connector::new("sh.nurt.postgres")).config(config);
-    let fault = |ending| stall_until_the_server_gives_up(&proxy, &database, ending);
+    let fault = |ending| hold_a_copy_past_the_timeout(&proxy, &database, ending);
     let injected = Box::pin(faulted(&host(), merging(destination), fault)).await;
     let outcome = succeeded(injected.outcome);
     assert!(

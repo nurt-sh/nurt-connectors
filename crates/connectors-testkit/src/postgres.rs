@@ -20,7 +20,7 @@ use self::container::{Container, as_asked, find_runtime, requested_major, start}
 use self::error::SetupError;
 pub use self::{
     error::Refused,
-    proxy::{Armed, Cut, Proxy},
+    proxy::{Armed, Cut, Held, Proxy},
 };
 
 mod certificates;

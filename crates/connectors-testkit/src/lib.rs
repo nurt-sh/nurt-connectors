@@ -21,4 +21,6 @@ pub mod bench;
 pub mod certify;
 mod postgres;
 
-pub use postgres::{Armed, ClientCertificate, Cut, Database, Login, Postgres, Proxy, Refused};
+pub use postgres::{
+    Armed, ClientCertificate, Cut, Database, Held, Login, Postgres, Proxy, Refused,
+};

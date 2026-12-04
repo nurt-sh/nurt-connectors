@@ -3,12 +3,13 @@
 use std::pin::pin;
 use std::time::Duration;
 
-use connectors_testkit::{Cut, Database, Postgres, Proxy};
+use connectors_testkit::{Cut, Database, Held, Postgres, Proxy};
 use futures_util::SinkExt as _;
 use rustls::{ClientConfig, RootCertStore};
 use tokio::task::JoinHandle;
 use tokio::time;
 use tokio_postgres::config::SslMode;
+use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, Config, Error, NoTls, SimpleQueryMessage};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
@@ -85,6 +86,56 @@ async fn gone(database: &Database) {
     time::timeout(PATIENCE, gone)
         .await
         .expect("the server ends the connections");
+}
+
+/// Copies `rows`, as text, into `t` through `client`; how many rows it copied.
+async fn copy(client: &Client, rows: &'static [u8]) -> Result<u64, Error> {
+    let sink = client
+        .copy_in::<_, &'static [u8]>("COPY t FROM STDIN")
+        .await?;
+    let mut sink = pin!(sink);
+    sink.send(rows).await?;
+    sink.as_mut().finish().await
+}
+
+/// Waits until `held` holds a connection's `COPY` data.
+async fn holding(held: &Held) {
+    let holding = async {
+        while !held.held() {
+            time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    time::timeout(PATIENCE, holding)
+        .await
+        .expect("the proxy holds a COPY's data");
+}
+
+/// Waits until the server shows a `COPY` of a connection the proxy forwarded that waits for its
+/// client, and has run for `age` or longer by the server's clock.
+async fn waiting_inside_a_copy(database: &Database, age: &str) {
+    let admin = database.admin().await;
+    let waiting = async {
+        loop {
+            let copies: i64 = admin
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity WHERE application_name = $1 \
+                     AND datname = current_database() AND state = 'active' \
+                     AND query LIKE 'COPY %' AND wait_event = 'ClientRead' \
+                     AND clock_timestamp() - query_start >= $2::text::interval",
+                    &[&PROXIED, &age],
+                )
+                .await
+                .expect("the activity is read")
+                .get(0);
+            if copies > 0 {
+                return;
+            }
+            time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    time::timeout(PATIENCE, waiting)
+        .await
+        .expect("the server waits inside the COPY");
 }
 
 fn cut(result: Result<(), Error>) {
@@ -273,6 +324,107 @@ async fn a_stalled_proxy_holds_every_byte_back() {
         .expect("the task ends")
         .expect("the row is inserted");
     assert_eq!(rows(&database).await, 1);
+}
+
+#[tokio::test]
+async fn a_held_copy_lands_nothing_until_released_and_holds_nothing_else() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let (database, proxy, client) = proxied(postgres).await;
+    let held = proxy.hold_copy();
+    assert!(!held.held(), "a hold no COPY took holds a connection");
+    let copying = tokio::spawn(async move {
+        let copied = copy(&client, b"1\n2\n").await;
+        (client, copied)
+    });
+    holding(&held).await;
+    waiting_inside_a_copy(&database, "0 s").await;
+    // Another connection is answered meanwhile, and a COPY on it is not held: the hold is taken
+    // once.
+    let other = connect(&proxy.database()).await;
+    other
+        .batch_execute("INSERT INTO t VALUES (7)")
+        .await
+        .expect("another connection's row is inserted");
+    let others = copy(&other, b"8\n").await;
+    assert_eq!(others.expect("another connection's COPY lands"), 1);
+    assert_eq!(rows(&database).await, 2, "the held COPY's rows landed");
+    assert!(!copying.is_finished(), "the held COPY was answered");
+    held.release();
+    let (client, copied) = time::timeout(PATIENCE, copying)
+        .await
+        .expect("the COPY is answered once released")
+        .expect("the task ends");
+    assert_eq!(copied.expect("the held COPY lands"), 2);
+    // A COPY after the release is not held either.
+    let again = copy(&client, b"3\n").await;
+    assert_eq!(again.expect("the next COPY lands"), 1);
+    assert_eq!(rows(&database).await, 5);
+}
+
+#[tokio::test]
+async fn a_timeout_that_passes_on_a_held_copy_fails_that_copy_in_step() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let (database, proxy, client) = proxied(postgres).await;
+    client
+        .batch_execute("SET statement_timeout = '1s'")
+        .await
+        .expect("the timeout is set");
+    let held = proxy.hold_copy();
+    let copying = tokio::spawn(async move {
+        let copied = copy(&client, b"1\n").await;
+        (client, copied)
+    });
+    holding(&held).await;
+    // The server's clock of the statement is past its timeout, and it waits inside the COPY.
+    waiting_inside_a_copy(&database, "1.5 s").await;
+    held.release();
+    let (client, copied) = time::timeout(PATIENCE, copying)
+        .await
+        .expect("the COPY is answered once released")
+        .expect("the task ends");
+    let error = copied.expect_err("the timeout fails the COPY");
+    assert_eq!(error.code(), Some(&SqlState::QUERY_CANCELED), "{error}");
+    // The answers stay in step with what the client asked: its next query is answered.
+    let answer = client.simple_query("SELECT 1").await;
+    assert_eq!(answered(&answer.expect("an answer")), ["1"]);
+    assert_eq!(rows(&database).await, 0);
+}
+
+#[tokio::test]
+async fn a_hold_no_copy_took_holds_nothing() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let (_database, proxy, client) = proxied(postgres).await;
+    let replaced = proxy.hold_copy();
+    let row = client
+        .query_one("SELECT $1::integer", &[&7_i32])
+        .await
+        .expect("a query of the extended protocol is answered");
+    assert_eq!(row.get::<_, i32>(0), 7);
+    client
+        .batch_execute("INSERT INTO t VALUES (1)")
+        .await
+        .expect("a simple query is answered");
+    assert!(!replaced.held(), "a hold no COPY took holds a connection");
+    // A hold armed in its place takes the next COPY, and the first never does.
+    let taken = proxy.hold_copy();
+    let copying = tokio::spawn(async move { copy(&client, b"2\n").await });
+    holding(&taken).await;
+    assert!(
+        !replaced.held(),
+        "a hold armed again in its place held a COPY"
+    );
+    taken.release();
+    let copied = time::timeout(PATIENCE, copying)
+        .await
+        .expect("the COPY is answered once released")
+        .expect("the task ends");
+    assert_eq!(copied.expect("the COPY lands"), 1);
 }
 
 #[tokio::test]

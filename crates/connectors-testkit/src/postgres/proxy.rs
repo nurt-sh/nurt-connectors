@@ -73,12 +73,55 @@ impl Cut {
     }
 }
 
+/// A hold of a `COPY`'s data, armed by [`Proxy::hold_copy`]: it tells whether it holds a
+/// connection's data back, and lets the data go on.
+///
+/// A hold armed again in its place before any connection took it holds nothing.
+#[derive(Clone, Debug)]
+pub struct Held(Arc<Hold>);
+
+impl Held {
+    /// Whether a connection's `COPY` data is held back, or was until the hold was released: its
+    /// server began the `COPY` and waits inside it for the data.
+    pub fn held(&self) -> bool {
+        self.0.taken.load(Ordering::SeqCst)
+    }
+
+    /// Lets the held data, and what its client sent after it, go on to the server.
+    pub fn release(&self) {
+        self.0.released.send_replace(true);
+    }
+}
+
+/// What a hold of a `COPY`'s data and the connection that takes it share.
+#[derive(Debug)]
+struct Hold {
+    /// Whether a connection took the hold.
+    taken: AtomicBool,
+    /// Whether the hold was released.
+    released: watch::Sender<bool>,
+}
+
+impl Hold {
+    /// Waits until the hold is released.
+    async fn released(&self) {
+        // The sender lives as long as `self`, so the wait ends only once it is released.
+        self.released
+            .subscribe()
+            .wait_for(|released| *released)
+            .await
+            .ok();
+    }
+}
+
 /// What the proxy and each connection it forwards share.
 #[derive(Debug)]
 struct Shared {
     /// The cut the next simple query it matches takes, on whichever connection sends it, and
     /// what it tells once it fires.
     armed: Mutex<Option<(Cut, Arc<AtomicBool>)>>,
+    /// The hold the next `COPY` a server begins takes, on whichever connection it begins.
+    copy: Mutex<Option<Arc<Hold>>>,
     /// How many times every open connection was cut.
     cuts: watch::Sender<u64>,
     stalled: watch::Sender<bool>,
@@ -90,6 +133,11 @@ impl Shared {
         self.armed
             .lock()
             .take_if(|(cut, _)| text.starts_with(cut.sql().as_bytes()))
+    }
+
+    /// The armed hold of a `COPY`'s data, taken.
+    fn take_hold(&self) -> Option<Arc<Hold>> {
+        self.copy.lock().take()
     }
 }
 
@@ -109,6 +157,7 @@ impl Proxy {
             .port();
         let shared = Arc::new(Shared {
             armed: Mutex::new(None),
+            copy: Mutex::new(None),
             cuts: watch::Sender::new(0),
             stalled: watch::Sender::new(false),
         });
@@ -144,8 +193,26 @@ impl Proxy {
     }
 
     /// Holds every byte back while `stalled`.
+    ///
+    /// A stall can fall between the messages a client sent at once, and leave the server
+    /// waiting between them: a statement's timeout can pass there, where the client's driver
+    /// does not look for it. [`hold_copy`](Self::hold_copy) holds a statement in flight alone.
     pub fn stall(&self, stalled: bool) {
         self.shared.stalled.send_replace(stalled);
+    }
+
+    /// Holds back the data of the next `COPY ... FROM STDIN` a server begins, and whatever its
+    /// client sends after it, until the hold is released; once, on that connection alone.
+    ///
+    /// The server has answered the `COPY` before its client sends data, so it waits inside the
+    /// statement while the data is held: every other connection, and a later `COPY`, goes on.
+    pub fn hold_copy(&self) -> Held {
+        let hold = Arc::new(Hold {
+            taken: AtomicBool::new(false),
+            released: watch::Sender::new(false),
+        });
+        *self.shared.copy.lock() = Some(Arc::clone(&hold));
+        Held(hold)
     }
 }
 
@@ -305,7 +372,7 @@ async fn startup(
 }
 
 /// Forwards the client's messages to the server, but where a query takes a cut that falls
-/// before it.
+/// before it, and from the first data of a `COPY` that takes a hold until it is released.
 async fn frontend(
     mut from: impl AsyncRead + Unpin,
     mut to: OwnedWriteHalf,
@@ -320,7 +387,18 @@ async fn frontend(
     };
     loop {
         read_message(&mut from, &mut message).await?;
+        let copies = asks.copies;
         asks.count(message[0], link);
+        // The first data, end or failure of a copy the server began: it waits inside the `COPY`.
+        let hold = if asks.copies > copies {
+            shared.take_hold()
+        } else {
+            None
+        };
+        if let Some(hold) = hold {
+            hold.taken.store(true, Ordering::SeqCst);
+            hold.released().await;
+        }
         let asked = asks.asked;
         let cut = if message[0] == b'Q' {
             shared.take(&message[5..])
