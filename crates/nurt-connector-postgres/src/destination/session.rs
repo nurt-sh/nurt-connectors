@@ -40,18 +40,20 @@ pub struct PostgresSession {
     pipeline: PipelineId,
     epoch: Epoch,
     written: Written,
-    /// The tables a table writer was readied for, which a later one of the same table is not,
-    /// until a schema change of the table.
+    /// The tables whose indexes the session's table writers created, which a later table writer
+    /// of one creates none of.
     ///
-    /// Readying is idempotent, so once a session is enough, and readying again would wait: in
-    /// Postgres, `CREATE INDEX IF NOT EXISTS` takes a `SHARE` lock on the staging table, which
-    /// waits for every flush of it in flight. Like the connection, it is changed only under the
-    /// session's `&mut`, so two table writers of one table opened at once ready it once.
-    readied: HashSet<Readied>,
+    /// Creating them again would wait: in Postgres, `CREATE INDEX IF NOT EXISTS` takes a `SHARE`
+    /// lock on its table, which waits for every flush of it in flight, even where the index
+    /// exists. A schema change forgets none, since an index covers a merge key and the staging
+    /// columns, which an added column leaves alone and a widen rebuilds the index over. Like the
+    /// connection, it is changed only under the session's `&mut`, so two table writers of one
+    /// table opened at once create the indexes once.
+    indexed: HashSet<Indexed>,
 }
 
-/// What readying a table reads of it: its name, the generation it fills and how it merges.
-type Readied = (Arc<str>, Option<GenerationId>, Option<MergeKey>);
+/// What indexing a table reads of it: its name, the generation it fills and how it merges.
+type Indexed = (Arc<str>, Option<GenerationId>, Option<MergeKey>);
 
 fn not_yet(message: &str) -> ConnectorError {
     ConnectorError::new(ConnectorErrorKind::Unsupported, message)
@@ -285,7 +287,7 @@ impl PostgresSession {
                 pipeline,
                 epoch: fence.epoch,
                 written: Written::default(),
-                readied: HashSet::new(),
+                indexed: HashSet::new(),
             },
             epoch: fence.epoch,
             landed: fence.landed,
@@ -299,8 +301,6 @@ impl Session for PostgresSession {
     type Writer = PostgresWriter;
 
     async fn apply_schema(&mut self, change: &TableChange) -> Result<()> {
-        let changed_name = &change.table().name;
-        self.readied.retain(|(name, ..)| name != changed_name);
         let planner = &*self.planner;
         let tx = begin(&mut self.client).await?;
         serialize(&tx, &self.schema).await?;
@@ -328,20 +328,22 @@ impl Session for PostgresSession {
     }
 
     async fn writer(&mut self, table: &TableRef) -> Result<PostgresWriter> {
-        let readied = (
+        let tx = begin(&mut self.client).await?;
+        serialize(&tx, &self.schema).await?;
+        let table_owner =
+            writer::ready(&tx, &self.planner, &self.pipeline, self.epoch, table).await?;
+        let indexed = (
             Arc::clone(&table.name),
             table.generation,
             table.merge.clone(),
         );
-        if !self.readied.contains(&readied) {
-            let tx = begin(&mut self.client).await?;
-            serialize(&tx, &self.schema).await?;
-            writer::ready(&tx, &self.planner, &self.pipeline, self.epoch, table).await?;
-            tx.commit()
-                .await
-                .map_err(failed("readying a table writer"))?;
-            self.readied.insert(readied);
+        if !self.indexed.contains(&indexed) {
+            writer::index(&tx, &self.planner, &table_owner, table).await?;
         }
+        tx.commit()
+            .await
+            .map_err(failed("readying a table writer"))?;
+        self.indexed.insert(indexed);
         Ok(PostgresWriter::new(
             self.staging.clone(),
             Arc::clone(&self.planner),

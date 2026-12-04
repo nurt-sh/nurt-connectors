@@ -1,6 +1,9 @@
 //! A table writer: what a flush stages and records, what it refuses before staging anything, and
 //! how it meets a connection lost under it.
 
+mod faults;
+mod locks;
+
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,6 +25,7 @@ use nurt_connector::{
 };
 use nurt_connector_postgres::PostgresDestination;
 use serde_json::{Value, json};
+use tokio::task::JoinHandle;
 use tokio::time;
 use tokio_postgres::Client;
 
@@ -148,21 +152,81 @@ impl Loading {
         self.opened.epoch.0
     }
 
-    /// Whether the index a commit finds the staged rows of `table` by exists.
-    async fn staged_index(&self, table: &str) -> bool {
-        let found: i64 = self
-            .database
+    /// The rows the catalog records of each segment, summed over its records, as `(segment, rows)`.
+    async fn recorded_rows(&self) -> Vec<String> {
+        self.rows(
+            "SELECT row(segment, sum(rows))::text FROM _nurt_segments \
+             GROUP BY segment ORDER BY segment",
+        )
+        .await
+    }
+
+    /// The names of the indexes of `relation`, in order.
+    async fn indexes(&self, relation: &str) -> Vec<String> {
+        self.database
             .admin()
             .await
-            .query_one(
-                "SELECT count(*) FROM pg_class WHERE relkind = 'i' AND relname = $1",
-                &[&format!("_nurt_staged___nurt_staging__{table}")],
+            .query(
+                "SELECT i.relname::text FROM pg_index x \
+                 JOIN pg_class i ON i.oid = x.indexrelid JOIN pg_class r ON r.oid = x.indrelid \
+                 WHERE r.relname = $1 ORDER BY 1",
+                &[&relation],
             )
             .await
             .expect("the catalog answers")
-            .get(0);
-        found == 1
+            .iter()
+            .map(|row| row.get(0))
+            .collect()
     }
+
+    /// How many of the destination's connections to the database are open: the session's, and
+    /// the staging connections of the pool.
+    async fn connections(&self, admin: &Client) -> i64 {
+        admin
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
+                 AND application_name = 'nurt-postgres-destination'",
+                &[],
+            )
+            .await
+            .expect("the activity is read")
+            .get(0)
+    }
+}
+
+/// Waits until `count` of the destination's connections to `database` wait for a lock.
+///
+/// It watches on a connection of its own: within a transaction, as one holding a lock is,
+/// `pg_stat_activity` shows what it showed when the transaction first read it.
+async fn waiting_for_locks(database: &Database, count: i64) {
+    let watcher = database.admin().await;
+    let waiting = async {
+        loop {
+            let waiting: i64 = watcher
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
+                     AND application_name = 'nurt-postgres-destination' \
+                     AND wait_event_type = 'Lock'",
+                    &[],
+                )
+                .await
+                .expect("the activity is read")
+                .get(0);
+            if waiting >= count {
+                return;
+            }
+            time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    time::timeout(PATIENCE, waiting)
+        .await
+        .expect("the connections wait for a lock");
+}
+
+/// A configuration whose statements wait at most a second for a lock, so a test that a table
+/// writer waits for no flush fails fast where it would.
+fn short_locks(config: &mut Value) {
+    config["timeouts"] = json!({ "lock": "1s" });
 }
 
 fn table(name: &str) -> TableRef {
@@ -196,6 +260,34 @@ fn named(ids: &[i64]) -> RecordBatch {
 
 fn refused(result: Result<WriteStats, ConnectorError>) -> ConnectorError {
     result.expect_err("the flush is refused")
+}
+
+/// Flushes `writer` in a task of its own, which gives it back with what the flush came to.
+fn flushing(
+    mut writer: Box<dyn DestinationWriter>,
+) -> JoinHandle<(
+    Box<dyn DestinationWriter>,
+    Result<WriteStats, ConnectorError>,
+)> {
+    tokio::spawn(async move {
+        let flushed = writer.flush().await;
+        (writer, flushed)
+    })
+}
+
+async fn flushed(
+    task: JoinHandle<(
+        Box<dyn DestinationWriter>,
+        Result<WriteStats, ConnectorError>,
+    )>,
+) -> (
+    Box<dyn DestinationWriter>,
+    Result<WriteStats, ConnectorError>,
+) {
+    time::timeout(PATIENCE, task)
+        .await
+        .expect("the flush ends")
+        .expect("the flush's task ends")
 }
 
 #[tokio::test]
@@ -308,6 +400,7 @@ async fn batches_of_different_columns_stage_together() {
             format!("(loading,{epoch},2,,5,,50)"),
         ]
     );
+    assert_eq!(loading.recorded_rows().await, ["(1,3)", "(2,2)"]);
 }
 
 #[tokio::test]
@@ -559,93 +652,6 @@ async fn a_table_another_pipeline_owns_has_no_writer() {
 }
 
 #[tokio::test]
-async fn a_second_writer_of_a_table_waits_for_no_flush() {
-    let Some(postgres) = Postgres::shared().await else {
-        return;
-    };
-    let mut loading = Loading::new(postgres, |config| {
-        config["timeouts"] = json!({ "lock": "1s" });
-    })
-    .await;
-    let t = table("t");
-    loading
-        .create(
-            &t,
-            &[("id", LogicalType::Int64), ("name", LogicalType::Utf8)],
-        )
-        .await;
-    let mut first = loading.writer(&t).await;
-    first.write(SegmentId(1), named(&[1])).await.unwrap();
-    // A flush of `t` in flight, as another writer's would be: its `COPY` holds this lock.
-    let admin = loading.database.admin().await;
-    admin
-        .batch_execute("BEGIN; LOCK TABLE \"_nurt_staging__t\" IN ROW EXCLUSIVE MODE")
-        .await
-        .unwrap();
-    let mut second = loading
-        .opened
-        .session
-        .writer(&t)
-        .await
-        .expect("a second table writer, which waits for no flush");
-    admin.batch_execute("COMMIT").await.unwrap();
-    second.write(SegmentId(2), named(&[2])).await.unwrap();
-    first.flush().await.expect("the flush stages");
-    second.flush().await.expect("the flush stages");
-    assert_eq!(loading.staged_count("t").await, 2);
-}
-
-#[tokio::test]
-async fn a_schema_change_readies_its_table_again() {
-    let Some(postgres) = Postgres::shared().await else {
-        return;
-    };
-    let mut loading = Loading::new(postgres, |_| {}).await;
-    let (t, u) = (table("t"), table("u"));
-    for each in [&t, &u] {
-        loading.create(each, &[("id", LogicalType::Int64)]).await;
-        loading.writer(each).await;
-        assert!(loading.staged_index(&each.name).await, "readied");
-    }
-    loading
-        .database
-        .admin()
-        .await
-        .batch_execute(
-            "DROP INDEX \"_nurt_staged___nurt_staging__t\", \"_nurt_staged___nurt_staging__u\"",
-        )
-        .await
-        .expect("the indexes are dropped");
-    loading.writer(&t).await;
-    assert!(
-        !loading.staged_index("t").await,
-        "a readied table is not readied again"
-    );
-    let add = TableChange::AddColumn {
-        table: t.clone(),
-        field: Field::new("name", LogicalType::Utf8, true),
-    };
-    loading.opened.session.apply_schema(&add).await.unwrap();
-    let mut writer = loading.writer(&t).await;
-    assert!(
-        loading.staged_index("t").await,
-        "a changed table is readied again"
-    );
-    loading.writer(&u).await;
-    assert!(
-        !loading.staged_index("u").await,
-        "an unchanged table stays readied"
-    );
-    writer.write(SegmentId(1), named(&[1])).await.unwrap();
-    writer.flush().await.expect("the flush stages");
-    let epoch = loading.epoch();
-    assert_eq!(
-        loading.staged("t", "id, name", "id").await,
-        [format!("(loading,{epoch},1,,1,n1)")]
-    );
-}
-
-#[tokio::test]
 async fn a_reserved_column_is_refused() {
     let Some(postgres) = Postgres::shared().await else {
         return;
@@ -699,7 +705,7 @@ async fn writers_stage_at_once() {
         return;
     };
     let mut loading = Loading::new(postgres, |config| config["writers"] = json!(2)).await;
-    let mut flushes = Vec::new();
+    let mut writers = Vec::new();
     for index in 0..8 {
         let t = table(&format!("t{index}"));
         loading
@@ -712,12 +718,45 @@ async fn writers_stage_at_once() {
         let ids: Vec<i64> = (0..100).collect();
         writer.write(SegmentId(1), named(&ids)).await.unwrap();
         writer.write(SegmentId(2), named(&ids)).await.unwrap();
-        flushes.push(tokio::spawn(async move { writer.flush().await }));
+        writers.push(writer);
     }
+    // Every flush waits behind this lock, so as many staging connections open as the pool lets.
+    let admin = loading.database.admin().await;
+    let staging: Vec<String> = (0..8)
+        .map(|index| format!("\"_nurt_staging__t{index}\""))
+        .collect();
+    admin
+        .batch_execute(&format!(
+            "BEGIN; LOCK TABLE {} IN SHARE MODE",
+            staging.join(", ")
+        ))
+        .await
+        .unwrap();
+    let flushes: Vec<_> = writers
+        .into_iter()
+        .map(|mut writer| tokio::spawn(async move { writer.flush().await }))
+        .collect();
+    waiting_for_locks(&loading.database, 2).await;
+    // The destination's connections but the session's own, on a connection outside the lock's
+    // transaction, whose view of the activity would not move.
+    let watcher = loading.database.admin().await;
+    let mut most = loading.connections(&watcher).await - 1;
+    admin.batch_execute("COMMIT").await.unwrap();
+    let sampled = async {
+        while !flushes.iter().all(JoinHandle::is_finished) {
+            most = most.max(loading.connections(&watcher).await - 1);
+        }
+    };
+    time::timeout(PATIENCE, sampled)
+        .await
+        .expect("the flushes end");
+    assert_eq!(
+        most, 2,
+        "the most staging connections open at once is the pool's size"
+    );
     for flush in flushes {
-        let stats = time::timeout(PATIENCE, flush)
+        let stats = flush
             .await
-            .expect("the flushes end")
             .expect("the flush's task ends")
             .expect("the flush stages");
         assert_eq!(stats.rows, 200);
@@ -725,189 +764,4 @@ async fn writers_stage_at_once() {
     for index in 0..8 {
         assert_eq!(loading.staged_count(&format!("t{index}")).await, 200);
     }
-    let connections: i64 = loading
-        .database
-        .admin()
-        .await
-        .query_one(
-            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
-             AND application_name = 'nurt-postgres-destination'",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert!(
-        connections <= 3,
-        "the session's and two staging: {connections}"
-    );
-}
-
-/// The key of the advisory lock a test holds to stop a flush where it wants it stopped.
-const HOLD: i64 = 7_101_997;
-
-/// Makes `trigger`, on the staging table of `t`, wait for the advisory lock [`HOLD`], which
-/// `admin` takes first.
-async fn hold(admin: &Client, trigger: &str) {
-    admin
-        .batch_execute(&format!(
-            "SELECT pg_advisory_lock({HOLD}); \
-             CREATE FUNCTION hold() RETURNS trigger LANGUAGE plpgsql AS \
-             $$ BEGIN PERFORM pg_advisory_xact_lock({HOLD}); RETURN NEW; END $$; \
-             CREATE {trigger} EXECUTE FUNCTION hold()"
-        ))
-        .await
-        .expect("the trigger is made");
-}
-
-/// Undoes [`hold`].
-async fn release(admin: &Client) {
-    admin
-        .batch_execute(&format!(
-            "DROP FUNCTION hold() CASCADE; SELECT pg_advisory_unlock({HOLD})"
-        ))
-        .await
-        .expect("the trigger is dropped");
-}
-
-/// Ends the connection that runs a statement starting with `statement` and waits for the lock of
-/// [`hold`].
-async fn end_waiting(admin: &Client, statement: &str) {
-    let ended = async {
-        loop {
-            let ended = admin
-                .query(
-                    "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity \
-                     WHERE datname = current_database() AND wait_event_type = 'Lock' \
-                     AND query LIKE $1",
-                    &[&format!("{statement}%")],
-                )
-                .await
-                .expect("the activity is read");
-            if !ended.is_empty() {
-                return;
-            }
-            time::sleep(Duration::from_millis(20)).await;
-        }
-    };
-    time::timeout(PATIENCE, ended)
-        .await
-        .expect("a connection waits for the lock");
-}
-
-/// Flushes `writer` in a task of its own, which gives it back with what the flush came to.
-fn flushing(
-    mut writer: Box<dyn DestinationWriter>,
-) -> tokio::task::JoinHandle<(
-    Box<dyn DestinationWriter>,
-    Result<WriteStats, ConnectorError>,
-)> {
-    tokio::spawn(async move {
-        let flushed = writer.flush().await;
-        (writer, flushed)
-    })
-}
-
-async fn flushed(
-    task: tokio::task::JoinHandle<(
-        Box<dyn DestinationWriter>,
-        Result<WriteStats, ConnectorError>,
-    )>,
-) -> (
-    Box<dyn DestinationWriter>,
-    Result<WriteStats, ConnectorError>,
-) {
-    time::timeout(PATIENCE, task)
-        .await
-        .expect("the flush ends")
-        .expect("the flush's task ends")
-}
-
-#[tokio::test]
-async fn a_connection_lost_mid_copy_stages_nothing() {
-    let Some(postgres) = Postgres::shared().await else {
-        return;
-    };
-    let mut loading = Loading::new(postgres, |_| {}).await;
-    let t = table("t");
-    loading
-        .create(
-            &t,
-            &[("id", LogicalType::Int64), ("name", LogicalType::Utf8)],
-        )
-        .await;
-    let mut writer = loading.writer(&t).await;
-    let admin = loading.database.admin().await;
-    hold(
-        &admin,
-        "TRIGGER hold BEFORE INSERT ON \"_nurt_staging__t\" FOR EACH ROW",
-    )
-    .await;
-    // Three batches of about 2.5 MiB, which the flush sends in many chunks.
-    let long = "x".repeat(100);
-    for segment in 0..3 {
-        let ids: Vec<i64> = (segment * 25_000..(segment + 1) * 25_000).collect();
-        let names: Vec<String> = ids.iter().map(|id| format!("{long}{id}")).collect();
-        let rows = batch(vec![
-            ("id", Arc::new(Int64Array::from(ids))),
-            ("name", Arc::new(StringArray::from(names))),
-        ]);
-        let segment = SegmentId(u64::try_from(segment).unwrap() + 1);
-        writer.write(segment, rows).await.unwrap();
-    }
-    let task = flushing(writer);
-    end_waiting(&admin, "COPY").await;
-    let (mut writer, flushed_first) = flushed(task).await;
-    let error = flushed_first.expect_err("the flush fails");
-    assert_eq!(error.kind(), ConnectorErrorKind::Transient, "{error}");
-    release(&admin).await;
-    assert_eq!(loading.staged_count("t").await, 0);
-    assert!(loading.recorded().await.is_empty());
-    writer.write(SegmentId(4), named(&[-1, -2])).await.unwrap();
-    let stats = writer.flush().await.expect("the next flush stages");
-    // What the lost flush held is staged once, with what came after it.
-    assert_eq!(stats.rows, 75_002);
-    assert_eq!(loading.staged_count("t").await, 75_002);
-    let distinct = loading
-        .rows("SELECT count(DISTINCT id)::text FROM \"_nurt_staging__t\"")
-        .await;
-    assert_eq!(distinct, ["75002"]);
-    assert_eq!(loading.recorded().await.len(), 4);
-}
-
-#[tokio::test]
-async fn a_commit_without_an_answer_fails_every_later_flush() {
-    let Some(postgres) = Postgres::shared().await else {
-        return;
-    };
-    let mut loading = Loading::new(postgres, |_| {}).await;
-    let t = table("t");
-    loading
-        .create(
-            &t,
-            &[("id", LogicalType::Int64), ("name", LogicalType::Utf8)],
-        )
-        .await;
-    let mut writer = loading.writer(&t).await;
-    let admin = loading.database.admin().await;
-    hold(
-        &admin,
-        "CONSTRAINT TRIGGER hold AFTER INSERT ON \"_nurt_staging__t\" \
-         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW",
-    )
-    .await;
-    writer.write(SegmentId(1), named(&[1, 2])).await.unwrap();
-    let task = flushing(writer);
-    end_waiting(&admin, "COMMIT").await;
-    let (mut writer, flushed_first) = flushed(task).await;
-    let error = flushed_first.expect_err("the flush fails");
-    assert_eq!(error.kind(), ConnectorErrorKind::Transient, "{error}");
-    release(&admin).await;
-    let error = writer.flush().await.expect_err("a later flush fails");
-    assert_eq!(error.kind(), ConnectorErrorKind::Transient);
-    writer.write(SegmentId(2), named(&[3])).await.unwrap();
-    let error = writer.flush().await.expect_err("a later flush fails");
-    assert_eq!(error.kind(), ConnectorErrorKind::Transient);
-    assert_eq!(loading.staged_count("t").await, 0);
-    assert!(loading.recorded().await.is_empty());
 }

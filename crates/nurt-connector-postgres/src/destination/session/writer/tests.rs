@@ -1,6 +1,7 @@
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use arrow_array::types::Int32Type;
 use arrow_array::{
@@ -8,13 +9,16 @@ use arrow_array::{
 };
 use arrow_schema::{Field, Schema};
 use bytes::{Bytes, BytesMut};
+use futures_util::Sink;
 use nurt_connector::sqlgen::{BulkStage, Column, SqlValue};
 use nurt_connector::{
     ChangeColumns, ConnectorErrorKind, Deletion, MergeKey, SchemaVersion, SegmentId, TablePath,
     TableRef,
 };
 
-use super::{CHUNK, LEADING_FIELDS, Prepared, copy_statement, leading, natives, rows_within, send};
+use super::{
+    CHUNK, LEADING_FIELDS, Prepared, copy_lock, copy_statement, leading, natives, rows_within, send,
+};
 use crate::JsonColumn;
 use crate::destination::dialect::Postgres;
 use crate::types::{COPY_HEADER, COPY_TRAILER, Native, encode};
@@ -104,6 +108,16 @@ fn a_copy_names_its_table_and_columns_quoted() {
 }
 
 #[test]
+fn a_flush_locks_its_staging_table_as_a_copy_does() {
+    let lock = copy_lock(Postgres::new(JsonColumn::Jsonb), "_nurt_staging__a\"b");
+    assert_eq!(
+        lock.sql,
+        "LOCK TABLE \"_nurt_staging__a\"\"b\" IN ROW EXCLUSIVE MODE"
+    );
+    assert!(lock.params.is_empty());
+}
+
+#[test]
 fn a_column_is_stored_as_its_table_declares_it_and_staged_as_its_staging_does() {
     let target = columns(&[("id", "integer"), ("name", "text")]);
     let staging = columns(&[
@@ -143,6 +157,10 @@ fn a_column_the_table_lacks_is_missing() {
     }
     let unstaged = natives(&table(None), [&target, &[]], &["id"]).expect_err("missing");
     assert_eq!(unstaged.code(), Some("column_missing"));
+    assert_eq!(
+        unstaged.to_string(),
+        "table t: its staging table lacks column id"
+    );
 }
 
 #[test]
@@ -195,16 +213,41 @@ fn prepared(batch: RecordBatch, staged: Vec<Native>, leading: &[u8]) -> Prepared
     }
 }
 
+/// A sink keeping every message sent into it.
+#[derive(Debug, Default)]
+struct Messages(Vec<Bytes>);
+
+impl Sink<Bytes> for Messages {
+    type Error = Infallible;
+
+    fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn start_send(self: Pin<&mut Self>, message: Bytes) -> Result<(), Infallible> {
+        self.get_mut().0.push(message);
+        Ok(())
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
 /// What `run` is sent as, in messages, with the bytes of each batch, or the error that ended it.
 async fn sent(run: &[Prepared]) -> (Vec<Bytes>, nurt_connector::Result<Vec<u64>>) {
-    let mut messages: Vec<Bytes> = Vec::new();
+    let mut messages = Messages::default();
     let sizes = send(
         Pin::new(&mut messages),
         run,
         |never: Infallible| match never {},
     )
     .await;
-    (messages, sizes)
+    (messages.0, sizes)
 }
 
 /// `run` as binary `COPY` data, encoded whole.

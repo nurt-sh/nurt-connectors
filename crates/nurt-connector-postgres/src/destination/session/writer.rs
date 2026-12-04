@@ -11,9 +11,12 @@ use arrow_array::RecordBatch;
 use bytes::{BufMut as _, Bytes, BytesMut};
 use futures_util::{Sink, SinkExt as _};
 use nurt_connector::prelude::*;
-use nurt_connector::sqlgen::{self, BulkStage, Column, SqlDialect as _, SqlPlanner, SqlValue};
+use nurt_connector::sqlgen::{
+    self, BulkStage, Column, Owned, SqlDialect as _, SqlPlanner, SqlValue, Statement,
+};
 use nurt_connector::{COLUMN_MISSING, Epoch, PipelineId, SegmentId};
 use tokio_postgres::Transaction;
+use tokio_postgres::error::Severity;
 
 use super::super::database::{columns, run, run_all};
 use super::super::dialect::Postgres;
@@ -22,25 +25,27 @@ use super::{Written, begin};
 use crate::connect::{Pool, failed};
 use crate::types::{self, COPY_HEADER, COPY_TRAILER, Native, TYPE_UNSTORABLE, encode, storable};
 
-/// The most bytes one message of `COPY` data carries; a flush holds about one beyond its batches.
+/// The most bytes one message of `COPY` data carries; a flush holds at most one, and one slice of
+/// rows, beyond its batches.
 const CHUNK: usize = 1 << 20;
 
 /// The fields every staged row starts with: pipeline, epoch, segment and generation.
 const LEADING_FIELDS: u16 = 4;
 
 /// Readies `table`, which its pipeline created, for a table writer of `pipeline`'s session: readies
-/// a change stream's tables, checks that it holds its merge key, creates the generation table it
-/// fills where that is missing, and indexes what a commit finds rows in, which a commit never does
-/// itself: the staging by who staged its rows while the table appends, and by key where it merges.
+/// a change stream's tables, checks that it holds its merge key, and creates the generation table
+/// it fills where that is missing; returns its witness, which [`index`] takes.
 ///
-/// It changes the schema, so the caller holds the schema's lock.
-pub(super) async fn ready(
-    tx: &Transaction<'_>,
+/// Each statement creates or adds only what is missing, so on a table readied before it changes
+/// nothing and waits for no flush. It may change the schema, so the caller holds the schema's
+/// lock.
+pub(super) async fn ready<'t>(
+    tx: &'t Transaction<'_>,
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
     epoch: Epoch,
     table: &TableRef,
-) -> Result<()> {
+) -> Result<Owned<'t>> {
     let table_owner = changed(tx, planner, pipeline, epoch, &table.name).await?;
     derived(tx, planner, table).await?;
     let dialect = planner.dialect();
@@ -60,9 +65,24 @@ pub(super) async fn ready(
         distinct(tx, planner, table).await?;
         run_all(tx, &planner.generation(&table_owner, table, &base)?).await?;
     }
-    let mut indexes = vec![planner.staged_index(&table_owner, table)?];
-    indexes.extend(planner.key_indexes(&table_owner, table)?);
-    indexes.extend(planner.root_index(&table_owner, table)?);
+    Ok(table_owner)
+}
+
+/// Indexes what a commit finds the rows of `table`, which `table_owner` names, in, which a commit
+/// never does itself: the staging by who staged its rows while the table appends, and by key
+/// where it merges.
+///
+/// Its statements lock the staging table against every flush of it in flight, even where an
+/// index exists, so a session runs them once a table.
+pub(super) async fn index(
+    tx: &Transaction<'_>,
+    planner: &SqlPlanner<Postgres>,
+    table_owner: &Owned<'_>,
+    table: &TableRef,
+) -> Result<()> {
+    let mut indexes = vec![planner.staged_index(table_owner, table)?];
+    indexes.extend(planner.key_indexes(table_owner, table)?);
+    indexes.extend(planner.root_index(table_owner, table)?);
     run_all(tx, &indexes).await
 }
 
@@ -133,9 +153,11 @@ impl TableWriter for PostgresWriter {
         let tx = begin(&mut client).await?;
         let stats = stage(&tx, self).await?;
         self.unanswered = true;
-        tx.commit()
-            .await
-            .map_err(failed("committing staged rows"))?;
+        if let Err(error) = tx.commit().await {
+            // A commit the server answered with an error rolled back.
+            self.unanswered = unanswered(&error);
+            return Err(failed("committing staged rows")(error));
+        }
         // What the commit staged leaves the buffer before anything else awaits, so a flush
         // cancelled from here on stages none of it again.
         self.unanswered = false;
@@ -176,8 +198,10 @@ async fn stage(tx: &Transaction<'_>, writer: &PostgresWriter) -> Result<WriteSta
     // The table may have been dropped and claimed by another pipeline since the table writer
     // opened.
     let staging_owner = owned(tx, planner, pipeline, &table.name).await?;
+    let staging_table = planner.staging_table(&table.name);
+    run(tx, &copy_lock(*dialect, &staging_table)).await?;
     let target = columns(tx, dialect, &planner.target(table)).await?;
-    let staging = columns(tx, dialect, &planner.staging_table(&table.name)).await?;
+    let staging = columns(tx, dialect, &staging_table).await?;
     let mut prepared = Vec::with_capacity(writer.buffered.len());
     for (segment, batch) in &writer.buffered {
         let batch = sqlgen::staged_batch(batch, table, &target)?;
@@ -250,7 +274,11 @@ fn natives(
             return Err(missing(name));
         }
         let Some(in_staging) = staging.iter().find(|column| column.name == name) else {
-            return Err(missing(name));
+            return Err(ConnectorError::data(format!(
+                "table {}: its staging table lacks column {name}",
+                table.name
+            ))
+            .with_code(COLUMN_MISSING));
         };
         let staged_as = native(table, in_staging)?;
         staged.push(staged_as);
@@ -298,6 +326,15 @@ fn leading(leading: &[SqlValue; 4]) -> Result<Bytes> {
     Ok(fields.freeze())
 }
 
+/// The statement taking the lock a `COPY` into `table` takes, which a flush takes before it reads
+/// the columns, so a schema change in flight commits first.
+fn copy_lock(dialect: Postgres, table: &str) -> Statement {
+    Statement {
+        sql: format!("LOCK TABLE {} IN ROW EXCLUSIVE MODE", dialect.quote(table)),
+        params: Vec::new(),
+    }
+}
+
 /// The `COPY` that reads the binary rows of `bulk`'s columns into its staging table.
 fn copy_statement(dialect: Postgres, bulk: &BulkStage) -> String {
     let columns: Vec<String> = bulk
@@ -315,8 +352,9 @@ fn copy_statement(dialect: Postgres, bulk: &BulkStage) -> String {
 /// Sends `run`'s rows into `sink` as binary `COPY` data, header and trailer included, in messages
 /// of [`CHUNK`] bytes but for the last; returns the bytes of each batch's rows.
 ///
-/// Each batch is encoded a slice of rows at a time, each slice about what the chunk being built
-/// has room for, so about one chunk is held at once.
+/// Each batch is encoded a slice of rows at a time, each slice sized from the rows before it to
+/// what the chunk being built has room for. A slice of rows longer than those before it can pass
+/// that room, so the most held at once is a chunk and one slice.
 async fn send<S: Sink<Bytes>>(
     mut sink: Pin<&mut S>,
     run: &[Prepared],
@@ -358,6 +396,15 @@ async fn send<S: Sink<Bytes>>(
         sink.as_mut().send(chunk).await.map_err(&lost)?;
     }
     Ok(sizes)
+}
+
+/// Whether `error`, which ended a commit, leaves its outcome unknown: the server answered none,
+/// or ended the session in answering, as it does where it is shut down, after the commit may
+/// have taken effect.
+fn unanswered(error: &tokio_postgres::Error) -> bool {
+    error
+        .as_db_error()
+        .is_none_or(|answer| answer.parsed_severity() != Some(Severity::Error))
 }
 
 /// How many rows the next slice encodes to fill about `room` bytes, where `rows` rows encoded to
