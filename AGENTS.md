@@ -18,10 +18,14 @@ vocabulary and the definition of done, which `just lint` enforces in part.
   start, unless `NURT_REQUIRE_POSTGRES=1` makes it fail. A test that spawns a binary in the
   sandbox skips where none can be made, unless `NURT_REQUIRE_SANDBOX=1` makes it fail. The check
   of the shipped binary builds a release, and runs only where `NURT_CHECK_SHIPPED=1` asks, as
-  `just shipped` does. The test that fills a disk starts a server of its own, whose tables sit on
-  a small tmpfs, and runs only where `NURT_TEST_POSTGRES_TMPFS=1` asks. `NURT_POSTGRES_VERSION`
-  picks the server's major. CI sets `NURT_REQUIRE_POSTGRES` (on Linux), `NURT_REQUIRE_SANDBOX`
-  (for `certify`) and `NURT_CHECK_SHIPPED` (through `just shipped`); nightly sets
-  `NURT_REQUIRE_POSTGRES`, `NURT_REQUIRE_SANDBOX` and `NURT_POSTGRES_VERSION` across every major,
-  never `NURT_CHECK_SHIPPED`, and `NURT_TEST_POSTGRES_TMPFS` in its fault job alone. By hand,
-  none is set, so each such test skips where it cannot run: set them to see it fail instead.
+  `just shipped` does. Each case of a bench loads a million rows, so a bench runs its cases as
+  tests only where `NURT_CHECK_BENCHES=1` asks, as `just bench-check` does. The test that fills a
+  disk starts a server of its own, whose tables sit on a small tmpfs, and runs only where
+  `NURT_TEST_POSTGRES_TMPFS=1` asks. `NURT_POSTGRES_VERSION` picks the server's major. CI sets
+  `NURT_REQUIRE_POSTGRES` (on Linux), `NURT_POSTGRES_VERSION` (in each job that starts a server),
+  `NURT_REQUIRE_SANDBOX` (for `certify`), `NURT_CHECK_SHIPPED` (through `just shipped`) and
+  `NURT_CHECK_BENCHES` (through `just bench-check`); nightly sets `NURT_REQUIRE_POSTGRES`,
+  `NURT_REQUIRE_SANDBOX` and `NURT_POSTGRES_VERSION` across every major, never
+  `NURT_CHECK_SHIPPED` or `NURT_CHECK_BENCHES`, and `NURT_TEST_POSTGRES_TMPFS` in its fault job
+  alone. By hand, none is set, so each such test skips where it cannot run: set them to see it
+  fail instead.

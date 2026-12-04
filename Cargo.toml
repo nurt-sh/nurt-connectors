@@ -56,6 +56,11 @@ rusqlite = { version = "0.41.1", default-features = false, features = [
 ] } # reads by SQL the tables the engine's SQLite destination keeps, in the differential test: its tombstones too, which its read-back refuses
 tempfile = "3.27.0" # the directories a test's SQLite databases, files and copied binaries live in, removed with it
 
+# What the connector's benches are timed with, as the engine's are.
+criterion = { version = "0.8.2", default-features = false, features = [
+  "cargo_bench_support",
+] } # the benches' runs, timed, and run once each as a test
+
 # What the connector's destination takes batches in.
 arrow-array = { version = "59.2", default-features = false } # the batch a table writer is given, which the SDK's trait names
 arrow-buffer = "59.2"                                        # the 256-bit integers a wide decimal's values are, and the buffers of a column's values
@@ -115,6 +120,13 @@ debug = false
 # optimised, the tests that spawn connectors hash it in a fraction of a second, not seconds.
 [profile.dev.package.sha2]
 opt-level = 3
+
+# Shipped binaries and benchmarks build alike, so a benchmark measures what ships, as the engine's
+# do: fat LTO and one codegen unit inline the encoder's per-value loops across crates. Cargo
+# applies only the root package's profiles, so these are the ones every build here takes.
+[profile.release]
+lto = "fat"
+codegen-units = 1
 
 # Mutation testing: each mutant rebuilds and relinks the test binaries, which debug info only
 # slows, and incremental builds keep each job's rebuild to the crate the mutant is in.

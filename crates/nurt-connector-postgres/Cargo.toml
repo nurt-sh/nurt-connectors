@@ -32,6 +32,13 @@ name = "nurt-connector-postgres"
 name = "nurt-connector-postgres-certify"
 required-features = ["certify"]
 
+# The destination's appends, merge and changes, each beside its bare baseline: `just bench
+# destination` times them, and `just bench-check` runs each once as a test.
+[[bench]]
+name = "destination"
+harness = false
+required-features = ["bench"]
+
 [dependencies]
 arrow-array.workspace = true # the batch a table writer is given
 arrow-buffer.workspace = true # a wide decimal's 256-bit values, and a column's buffers of values
@@ -61,7 +68,8 @@ tokio-postgres-rustls.workspace = true # the TLS handshake over that stream
 url.workspace = true # parses a connection string
 
 [dev-dependencies]
-connectors-testkit = { path = "../connectors-testkit" } # a real server for the tests that dial
+connectors-testkit = { path = "../connectors-testkit" } # a real server for the tests that dial, and the benches' own
+criterion.workspace = true # times the benches, and runs each once as a test
 nurt-connector = { workspace = true, features = [
   "strategy",
   "testing",

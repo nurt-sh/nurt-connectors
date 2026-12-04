@@ -17,18 +17,21 @@ applies here as it does there. This file holds what is this repository's own.
   lowercase, at most 72 characters. Details go in the body, wrapped at 72.
 - Keep commits small and focused. Every fixed defect gets a regression test in the same change.
 - Run `just ready` before pushing: lint, pins, tests, examples and mutation testing of your change,
-  which CI does not repeat. CI runs `just lint`, `just pins`, `just test`, `just certify`,
-  `just shipped`, `just examples` and `just coverage`.
+  which CI does not repeat. CI runs `just lint`, `just pins`, `just test`, `just bench-check`,
+  `just certify`, `just shipped`, `just examples` and `just coverage`.
 - Variables steer the tests that need more than a build. `NURT_REQUIRE_POSTGRES=1` and
   `NURT_REQUIRE_SANDBOX=1` make a test fail, not skip, where no database or sandbox can be had.
   `NURT_CHECK_SHIPPED=1` runs the check of the shipped binary, which builds a release.
-  `NURT_TEST_POSTGRES_TMPFS=1` runs the test that fills a disk, on a server of its own whose
-  tables sit on a small tmpfs. `NURT_POSTGRES_VERSION` picks the server's major. Where each is
-  set: CI sets `NURT_REQUIRE_POSTGRES` on Linux, `NURT_REQUIRE_SANDBOX` for `certify`,
-  `NURT_POSTGRES_VERSION` in each job and `NURT_CHECK_SHIPPED` through `just shipped`; nightly
-  sets `NURT_REQUIRE_POSTGRES`, `NURT_REQUIRE_SANDBOX` and `NURT_POSTGRES_VERSION` for every major
-  from 15 to 19, never `NURT_CHECK_SHIPPED`, and `NURT_TEST_POSTGRES_TMPFS` in its fault job alone, which repeats the fault tests twenty times
-  (`just faults`). By hand, none is set, and a test that cannot run skips.
+  `NURT_CHECK_BENCHES=1` runs each case of every bench once, as a test; each loads a million rows,
+  so `just test` runs none. `NURT_TEST_POSTGRES_TMPFS=1` runs the test that fills a disk, on a
+  server of its own whose tables sit on a small tmpfs. `NURT_POSTGRES_VERSION` picks the server's
+  major. Where each is set: CI sets `NURT_REQUIRE_POSTGRES` on Linux, `NURT_REQUIRE_SANDBOX` for
+  `certify`, `NURT_POSTGRES_VERSION` in each job that starts a server, `NURT_CHECK_SHIPPED`
+  through `just shipped` and `NURT_CHECK_BENCHES` through `just bench-check`; nightly sets
+  `NURT_REQUIRE_POSTGRES`, `NURT_REQUIRE_SANDBOX` and `NURT_POSTGRES_VERSION` for every major from
+  15 to 19, never `NURT_CHECK_SHIPPED` or `NURT_CHECK_BENCHES`, and `NURT_TEST_POSTGRES_TMPFS` in
+  its fault job alone, which repeats the fault tests twenty times (`just faults`). By hand, none
+  is set, and a test that cannot run skips.
 - `just mutants-diff` runs each mutant's tests under nextest and without the fault tests
   (`faults::`), whose 200,000-row loads would make each run long. `just test`, CI and nightly
   run them; the paths they load keep their own tests, `commit::faults::` and `writer::faults::`.

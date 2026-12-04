@@ -195,6 +195,71 @@ examples *args: locked
     cd examples/rust
     cargo nextest run --locked --workspace {{ args }}
 
+# Run each case of every bench once, as a test, against one Postgres server for the whole run as
+# `test` has it, so a bench that breaks fails. Each case loads a million rows, so a bench runs its
+# cases only where NURT_CHECK_BENCHES=1 asks, as here: a run of the benches without it, as `cargo
+# test --benches`, returns at once. Extra arguments go to nextest
+bench-check *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source scripts/postgres-server.sh
+    NURT_CHECK_BENCHES=1 cargo nextest run --workspace --all-features --benches -E 'kind(bench)' {{ args }}
+
+# The package whose manifest declares the bench `name`, and the features it builds with
+[private]
+bench-package name:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    manifest=$(awk -v name="{{ name }}" '/^\[\[bench\]\]/ { bench = 1; next } /^\[/ { bench = 0 } bench && $0 == "name = \"" name "\"" { print FILENAME }' crates/*/Cargo.toml)
+    [[ -n $manifest ]] || { echo "{{ name }} is not a bench of any crate" >&2; exit 2; }
+    features=$(grep -q '^bench = ' "$manifest" && echo "--features bench" || true)
+    echo "$(basename "$(dirname "$manifest")") $features"
+
+# Measure a bench as every recorded figure is measured: built as a release builds, on the CPUs
+# `cores` lists, every CPU this process may use by default, saved as criterion's baseline named
+# after the commit, with the commit, the machine, its load and its governors. Its Postgres server is the
+# bench's own, the testkit's bench server, of the major NURT_POSTGRES_VERSION names, 18 where it
+# names none, whose settings the bench prints; it runs on the CPUs `server` lists, by default every
+# online CPU outside `cores`. The server's work is in its own container, which `perf stat` and
+# `strace` of the bench's process would not count, so neither runs. Linux only, which can hold a
+# process to chosen CPUs; the record is in `target/bench`
+bench $name $cores="" $filter="" $server="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ "$(uname -s)" == Linux ]] || { echo "just bench runs only on Linux, which can hold a process to chosen CPUs" >&2; exit 2; }
+    [[ -n $cores ]] || cores=$(taskset -cp $$ | sed 's/.*: //')
+    found=$(just --quiet bench-package "$name")
+    read -r package features <<< "$found"
+    list='^[0-9]{1,4}(-[0-9]{1,4})?(,[0-9]{1,4}(-[0-9]{1,4})?)*$'
+    [[ $cores =~ $list ]] || { echo "cores must be a CPU list such as 0-3" >&2; exit 2; }
+    [[ -z $server || $server =~ $list ]] || { echo "server must be a CPU list such as 4-11" >&2; exit 2; }
+    mkdir -p target/bench
+    changed=$(git status --porcelain --untracked-files=no)
+    commit=$(git rev-parse --short=12 HEAD)${changed:+-changed}
+    record="target/bench/$name-$commit.txt"
+    cargo bench --package "$package" $features --bench "$name" --no-run 2> target/bench/build.log || { cat target/bench/build.log >&2; exit 1; }
+    exe=$(sed -n "s|^ *Executable .* (\(.*/deps/$name-[0-9a-f]*\))\$|\1|p" target/bench/build.log | tail -1)
+    expand() { local part parts; IFS=, read -ra parts <<< "$1"; for part in "${parts[@]}"; do seq "${part%-*}" "${part#*-}"; done; }
+    mapfile -t cpus < <(expand "$cores")
+    if [[ -z $server ]]; then
+        server=$(expand "$(cat /sys/devices/system/cpu/online)" | grep -vxF -f <(printf '%s\n' "${cpus[@]}") | paste -sd, || true)
+    fi
+    mapfile -t apart < <([[ -z $server ]] || expand "$server")
+    [[ -z $server ]] || export NURT_BENCH_SERVER_CORES=$server
+    {
+        echo "bench $name${filter:+ matching $filter}, commit $(git rev-parse HEAD)${changed:+ with uncommitted changes}"
+        echo "$(rustc -V), $(uname -sr)"
+        echo "CPUs $cores ($(taskset -c "$cores" nproc) of $(nproc --all)): $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //')"
+        echo "the Postgres server: CPUs ${server:-$cores}"
+        for cpu in "${cpus[@]}" "${apart[@]}"; do
+            policy=/sys/devices/system/cpu/cpu$cpu/cpufreq
+            echo "governor $(cat "$policy/scaling_governor" 2>/dev/null || echo unknown), energy preference $(cat "$policy/energy_performance_preference" 2>/dev/null || echo unknown)"
+        done | sort | uniq -c | sed 's/^ *\([0-9]*\) /CPUs: \1, /'
+        echo "load before: $(cut -d' ' -f1-3 /proc/loadavg)"
+    } | tee "$record"
+    taskset -c "$cores" "$exe" --bench --noplot --save-baseline "$commit" ${filter:+"$filter"} | tee -a "$record"
+    echo "load after: $(cut -d' ' -f1-3 /proc/loadavg)" | tee -a "$record"
+
 # Measure line and branch coverage of the code that ships, with the integration tests among those
 # that run, the tests, the benches, the fixtures they build on and the testkit (test infrastructure,
 # which the shared server leaves its start-up unrun in) left out, print both totals and
@@ -242,7 +307,7 @@ mutants-diff base="main" jobs="4":
     exit "$failed"
 
 # Everything the pull-request workflow runs
-ci: lint pins test certify shipped examples coverage
+ci: lint pins test bench-check certify shipped examples coverage
 
 # Everything to run before pushing: the checks, pins, tests and examples the pull-request workflow
 # runs, and mutation testing of the change, which CI does not repeat
