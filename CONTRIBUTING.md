@@ -5,7 +5,7 @@ in a crate of its own, and is the blueprint a later connector repository copies.
 engine's code standard: how Rust is written is in [STYLE.md](STYLE.md), the engine's own, copied
 whole and checked against the engine's at the pinned commit; the standard of comments, errors
 and tests is the engine's
-[CONTRIBUTING.md](https://github.com/nurt-sh/nurt/blob/f2b4b081ad8eafd989f5d84e4d8679313535b645/CONTRIBUTING.md) at that commit, and
+[CONTRIBUTING.md](https://github.com/nurt-sh/nurt/blob/d1ef9c1ca49b44a108d3faf10b47a4538abb726e/CONTRIBUTING.md) at that commit, and
 applies here as it does there. This file holds what is this repository's own.
 
 ## Workflow
