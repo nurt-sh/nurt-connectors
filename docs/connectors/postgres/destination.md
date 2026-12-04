@@ -64,10 +64,11 @@ A pipeline's `open` starts the same way, so `check` and `open` refuse alike.
 Each connection sets its `search_path` to the configured schema alone, so a bare name reaches
 nothing else, its `application_name` to `nurt-postgres-destination`, and the configured
 timeouts. It also sets `client_connection_check_interval` to 5 seconds, so a statement whose
-destination was killed ends, and frees its locks, rather than running to its end. A destination
-holds a connection for each open session, for schema changes and commits, and at most `writers`
-more, shared by its sessions' table writers to stage rows. The server's `max_connections` must
-leave room for them.
+destination was killed ends, and frees its locks, rather than running to its end. A server whose
+platform cannot make that check, such as one on Windows, refuses the setting, and the connection
+goes on without it, saying so in a debug log line. A destination holds a connection for each
+open session, for schema changes and commits, and at most `writers` more, shared by its
+sessions' table writers to stage rows. The server's `max_connections` must leave room for them.
 
 Connect to the server directly, or through a pooler in session mode. A pooler in transaction
 mode, such as PgBouncer's `pool_mode = transaction` or a managed service's pooled endpoint, is not

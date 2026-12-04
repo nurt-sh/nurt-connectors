@@ -20,6 +20,7 @@ use tokio::{
     net::TcpStream,
     time,
 };
+use tokio_postgres::error::SqlState;
 use tokio_postgres::{
     Client, Connection, NoTls,
     config::{ChannelBinding, SslMode},
@@ -99,6 +100,7 @@ impl Dialer {
                 .batch_execute(&settings(purpose, &self.timeouts))
                 .await
                 .map_err(failed("setting up the session"))?;
+            check_client(&client, CLIENT_CHECK_MILLISECONDS).await?;
             verify(&client, &purpose.search_path).await?;
             Ok(client)
         };
@@ -325,10 +327,35 @@ fn utf8(encoding: &str) -> Result<()> {
     .with_code(errors::SERVER_ENCODING_UNSUPPORTED))
 }
 
-/// How often the server checks, while a statement runs, that the session's client is still there:
-/// a backend whose client was killed ends at the next check, and the locks it holds with it,
-/// where it would otherwise run its statement to the end, holding the pipeline's lock.
-const CLIENT_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+/// How often, in milliseconds, the server checks while a statement runs that the session's client
+/// is still there: a backend whose client was killed ends at the next check, and the locks it
+/// holds with it, where it would otherwise run its statement to the end, holding the pipeline's
+/// lock.
+const CLIENT_CHECK_MILLISECONDS: i64 = 5_000;
+
+/// Has the server check the session's client every `milliseconds` while a statement runs, where
+/// it can: a server whose platform cannot tell that a connection closed refuses the setting as
+/// `invalid_parameter_value`, and the session goes on without it.
+async fn check_client(client: &Client, milliseconds: i64) -> Result<()> {
+    let statement = format!("SET client_connection_check_interval TO {milliseconds}");
+    match client.batch_execute(&statement).await {
+        Ok(()) => Ok(()),
+        Err(error) if unchecked(error.code()) => {
+            tracing::debug!(
+                "the server does not check a session's client while a statement runs, so a \
+                 statement whose connector was killed runs to its end"
+            );
+            Ok(())
+        }
+        Err(error) => Err(failed("setting up the session")(error)),
+    }
+}
+
+/// Whether the server answered the setting of its client check with `code` as a server answers
+/// that cannot make the check, which the session goes on without.
+fn unchecked(code: Option<&SqlState>) -> bool {
+    code == Some(&SqlState::INVALID_PARAMETER_VALUE)
+}
 
 /// The statements that set a session as `purpose` says, sent in one batch.
 fn settings(purpose: &Purpose, timeouts: &Timeouts) -> String {
@@ -344,7 +371,6 @@ fn settings(purpose: &Purpose, timeouts: &Timeouts) -> String {
          SET statement_timeout TO {statement}; \
          SET lock_timeout TO {lock}; \
          SET idle_in_transaction_session_timeout TO {idle}; \
-         SET client_connection_check_interval TO {client_check}; \
          SET default_transaction_read_only TO {read_only}; \
          SET standard_conforming_strings TO on; \
          SET client_encoding TO 'UTF8'; \
@@ -357,7 +383,6 @@ fn settings(purpose: &Purpose, timeouts: &Timeouts) -> String {
         statement = milliseconds(timeouts.statement),
         lock = milliseconds(timeouts.lock),
         idle = milliseconds(timeouts.idle_in_transaction),
-        client_check = milliseconds(CLIENT_CHECK_INTERVAL),
     )
 }
 

@@ -75,6 +75,7 @@ tokio = { workspace = true, features = [
 ] } # sockets, the connection's driver task, its timeout and the pool's places
 tokio-postgres.workspace = true # the client, over a stream this crate opens
 tokio-postgres-rustls.workspace = true # the TLS handshake over that stream
+tracing.workspace = true # says at debug that a server cannot check a session's client; the secret scan hears every span and event through it
 url.workspace = true # parses a connection string
 
 [dev-dependencies]
@@ -95,7 +96,6 @@ proptest.workspace = true # the type table's and the differential test's propert
 rcgen.workspace = true # a CA the server does not use, for the tests of an untrusted certificate, and the client key the secret scan plants
 rusqlite.workspace = true # reads the SQLite destination's tables by SQL, its tombstones among them
 tempfile.workspace = true # a test's SQLite databases and source files, and the directory a spawned binary is found in
-tracing.workspace = true # hears every span and event, for the secret scan
 log.workspace = true # hears the driver's log, for the secret scan
 serde_json.workspace = true # the configuration as JSON, and its schema
 tokio = { workspace = true, features = [

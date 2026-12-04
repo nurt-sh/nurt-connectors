@@ -322,12 +322,27 @@ async fn a_server_that_cannot_be_reached_is_a_lost_connection() {
 /// A backend whose client is gone ends at its next check, and with it the locks it holds, where
 /// it would otherwise run its statement to the end.
 #[test]
-fn a_session_has_its_client_checked_while_a_statement_runs() {
-    let settings = super::settings(&purpose(), &crate::Timeouts::default());
-    assert!(
-        settings.contains("SET client_connection_check_interval TO 5000;"),
-        "{settings}"
-    );
+fn a_session_has_its_client_checked_every_five_seconds() {
+    assert_eq!(super::CLIENT_CHECK_MILLISECONDS, 5_000);
+}
+
+/// The server that cannot check a session's client refuses the setting as one that cannot be
+/// made, and the session goes on without it; any other refusal of it, or a lost connection,
+/// fails the dial.
+#[test]
+fn a_server_that_cannot_check_the_client_is_gone_on_without() {
+    use tokio_postgres::error::SqlState;
+
+    assert!(super::unchecked(Some(&SqlState::INVALID_PARAMETER_VALUE)));
+    for code in [
+        SqlState::UNDEFINED_OBJECT,
+        SqlState::INSUFFICIENT_PRIVILEGE,
+        SqlState::ADMIN_SHUTDOWN,
+        SqlState::QUERY_CANCELED,
+    ] {
+        assert!(!super::unchecked(Some(&code)), "{code:?}");
+    }
+    assert!(!super::unchecked(None));
 }
 
 #[test]
