@@ -179,10 +179,11 @@ it published from staging, and a newer session of the pipeline drops what an old
 and never committed. A commit that staged rows into a table that merges
 first runs `ANALYZE` on the staging tables it publishes from, inside its transaction, so Postgres
 plans the publish from the rows the commit staged, not from statistics taken before they were
-there. A table that does not merge is not analyzed. The cost is small beside the load, but
-`ANALYZE` conflicts with a manual `VACUUM` of the same staging table (autovacuum yields to the
-lock request), so a commit may wait behind one, up to `timeouts.lock`, and then fails as
-`lock_timeout`, which the engine retries.
+there; it analyzes only the staging of a table its pipeline owns. A table that does not merge is
+not analyzed. The cost is small beside the load, but `ANALYZE` conflicts with a `VACUUM` of the
+same staging table: a manual one, or an autovacuum run to prevent transaction ID wraparound,
+which, unlike an ordinary autovacuum, does not yield to the lock request. A commit may wait
+behind one, up to `timeouts.lock`, and then fails as `lock_timeout`, which the engine retries.
 
 ### Columns it adds
 

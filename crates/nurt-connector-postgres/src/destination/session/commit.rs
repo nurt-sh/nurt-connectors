@@ -1,5 +1,6 @@
-//! What a commit's transaction does: reading the fence row, then publishing, swapping
-//! generations in, and dropping tables, each table checked against its owner record first.
+//! What a commit's transaction does: reading the fence row, then analyzing the staging of what
+//! merges, publishing, swapping generations in, and dropping tables, each table checked against
+//! its owner record before anything of it is locked or changed.
 
 #[cfg(test)]
 mod tests;
@@ -77,7 +78,7 @@ pub(super) async fn publish(
         staged.push(table);
     }
     let written: Vec<String> = staged.iter().map(|staged| staged.name.clone()).collect();
-    analyze(tx, planner, &staged).await?;
+    analyze(tx, planner, pipeline, &staged).await?;
     for staged in planner.publishing(staged, &meta.child_tables) {
         let target = match staged.generation {
             Some(generation) => planner.generation_table(&staged.name, generation),
@@ -113,16 +114,26 @@ pub(super) async fn publish(
 /// takes the commit's rows for one, and plans a merge that reads its staging whole for each row it
 /// replaces. A child table, which publishes before its root, reads its root's staging too. An
 /// append reads its staged rows once, whatever the planner takes them for.
+///
+/// `ANALYZE` locks the table it reads, so only a staging table that `pipeline` owns the table of,
+/// and that has columns, is analyzed: the publish that follows refuses the others, as a table
+/// another pipeline owns or one with nothing staged to publish.
 async fn analyze(
     tx: &Transaction<'_>,
     planner: &SqlPlanner<Postgres>,
+    pipeline: &PipelineId,
     staged: &[Staged],
 ) -> Result<()> {
     let merging = staged.iter().filter(|staged| staged.merge.is_some());
-    let stagings: BTreeSet<String> = merging
-        .map(|staged| planner.staging_table(&staged.name))
-        .collect();
-    for staging in stagings {
+    let names: BTreeSet<&str> = merging.map(|staged| staged.name.as_str()).collect();
+    for name in names {
+        if standing(tx, planner, name).await?.owned(pipeline).is_err() {
+            continue;
+        }
+        let staging = planner.staging_table(name);
+        if columns(tx, planner.dialect(), &staging).await?.is_empty() {
+            continue;
+        }
         let statement = Statement {
             sql: format!("ANALYZE {}", planner.dialect().quote(&staging)),
             params: Vec::new(),

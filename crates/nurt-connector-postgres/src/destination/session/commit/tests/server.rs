@@ -1,6 +1,7 @@
 //! A commit's publish on a server: planned from what the planner knows of the rows it publishes.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use arrow_array::{ArrayRef, BinaryArray, Int8Array, Int64Array, RecordBatch, StringArray};
 use connectors_testkit::{Database, Postgres as Server};
@@ -10,6 +11,7 @@ use nurt_connector::{
     ChangeColumns, ChangeOp, CommitKey, CommitMeta, Deletion, Field, MergeKey, Opened, PipelineId,
     SchemaVersion, SegmentId, SegmentSet, TablePath,
 };
+use tokio::time;
 
 use super::super::super::PostgresSession;
 use super::super::super::owners::owned;
@@ -226,7 +228,7 @@ async fn explained(
         .iter()
         .map(|row| staged_segment(row).expect("a staged segment").0)
         .collect();
-    analyze(&tx, &planner, &staged)
+    analyze(&tx, &planner, &pipeline, &staged)
         .await
         .expect("the staging is analyzed");
     let owner = owned(&tx, &planner, &pipeline, "t")
@@ -399,4 +401,77 @@ async fn a_change_stream_is_published_with_its_staging_analyzed() {
         .expect("the table is counted")
         .get(0);
     assert_eq!(held, STAGED);
+}
+
+/// The first commit of `opened`'s session, of segment 1, as it answers within a minute.
+async fn first_commit(opened: &mut Opened<PostgresSession>) -> Result<Receipt> {
+    let key = CommitKey {
+        epoch: opened.epoch,
+        seq: 1,
+    };
+    let segments = SegmentSet::from_iter([SegmentId(1)]);
+    let meta = commit(key, None, &segments);
+    time::timeout(Duration::from_secs(60), opened.session.commit(&meta))
+        .await
+        .expect("the commit answers without waiting for a lock")
+}
+
+#[tokio::test]
+async fn a_merge_whose_staging_was_dropped_is_refused_as_unstaged() {
+    let Some(server) = Server::shared().await else {
+        return;
+    };
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    let table = merged();
+    let mut opened = destination.open(&context(PIPELINE)).await.expect("an open");
+    created(&database, &mut opened.session, &table).await;
+    stage(&mut opened.session, &table, 1, rows(&[1, 2], "a", 1)).await;
+    database
+        .admin()
+        .await
+        .batch_execute(&format!("DROP TABLE \"{STAGING}\""))
+        .await
+        .expect("the staging is dropped");
+    let error = first_commit(&mut opened)
+        .await
+        .expect_err("the merge has no staging to publish from");
+    assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
+    assert_eq!(error.code(), Some("column_unstaged"), "{error}");
+}
+
+#[tokio::test]
+async fn a_commit_analyzes_no_staging_of_another_pipelines_table() {
+    let Some(server) = Server::shared().await else {
+        return;
+    };
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    let table = merged();
+    let mut opened = destination.open(&context(PIPELINE)).await.expect("an open");
+    created(&database, &mut opened.session, &table).await;
+    stage(&mut opened.session, &table, 1, rows(&[1, 2], "a", 1)).await;
+    let admin = database.admin().await;
+    admin
+        .batch_execute("UPDATE _nurt_owners SET pipeline = 'other' WHERE name = 't'")
+        .await
+        .expect("the table changes hands");
+    // A lock `ANALYZE` waits for, as a `VACUUM` of the staging holds.
+    let holder = database.admin().await;
+    holder
+        .batch_execute(&format!(
+            "BEGIN; LOCK TABLE \"{STAGING}\" IN SHARE UPDATE EXCLUSIVE MODE"
+        ))
+        .await
+        .expect("the staging is locked");
+    let error = first_commit(&mut opened)
+        .await
+        .expect_err("the table is another pipeline's");
+    assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
+    assert_eq!(error.code(), Some("table_owned"), "{error}");
+    assert_eq!(statistics(&database, STAGING).await, 0);
+    holder
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("the lock is released");
 }
