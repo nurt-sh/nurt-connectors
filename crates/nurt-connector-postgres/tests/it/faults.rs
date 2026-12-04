@@ -1,9 +1,9 @@
 //! Loads that converge through faults: connections cut while rows are staged and around a
 //! commit's `COMMIT`, the server restarted, and the server stalled past the statement timeout.
 //!
-//! Each test merges [`ROWS`] generated rows with a commit due every 10,000, injects its fault once
-//! the table is created, lets the engine's retries or a second run finish the load, and holds the
-//! table to the generator's model, each row once, and its staging to no row.
+//! Each test merges [`ROWS`] generated rows with a commit due every ten thousand, injects its
+//! fault once the table is created, lets the engine's retries or a second run finish the load, and
+//! holds the table to the generator's model, each row once, and its staging to no row.
 //!
 //! The generator reads far faster than a commit lands, so a run commits a few times, each taking
 //! what was sealed when it began; a fault is aimed at what every run does, its first commit and
@@ -43,7 +43,7 @@ const CONNECTION_LOST: &str = "connection_lost";
 /// The code of an error of a statement that ran longer than the session allows.
 const STATEMENT_TIMEOUT: &str = "statement_timeout";
 
-/// A merge of [`ROWS`] generated rows into `destination`, a commit due every 10,000.
+/// A merge of [`ROWS`] generated rows into `destination`, a commit due every ten thousand rows.
 ///
 /// A failed attempt, or a commit answered transiently, is tried again within a quarter of a
 /// second, so a test takes no longer than its fault.
