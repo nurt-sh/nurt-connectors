@@ -155,8 +155,9 @@ impl Postgres {
     /// says, so a test may [`restart`](Self::restart) it without disturbing another's; `None`
     /// where none can run.
     ///
-    /// Its container is removed by [`remove`](Self::remove), or when the process that started it
-    /// ends.
+    /// Its major is what `NURT_POSTGRES_VERSION` names, 18 where it names none, whatever server
+    /// `NURT_TEST_POSTGRES_URL` names. Its container is removed by [`remove`](Self::remove), or
+    /// when the process that started it ends.
     ///
     /// # Panics
     ///
