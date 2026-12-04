@@ -99,12 +99,7 @@ impl Dialer {
                 .batch_execute(&settings(purpose, &self.timeouts))
                 .await
                 .map_err(failed("setting up the session"))?;
-            let encoding: String = client
-                .query_one("SHOW server_encoding", &[])
-                .await
-                .map_err(failed("reading the server's encoding"))?
-                .get(0);
-            utf8(&encoding)?;
+            verify(&client, &purpose.search_path).await?;
             Ok(client)
         };
         time::timeout(self.timeouts.connect, dialed)
@@ -274,6 +269,39 @@ fn refused(error: tokio_postgres::Error, watch: &Watch) -> ConnectorError {
         .with_code(errors::LOGIN_FAILED);
     }
     failed("connecting")(error)
+}
+
+/// Refuses a session `client` holds whose database does not store text as UTF-8, or whose bare
+/// names reach a schema other than `schema`.
+async fn verify(client: &Client, schema: &str) -> Result<()> {
+    let session = client
+        .query_one(
+            "SELECT pg_catalog.current_setting('server_encoding'), \
+             pg_catalog.current_schema()::text",
+            &[],
+        )
+        .await
+        .map_err(failed("reading the session's settings"))?;
+    utf8(session.get(0))?;
+    reaches(session.get(1), schema)
+}
+
+/// Refuses a session whose bare names reach `current`, a schema other than `schema`, which the
+/// session set: behind a pooler in transaction mode, a transaction runs on whichever server
+/// connection is free, where neither the session's `search_path` nor its other settings are.
+///
+/// A session that reaches no schema, `schema` missing or the role not granted its use, is left
+/// to `check` and `open`, which name the schema or the grant.
+fn reaches(current: Option<&str>, schema: &str) -> Result<()> {
+    match current {
+        Some(current) if current != schema => Err(ConnectorError::config(
+            "the session's bare names reach a schema other than the configured one, as they do \
+             behind a pooler in transaction mode, which the destination does not support: \
+             connect to the server directly, or through a pooler in session mode",
+        )
+        .with_code(errors::SEARCH_PATH_OVERRIDDEN)),
+        _ => Ok(()),
+    }
 }
 
 /// Whether text is stored in `encoding` as the connector reads it: a name of at most 63 bytes

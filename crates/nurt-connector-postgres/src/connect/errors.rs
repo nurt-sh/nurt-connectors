@@ -39,6 +39,8 @@ pub(crate) const LOGIN_METHOD_REFUSED: &str = "login_method_refused";
 pub(crate) const PERMISSION_DENIED: &str = "permission_denied";
 /// The code of a server whose database stores text in an encoding other than UTF-8.
 pub(crate) const SERVER_ENCODING_UNSUPPORTED: &str = "server_encoding_unsupported";
+/// The code of a session whose bare names reach a schema other than the configured one.
+pub(crate) const SEARCH_PATH_OVERRIDDEN: &str = "search_path_overridden";
 /// The code of a database that does not exist.
 pub(crate) const DATABASE_MISSING: &str = "database_missing";
 /// The code of a schema that does not exist.

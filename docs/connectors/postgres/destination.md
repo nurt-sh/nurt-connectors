@@ -69,6 +69,14 @@ holds a connection for each open session, for schema changes and commits, and at
 more, shared by its sessions' table writers to stage rows. The server's `max_connections` must
 leave room for them.
 
+Connect to the server directly, or through a pooler in session mode. A pooler in transaction
+mode, such as PgBouncer's `pool_mode = transaction` or a managed service's pooled endpoint, is not
+supported: it runs each transaction on whichever server connection is free, which neither the
+session's `search_path` nor its timeouts follow, so a bare name could reach another schema. Each
+connection checks that its bare names reach the configured schema once its settings are made,
+and is refused as `search_path_overridden` where they reach another; a cheap guard, which a
+pooler that happens to keep a session on one server connection passes.
+
 ## Configuration
 
 A pipeline document gives the configuration as the destination's `config`. Secrets are
@@ -230,7 +238,7 @@ names no part of a connection either.
 |---|---|---|
 | `Transient` | `connection_lost`, `serialization_failed`, `deadlock`, `lock_timeout`, `statement_timeout`, `disk_full`, `too_many_connections`, `server_read_only` | Retries the run in a new attempt, while its retry policy allows |
 | `Auth` | `login_failed`, `login_method_refused` | Ends the run |
-| `Config` | `permission_denied`, `database_missing`, `schema_missing`, `server_encoding_unsupported`, `tls_untrusted`, `tls_unavailable`, `tls_handshake_failed`, `table_name_clash`, `table_has_dependents`, the configuration's codes above | Ends the run |
+| `Config` | `permission_denied`, `database_missing`, `schema_missing`, `server_encoding_unsupported`, `tls_untrusted`, `tls_unavailable`, `tls_handshake_failed`, `table_name_clash`, `table_has_dependents`, `search_path_overridden`, the configuration's codes above | Ends the run |
 | `Data` | `value_refused`, `column_missing`, and the refused values' codes on the [types](types.md) page | Ends the run |
 
 A destination pointed at a standby, or at a primary that a failover made one, fails `check` and
