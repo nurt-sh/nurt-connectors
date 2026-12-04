@@ -1,0 +1,58 @@
+[profile.default]
+slow-timeout = { period = "30s", terminate-after = 6 }
+leak-timeout = "500ms"
+
+[profile.ci]
+fail-fast = false
+failure-output = "immediate-final"
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+# Every test of a run reaches the one Postgres server the recipe starts, which takes 500
+# connections. A test holds at most some twenty: two loads' worth, each a session's and eight
+# writers', and the test's own clients. Twenty-four at once hold at most 480 of them, however many
+# cores run the suite; a machine with fewer runs fewer.
+[test-groups]
+server = { max-threads = 24 }
+
+# The soak loads for as long as `NURT_SOAK_SECONDS` says: it runs alone, outside the group, and is
+# reported as slow, never terminated. What it saw is printed when it passes too.
+[[profile.default.overrides]]
+filter = "package(nurt-connector-postgres) & binary(it) & test(/^soak::/)"
+threads-required = "num-test-threads"
+test-group = "@global"
+slow-timeout = { period = "60s" }
+success-output = "immediate"
+
+[[profile.default.overrides]]
+filter = "all()"
+test-group = "server"
+
+# The check of the shipped binary builds a release of it, with fat LTO and one codegen unit:
+# minutes on a cold cache.
+[[profile.default.overrides]]
+filter = "package(nurt-connector-postgres) & binary(it) & test(/^shipped::/)"
+slow-timeout = { period = "120s", terminate-after = 10 }
+
+# The tests that run longest: certification in process, spawned and listening, the secret scan,
+# the differential test and the drawn round trips of the types, each 30 to 50 s here beside the
+# rest of the suite on sixteen threads; and each case of a bench, which loads a million rows, up
+# to 40 s.
+[[profile.default.overrides]]
+filter = "kind(bench) | (package(nurt-connector-postgres) & ((binary(it) & test(/^(certify|wire|secrets|loads::differential)::/)) | (kind(lib) & test(/^types::tests::server::drawn::/))))"
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+[[profile.ci.overrides]]
+filter = "kind(bench) | (package(nurt-connector-postgres) & ((binary(it) & test(/^(certify|wire|secrets|loads::differential)::/)) | (kind(lib) & test(/^types::tests::server::drawn::/))))"
+slow-timeout = { period = "120s", terminate-after = 5 }
+
+# Mutation testing: a test hung on its mutant is terminated, which fails it and catches the
+# mutant, and a mutant is caught by its first failing test, the rest terminated at once. Each of
+# cargo-mutants' jobs runs four tests at a time, so `just mutants-diff`'s four jobs run sixteen.
+# The fault tests' 200,000-row loads would make each mutant's run long: the paths they load keep
+# their own tests, `commit::faults::` and `writer::faults::`, which run.
+[profile.mutants]
+test-threads = 4
+slow-timeout = { period = "60s", terminate-after = 3 }
+leak-timeout = "500ms"
+fail-fast = { max-fail = 1, terminate = "immediate" }
+default-filter = "not (package(nurt-connector-postgres) & binary(it) & test(/^faults::/))"
