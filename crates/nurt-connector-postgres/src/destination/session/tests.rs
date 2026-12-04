@@ -7,14 +7,14 @@ use std::time::{Duration, UNIX_EPOCH};
 use arrow_array::{ArrayRef, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field as ArrowField, Schema};
 use bytes::Bytes;
-use connectors_testkit::{Database, Postgres as Server};
+use connectors_testkit::{Database, Postgres as Server, Proxy};
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{self, SqlPlanner};
 use nurt_connector::{
-    CommitKey, Epoch, Field, PipelineId, SchemaVersion, SegmentId, SegmentSet, StateChange,
-    StateRecord, TablePath,
+    CommitKey, CommitMeta, Epoch, Field, PipelineId, SchemaVersion, SegmentId, SegmentSet,
+    StateChange, StateRecord, TablePath,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::time;
 
 use super::{PostgresSession, Written, quoted};
@@ -98,22 +98,41 @@ fn a_schema_is_quoted_as_one_identifier() {
     assert_eq!(quoted("a\"b"), "\"a\"\"b\"");
 }
 
-fn configuration(database: &Database) -> PostgresDestinationConfig {
-    serde_json::from_value(json!({
+fn configuration(database: &Database) -> Value {
+    json!({
         "host": "localhost",
         "port": database.port,
         "database": database.name,
         "user": database.user,
         "password": database.password,
         "tls": { "ca": fs::read_to_string(&database.ca).expect("the CA file") },
-    }))
-    .expect("a configuration")
+    })
+}
+
+/// The configuration of a destination that reaches `database` in the clear, as a proxy reads it.
+fn plain(database: &Database) -> Value {
+    json!({
+        "host": database.host,
+        "port": database.port,
+        "database": database.name,
+        "user": database.user,
+        "password": database.password,
+        "tls": { "mode": "disable" },
+        "allow_plaintext": true,
+    })
+}
+
+/// A destination configured as `configured` says.
+async fn connected(configured: Value) -> PostgresDestination {
+    let config: PostgresDestinationConfig =
+        serde_json::from_value(configured).expect("a configuration");
+    PostgresDestination::connect(config, &ConnectContext::new())
+        .await
+        .expect("a destination")
 }
 
 pub(super) async fn destination(database: &Database) -> PostgresDestination {
-    PostgresDestination::connect(configuration(database), &ConnectContext::new())
-        .await
-        .expect("a destination")
+    connected(configuration(database)).await
 }
 
 pub(super) fn context(pipeline: &str) -> OpenContext {
@@ -628,4 +647,117 @@ async fn a_widen_of_a_column_a_view_reads_is_a_schema_conflict() {
         .apply_schema(&added)
         .await
         .expect("the session changes the table again");
+}
+
+/// How long past its check interval a server may take to end a backend whose client is gone, and
+/// to hand its lock on: a margin for a busy machine.
+const CHECK_MARGIN: Duration = Duration::from_secs(10);
+
+/// How many seconds a statement of a session whose client is gone sleeps: far past the check
+/// interval and the margin, so it ends before then only where its server ends it, and short
+/// enough that it ends by itself where nothing does, leaving no backend behind a run.
+const ORPHAN_SLEEP: u32 = 60;
+
+/// The interval, in milliseconds, at which `client`'s server checks that `client` is still there
+/// while one of its statements runs.
+async fn check_interval(client: &tokio_postgres::Client) -> u64 {
+    let setting: String = client
+        .query_one(
+            "SELECT setting FROM pg_catalog.pg_settings \
+             WHERE name = 'client_connection_check_interval'",
+            &[],
+        )
+        .await
+        .expect("the setting is read")
+        .get(0);
+    setting.parse().expect("a number of milliseconds")
+}
+
+/// Waits until a backend of `database` sleeps in `pg_sleep`.
+async fn sleeping(database: &Database) {
+    let watcher = database.admin().await;
+    let sleeping = async {
+        loop {
+            let sleeping: i64 = watcher
+                .query_one(
+                    "SELECT count(*) FROM pg_catalog.pg_stat_activity \
+                     WHERE datname = current_database() AND wait_event = 'PgSleep'",
+                    &[],
+                )
+                .await
+                .expect("the backends are counted")
+                .get(0);
+            if sleeping > 0 {
+                return;
+            }
+            time::sleep(Duration::from_millis(25)).await;
+        }
+    };
+    time::timeout(Duration::from_secs(60), sleeping)
+        .await
+        .expect("a backend sleeps");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_takes_the_lock_of_a_session_whose_client_is_gone_within_the_check_interval() {
+    let Some(server) = Server::shared().await else {
+        return;
+    };
+    let database = server.database().await;
+    let proxy = Proxy::before(&database).await;
+    let proxied = connected(plain(&proxy.database())).await;
+    let mut opened = proxied.open(&context("orphaned")).await.expect("an open");
+    let interval = check_interval(&opened.session.client).await;
+    assert!(
+        interval > 0,
+        "a session's server does not check that its client is there while a statement runs: \
+         client_connection_check_interval is 0"
+    );
+    opened
+        .session
+        .apply_schema(&creates("t"))
+        .await
+        .expect("the table is created");
+    stage(&mut opened.session, 1, &[1]).await;
+    // The commit's publish sleeps, holding the pipeline's lock, as a long statement does.
+    database
+        .admin()
+        .await
+        .batch_execute(&format!(
+            "CREATE FUNCTION stall() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+             PERFORM pg_catalog.pg_sleep({ORPHAN_SLEEP}); RETURN NEW; END $$; \
+             CREATE TRIGGER stall BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION stall()"
+        ))
+        .await
+        .expect("the trigger is created");
+    let meta = CommitMeta {
+        key: CommitKey {
+            epoch: opened.epoch,
+            seq: 1,
+        },
+        after: None,
+        segments: segments(&[1]),
+        abandoned: SegmentSet::new(),
+        state_delta: Vec::new(),
+        finish_generations: Vec::new(),
+        child_tables: Vec::new(),
+        drop_tables: Vec::new(),
+    };
+    let committing = tokio::spawn(async move { opened.session.commit(&meta).await });
+    sleeping(&database).await;
+    // The connection ends as a killed connector's does: the server sees its client close.
+    proxy.cut_now();
+    let lost = time::timeout(Duration::from_secs(60), committing)
+        .await
+        .expect("the commit ends with its connection")
+        .expect("the commit does not panic")
+        .expect_err("the commit's connection is cut");
+    assert_eq!(lost.kind(), ConnectorErrorKind::Transient, "{lost}");
+    let waited = Duration::from_millis(interval) + CHECK_MARGIN;
+    let mut configured = configuration(&database);
+    configured["timeouts"] = json!({ "lock": format!("{}ms", waited.as_millis()) });
+    let next = connected(configured).await;
+    next.open(&context("orphaned"))
+        .await
+        .expect("the next open takes the pipeline's lock within the check interval and a margin");
 }
