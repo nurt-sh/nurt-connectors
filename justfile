@@ -280,6 +280,7 @@ bench $name $cores="" $filter="" $server="":
     list='^[0-9]{1,4}(-[0-9]{1,4})?(,[0-9]{1,4}(-[0-9]{1,4})?)*$'
     [[ $cores =~ $list ]] || { echo "cores must be a CPU list such as 0-3" >&2; exit 2; }
     [[ -z $server || $server =~ $list ]] || { echo "server must be a CPU list such as 4-11" >&2; exit 2; }
+    [[ ${NURT_BENCH_LOAD_LIMIT:-1.0} =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "NURT_BENCH_LOAD_LIMIT must be a load average, a number such as 2.5" >&2; exit 2; }
     # Checked now, for a refusal before a build, and again once the build is done and the round is
     # about to start, since a build loads the machine: a cold one is followed by a wait
     quiet() {
