@@ -10,6 +10,10 @@
 //! The generator reads far faster than a commit lands, so a run commits a few times, each taking
 //! what was sealed when it began; a fault is aimed at what every run does, its first commit and
 //! its first `COPY`, not at a commit by its number.
+//!
+//! The server ends a load's connections itself only in the restart: the image stops with a fast
+//! shutdown, which ends each backend as `pg_terminate_backend` does. The writer's and the
+//! session's tests end their connections with `pg_terminate_backend` itself.
 
 mod disk;
 mod killed;
@@ -269,6 +273,11 @@ async fn stall_until_the_server_gives_up(proxy: &Proxy, database: &Database, end
 ///
 /// The lock, `SHARE`, keeps out only what writes the table: a flush locks the table's staging and
 /// reads the table alone.
+///
+/// Its flushes are done because the engine flushes a table writer only before a commit or under
+/// its budget's pressure, which these loads' small rows never make: so the commit's `COMMIT` is
+/// the next one after it is seen waiting, and a [`Cut`] armed then falls on it, not on a flush's.
+/// An engine that flushed otherwise would fail the tests that cut there, not pass them falsely.
 async fn holding_the_first_commit<'a>(
     admin: &'a mut Client,
     watching: &Client,

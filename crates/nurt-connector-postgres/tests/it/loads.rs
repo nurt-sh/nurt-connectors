@@ -1,6 +1,14 @@
 //! Loads through the engine's facade: a pipeline of a reference source and the destination, run
 //! in this process, and the table it leaves read by SQL as the database's superuser and compared
 //! with what the source's own model says.
+//!
+//! The destination is never told a stream's read mode, only its write mode and what each commit
+//! carries, so its loads are tested by write mode: append, replace and merge here, history,
+//! change merges and the change log in `changes`, nested values in `nested`. A read mode is
+//! chosen where a write mode's test needs one: incremental where a second run resumes, continuous
+//! where commits fall due on a clock. The cells of read mode by write mode that no code of the
+//! destination tells apart are the engine's to test; a continuous incremental read into an
+//! append table and a merge table, for as long as a pipeline runs, is the soak's (`soak`).
 
 mod changes;
 mod differential;

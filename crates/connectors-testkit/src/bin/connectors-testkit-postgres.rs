@@ -1,7 +1,9 @@
 //! Starts one Postgres as `Postgres::shared` does, prints the variables that make tests use it
-//! as `export` lines, and removes it when interrupted, or when the process that started it ends, a start in progress included.
+//! as `export` lines, and removes it when interrupted, or when the process that started it ends,
+//! a start in progress included.
 //!
-//! `just mutants-diff` runs it once, so every mutant's tests share one server.
+//! Each recipe that runs tests runs it once, through `scripts/postgres-server.sh`, so every test
+//! process of the run, each mutant's among them, shares one server.
 
 #![forbid(unsafe_code)]
 

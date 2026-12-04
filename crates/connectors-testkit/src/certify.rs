@@ -97,7 +97,8 @@ pub struct Listening {
 
 impl Drop for Listening {
     fn drop(&mut self) {
-        // Ended before its certificates are removed; one that has already ended is left as it is.
+        // Its kill is sent, not waited for, before its certificates are removed; one that has
+        // already ended is left as it is.
         self.connector.start_kill().ok();
     }
 }

@@ -64,7 +64,8 @@ async fn loaded(
         .await
         .expect("the table reads");
     let (rows, keys): (i64, i64) = (counted.get(0), counted.get(1));
-    assert_eq!((rows, keys), (10_000, 10_000));
+    let loaded = i64::try_from(ROWS).expect("the rows loaded fit 64 bits");
+    assert_eq!((rows, keys), (loaded, loaded));
     assert_eq!(
         generated_rows(database, "events").await,
         generated(SEED, 0..ROWS)

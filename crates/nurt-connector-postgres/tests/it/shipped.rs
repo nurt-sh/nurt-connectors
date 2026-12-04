@@ -18,6 +18,11 @@ const SHIPPED: &str = "nurt-connector-postgres";
 
 /// The features that add a test's or certification's surface, by the package that has them: the
 /// engine's, as its own check of what ships lists them, and this crate's.
+///
+/// The engine's rows are a copy, which a move to an engine commit that adds a surface leaves
+/// behind without failing: the engine's `xtask shipped` checks only its own packages. Once it
+/// takes another workspace's root and package, as `xtask lint --root` does (engine issue
+/// pending), `just shipped` runs it and this copy goes.
 const SURFACES: [(&str, &[&str]); 5] = [
     ("nurt-connector", &["certify", "strategy", "testing"]),
     ("nurt-connector-reference", &["certify", "test-connectors"]),

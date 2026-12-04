@@ -5,12 +5,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::error::SetupError;
-
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     KeyUsagePurpose,
 };
+
+use super::error::SetupError;
 
 /// The files of one CA and the certificate it signed for `localhost`, all PEM.
 #[derive(Debug)]

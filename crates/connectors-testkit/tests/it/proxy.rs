@@ -224,8 +224,9 @@ async fn a_cut_after_a_copy_falls_on_the_query_it_names() {
         sink.send(rows).await.expect("the rows are sent");
         sink.as_mut().finish().await.expect("the copy ends");
     }
-    proxy.cut_when(Cut::AfterSent("COMMIT"));
+    let armed = proxy.cut_when(Cut::AfterSent("COMMIT"));
     cut(client.batch_execute("COMMIT").await);
+    assert!(armed.fired(), "the cut fell on no COMMIT");
     assert_eq!(rows(&database).await, 3, "the commit ran");
 }
 
