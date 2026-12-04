@@ -23,6 +23,7 @@ Install the tools with `mise install --locked`, then:
 | `just pins` | that each action in the workflows is pinned to the commit of the version beside it |
 | `just test` | unit, integration and doc tests |
 | `just certify` | the engine's certification of the Postgres destination: in process, and its binary spawned and listening over mutual TLS |
+| `just shipped` | that the shipped binary, built as a release builds it, holds no surface of a test or of certification |
 | `just coverage` | line and branch coverage, held to the engine's limits |
 | `just mutants-diff` | mutation testing of the change |
 | `just ready` | before a push: lint, pins, test and mutants-diff |
@@ -31,6 +32,7 @@ Install the tools with `mise install --locked`, then:
 `just --list` shows every recipe. Integration tests that need a database start one in a container,
 so they need a container runtime. On Linux, a binary certified spawned runs in the sandbox nurt
 ships, bubblewrap; where none can be made, that certification skips, unless
-`NURT_REQUIRE_SANDBOX=1` makes it fail.
+`NURT_REQUIRE_SANDBOX=1` makes it fail. The check of the shipped binary builds a release, so it
+runs only where `NURT_CHECK_SHIPPED=1` asks, as `just shipped` does: `just test` skips it.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and the definition of done.

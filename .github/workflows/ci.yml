@@ -124,8 +124,10 @@ jobs:
       - run: just test
 
   # The destination certified against a Postgres in a container, at the majors the `test` job runs
-  # on Linux: in process, and its binary listening over mutual TLS; spawned, it skips, as this job
-  # sets up no sandbox on the runner. The certification fails where the server cannot start.
+  # on Linux, in its three placements: in process, and its binaries spawned in the sandbox nurt
+  # ships and listening over mutual TLS; the certification fails where the server cannot start or
+  # no sandbox can be made. Then the shipped binary, built as a release builds it, is checked to
+  # hold no surface of a test or of certification.
   certify:
     strategy:
       fail-fast: false
@@ -151,7 +153,14 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Make a sandbox available
+        timeout-minutes: 15
+        run: ./.github/sandbox.sh
+      # A test that needs the sandbox fails where none can be made, rather than skip.
       - run: just certify
+        env:
+          NURT_REQUIRE_SANDBOX: "1"
+      - run: just shipped
 
   # The line and branch coverage of the code that ships, the integration tests among those that
   # run, against a Postgres in a container at the default major; it fails where the server cannot

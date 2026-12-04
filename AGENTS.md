@@ -10,4 +10,7 @@ vocabulary and the definition of done, which `just lint` enforces in part.
   `target/engine`. That directory is the engine's, not this repository's: do not edit it.
 - Run `just ready` before you push: lint, pins, tests and mutation testing of your change.
 - Integration tests need a container runtime. A test that needs a database skips where none can
-  start, unless `NURT_REQUIRE_POSTGRES=1` makes it fail.
+  start, unless `NURT_REQUIRE_POSTGRES=1` makes it fail. A test that spawns a binary in the
+  sandbox skips where none can be made, unless `NURT_REQUIRE_SANDBOX=1` makes it fail. The check
+  of the shipped binary builds a release, and runs only where `NURT_CHECK_SHIPPED=1` asks, as
+  `just shipped` does.

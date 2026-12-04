@@ -144,6 +144,13 @@ certify *args:
     source scripts/postgres-server.sh
     cargo nextest run -p nurt-connector-postgres --features certify --test it -E 'test(/^(certify|wire)::/)' {{ args }}
 
+# Check that the shipped binary, built as a release builds it, its package alone, holds no surface
+# of a test or of certification, as the engine's `xtask shipped` checks its own. The check builds a
+# release, so it runs only where NURT_CHECK_SHIPPED=1 asks, as here: `test`, `coverage` and each
+# mutant's run skip it. It needs no server
+shipped:
+    NURT_CHECK_SHIPPED=1 cargo nextest run -p nurt-connector-postgres --features certify --test it -E 'test(/^shipped::/)'
+
 # Measure line and branch coverage of the code that ships, with the integration tests among those
 # that run, the tests, the benches, the fixtures they build on and the testkit (test infrastructure,
 # which the shared server leaves its start-up unrun in) left out, print both totals and
@@ -187,7 +194,7 @@ mutants-diff base="main" jobs="4":
     exit "$failed"
 
 # Everything the pull-request workflow runs
-ci: lint pins test certify coverage
+ci: lint pins test certify shipped coverage
 
 # Everything to run before pushing: the checks, pins and tests the pull-request workflow runs, and
 # mutation testing of the change, which CI does not repeat

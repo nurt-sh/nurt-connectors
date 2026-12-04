@@ -1,5 +1,9 @@
 //! The shipped binary, built as a release builds it: its package alone, which turns on no feature
 //! that adds a test's or certification's surface.
+//!
+//! A release build of every dependency takes a minute or more on a cold cache, so the check runs
+//! only where `NURT_CHECK_SHIPPED=1` asks for it, as `just shipped` and CI do; a run of the whole
+//! suite, coverage's and each mutant's among them, skips it.
 
 use std::collections::BTreeSet;
 use std::env;
@@ -21,6 +25,9 @@ const SURFACES: [(&str, &[&str]); 5] = [
     ("nurt-sql", &["bench"]),
     ("nurt-connector-postgres", &["certify", "fuzzing"]),
 ];
+
+/// The variable that, set to `1`, asks for the check and its release build.
+const CHECK: &str = "NURT_CHECK_SHIPPED";
 
 /// What a coverage or mutation run builds its tests with, and a release builds without.
 const TEST_BUILDS: [&str; 3] = ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "LLVM_PROFILE_FILE"];
@@ -110,6 +117,10 @@ fn unasked() -> Vec<String> {
 
 #[test]
 fn the_shipped_binary_holds_no_test_surface() {
+    if env::var(CHECK).as_deref() != Ok("1") {
+        eprintln!("skipped, the shipped binary is built and checked only where {CHECK}=1");
+        return;
+    }
     // The package alone, as a build of the workspace would turn on, in every package, the
     // surfaces the testkit asks for; into a directory of its own, which no build of these tests
     // holds while they run.
