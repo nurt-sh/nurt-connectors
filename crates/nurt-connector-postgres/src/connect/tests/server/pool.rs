@@ -7,6 +7,7 @@ use connectors_testkit::Postgres;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::TcpListener,
+    sync::oneshot,
     time,
 };
 
@@ -144,7 +145,8 @@ async fn a_cancelled_write_is_not_committed_by_the_next_holder() {
     let dialer = Dialer::new(&configuration(&database, "localhost", &trusting(&database)))
         .expect("a dialer");
     let pool = Pool::new(dialer, purpose(false), 1.try_into().expect("one"));
-    let cancelled = {
+    let (wrote, written) = oneshot::channel();
+    let cancelled = tokio::spawn({
         let pool = pool.clone();
         async move {
             let connection = pool.get().await.expect("a connection");
@@ -156,17 +158,20 @@ async fn a_cancelled_write_is_not_committed_by_the_next_holder() {
                 .batch_execute("INSERT INTO written VALUES (1)")
                 .await
                 .expect("a write");
+            wrote.send(()).expect("the test waits for the write");
             // The batch that would end the transaction is never reached: the future is cancelled
             // where it waits, holding the connection.
             std::future::pending::<()>().await;
             connection.release().await;
         }
-    };
-    assert!(
-        time::timeout(Duration::from_millis(300), cancelled)
-            .await
-            .is_err()
-    );
+    });
+    time::timeout(Duration::from_secs(30), written)
+        .await
+        .expect("the write ran in time")
+        .expect("the write ran");
+    cancelled.abort();
+    let ended = cancelled.await.expect_err("the task was cancelled");
+    assert!(ended.is_cancelled(), "{ended}");
     let next = pool.get().await.expect("a connection");
     // A COMMIT that finds a transaction open would commit the cancelled write.
     next.batch_execute("COMMIT").await.expect("a commit");
