@@ -1,20 +1,21 @@
-//! Loads that converge through faults: connections cut while rows are staged.
+//! Loads that converge through faults: connections cut while rows are staged and around a
+//! commit's `COMMIT`.
 //!
 //! Each test merges [`ROWS`] generated rows with a commit due every 10,000, injects its fault once
 //! the table is created, lets the engine's retries finish the run, and holds the table to the
 //! generator's model, each row once, and its staging to no row.
 //!
 //! The generator reads far faster than a commit lands, so a run commits a few times, each taking
-//! what was sealed when it began; a fault is aimed at what every run does, its first `COPY`, not
-//! at a commit by its number.
+//! what was sealed when it began; a fault is aimed at what every run does, its first commit and
+//! its first `COPY`, not at a commit by its number.
 
 use std::future::Future;
 use std::time::Duration;
 
-use connectors_testkit::{Database, Postgres, Proxy};
+use connectors_testkit::{Cut, Database, Postgres, Proxy};
 use nurt::{
     Commit, Connector, ErrorKind, ErrorReport, Event, EventKind, Host, Outcome, Pipeline,
-    PipelineBuilder, Retry, Side, Stream, WriteMode,
+    PipelineBuilder, Retry, Scope, Side, Stream, WriteMode,
 };
 use tokio::sync::watch;
 use tokio_postgres::Client;
@@ -181,6 +182,66 @@ async fn cut_while_copying(proxy: &Proxy, database: &Database) {
     }
 }
 
+/// Arms `cut` for the `COMMIT` of the run's first commit: holds a lock on the table that keeps the
+/// commit from publishing into it until the commit waits for it, its flushes done, then arms the
+/// cut and lets the commit go on, so no other `COMMIT` comes first.
+async fn cut_at_the_first_commit(proxy: &Proxy, database: &Database, cut: Cut) {
+    let mut admin = database.admin().await;
+    let holding = admin.transaction().await.expect("a transaction begins");
+    holding
+        .batch_execute(&format!("LOCK TABLE \"{TABLE}\" IN SHARE MODE"))
+        .await
+        .expect("the table locks");
+    let watching = database.admin().await;
+    let waiting = format!(
+        "SELECT count(*) FROM pg_locks WHERE relation = '\"{TABLE}\"'::regclass AND NOT granted"
+    );
+    loop {
+        let row = watching.query_one(&waiting, &[]).await;
+        if row.expect("the server's locks read").get::<_, i64>(0) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    proxy.cut_when(cut);
+    holding.rollback().await.expect("the lock is released");
+}
+
+/// The rows of each commit that landed in `attempt` and was answered, as the run told them.
+fn committed_in(told: &[Event], attempt: u64) -> Vec<u64> {
+    told.iter()
+        .filter(|event| event.attempt == attempt)
+        .filter_map(|event| match event.kind {
+            EventKind::Committed { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The errors the run's commits were sent again in place after.
+fn commit_retries(told: &[Event]) -> Vec<(ErrorKind, bool, Option<String>)> {
+    told.iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::Retrying {
+                scope: Scope::Commit,
+                error,
+                ..
+            } => Some(failure(error)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The rows of each commit of an earlier attempt that a later one found landed.
+fn credited(told: &[Event]) -> Vec<u64> {
+    told.iter()
+        .filter_map(|event| match event.kind {
+            EventKind::Credited { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .collect()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn connections_cut_during_staging() {
     let Some(postgres) = Postgres::shared().await else {
@@ -198,4 +259,56 @@ async fn connections_cut_during_staging() {
     );
     assert_eq!(outcome.report.rows, ROWS, "each row is counted once");
     converged(&database).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connections_cut_during_a_commit() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    for cut in [
+        Cut::Before("COMMIT"),
+        Cut::AfterSent("COMMIT"),
+        Cut::AfterAnswered("COMMIT"),
+    ] {
+        let database = postgres.database().await;
+        let proxy = Proxy::before(&database).await;
+        let fault = cut_at_the_first_commit(&proxy, &database, cut);
+        let (outcome, told) = Box::pin(faulted(&host(), merging(through(&proxy)), fault)).await;
+        let outcome = succeeded(outcome);
+        let first = committed_in(&told, 1);
+        let lost = commit_retries(&told).contains(&transient(CONNECTION_LOST));
+        match cut {
+            // The commit never reached the server: the session it was sent again on had lost its
+            // connection, and the next attempt's session found that it never landed.
+            Cut::Before(_) => {
+                assert!(first.is_empty(), "{cut:?}: {first:?}");
+                assert!(lost, "{cut:?}: {:?}", commit_retries(&told));
+                assert!(credited(&told).is_empty(), "{cut:?}: {:?}", credited(&told));
+            }
+            // The commit landed and its answer was lost: the next attempt's session found it
+            // landed, and the engine counted it once.
+            Cut::AfterSent(_) => {
+                assert!(first.is_empty(), "{cut:?}: {first:?}");
+                assert!(lost, "{cut:?}: {:?}", commit_retries(&told));
+                assert_eq!(credited(&told).len(), 1, "{cut:?}");
+            }
+            // The commit landed and was answered, then its connection was cut: a commit after it,
+            // where rows were left for one, met the lost connection.
+            Cut::AfterAnswered(_) => {
+                assert_eq!(first.len(), 1, "{cut:?}: {first:?}");
+                assert!(
+                    lost || first == [ROWS],
+                    "{cut:?}: {:?}",
+                    commit_retries(&told)
+                );
+                assert!(credited(&told).is_empty(), "{cut:?}: {:?}", credited(&told));
+            }
+        }
+        assert_eq!(
+            outcome.report.rows, ROWS,
+            "{cut:?}: each row is counted once"
+        );
+        converged(&database).await;
+    }
 }
