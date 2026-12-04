@@ -54,6 +54,11 @@ const SPAWNED_PANIC: &str = "canary-spawned-panic-said-4c8e";
 
 /// How long the drain of a spawned connector's standard error is given, once the connector has
 /// ended, to read the pipe's end and log what was left in it.
+///
+/// A wait in place of a signal: the host says nothing once it has drained a connector's
+/// standard error, so a leak written as a connector exits and logged after this would be missed.
+/// The engine is to say when it has drained one (engine issue pending), and this wait then waits
+/// for that.
 const DRAINED: Duration = Duration::from_millis(200);
 
 /// A schema of text found nowhere else, which the connector names on purpose where it is
@@ -134,13 +139,23 @@ fn found(built: &str, name: &str) -> TempDir {
     directory
 }
 
-/// Whether a process runs a binary from one of `directories`.
+/// Whether a process runs a binary from one of `directories`: any process, as Linux's `/proc`
+/// lists them, whoever started it.
+#[cfg(target_os = "linux")]
 fn running_from(directories: &[&Path]) -> bool {
     let processes = std::fs::read_dir("/proc").expect("the system lists its processes");
     processes.flatten().any(|process| {
         let binary = std::fs::read_link(process.path().join("exe"));
         binary.is_ok_and(|binary| directories.iter().any(|dir| binary.starts_with(dir)))
     })
+}
+
+/// Whether a connector this process spawned has not been seen to end, as its host lists them:
+/// where no `/proc` lists every process, the scan sees only those the host and certification
+/// spawned, each through `nurt_host`, which are every one it spawns, and not where they run from.
+#[cfg(not(target_os = "linux"))]
+fn running_from(_: &[&Path]) -> bool {
+    !nurt_host::spawned().is_empty()
 }
 
 /// What was heard once every connector the scan spawned from `directories` has ended and its

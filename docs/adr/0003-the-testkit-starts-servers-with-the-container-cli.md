@@ -64,7 +64,11 @@ reached.
 
 ## Consequences
 
-- A developer with Docker or Podman runs every test; one without runs those that need no server.
+- A developer with Docker or Podman runs every test on Linux; one without runs those that need no
+  server. The secret scan runs on Linux: it plants a loopback address other than `127.0.0.1`,
+  drawn at random, which Linux's loopback answers. macOS's answers only `127.0.0.1` and the
+  addresses aliased on `lo0`, so there the scan skips, or fails under `NURT_REQUIRE_POSTGRES=1`,
+  unless the address it draws is aliased; every other test runs there.
 - A server named by `NURT_TEST_POSTGRES_URL` runs the suite in place of a container, which the
   testkit cannot restart: the tests that restart one take a server of their own.
 - Moving to a new image is one table, and the example's `compose.yaml` names the same digest of
