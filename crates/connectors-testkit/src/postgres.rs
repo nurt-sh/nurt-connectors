@@ -18,7 +18,7 @@ use self::container::{Container, find_runtime, start};
 use self::error::SetupError;
 pub use self::{
     error::Refused,
-    proxy::{Cut, Proxy},
+    proxy::{Armed, Cut, Proxy},
 };
 
 mod container;

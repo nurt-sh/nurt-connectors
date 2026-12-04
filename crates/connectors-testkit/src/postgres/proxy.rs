@@ -7,7 +7,7 @@
 
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use parking_lot::Mutex;
@@ -51,6 +51,20 @@ pub enum Cut {
     AfterAnswered(&'static str),
 }
 
+/// A cut [`Proxy::cut_when`] armed, which tells whether it has cut its connection.
+///
+/// A cut armed again in its place before any connection took it never fires.
+#[derive(Clone, Debug)]
+pub struct Armed(Arc<AtomicBool>);
+
+impl Armed {
+    /// Whether a connection sent the query the cut names and the proxy cut it there, as the cut
+    /// says: before the query, or once its answer was held back or returned.
+    pub fn fired(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 impl Cut {
     const fn sql(self) -> &'static str {
         match self {
@@ -62,8 +76,9 @@ impl Cut {
 /// What the proxy and each connection it forwards share.
 #[derive(Debug)]
 struct Shared {
-    /// The cut the next simple query it matches takes, on whichever connection sends it.
-    armed: Mutex<Option<Cut>>,
+    /// The cut the next simple query it matches takes, on whichever connection sends it, and
+    /// what it tells once it fires.
+    armed: Mutex<Option<(Cut, Arc<AtomicBool>)>>,
     /// How many times every open connection was cut.
     cuts: watch::Sender<u64>,
     stalled: watch::Sender<bool>,
@@ -71,10 +86,10 @@ struct Shared {
 
 impl Shared {
     /// The armed cut, taken, where the text of a simple query, `text`, starts with its SQL.
-    fn take(&self, text: &[u8]) -> Option<Cut> {
+    fn take(&self, text: &[u8]) -> Option<(Cut, Arc<AtomicBool>)> {
         self.armed
             .lock()
-            .take_if(|cut| text.starts_with(cut.sql().as_bytes()))
+            .take_if(|(cut, _)| text.starts_with(cut.sql().as_bytes()))
     }
 }
 
@@ -120,9 +135,12 @@ impl Proxy {
         self.shared.cuts.send_modify(|cuts| *cuts += 1);
     }
 
-    /// Cuts the connection that next sends a simple query `when` matches, as `when` says, once.
-    pub fn cut_when(&self, when: Cut) {
-        *self.shared.armed.lock() = Some(when);
+    /// Cuts the connection that next sends a simple query `when` matches, as `when` says, once;
+    /// what it returns tells whether it did.
+    pub fn cut_when(&self, when: Cut) -> Armed {
+        let fired = Arc::new(AtomicBool::new(false));
+        *self.shared.armed.lock() = Some((when, Arc::clone(&fired)));
+        Armed(fired)
     }
 
     /// Holds every byte back while `stalled`.
@@ -186,6 +204,18 @@ struct Link {
     last: AtomicU64,
     /// How many times the server entered copy-in mode, as its `CopyInResponse` says.
     copies: AtomicU64,
+    /// What the cut that falls on an answer tells once it fires, set where its query is taken,
+    /// before the query is forwarded.
+    fired: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+impl Link {
+    /// Tells the cut that falls on an answer, where one does, that it fired.
+    fn fire(&self) {
+        if let Some(fired) = self.fired.lock().take() {
+            fired.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 /// What a client asked that the server answers with one `ReadyForQuery` each, counted as the
@@ -299,9 +329,18 @@ async fn frontend(
         };
         // The other direction learns where a cut falls before the server can answer.
         match cut {
-            Some(Cut::Before(_)) => return Ok(()),
-            Some(Cut::AfterSent(_)) => link.held.store(asked, Ordering::SeqCst),
-            Some(Cut::AfterAnswered(_)) => link.last.store(asked, Ordering::SeqCst),
+            Some((Cut::Before(_), fired)) => {
+                fired.store(true, Ordering::SeqCst);
+                return Ok(());
+            }
+            Some((Cut::AfterSent(_), fired)) => {
+                *link.fired.lock() = Some(fired);
+                link.held.store(asked, Ordering::SeqCst);
+            }
+            Some((Cut::AfterAnswered(_), fired)) => {
+                *link.fired.lock() = Some(fired);
+                link.last.store(asked, Ordering::SeqCst);
+            }
             None => {}
         }
         forward(&mut to, &message, &mut stalled).await?;
@@ -330,6 +369,7 @@ async fn backend(
         if message[0] == b'Z' {
             answered += 1;
             if held || link.last.load(Ordering::SeqCst) == answered {
+                link.fire();
                 return Ok(());
             }
         }

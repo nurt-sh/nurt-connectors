@@ -132,8 +132,9 @@ async fn a_cut_before_a_query_keeps_it_from_the_server() {
         .batch_execute("BEGIN; INSERT INTO t VALUES (1)")
         .await
         .expect("the row is inserted");
-    proxy.cut_when(Cut::Before("COMMIT"));
+    let armed = proxy.cut_when(Cut::Before("COMMIT"));
     cut(client.batch_execute("COMMIT").await);
+    assert!(armed.fired());
     // Had the server been sent the commit, it would have run it before it ended the connection.
     gone(&database).await;
     assert_eq!(rows(&database).await, 0);
@@ -149,8 +150,9 @@ async fn a_cut_after_a_query_is_sent_runs_it_and_returns_none_of_its_answer() {
         .batch_execute("BEGIN; INSERT INTO t VALUES (1)")
         .await
         .expect("the row is inserted");
-    proxy.cut_when(Cut::AfterSent("COMMIT"));
+    let armed = proxy.cut_when(Cut::AfterSent("COMMIT"));
     cut(client.batch_execute("COMMIT").await);
+    assert!(armed.fired());
     assert_eq!(rows(&database).await, 1, "the commit ran");
     // A cut is taken once: the next commit through the proxy is answered.
     let next = connect(&proxy.database()).await;
@@ -166,9 +168,10 @@ async fn a_cut_after_a_query_is_answered_returns_its_answer() {
         return;
     };
     let (_database, proxy, client) = proxied(postgres).await;
-    proxy.cut_when(Cut::AfterAnswered("SELECT 42"));
+    let armed = proxy.cut_when(Cut::AfterAnswered("SELECT 42"));
     let other = client.simple_query("SELECT 41").await;
     assert_eq!(answered(&other.expect("an answer")), ["41"]);
+    assert!(!armed.fired(), "a query the cut does not name took it");
     // Queries sent at once are answered in order, and the cut falls after the query it names.
     let (before, named, after) = tokio::join!(
         client.simple_query("SELECT 1"),
@@ -178,6 +181,30 @@ async fn a_cut_after_a_query_is_answered_returns_its_answer() {
     assert_eq!(answered(&before.expect("an answer")), ["1"]);
     assert_eq!(answered(&named.expect("an answer")), ["42"]);
     cut(after.map(drop));
+    assert!(armed.fired());
+}
+
+#[tokio::test]
+async fn a_cut_whose_query_never_comes_never_fires() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let (_database, proxy, client) = proxied(postgres).await;
+    let unmatched = proxy.cut_when(Cut::Before("COMMIT"));
+    let answer = client.simple_query("SELECT 1").await;
+    assert_eq!(answered(&answer.expect("an answer")), ["1"]);
+    assert!(!unmatched.fired(), "a cut fired that no query took");
+    // A cut armed in its place takes over: the first never fires, the second fires once taken.
+    let replaced = proxy.cut_when(Cut::Before("SELECT 7"));
+    let taken = proxy.cut_when(Cut::AfterAnswered("SELECT 8"));
+    let seven = client.simple_query("SELECT 7").await;
+    assert_eq!(answered(&seven.expect("an answer")), ["7"]);
+    let eight = client.simple_query("SELECT 8").await;
+    assert_eq!(answered(&eight.expect("an answer")), ["8"]);
+    cut(client.batch_execute("SELECT 9").await);
+    assert!(taken.fired());
+    assert!(!replaced.fired(), "a cut armed again in its place fired");
+    assert!(!unmatched.fired(), "a cut fired that no query took");
 }
 
 #[tokio::test]
