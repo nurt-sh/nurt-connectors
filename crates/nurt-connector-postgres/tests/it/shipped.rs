@@ -23,7 +23,10 @@ const SURFACES: [(&str, &[&str]); 5] = [
     ("nurt-connector-reference", &["certify", "test-connectors"]),
     ("nurt-engine", &["bench", "failpoints", "sim"]),
     ("nurt-sql", &["bench"]),
-    ("nurt-connector-postgres", &["bench", "certify", "fuzzing"]),
+    (
+        "nurt-connector-postgres",
+        &["bench", "certify", "fuzzing", "panicking"],
+    ),
 ];
 
 /// The variable that, set to `1`, asks for the check and its release build.
@@ -136,6 +139,10 @@ fn the_shipped_binary_holds_no_test_surface() {
         let surface = (package.to_owned(), feature.to_owned());
         assert!(asked.contains(&surface), "{asked:?}");
     }
-    // The certify binary is built only where certification is asked for.
+    // And the panicking binary's, in this crate alone.
+    let asked = surfaces(&["--features", "panicking"]);
+    let panicking = (SHIPPED.to_owned(), "panicking".to_owned());
+    assert_eq!(asked, BTreeSet::from([panicking]));
+    // The certify and panicking binaries are built only where their feature is asked for.
     assert_eq!(unasked(), [SHIPPED]);
 }

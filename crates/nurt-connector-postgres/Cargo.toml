@@ -21,6 +21,9 @@ fuzzing = []
 # The destination reading back what it published, which certification compares with what was
 # committed. The shipped binary leaves it out.
 certify = ["nurt-connector/certify"]
+# A binary that serves the destination and panics once a session is open, which the secret scan
+# spawns to read what a host hears of a connector's panic. The shipped binary leaves it out.
+panicking = []
 
 # What a host spawns or reaches: the connector, served, and nothing else.
 [[bin]]
@@ -38,6 +41,13 @@ required-features = ["certify"]
 name = "destination"
 harness = false
 required-features = ["bench"]
+
+# The destination, panicking once a session is open, for the secret scan: test code, which lives
+# with the tests. A build that does not ask for `panicking` does not build it.
+[[bin]]
+name = "nurt-connector-postgres-panicking"
+path = "tests/bin/panicking.rs"
+required-features = ["panicking"]
 
 [dependencies]
 arrow-array.workspace = true # the batch a table writer is given
