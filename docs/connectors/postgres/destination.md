@@ -109,8 +109,9 @@ destination:
 | `allow_plaintext` | `false` | Allow `tls.mode` `disable` |
 
 The connection is either the five fields or `dsn`. TLS material is PEM text, never a path: a
-`${file:…}` reference has the host read the file. A timeout is written as a document writes a
-duration: `"250ms"`, `"30s"`, `"5m"`.
+`${file:…}` reference has the host read the file. Text outside its blocks, such as the `# label`
+line a system's CA bundle has before each certificate, is skipped. A key is unencrypted. A timeout
+is written as a document writes a duration: `"250ms"`, `"30s"`, `"5m"`.
 
 ### The destination
 

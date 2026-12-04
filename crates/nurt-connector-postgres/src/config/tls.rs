@@ -100,15 +100,19 @@ impl TlsConfig {
 }
 
 /// Whether `text` is PEM: one block or more, each a `BEGIN` line, base64 and a matching `END`
-/// line, with only whitespace between blocks, and each block's label one `label` accepts.
+/// line, and each block's label one `label` accepts.
+///
+/// A line outside the blocks is text that explains them, as RFC 7468 allows and the reader the
+/// dial uses skips: a CA bundle's `# label` before each certificate, or the attributes
+/// `openssl pkcs12` writes before a key. A line that starts a block must be a whole `BEGIN` line.
 fn is_pem(text: &str, label: impl Fn(&str) -> bool) -> bool {
     let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
     let mut blocks = 0;
-    while let Some(begin) = lines.next() {
-        let Some(name) = begin
-            .strip_prefix("-----BEGIN ")
-            .and_then(|rest| rest.strip_suffix("-----"))
-        else {
+    while let Some(line) = lines.next() {
+        let Some(begin) = line.strip_prefix("-----BEGIN ") else {
+            continue;
+        };
+        let Some(name) = begin.strip_suffix("-----") else {
             return false;
         };
         if !label(name) {

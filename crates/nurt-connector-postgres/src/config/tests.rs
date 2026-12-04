@@ -119,7 +119,10 @@ fn tls_material_is_pem() {
         "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n",
         "-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----\n",
         "-----BEGIN CERTIFICATE-----\nA===\n-----END CERTIFICATE-----\n",
-        "junk\n-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+        // Text with no block, or with a line that starts a block and is not one.
+        "# a label, and no certificate\n",
+        "# a label\n-----BEGIN CERTIFICATE\nAAAA\n-----END CERTIFICATE-----\n",
+        "-----END CERTIFICATE-----\n",
     ] {
         refused(
             json!({"host": "h", "tls": {"ca": broken}}),
@@ -146,6 +149,41 @@ fn tls_material_is_pem() {
             .resolved()
             .is_ok()
     );
+}
+
+/// Text outside the blocks explains them, as RFC 7468 allows: a distribution's CA bundle labels
+/// each certificate on a line before it, and `openssl pkcs12` writes its bag's attributes.
+#[test]
+fn pem_may_hold_text_outside_its_blocks() {
+    for ca in [
+        format!("# ISRG Root X1\n{PEM}"),
+        format!("{PEM}# the second\n\n{PEM}"),
+        format!("{PEM}trailing words\n"),
+        format!("subject=CN = a CA\nissuer=CN = a CA\n{PEM}-----END CERTIFICATE-----\n"),
+    ] {
+        config(json!({"host": "h", "tls": {"ca": ca}}))
+            .resolved()
+            .unwrap_or_else(|error| panic!("{error}: {ca}"));
+    }
+    let bagged = format!(
+        "Bag Attributes\n    localKeyID: 01 00 00 00\nKey Attributes: <No Attributes>\n{KEY}"
+    );
+    let cert = format!("Bag Attributes\n    friendlyName: client\n{PEM}");
+    config(json!({"host": "h", "tls": {"client_cert": cert, "client_key": bagged}}))
+        .resolved()
+        .expect("a client identity with its bags' attributes");
+    // Text never stands in for a block: a block is still whole, base64 and of its field's kind.
+    for ca in [
+        format!("# a label\n{KEY}"),
+        format!("{PEM}# a label\n-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n"),
+        format!("{PEM}# a label\n-----BEGIN CERTIFICATE-----\nAAAA\n"),
+    ] {
+        refused(
+            json!({"host": "h", "tls": {"ca": ca}}),
+            TLS_MATERIAL_INVALID,
+            &[],
+        );
+    }
 }
 
 #[test]
