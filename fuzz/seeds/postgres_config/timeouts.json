@@ -1,0 +1,1 @@
+{"host": "db.example.com", "timeouts": {"connect": "5s", "statement": "10m"}, "login": {}}

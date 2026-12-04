@@ -37,7 +37,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 #[cfg_attr(
-    not(test),
+    not(any(test, feature = "fuzzing")),
     expect(
         unused_imports,
         reason = "the read-back reads tables through it, in the changes that follow"
@@ -55,7 +55,7 @@ pub(crate) use encode::{encode, storable};
 pub(crate) use numeric::{numeric_from_sql, numeric_to_sql};
 
 #[cfg_attr(
-    not(test),
+    not(any(test, feature = "fuzzing")),
     expect(
         dead_code,
         reason = "the table writer and the read-back use it, in the changes that follow"
@@ -65,7 +65,7 @@ pub(crate) use numeric::{numeric_from_sql, numeric_to_sql};
 pub(crate) const COPY_HEADER: &[u8] = b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0";
 
 #[cfg_attr(
-    not(test),
+    not(any(test, feature = "fuzzing")),
     expect(
         dead_code,
         reason = "the table writer and the read-back use it, in the changes that follow"
@@ -75,7 +75,7 @@ pub(crate) const COPY_HEADER: &[u8] = b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0";
 pub(crate) const COPY_TRAILER: &[u8] = &[0xff, 0xff];
 
 #[cfg_attr(
-    not(test),
+    not(any(test, feature = "fuzzing")),
     expect(
         dead_code,
         reason = "the table writer and the read-back use it, in the changes that follow"

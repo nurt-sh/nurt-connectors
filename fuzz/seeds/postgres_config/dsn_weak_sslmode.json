@@ -1,0 +1,1 @@
+{"dsn": "postgres://nurt@db.example.com/app?sslmode=disable", "tls": {"mode": "verify-full"}}

@@ -1,0 +1,1 @@
+{"host": "db.example.com", "tls": {"client_cert": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"}}

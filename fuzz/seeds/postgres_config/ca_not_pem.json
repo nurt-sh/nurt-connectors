@@ -1,0 +1,1 @@
+{"host": "db.example.com", "tls": {"ca": "not pem at all, but long enough"}}

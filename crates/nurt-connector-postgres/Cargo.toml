@@ -11,6 +11,11 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# What the fuzz targets in `fuzz/` reach: the COPY decoder and the configuration's resolution,
+# through `fuzzing`. A build without it holds none of that.
+fuzzing = []
+
 [dependencies]
 arrow-array.workspace = true # the batch a table writer is given
 arrow-buffer.workspace = true # a wide decimal's 256-bit values, and a column's buffers of values

@@ -1,0 +1,134 @@
+//! Reading any bytes as binary COPY data, cut at any points, for any columns, never panics,
+//! allocates within the input's own size (libFuzzer's `-malloc_limit_mb`, set by `just fuzz`) and
+//! answers only batches that are valid to the last byte of their buffers.
+
+#![forbid(unsafe_code)]
+#![no_main]
+
+use bytes::Bytes;
+use libfuzzer_sys::fuzz_target;
+use nurt_connector_postgres::fuzzing::{Decoder, Native};
+
+/// The types of a column a byte draws from, as `format_type` prints them; the last is a numeric,
+/// whose parameters the next two bytes draw.
+const TYPES: [&str; 15] = [
+    "boolean",
+    "smallint",
+    "integer",
+    "bigint",
+    "real",
+    "double precision",
+    "text",
+    "bytea",
+    "date",
+    "time without time zone",
+    "timestamp without time zone",
+    "timestamp with time zone",
+    "uuid",
+    "json",
+    "jsonb",
+];
+
+/// The most columns a table of the input has.
+const COLUMNS: u8 = 6;
+
+/// The most rows of a batch, and the most cuts of the stream.
+const ROWS: u8 = 32;
+const CUTS: u8 = 4;
+
+/// What the input holds before the stream: the rows of a batch, the columns, and where the stream
+/// is cut; the rest of the input is the stream, header and all.
+struct Draw<'a> {
+    rest: &'a [u8],
+}
+
+impl Draw<'_> {
+    fn byte(&mut self) -> Option<u8> {
+        let (first, rest) = self.rest.split_first()?;
+        self.rest = rest;
+        Some(*first)
+    }
+}
+
+fn column(draw: &mut Draw<'_>) -> Option<Native> {
+    let kind = usize::from(draw.byte()?);
+    match TYPES.get(kind % (TYPES.len() + 1)) {
+        Some(text) => Native::declared(text),
+        None => {
+            let precision = 1 + draw.byte()? % 76;
+            let scale = draw.byte()? % (precision + 1);
+            Native::declared(&format!("numeric({precision},{scale})"))
+        }
+    }
+}
+
+/// Checks a batch as its buffers hold it, not as it claims to.
+fn check(batch: &arrow_array::RecordBatch, rows: usize) {
+    assert!(
+        (1..=rows).contains(&batch.num_rows()),
+        "a batch of {} rows",
+        batch.num_rows()
+    );
+    for column in batch.columns() {
+        column
+            .to_data()
+            .validate_full()
+            .expect("a batch the decoder answered is valid");
+    }
+}
+
+/// Pushes `chunk`, then empty chunks until no batch is left to answer.
+fn push(decoder: &mut Decoder, chunk: Bytes, rows: usize) -> bool {
+    let mut next = decoder.push(chunk);
+    loop {
+        match next {
+            Ok(Some(batch)) => {
+                check(&batch, rows);
+                next = decoder.push(Bytes::new());
+            }
+            Ok(None) => return true,
+            Err(_) => return false,
+        }
+    }
+}
+
+fuzz_target!(|input: &[u8]| {
+    let mut draw = Draw { rest: input };
+    let Some(rows) = draw.byte().map(|byte| 1 + usize::from(byte % ROWS)) else {
+        return;
+    };
+    let Some(count) = draw.byte().map(|byte| 1 + byte % COLUMNS) else {
+        return;
+    };
+    let mut columns = Vec::new();
+    for _ in 0..count {
+        let Some(column) = column(&mut draw) else {
+            return;
+        };
+        columns.push(column);
+    }
+    let Some(cuts) = draw.byte().map(|byte| byte % (CUTS + 1)) else {
+        return;
+    };
+    let mut at = Vec::new();
+    for _ in 0..cuts {
+        let (Some(high), Some(low)) = (draw.byte(), draw.byte()) else {
+            return;
+        };
+        at.push(usize::from(u16::from_be_bytes([high, low])));
+    }
+    let stream = Bytes::copy_from_slice(draw.rest);
+    let mut at: Vec<usize> = at.into_iter().map(|cut| cut % (stream.len() + 1)).collect();
+    at.sort_unstable();
+    let mut decoder = Decoder::new(&columns, rows);
+    let mut from = 0;
+    for to in at.into_iter().chain([stream.len()]) {
+        if !push(&mut decoder, stream.slice(from..to), rows) {
+            return;
+        }
+        from = to;
+    }
+    if let Ok(Some(batch)) = decoder.finish() {
+        check(&batch, rows);
+    }
+});

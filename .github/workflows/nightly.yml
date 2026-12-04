@@ -1,0 +1,47 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+# Every job's token can read the repository and nothing else, and no step has it in its
+# environment.
+permissions:
+  contents: read
+
+# One night at a time: a run that starts while another is in flight waits for it to end.
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+env:
+  # The mise release every job installs, and the SHA-256 of its binary on each runner's platform.
+  SETUP_MISE_VERSION: "2026.10.21"
+  SETUP_MISE_SHA256_LINUX: ccfe12d7a62c6fb9def2a20db1f210f13a51de881f21fd8c85db4b6312405d07
+  SETUP_MISE_SHA256_MACOS: b20d30788a819fade398a1cb92aee56c383e3c34324162ec39fb8567dee79ba6
+  # mise installs a tool only as mise.lock holds it: its version, download and checksum.
+  MISE_LOCKED: "1"
+
+jobs:
+  # Each target for twenty minutes, from the corpus it keeps and the seeds in fuzz/seeds.
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [postgres_copy_decode, postgres_config]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ runner.os == 'macOS' && env.SETUP_MISE_SHA256_MACOS || env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just github:rust-fuzz/cargo-fuzz
+          cache_key_prefix: mise-v2-fuzz
+      - run: just fuzz ${{ matrix.target }} 1200

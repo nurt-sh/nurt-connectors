@@ -28,10 +28,11 @@ fmt:
 # Run every static check CI runs, apart from the pins' (`pins`), which CI runs in a job of its own
 lint: checks commits
 
-# Fail when the workspace's lockfile is behind its manifests. It runs before any other cargo
+# Fail when a workspace's lockfile, the fuzzing crate's included, is behind its manifests. It runs before any other cargo
 # command, since each would bring the lockfile up to date instead
 locked:
     cargo metadata --locked --format-version 1 > /dev/null
+    cargo metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
 
 # Every static check that needs no credential: these build and run the workspace's and its
 # dependencies' code
@@ -60,10 +61,11 @@ commits:
     git rev-parse --verify --quiet "$base" > /dev/null || base="origin/$base"
     committed "$(git merge-base "$base" HEAD)..HEAD"
 
-# Check the locked dependencies for advisories, bans, licenses and sources; a lockfile behind its
-# manifest fails
+# Check every workspace's locked dependencies, the fuzzing crate's included, for advisories, bans,
+# licenses and sources; a lockfile behind its manifest fails
 deny: locked
     cargo deny --locked check
+    cargo deny --locked --manifest-path fuzz/Cargo.toml --config deny.toml check
 
 # Check out the engine at the commit Cargo.toml pins, into target/engine: the one place the pin is
 # read, and what `engine` and `style-check` use. Quiet where the checkout is already there
@@ -91,6 +93,25 @@ style-check: engine-checkout
         echo "STYLE.md differs from the engine's at the pinned commit: copy target/engine/STYLE.md over it, in the commit that moves the pin" >&2
         exit 1
     }
+
+# Fuzz one target for a number of seconds, for example `just fuzz postgres_config 60`, from its
+# corpus, which keeps what it finds, and the seeds `fuzz/seeds/<target>` holds for it, if any.
+# `postgres_copy_decode` is handed inputs of at most 64 KiB, a header, columns, cuts and a stream,
+# from which it holds at most the stream, a batch of 32 rows and the buffers that grow to hold
+# them, none near 2 MiB: an allocation of that size in one call is the decoder allocating what a
+# field's length says, which no input of that size holds, and is a finding
+fuzz target seconds="60":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    rustup toolchain install {{ nightly }} --profile minimal
+    corpora=("{{ justfile_directory() }}/fuzz/corpus/{{ target }}")
+    mkdir -p "${corpora[0]}"
+    seeds="{{ justfile_directory() }}/fuzz/seeds/{{ target }}"
+    if [[ -d "$seeds" ]]; then corpora+=("$seeds"); fi
+    options=(-max_total_time={{ seconds }})
+    if [[ "{{ target }}" == postgres_copy_decode ]]; then options+=(-max_len=65536 -malloc_limit_mb=2); fi
+    cd fuzz
+    cargo +{{ nightly }} fuzz run {{ target }} --target "$(rustc -vV | sed -n 's/host: //p')" "${corpora[@]}" -- "${options[@]}"
 
 # Run the test suite against one Postgres server for the whole run: the testkit's binary starts
 # one where NURT_TEST_POSTGRES_URL names none. Extra arguments go to nextest; a crate with no tests

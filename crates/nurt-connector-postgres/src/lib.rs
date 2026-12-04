@@ -12,6 +12,10 @@ mod config;
 )]
 mod connect;
 
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzzing;
+
 pub use config::{ChannelBinding, ConnectionConfig, Login, Timeouts, TlsConfig, TlsMode};
 mod destination;
 mod types;
