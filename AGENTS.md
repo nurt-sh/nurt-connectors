@@ -21,6 +21,7 @@ vocabulary and the definition of done, which `just lint` enforces in part.
   `just shipped` does. The test that fills a disk starts a server of its own, whose tables sit on
   a small tmpfs, and runs only where `NURT_TEST_POSTGRES_TMPFS=1` asks. `NURT_POSTGRES_VERSION`
   picks the server's major. CI sets `NURT_REQUIRE_POSTGRES` (on Linux), `NURT_REQUIRE_SANDBOX`
-  (for `certify`) and `NURT_CHECK_SHIPPED` (through `just shipped`); nightly sets all of them but
-  the last, across every major, and `NURT_TEST_POSTGRES_TMPFS` in its fault job alone. By hand,
+  (for `certify`) and `NURT_CHECK_SHIPPED` (through `just shipped`); nightly sets
+  `NURT_REQUIRE_POSTGRES`, `NURT_REQUIRE_SANDBOX` and `NURT_POSTGRES_VERSION` across every major,
+  never `NURT_CHECK_SHIPPED`, and `NURT_TEST_POSTGRES_TMPFS` in its fault job alone. By hand,
   none is set, so each such test skips where it cannot run: set them to see it fail instead.

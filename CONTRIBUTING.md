@@ -26,8 +26,8 @@ applies here as it does there. This file holds what is this repository's own.
   tables sit on a small tmpfs. `NURT_POSTGRES_VERSION` picks the server's major. Where each is
   set: CI sets `NURT_REQUIRE_POSTGRES` on Linux, `NURT_REQUIRE_SANDBOX` for `certify`,
   `NURT_POSTGRES_VERSION` in each job and `NURT_CHECK_SHIPPED` through `just shipped`; nightly
-  sets the first, second and fourth for every major from 15 to 19, and
-  `NURT_TEST_POSTGRES_TMPFS` in its fault job alone, which repeats the fault tests twenty times
+  sets `NURT_REQUIRE_POSTGRES`, `NURT_REQUIRE_SANDBOX` and `NURT_POSTGRES_VERSION` for every major
+  from 15 to 19, never `NURT_CHECK_SHIPPED`, and `NURT_TEST_POSTGRES_TMPFS` in its fault job alone, which repeats the fault tests twenty times
   (`just faults`). By hand, none is set, and a test that cannot run skips.
 - `just mutants-diff` runs each mutant's tests under nextest and without the fault tests
   (`faults::`), whose 200,000-row loads would make each run long. `just test`, CI and nightly

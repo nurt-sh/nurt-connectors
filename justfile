@@ -127,8 +127,8 @@ fuzz target seconds="60":
 
 # Run the test suite against one Postgres server for the whole run: the testkit's binary starts
 # one where NURT_TEST_POSTGRES_URL names none. The test that fills a disk starts a server of its own
-# on a small tmpfs, and runs only where NURT_TEST_POSTGRES_TMPFS=1 asks. NURT_POSTGRES_VERSION picks the server's
-# major (nightly runs 15 to 19). Where each variable is set: CI sets NURT_REQUIRE_POSTGRES and
+# on a small tmpfs, and runs only where NURT_TEST_POSTGRES_TMPFS=1 asks. NURT_POSTGRES_VERSION
+# picks the server's major (nightly runs 15 to 19). Where each variable is set: CI sets NURT_REQUIRE_POSTGRES and
 # NURT_POSTGRES_VERSION; nightly adds NURT_REQUIRE_SANDBOX, and NURT_TEST_POSTGRES_TMPFS in its
 # fault job (`faults`); by hand none is set, and a test that cannot run skips. Extra arguments go to
 # nextest; a crate with no tests yet passes
