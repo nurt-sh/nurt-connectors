@@ -11,20 +11,30 @@ skip where no server can start, or fail where CI requires one, as the engine's s
 or fail. Its integration tests also cut connections and restart the server, which needs a server
 the test controls.
 
-A server can be started through a client library that speaks the Docker Engine's API over its
-socket, or by running the container CLI. Podman runs without a daemon unless its API service is
-started, and both CLIs take the same commands. nextest runs each test in a process of its own, so
-a server kept by a test process is a server a test.
+A container can be started through a library, such as testcontainers, that speaks the Docker
+Engine's API over its socket and removes what its tests leave, or by running the container CLI,
+`docker` or `podman`, which take the same commands.
+
+nextest runs each test in a process of its own, so a server a test process keeps is a server a
+test, and the suite would start a container for each of its hundreds of tests. That argues for one
+server shared by a whole run, below, whichever way the server is started.
 
 ## Decision
 
-**The container CLI starts the server.** `connectors-testkit` runs `docker` or `podman`: the one
-`NURT_CONTAINER_RUNTIME` names, or else the first on `PATH` that answers `info`. The image is
-`docker.io/library/postgres:<major>`, named by its digest, one table of them in
-`postgres/container.rs` for 15 to 19; `NURT_POSTGRES_VERSION` picks the major, 18 by default.
-Where no runtime answers and no server is named, `Postgres::shared` returns none and the test
-returns early, saying why; `NURT_REQUIRE_POSTGRES=1` makes it fail instead, as CI's Linux jobs
-set it.
+**The container CLI starts the server,** for three reasons:
+
+- it adds no Docker API client to the dependency tree, nor that client's share of what
+  `deny.toml` admits;
+- one code path serves Docker and rootless Podman alike, where a library would reach Podman
+  only through the API service Podman runs when asked to;
+- the CLI is present wherever a container runtime is.
+
+`connectors-testkit` runs `docker` or `podman`: the one `NURT_CONTAINER_RUNTIME` names, or else
+the first on `PATH` that answers `info`. The image is `docker.io/library/postgres:<major>`, named
+by its digest, one table of them in `postgres/container.rs` for 15 to 19; `NURT_POSTGRES_VERSION`
+picks the major, 18 by default. Where no runtime answers and no server is named,
+`Postgres::shared` returns none and the test returns early, saying why; `NURT_REQUIRE_POSTGRES=1`
+makes it fail instead, as CI's Linux jobs set it.
 
 **One server serves TLS and plain connections on one port.** It runs with `ssl=on`, a CA and a
 certificate for `localhost` the testkit makes at start, and a `pg_hba.conf` that asks every role
@@ -33,19 +43,20 @@ the tests of those refusals run on it too. The TLS tests verify against its CA, 
 that cut connections reach it in the clear through the testkit's proxy, which reads the protocol.
 One container serves both.
 
-**One server for a whole run.** `just test`, `just certify`, `just examples`, `just coverage` and
-`just mutants-diff` source `scripts/postgres-server.sh`, which starts the testkit's binary,
-`connectors-testkit-postgres`, once. It starts the container as `Postgres::shared` would and
-prints `NURT_TEST_POSTGRES_URL` and `NURT_TEST_POSTGRES_CA`, the URL of its superuser and its CA;
-every test process then reaches that server instead of starting one. Each test takes a database
-and a role of its own from it, `Postgres::database`, the role holding only what a destination
-needs, so tests run in parallel on one server. A test that restarts a server takes one of its
-own, `Postgres::dedicated`, which the run's server is not.
+**One server for a whole run,** since a server a test process keeps would be a server a test.
+`just test`, `just certify`, `just examples`, `just coverage` and `just mutants-diff` source
+`scripts/postgres-server.sh`, which starts the testkit's binary, `connectors-testkit-postgres`,
+once. It starts the container as `Postgres::shared` would and prints `NURT_TEST_POSTGRES_URL` and
+`NURT_TEST_POSTGRES_CA`, the URL of its superuser and its CA; every test process then reaches that
+server instead of starting one. Each test takes a database and a role of its own from it,
+`Postgres::database`, the role holding only what a destination needs, so tests run in parallel on
+one server. A test that restarts a server takes one of its own, `Postgres::dedicated`, which the
+run's server is not.
 
-**Nothing outlives its run.** A container runs with `--rm` and a label naming the process that
-owns it. A watchdog removes it once that process ends, however it ends; each start sweeps away
-labelled containers whose owner is gone; and the binary removes its container when the recipe
-that started it ends or is killed.
+**Nothing outlives its run,** which the testkit sees to itself, as a library's reaper would. A
+container runs with `--rm` and a label naming the process that owns it. A watchdog removes it
+once that process ends, however it ends; each start sweeps away labelled containers whose owner
+is gone; and the binary removes its container when the recipe that started it ends or is killed.
 
 **The testkit is test infrastructure.** Coverage and mutation testing leave it out, as the
 engine leaves out its simulation: run against one server, its own start-up and refusals are never
@@ -58,5 +69,9 @@ reached.
   testkit cannot restart: the tests that restart one take a server of their own.
 - Moving to a new image is one table, and the example's `compose.yaml` names the same digest of
   the default major.
-- The CLI's output, not an API's types, is what the testkit reads; each command it runs is one an
-  operator can type to see what it sees.
+- The testkit owns what a library would give it: the watchdog, the label that names a
+  container's owner, the sweep at each start, and the parsing of the CLI's output, where a
+  library would hand back an API's types. Each command it runs is one an operator can type to
+  see what it sees.
+- A container whose owner and watchdog are both killed outright is left running until the next
+  start of the testkit sweeps it away.
