@@ -38,7 +38,7 @@ const REQUIRE_VARIABLE: &str = "NURT_REQUIRE_POSTGRES";
 /// test that follows.
 static SHARED: OnceCell<Result<Postgres, Failure>> = OnceCell::const_new();
 
-/// A running Postgres server: the one tests share, or one of a test's own.
+/// A running Postgres server, which the tests of a process share or a test holds alone.
 ///
 /// The server speaks TLS and plain connections on one port. Its certificate is for the name
 /// `localhost` alone, so a client dialing `127.0.0.1` with verification on is refused.
