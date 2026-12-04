@@ -25,7 +25,7 @@ use postgres_protocol::types as binary;
 
 use super::encode::{COPY_HEADER, COPY_TRAILER, JSONB_VERSION};
 use super::{
-    FIRST_DAY, FIRST_MICROS, LAST_DAY, NUMERIC_NEGATIVE, Native, POSTGRES_EPOCH_DAYS,
+    DAY_MICROS, FIRST_DAY, FIRST_MICROS, LAST_DAY, NUMERIC_NEGATIVE, Native, POSTGRES_EPOCH_DAYS,
     POSTGRES_EPOCH_MICROS,
 };
 
@@ -40,9 +40,12 @@ type Refused = Box<dyn Error + Send + Sync>;
 
 /// Reads binary COPY data, with its header, into batches of at most `rows` rows.
 ///
-/// A batch is answered as soon as it fills; where a chunk holds rows past it, they wait, and
-/// [`push`](Self::push) answers the next batch of them when given an empty chunk. Pushing empty
-/// chunks until one answers none leaves only the last batch for [`finish`](Self::finish).
+/// A batch is answered as soon as it fills, or as soon as the next row would take a column of
+/// text or bytes past what an Arrow array of it holds; where a chunk holds rows past it, they wait,
+/// and [`push`](Self::push) answers the next batch of them when given an empty chunk. Pushing
+/// empty chunks until one answers none leaves only the last batch for [`finish`](Self::finish).
+///
+/// After an error the decoder is to be dropped: the row it failed in may be half built.
 #[derive(Debug)]
 pub(crate) struct Decoder {
     schema: SchemaRef,
@@ -53,6 +56,9 @@ pub(crate) struct Decoder {
     /// The bytes of the stream not yet read: a tuple not yet whole, and any after it.
     pending: BytesMut,
     stage: Stage,
+    /// The most bytes a column of text or bytes holds in one batch: what an Arrow array of it
+    /// counts with its 32-bit offsets.
+    bytes: usize,
 }
 
 /// Where the stream is.
@@ -85,6 +91,7 @@ impl Decoder {
             built: 0,
             pending: BytesMut::new(),
             stage: Stage::Header,
+            bytes: usize::try_from(i32::MAX).expect("a 32-bit offset fits a usize"),
         }
     }
 
@@ -136,6 +143,15 @@ impl Decoder {
                     self.stage = Stage::Ended;
                 }
                 Some(Tuple::Row(length)) => {
+                    if !self.fits(length)? {
+                        if self.built == 0 {
+                            return Err(ConnectorError::internal(
+                                "a row of binary COPY data holds more bytes in a column than an \
+                                 Arrow array of it holds",
+                            ));
+                        }
+                        return self.batch().map(Some);
+                    }
                     self.append(length)?;
                     self.built += 1;
                     if self.built == self.rows {
@@ -180,23 +196,25 @@ impl Decoder {
         Ok((self.pending.len() >= at).then_some(Tuple::Row(at)))
     }
 
+    /// Whether the row of `length` bytes at the start of what is pending fits the builders.
+    fn fits(&self, length: usize) -> Result<bool> {
+        let fields = Fields::of(&self.pending[..length]);
+        for (builder, raw) in self.builders.iter().zip(fields) {
+            if !builder.fits(raw?, self.bytes) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Appends the row of `length` bytes at the start of what is pending to the builders.
     fn append(&mut self, length: usize) -> Result<()> {
         let Self {
             pending, builders, ..
         } = self;
-        let mut at = 2;
-        for (index, builder) in builders.iter_mut().enumerate() {
-            let size = field(i32::from_be_bytes(
-                pending[at..at + 4].try_into().expect("four bytes"),
-            ))?;
-            at += 4;
-            let raw = size.map(|size| {
-                let raw = &pending[at..at + size];
-                at += size;
-                raw
-            });
-            builder.append(raw).map_err(|error| {
+        let fields = Fields::of(&pending[..length]);
+        for (index, (builder, raw)) in builders.iter_mut().zip(fields).enumerate() {
+            builder.append(raw?).map_err(|error| {
                 ConnectorError::internal(format!(
                     "field {index} of a tuple of binary COPY data: {error}"
                 ))
@@ -229,6 +247,37 @@ fn field(length: i32) -> Result<Option<usize>> {
         _ => Err(ConnectorError::internal(format!(
             "binary COPY data holds a field of {length} bytes, which no field of Postgres has"
         ))),
+    }
+}
+
+/// The fields of a whole tuple, each its bytes or none where it is null.
+struct Fields<'a> {
+    tuple: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Fields<'a> {
+    /// The fields of `tuple`, past its field count.
+    fn of(tuple: &'a [u8]) -> Self {
+        Self { tuple, at: 2 }
+    }
+}
+
+impl<'a> Iterator for Fields<'a> {
+    type Item = Result<Option<&'a [u8]>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let length = self.tuple.get(self.at..self.at + 4)?;
+        self.at += 4;
+        let size = match field(i32::from_be_bytes(length.try_into().expect("four bytes"))) {
+            Ok(size) => size,
+            Err(error) => return Some(Err(error)),
+        };
+        Some(Ok(size.map(|size| {
+            let raw = &self.tuple[self.at..self.at + size];
+            self.at += size;
+            raw
+        })))
     }
 }
 
@@ -313,6 +362,30 @@ impl Builder {
         }
     }
 
+    /// Whether appending the value `raw` is the binary form of keeps the bytes the column holds
+    /// within `bytes`.
+    fn fits(&self, raw: Option<&[u8]>, bytes: usize) -> bool {
+        let size = raw.map_or(0, <[u8]>::len);
+        let (held, adding) = match self {
+            Self::Text(builder) => (builder.values_slice().len(), size),
+            // A jsonb value's version byte is not kept.
+            Self::Jsonb(builder) => (builder.values_slice().len(), size.saturating_sub(1)),
+            Self::Bytea(builder) => (builder.values_slice().len(), size),
+            Self::Boolean(_)
+            | Self::SmallInt(_)
+            | Self::Integer(_)
+            | Self::BigInt(_)
+            | Self::Real(_)
+            | Self::Double(_)
+            | Self::Numeric { .. }
+            | Self::Uuid(_)
+            | Self::Date(_)
+            | Self::Time(_)
+            | Self::Timestamp(_) => return true,
+        };
+        held + adding <= bytes
+    }
+
     /// Appends the value `raw` is the binary form of, or a null where it is none.
     fn append(&mut self, raw: Option<&[u8]>) -> Result<(), Refused> {
         let Some(raw) = raw else {
@@ -352,7 +425,7 @@ impl Builder {
             Self::Bytea(builder) => builder.append_value(binary::bytea_from_sql(raw)),
             Self::Uuid(builder) => builder.append_value(binary::uuid_from_sql(raw)?)?,
             Self::Date(builder) => builder.append_value(date(binary::date_from_sql(raw)?)?),
-            Self::Time(builder) => builder.append_value(binary::time_from_sql(raw)?),
+            Self::Time(builder) => builder.append_value(time(binary::time_from_sql(raw)?)?),
             Self::Timestamp(builder) => {
                 builder.append_value(timestamp(binary::timestamp_from_sql(raw)?)?);
             }
@@ -424,15 +497,25 @@ fn date(days: i32) -> Result<i32, Refused> {
     }
 }
 
+/// `micros` since midnight, a time of day; an error for any other.
+fn time(micros: i64) -> Result<i64, Refused> {
+    if (0..=DAY_MICROS).contains(&micros) {
+        Ok(micros)
+    } else {
+        Err("a time is not a time of day".into())
+    }
+}
+
 /// The microseconds since 1970-01-01 of `micros` since 2000-01-01, an instant of Postgres's
-/// calendar; an error for anything else, as an infinity.
+/// calendar that 64 bits of microseconds since 1970 hold; an error for anything else, as an
+/// infinity.
 fn timestamp(micros: i64) -> Result<i64, Refused> {
-    if micros < FIRST_MICROS - POSTGRES_EPOCH_MICROS {
+    if micros == i64::MAX || micros < FIRST_MICROS - POSTGRES_EPOCH_MICROS {
         return Err("a timestamp is not an instant of Postgres's calendar".into());
     }
-    micros
-        .checked_add(POSTGRES_EPOCH_MICROS)
-        .ok_or_else(|| "a timestamp is not an instant of Postgres's calendar".into())
+    micros.checked_add(POSTGRES_EPOCH_MICROS).ok_or_else(|| {
+        "a timestamp lies past 294247, which Arrow's 64 bits of microseconds do not reach".into()
+    })
 }
 
 /// The value of the binary numeric `raw` as an integer of `scale` digits after the point; an

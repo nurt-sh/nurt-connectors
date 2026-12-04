@@ -33,7 +33,7 @@ use nurt_connector::{ConnectorError, DecimalType, LogicalType, Result};
 use postgres_protocol::types as binary;
 
 use super::{
-    FIRST_DAY, FIRST_MICROS, LAST_DAY, NUMERIC_NEGATIVE, Native, POSTGRES_EPOCH_DAYS,
+    DAY_MICROS, FIRST_DAY, FIRST_MICROS, LAST_DAY, NUMERIC_NEGATIVE, Native, POSTGRES_EPOCH_DAYS,
     POSTGRES_EPOCH_MICROS,
 };
 
@@ -62,9 +62,6 @@ const NULL_FIELD: i32 = -1;
 
 /// The version byte a `jsonb` value's binary form starts with.
 pub(super) const JSONB_VERSION: u8 = 1;
-
-/// Microseconds in a day: a time of day is at most this, `24:00:00`.
-const DAY_MICROS: i64 = 86_400_000_000;
 
 /// The digits of a numeric's binary form, in base 10000, each holding four decimal digits.
 const NUMERIC_BASE: u64 = 10_000;

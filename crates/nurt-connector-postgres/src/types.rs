@@ -64,6 +64,9 @@ const POSTGRES_EPOCH_DAYS: i32 = 10_957;
 /// does.
 const POSTGRES_EPOCH_MICROS: i64 = 946_684_800_000_000;
 
+/// Microseconds in a day: a time of day is at most this, `24:00:00`.
+const DAY_MICROS: i64 = 86_400_000_000;
+
 /// The first day Postgres's calendar holds, 4714-11-24 BC, in days since 1970-01-01.
 const FIRST_DAY: i32 = -2_440_588;
 

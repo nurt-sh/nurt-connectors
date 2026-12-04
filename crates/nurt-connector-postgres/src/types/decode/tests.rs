@@ -278,7 +278,8 @@ proptest! {
         for cut in 0..=data.len() {
             let mut decoder = Decoder::new(batch.schema(), columns.clone(), 1_000);
             for chunk in [&data[..cut], &data[cut..]] {
-                prop_assert!(decoder.push(Bytes::copy_from_slice(chunk)).expect("a chunk").is_none());
+                let answered = decoder.push(Bytes::copy_from_slice(chunk)).expect("a chunk");
+                prop_assert!(answered.is_none());
             }
             prop_assert_eq!(decoder.finish().expect("whole data"), whole.clone(), "cut at {}", cut);
         }
@@ -772,4 +773,93 @@ fn a_numeric_reads_into_the_decimal_of_its_precision() {
         wide.expect("a decimal").data_type(),
         &DataType::Decimal256(39, 0)
     );
+}
+
+/// One row of one field of `raw`, as binary COPY data.
+fn single_field(rows: &[&[u8]]) -> Vec<u8> {
+    let tuples: Vec<Vec<Option<Vec<u8>>>> =
+        rows.iter().map(|raw| vec![Some(raw.to_vec())]).collect();
+    stream(&tuples)
+}
+
+#[test]
+fn a_batch_ends_before_a_column_of_bytes_overflows() {
+    let json = Some(&LogicalType::Json);
+    let kinds = [
+        (Native::Text, DataType::Utf8, None, &b""[..]),
+        (Native::Json, DataType::Utf8, json, &b""[..]),
+        (Native::Jsonb, DataType::Utf8, json, &b"\x01"[..]),
+        (Native::Bytea, DataType::Binary, None, &b""[..]),
+    ];
+    for (native, data_type, extension, version) in kinds {
+        let schema = schema(vec![extended(Field::new("v", data_type, true), extension)]);
+        let value = |text: &str| [version, text.as_bytes()].concat();
+        let (five, more, one) = (value("aaaaa"), value("bbbbb"), value("c"));
+        // A column of ten bytes a batch: two values fill it to the byte, a third waits.
+        let mut decoder = Decoder::new(Arc::clone(&schema), vec![native], 1_000);
+        decoder.bytes = 10;
+        let data = single_field(&[&five, &more, &one]);
+        let first = decoder.push(Bytes::from(data)).expect("data");
+        assert_eq!(
+            first.expect("a batch before the overflow").num_rows(),
+            2,
+            "{native}"
+        );
+        assert!(
+            decoder.push(Bytes::new()).expect("data").is_none(),
+            "{native}"
+        );
+        let last = decoder.finish().expect("data").expect("the rest");
+        assert_eq!(last.num_rows(), 1, "{native}");
+        // A value of more bytes than a batch's column holds is an error, not an endless wait.
+        let mut decoder = Decoder::new(Arc::clone(&schema), vec![native], 1_000);
+        decoder.bytes = 4;
+        let error = decoder
+            .push(Bytes::from(single_field(&[&five])))
+            .expect_err("too long");
+        assert_eq!(error.kind(), ConnectorErrorKind::Internal, "{native}");
+    }
+    // Columns of fixed width count no bytes.
+    let mut decoder = Decoder::new(bigints(), vec![Native::BigInt], 1_000);
+    decoder.bytes = 0;
+    assert!(
+        decoder
+            .push(Bytes::from(counted(3)))
+            .expect("data")
+            .is_none()
+    );
+    assert_eq!(
+        decoder.finish().expect("data").expect("a batch").num_rows(),
+        3
+    );
+}
+
+#[test]
+fn a_time_outside_a_day_is_refused() {
+    let time = |micros: i64| {
+        let data_type = DataType::Time64(TimeUnit::Microsecond);
+        one(Native::Time, data_type, &micros.to_be_bytes())
+    };
+    for micros in [0, 86_400_000_000] {
+        assert!(time(micros).is_ok(), "{micros}");
+    }
+    for micros in [-1, 86_400_000_001, i64::MIN, i64::MAX] {
+        assert!(time(micros).is_err(), "{micros}");
+    }
+}
+
+#[test]
+fn an_instant_arrow_cannot_hold_is_refused_as_such() {
+    let instant = |micros: i64| {
+        let data_type = DataType::Timestamp(TimeUnit::Microsecond, None);
+        let error = one(Native::Timestamp, data_type, &micros.to_be_bytes());
+        error.expect_err("refused").to_string()
+    };
+    // Postgres's instants after 294247-01-10 04:00:54.775807 are past Arrow's microseconds.
+    let past_arrow = instant(i64::MAX - 946_684_800_000_000 + 1);
+    assert!(past_arrow.contains("Arrow"), "{past_arrow}");
+    for infinity in [i64::MAX, i64::MIN] {
+        let message = instant(infinity);
+        assert!(message.contains("calendar"), "{message}");
+    }
 }
