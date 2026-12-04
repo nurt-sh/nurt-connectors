@@ -95,8 +95,8 @@ destination:
 | `user` | | The role to log in as |
 | `password` | | The role's password; a secret |
 | `dsn` | | The connection as one URL, in place of the five fields above, `postgres://` or `postgresql://`, whose only parameter may be `sslmode`, no weaker than `tls.mode`; a secret as a whole |
-| `tls.mode` | `verify-full` | `verify-full` checks the server's certificate against the trusted roots and its host name; `verify-ca` against the roots alone; `require` encrypts and trusts any certificate; `disable` sends everything, the password included, in the clear |
-| `tls.ca` | the system's roots | PEM text of the CA certificates to trust, such as `"${file:/etc/nurt/pg-ca.pem}"` |
+| `tls.mode` | `verify-full` | `verify-full` checks the server's certificate against the trusted roots and its host name; `verify-ca` against `tls.ca` alone, which it needs, since any of the system's roots signs a certificate for a name its holder controls; `require` encrypts and trusts any certificate; `disable` sends everything, the password included, in the clear |
+| `tls.ca` | the system's roots, under `verify-full` | PEM text of the CA certificates to trust, such as `"${file:/etc/nurt/pg-ca.pem}"` |
 | `tls.client_cert` | | PEM text of a client certificate chain to present |
 | `tls.client_key` | | PEM text of the client certificate's key; a secret |
 | `login.channel_binding` | `prefer` | Whether the login binds to the TLS channel: `prefer` binds where the server offers it, `require` refuses a server that does not, `disable` never binds |
@@ -131,6 +131,7 @@ A configuration is refused when the destination is configured, before any connec
 | `connection_ambiguous` | Both `dsn` and a field of the connection; a `dsn` whose `sslmode` is weaker than `tls.mode`; `tls.ca` with `tls.mode` `require`, which uses no root; TLS material with `tls.mode` `disable` |
 | `dsn_invalid` | A `dsn` that is not such a URL, or holds a parameter other than one `sslmode` |
 | `plaintext_refused` | `tls.mode` `disable` without `allow_plaintext` |
+| `tls_ca_missing` | `tls.mode` `verify-ca` without `tls.ca` |
 | `client_identity_incomplete` | `tls.client_cert` without `tls.client_key`, or the reverse |
 | `tls_material_invalid` | TLS material that is not PEM of the kind its field holds |
 | `schema_reserved` | A `schema` that starts with `pg_`, or is `information_schema` |

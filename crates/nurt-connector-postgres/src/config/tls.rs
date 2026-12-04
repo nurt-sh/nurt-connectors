@@ -13,7 +13,7 @@ pub enum TlsMode {
     /// Encrypt, and check the server's certificate against the trusted roots and its host name.
     #[default]
     VerifyFull,
-    /// Encrypt, and check the server's certificate against the trusted roots alone.
+    /// Encrypt, and check the server's certificate against `tls.ca` alone, which it needs.
     VerifyCa,
     /// Encrypt, and trust whatever certificate the server shows.
     Require,
@@ -30,7 +30,8 @@ pub enum TlsMode {
 pub struct TlsConfig {
     /// How far the server is checked.
     pub mode: TlsMode,
-    /// PEM text of the CA certificates to trust; the system's roots where absent.
+    /// PEM text of the CA certificates to trust; the system's roots where absent, which only
+    /// `verify-full` takes.
     pub ca: Option<String>,
     /// PEM text of the client's certificate chain.
     pub client_cert: Option<String>,
@@ -39,8 +40,9 @@ pub struct TlsConfig {
 }
 
 impl TlsConfig {
-    /// Refuses material that the mode would not use, a client certificate without its key or the
-    /// reverse, and any material that is not PEM of the kind its field holds.
+    /// Refuses material that the mode would not use, `verify-ca` without the CA it needs, a
+    /// client certificate without its key or the reverse, and any material that is not PEM of the
+    /// kind its field holds.
     pub(super) fn validate(&self) -> Result<(), ConnectorError> {
         if self.mode == TlsMode::Disable
             && (self.ca.is_some() || self.client_cert.is_some() || self.client_key.is_some())
@@ -61,6 +63,15 @@ impl TlsConfig {
                 super::CONNECTION_AMBIGUOUS,
                 "tls.ca is set but tls.mode is require, which trusts any certificate: \
                  use verify-ca or verify-full",
+            ));
+        }
+        // Any root of the system's signs a certificate for a name its holder controls, so where
+        // the name is not checked, those roots would authenticate no server.
+        if self.mode == TlsMode::VerifyCa && self.ca.is_none() {
+            return Err(refusal(
+                super::TLS_CA_MISSING,
+                "tls.mode verify-ca checks no host name, so it needs tls.ca: the system's roots \
+                 would trust a certificate of any name they signed; set tls.ca, or use verify-full",
             ));
         }
         let invalid = |field| {

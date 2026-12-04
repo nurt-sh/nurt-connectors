@@ -205,7 +205,10 @@ fn a_dsn_may_not_weaken_tls() {
         ("verify-ca", "require"),
     ] {
         let dsn = format!("postgres://h/d?sslmode={sslmode}");
-        let tls = json!({ "mode": mode });
+        let mut tls = json!({ "mode": mode });
+        if mode == "verify-ca" {
+            tls["ca"] = json!(PEM);
+        }
         assert!(
             config(json!({"dsn": dsn, "tls": tls})).resolved().is_ok(),
             "{sslmode} {mode}"
@@ -589,6 +592,32 @@ fn a_ca_is_never_silently_unused() {
             .resolved()
             .expect("a CA that is used");
     }
+}
+
+/// The system's roots never stand in for a CA where the server's name is not checked: any of
+/// them signs a certificate for a name its holder controls, which verify-ca would then trust.
+#[test]
+fn verify_ca_needs_a_ca_of_its_own() {
+    refused(
+        json!({"host": "h", "tls": {"mode": "verify-ca"}}),
+        TLS_CA_MISSING,
+        &[],
+    );
+    refused(
+        json!({"dsn": "postgres://u:hunter2@h/d", "tls": {"mode": "verify-ca"}}),
+        TLS_CA_MISSING,
+        &["hunter2", "postgres://"],
+    );
+    let error = config(json!({"host": "h", "tls": {"mode": "verify-ca"}}))
+        .resolved()
+        .expect_err("verify-ca without a CA");
+    assert!(error.to_string().contains("tls.ca"), "{error}");
+    config(json!({"host": "h", "tls": {"mode": "verify-ca", "ca": PEM}}))
+        .resolved()
+        .expect("verify-ca with a CA of its own");
+    config(json!({"host": "h", "tls": {"mode": "verify-full"}}))
+        .resolved()
+        .expect("verify-full checks the name against the system's roots");
 }
 
 #[test]

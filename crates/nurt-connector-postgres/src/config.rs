@@ -28,6 +28,8 @@ pub(crate) const PLAINTEXT_REFUSED: &str = "plaintext_refused";
 pub(crate) const CLIENT_IDENTITY_INCOMPLETE: &str = "client_identity_incomplete";
 /// The code of TLS material that is not PEM.
 pub(crate) const TLS_MATERIAL_INVALID: &str = "tls_material_invalid";
+/// The code of `tls.mode` `verify-ca` without the CA it checks the server against.
+pub(crate) const TLS_CA_MISSING: &str = "tls_ca_missing";
 /// The code of a `dsn` that is not a URL this connector reads.
 pub(crate) const DSN_INVALID: &str = "dsn_invalid";
 
