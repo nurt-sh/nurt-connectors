@@ -5,8 +5,8 @@ in a crate of its own, and is the blueprint a later connector repository copies.
 engine's code standard: how Rust is written is in [STYLE.md](STYLE.md), the engine's own, copied
 whole and checked against the engine's at the pinned commit; the standard of comments, errors
 and tests is the engine's
-[CONTRIBUTING.md](https://github.com/nurt-sh/nurt/blob/d1ef9c1ca49b44a108d3faf10b47a4538abb726e/CONTRIBUTING.md) at that commit, and
-applies here as it does there. This file holds what is this repository's own.
+[CONTRIBUTING.md](https://github.com/nurt-sh/nurt/blob/d1ef9c1ca49b44a108d3faf10b47a4538abb726e/CONTRIBUTING.md)
+at that commit, and applies here as it does there. This file holds what is this repository's own.
 
 ## Workflow
 
@@ -16,9 +16,10 @@ applies here as it does there. This file holds what is this repository's own.
   `fix(postgres): release the connection on a failed commit`. Subjects are imperative,
   lowercase, at most 72 characters. Details go in the body, wrapped at 72.
 - Keep commits small and focused. Every fixed defect gets a regression test in the same change.
-- Run `just ready` before pushing: lint, pins, tests, examples and mutation testing of your change,
-  which CI does not repeat. CI runs `just lint`, `just pins`, `just test`, `just bench-check`,
-  `just certify`, `just shipped`, `just examples` and `just coverage`.
+- Run `just ready` before pushing: everything CI runs, which is `just ci` (`just lint`,
+  `just pins`, `just test`, `just bench-check`, `just certify`, `just shipped`, `just examples`
+  and `just coverage`), and mutation testing of your change, which CI does not repeat.
+  Nightly runs the mutants of the whole destination, in shards, and opens an issue on a red night.
 - Variables steer the tests that need more than a build. `NURT_REQUIRE_POSTGRES=1` and
   `NURT_REQUIRE_SANDBOX=1` make a test fail, not skip, where no database or sandbox can be had.
   `NURT_CHECK_SHIPPED=1` runs the check of the shipped binary, which builds a release.
@@ -26,24 +27,36 @@ applies here as it does there. This file holds what is this repository's own.
   so `just test` runs none. `NURT_TEST_POSTGRES_TMPFS=1` runs the test that fills a disk, on a
   server of its own whose tables sit on a small tmpfs. `NURT_POSTGRES_VERSION` picks the server's
   major. `NURT_SOAK_SECONDS` is how long `just soak` loads, a minute where it is unset; the suite
-  leaves the soak out, and nightly runs it for an hour. Where each is set: CI sets `NURT_REQUIRE_POSTGRES` on Linux, `NURT_REQUIRE_SANDBOX` for
-  `certify`, `NURT_POSTGRES_VERSION` in each job that starts a server, `NURT_CHECK_SHIPPED`
+  leaves the soak out, and nightly runs it for an hour. Where each is set: CI sets
+  `NURT_REQUIRE_POSTGRES` on Linux, `NURT_REQUIRE_SANDBOX` for `test` on Linux, `certify` and
+  `coverage`, `NURT_POSTGRES_VERSION` in each job that starts a server, `NURT_CHECK_SHIPPED`
   through `just shipped` and `NURT_CHECK_BENCHES` through `just bench-check`; nightly sets
   `NURT_REQUIRE_POSTGRES`, `NURT_REQUIRE_SANDBOX` and `NURT_POSTGRES_VERSION` for every major from
   15 to 19, never `NURT_CHECK_SHIPPED` or `NURT_CHECK_BENCHES`, and `NURT_TEST_POSTGRES_TMPFS` in
   its fault job, which repeats the fault tests twenty times (`just faults`), and in its test job
-  of the newest major. By hand, none
-  is set, and a test that cannot run skips.
+  of the newest major. By hand, none is set, and a test that cannot run skips.
+- Three variables name a server and a runtime of your own. `NURT_TEST_POSTGRES_URL` is the
+  superuser's URL of a server the tests use in place of a container, and `NURT_TEST_POSTGRES_CA`,
+  which it needs, is the path of the PEM file of the CA the server's certificate is signed by;
+  neither is set in CI. `NURT_CONTAINER_RUNTIME` names the container command to start servers
+  with, `docker` and then `podman` where it is not set. `NURT_BENCH_SERVER_CORES` is the CPU list
+  a bench's server runs on, which `just bench` sets from its `server` argument.
+- `just bench` refuses to start where the one-minute load average is above 1.0, so that a
+  measured round starts on a quiet machine; `NURT_BENCH_LOAD_LIMIT` raises the limit for one that
+  never quiets, and the record names it.
 - `just mutants-diff` runs each mutant's tests under nextest and without the fault tests
   (`faults::`), whose 200,000-row loads would make each run long. `just test`, CI and nightly
   run them; the paths they load keep their own tests, `commit::faults::` and `writer::faults::`.
+  It reads the branch's changes against `base` and any file under `crates/` not yet added.
 - The engine is pinned to one commit, named once in `Cargo.toml` for this repository's
   workspaces, the fuzzing crate's through its path dependency. The examples are a workspace of
   their own, as a user's project is, and name the engine themselves in `examples/rust/Cargo.toml`.
   The build holds that naming equal: at another commit `nurt-connector` is another crate, whose
   traits the connector does not implement, so the examples do not compile, and `just locked`
   fails first where their lockfile was not brought along. A change of the pin moves both, and
-  `STYLE.md` with them, in one commit: `just style-check` fails while `STYLE.md` differs.
+  `STYLE.md` and every document's `nurt-sh/nurt/blob/<commit>` link with them, in one commit:
+  `just style-check` fails while `STYLE.md` differs, or a link or the examples' `rev` names
+  another commit.
 
 ## Vocabulary
 

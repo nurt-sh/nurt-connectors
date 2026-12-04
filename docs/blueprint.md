@@ -22,9 +22,9 @@ opened by its four spikes.
 | 7 | Fault tests: the connector killed, its connections cut, the system restarted, each converging to every row once | `tests/it/faults.rs`: connections cut while staging and at each point of a commit, Postgres restarted, a statement stalled past its timeout; `tests/it/commit/faults.rs`, `tests/it/writer/faults.rs`; the testkit's proxy, `crates/connectors-testkit/src/postgres/proxy.rs`. The shipped binary killed during a run, `tests/it/faults/killed.rs`, and a full disk, `tests/it/faults/disk.rs`, which runs only where `NURT_TEST_POSTGRES_TMPFS=1` is set, as the nightly `faults` job sets it, so `just test` skips it; `just faults`, which repeats them, and the nightly `faults` job | The source's faults, and change data capture's: the slot dropped, and the slot never ahead of the destination through every kill |
 | 8 | A secret scan: no credential in any error, log, span or report, checked by a test that plants one at every boundary | `tests/it/secrets.rs`, `no_secret_leaves_the_connector`, with a binary that panics for it, `tests/bin/panicking.rs`, behind the `panicking` feature the shipped build never has; a refused login is told by its `SQLSTATE` and condition alone, `src/connect/errors.rs` | The source's boundaries in the same scan |
 | 9 | Benchmarks with a bare-system baseline, and a record in `docs/perf` with its machine, method, commit and range | `crates/nurt-connector-postgres/benches/destination.rs`, `crates/connectors-testkit/src/bench.rs`, `just bench` and `just bench-check`; the record, `docs/perf/postgres-destination.md`, comes with the measured run, which waits for an idle machine | The source's benches, a snapshot's rows a second against a bare `COPY … TO STDOUT` and changes a second against `pg_recvlogical`, with their records |
-| 10 | Examples that run with one command, print what their README shows, and are tested | `examples/rust/postgres-load/`: its README, `src/main.rs`, `nurt.yaml`, `compose.yaml` and `tests/it/main.rs`; `just examples` and CI's `examples` job. The one command, `cargo run -q -p postgres-load`, needs its server and connection first: `docker compose --file examples/rust/postgres-load/compose.yaml up --detach --wait`, then the `export` of `POSTGRES_LOAD_DSN` its README shows | `postgres/query`, a table into SQLite in full and then incrementally, and `postgres/replicate`, Postgres into Postgres by change data capture while rows change |
+| 10 | Examples that run with one command, print what their README shows, and are tested | `examples/rust/postgres-load/`: its README, `src/main.rs`, `nurt.yaml`, `compose.yaml` and `tests/it/main.rs`; `just examples` and CI's `examples` job. The one command, `cargo run -q -p postgres-load`, needs its server and connection first: `docker compose --file examples/rust/postgres-load/compose.yaml up --detach --wait`, then the `export` of `POSTGRES_LOAD_DSN` its README shows | `postgres/query`, a table into SQLite in full and then incrementally, and `postgres/replicate`, Postgres into Postgres by change data capture while rows change. Owed beside them: `postgres-load` connects in the clear (`tls: { mode: disable }`, `allow_plaintext: true`), bound to the loopback by its `compose.yaml`; an example of a server over TLS, with a CA to trust, is not written |
 | 11 | A user's guide: setup of the system, least-privilege grants, every configuration field, the type table, and the limits | [`docs/connectors/postgres/`](connectors/postgres/README.md): [the destination](connectors/postgres/destination.md) and [types](connectors/postgres/types.md) | The source's page: its grants, fields, how each table is read and what each read assumes, and the limits of a shared slot |
-| 12 | A decision record for each choice a later connector would otherwise make again | [ADR 0001](adr/0001-the-postgres-dialect.md), the dialect and what the destination declares; [0002](adr/0002-one-crate-a-connector.md), one crate a connector; [0003](adr/0003-the-testkit-starts-servers-with-the-container-cli.md), the testkit's server; [0004](adr/0004-a-session-owns-one-connection-and-writers-share-a-pool.md), sessions and the pool; [0005](adr/0005-staging-by-binary-copy-through-stage-bulk.md), staging by binary `COPY` | A record of each spike that opens change data capture, of the replication transport, and of the slot shared by a source's streams |
+| 12 | A decision record for each choice a later connector would otherwise make again | [ADR 0001](adr/0001-the-postgres-dialect.md), the dialect and what the destination declares; [0002](adr/0002-one-crate-a-connector.md), one crate a connector; [0003](adr/0003-the-testkit-starts-servers-with-the-container-cli.md), the testkit's server; [0004](adr/0004-a-session-owns-one-connection-and-writers-share-a-pool.md), sessions and the pool; [0005](adr/0005-staging-by-binary-copy-through-stage-bulk.md), staging by binary `COPY`; [0006](adr/0006-a-merging-commit-analyzes-its-staging.md), a merging commit analyzes its staging | A record of each spike that opens change data capture, of the replication transport, and of the slot shared by a source's streams |
 
 ## For a later connector
 
@@ -41,3 +41,46 @@ Copy the layout and the checks, then each line's files in turn:
 
 A connector meets the checklist line by line, and a line it cannot meet is a gap to close,
 named here, not a line to drop.
+
+### What names this connector outside `crates/`
+
+A crate added beside `nurt-connector-postgres` gets the generic gates without a change:
+formatting, lints, `deny`, `coverage`, `bench`, `bench-check`, `mutants-diff`, `mutants` and the
+engine's lint all read every crate of the workspace. These name Postgres, or its crate, and do
+not reach a second connector until each is changed:
+
+- **Recipes** (`justfile`). `certify`, `shipped` and `faults` name `-p nurt-connector-postgres`,
+  and its `--features certify` and `--test it`. A second crate's `shipped::` test never runs
+  where `just shipped` does not name it, since `NURT_CHECK_SHIPPED=1` is set only there, so its
+  sandboxed certification never runs on a pull request and its faults are never repeated: add
+  its own line to each, or make the recipe loop over `crates/nurt-connector-*`. `fuzz` gives the
+  options of the two Postgres targets that need them (`postgres_copy_decode`, `postgres_login`);
+  another target's options go beside them. `compose-check` compares the example's
+  `compose.yaml` with the testkit's Postgres images.
+- **A server.** `test`, `faults`, `certify`, `examples`, `bench-check`, `coverage`, `mutants` and
+  `mutants-diff` source `scripts/postgres-server.sh`, which has the testkit's binary start one
+  Postgres for the run. A system with a server of its own needs a module in
+  `crates/connectors-testkit` that starts it, as `postgres` does (container runtime, images by
+  digest, a certificate for TLS, a cleanup that outlives a killed process), and a script like
+  that one, sourced by the same recipes for its tests; with two servers, one script that starts
+  both, or recipes that start the one a crate names.
+- **CI** (`.github/workflows/ci.yml`). The `test` job's matrix is Postgres majors
+  (`NURT_POSTGRES_VERSION`); `certify` runs `just certify` and `just shipped` on those majors;
+  `bench-check`, `coverage` and `examples` start Postgres at the default. A second system's
+  versions are another matrix, its server another variable, and each job sets
+  `NURT_REQUIRE_POSTGRES` for the database it must have. macOS runs no test that needs a server,
+  since its runners have no container runtime, so a defect that shows only there, in code a
+  server test reaches, is found by no job; `just test` on a Mac with a container runtime runs
+  them.
+- **Nightly** (`.github/workflows/nightly.yml`). `test` runs every Postgres major, 15 to 19, with
+  `just test` and `just certify`; `faults` runs `just faults 20` at the default major and takes
+  the full-disk test with `NURT_TEST_POSTGRES_TMPFS`; `fuzz` lists the three Postgres targets;
+  `mutants` lists the crate and eight shards of it, which a larger crate raises; `report` names
+  every job in its `needs`. A new crate adds its entries to each.
+- **Configuration.** `.cargo/mutants.toml` excludes the testkit and
+  `crates/nurt-connector-postgres/tests/bin/panicking.rs`, the binary that panics for the secret
+  scan: a connector with such a binary excludes its own. `justfile`'s `coverage` leaves out
+  `/crates/connectors-testkit/` by regular expression. `deny.toml`, `mise.toml` and
+  `rust-toolchain.toml` name no connector.
+- **Documents.** The README's connectors table and commands, and CONTRIBUTING's variables, which
+  name Postgres's.

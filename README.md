@@ -8,7 +8,7 @@ connector repositories: its workspace, lints, checks and workflows mirror the en
 The engine is a git dependency pinned to one commit, named once in `Cargo.toml` for this
 repository's workspaces. The examples are a workspace of their own, as a user's project is, and
 name the engine themselves at the same commit, which their build holds equal; a change of the pin
-changes both in one commit.
+changes both, `STYLE.md` and the documents' links to the engine in one commit.
 
 ## Connectors
 
@@ -31,18 +31,21 @@ Install the tools with `mise install --locked`, then:
 
 | Command | What it does |
 |---|---|
-| `just lint` | rustfmt, clippy, typos, taplo, cargo-deny, `STYLE.md` against the engine's, and `committed` over the branch |
+| `just lint` | the lockfiles, `STYLE.md` and the documents' links to the engine against the pin, the example's image against the testkit's, rustfmt, taplo, typos, the engine's own lint, clippy, cargo-deny, rustdoc, cargo-hack over each feature, actionlint, shellcheck, and `committed` over the branch |
 | `just pins` | that each action in the workflows is pinned to the commit of the version beside it |
 | `just test` | unit, integration and doc tests |
 | `just faults` | the fault tests, repeated (20 times by default), stopping at the first failure |
 | `just bench-check` | each case of every bench run once, as a test |
-| `just bench <name>` | a bench timed as its record is, the record written under `target/bench` |
+| `just bench <name>` | a bench timed as its record is, the record written under `target/bench`; it refuses above a one-minute load average of 1.0 |
 | `just certify` | the engine's certification of the Postgres destination: in process, and its binary spawned and listening over mutual TLS |
 | `just shipped` | that the shipped binary, built as a release builds it, holds no surface of a test or of certification |
 | `just examples` | the examples' workspace: its formatting, clippy and docs, and each example run as its README shows |
 | `just coverage` | line and branch coverage, held to the engine's limits |
-| `just mutants-diff` | mutation testing of the change |
-| `just ready` | before a push: lint, pins, test, examples and mutants-diff |
+| `just mutants-diff` | mutation testing of the change, files not yet added included |
+| `just mutants <crate>` | mutation testing of a whole crate, which nightly runs in shards |
+| `just fuzz <target> [seconds]` | one fuzz target, from its corpus and seeds, for a number of seconds (60 by default); needs nightly Rust and `cargo-fuzz` |
+| `just ci` | everything the pull-request workflow runs: lint, pins, test, bench-check, certify, shipped, examples and coverage |
+| `just ready` | before a push: `just ci` and mutants-diff |
 | `just engine <args>` | one of the engine's `xtask` commands, run from the pinned commit |
 
 `just --list` shows every recipe. Integration tests that need a database start one in a container,
@@ -57,8 +60,10 @@ million rows, so a bench runs its cases as tests only where `NURT_CHECK_BENCHES=
 `just bench-check` does; `just bench` times them against a server of the bench's own, synced to
 disk. `NURT_POSTGRES_VERSION` picks the server's major. `NURT_SOAK_SECONDS` is how long
 `just soak` loads, a minute where it is unset; `just test` leaves the soak out, and nightly runs it
-for an hour. CI and nightly set these as the justfile
-and CONTRIBUTING.md say; by hand, none is set. `just mutants-diff` leaves the fault tests out, for
-each mutant's run to stay short.
+for an hour. To use a server of your own, set `NURT_TEST_POSTGRES_URL` to its superuser's URL and
+`NURT_TEST_POSTGRES_CA` to its CA's PEM file; `NURT_CONTAINER_RUNTIME` names a container command
+other than `docker` or `podman`. CI and nightly set these as the justfile and CONTRIBUTING.md say;
+by hand, none is set. `just mutants-diff` leaves the fault tests out, for each mutant's run to stay
+short.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and the definition of done.

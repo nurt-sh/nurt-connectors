@@ -16,8 +16,9 @@ repository = "https://github.com/nurt-sh/nurt-connectors"
 # The engine, at one commit named here once for this repository's workspaces, the fuzzing crate's
 # through its path dependency: `just engine` reads it from this table. The examples are a
 # workspace of their own, as a user's project is, and name the engine themselves at this commit,
-# which their build holds equal. A change of pin changes every line below, the examples' naming
-# and STYLE.md together, in one commit.
+# which their build holds equal. A change of pin changes every line below, the examples' naming,
+# STYLE.md and the documents' `nurt-sh/nurt/blob/<commit>` links together, in one commit:
+# `just style-check` fails while any of them names another.
 nurt-connector = { git = "https://github.com/nurt-sh/nurt", rev = "d1ef9c1ca49b44a108d3faf10b47a4538abb726e" }           # the connector contract: the traits a connector implements, and `Served`, which serves it
 nurt = { git = "https://github.com/nurt-sh/nurt", rev = "d1ef9c1ca49b44a108d3faf10b47a4538abb726e" }                     # the facade, which tests run a pipeline through
 nurt-certify = { git = "https://github.com/nurt-sh/nurt", rev = "d1ef9c1ca49b44a108d3faf10b47a4538abb726e" }             # certification as a library, which each connector's certification tests run
