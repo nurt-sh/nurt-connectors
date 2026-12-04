@@ -1,0 +1,263 @@
+# The Postgres destination
+
+`sh.nurt.postgres` loads a pipeline's streams into tables of one schema of a PostgreSQL database.
+Each table has a staging table beside it, which the destination's writers fill with binary
+`COPY`; each commit is one transaction that publishes what was staged, writes the pipeline's
+state and records its receipt, fenced by the pipeline's epoch. A run's rows land once each,
+whatever is retried.
+
+It supports Postgres 15 to 19, as the PostgreSQL project builds them, on Linux and macOS. A
+managed service works where it behaves as that Postgres does; none is tested.
+
+## Setting up
+
+### The database
+
+The database must store text as UTF-8, as one made with `CREATE DATABASE analytics ENCODING
+'UTF8'` does; the destination refuses any other, `server_encoding_unsupported`, since a name of 63
+bytes of UTF-8 may not fit Postgres's limit in another encoding. The server must accept TLS: the
+destination connects with `verify-full` unless its configuration says otherwise, so the server's
+certificate must name the host the configuration dials and chain to a root the destination
+trusts.
+
+### The role
+
+The destination needs a role that logs in, connects to the database, and uses and creates in the
+schema its tables land in, and nothing more:
+
+```sql
+CREATE ROLE nurt_loader LOGIN PASSWORD 'a password of its own';
+GRANT CONNECT ON DATABASE analytics TO nurt_loader;
+CREATE SCHEMA loads;
+GRANT USAGE, CREATE ON SCHEMA loads TO nurt_loader;
+```
+
+- **No superuser**, no `REPLICATION`, no ownership of the schema or of anything the destination
+  did not create. It owns the tables it creates and changes only those: a table its pipeline did
+  not create is never loaded into.
+- **`CONNECT`** is every role's by default; the grant matters where it was revoked from `PUBLIC`.
+- **The schema `public`** takes the same grants: `GRANT USAGE, CREATE ON SCHEMA public TO
+  nurt_loader`. Since Postgres 15 no role but its owner may create in it unless granted.
+- **The password** is stored as `SCRAM-SHA-256`, Postgres's default. The destination refuses a
+  server that asks for an MD5 digest or the password in the clear unless the configuration's
+  `login` allows it by name.
+
+A test of this repository runs the block above on a database whose `PUBLIC` holds no grant, and
+checks that `check` refuses the role before the last grant and passes after it.
+
+### What `check` verifies
+
+`check` succeeds exactly where a run can write, and creates nothing. It dials the server as a
+session does, which checks TLS, the login and the database's encoding, then within one
+transaction it rolls back:
+
+- the schema exists, or `schema_missing`;
+- the role holds `USAGE` and `CREATE` on it, or `permission_denied`, with the `GRANT` that is
+  missing;
+- no table takes a name the destination keeps for its catalog, or `table_name_clash`;
+- the catalog's tables can be created.
+
+A pipeline's `open` starts the same way, so `check` and `open` refuse alike.
+
+### Connections
+
+Each connection sets its `search_path` to the configured schema alone, so a bare name reaches
+nothing else, its `application_name` to `nurt-postgres-destination`, and the configured
+timeouts. A destination holds a connection for each open session, for schema changes and commits,
+and at most `writers` more, shared by its sessions' table writers to stage rows. The server's
+`max_connections` must leave room for them.
+
+## Configuration
+
+A pipeline document gives the configuration as the destination's `config`. Secrets are
+references the host resolves, never the secret itself:
+
+```yaml
+destination:
+  connector: sh.nurt.postgres
+  config:
+    host: db.example.internal
+    database: analytics
+    user: nurt_loader
+    password: "${secret:pg_password}"
+    schema: loads
+```
+
+### The connection
+
+| Field | Default | What it is |
+|---|---|---|
+| `host` | | The server's host name or address |
+| `port` | `5432` | The server's port |
+| `database` | the user's name | The database to connect to |
+| `user` | | The role to log in as |
+| `password` | | The role's password; a secret |
+| `dsn` | | The connection as one URL, in place of the five fields above, `postgres://` or `postgresql://`, whose only parameter may be `sslmode`, no weaker than `tls.mode`; a secret as a whole |
+| `tls.mode` | `verify-full` | `verify-full` checks the server's certificate against the trusted roots and its host name; `verify-ca` against the roots alone; `require` encrypts and trusts any certificate; `disable` sends everything, the password included, in the clear |
+| `tls.ca` | the system's roots | PEM text of the CA certificates to trust, such as `"${file:/etc/nurt/pg-ca.pem}"` |
+| `tls.client_cert` | | PEM text of a client certificate chain to present |
+| `tls.client_key` | | PEM text of the client certificate's key; a secret |
+| `login.channel_binding` | `prefer` | Whether the login binds to the TLS channel: `prefer` binds where the server offers it, `require` refuses a server that does not, `disable` never binds |
+| `login.allow_md5` | `false` | Accept a server that asks for an MD5 login |
+| `login.allow_cleartext` | `false` | Accept a server that asks for the password in the clear |
+| `timeouts.connect` | `10s` | Reaching the server and logging in |
+| `timeouts.statement` | `30m` | Running one statement |
+| `timeouts.lock` | `30s` | Waiting for one lock |
+| `timeouts.idle_in_transaction` | `5m` | Holding a transaction open without a statement |
+| `allow_plaintext` | `false` | Allow `tls.mode` `disable` |
+
+The connection is either the five fields or `dsn`. TLS material is PEM text, never a path: a
+`${file:…}` reference has the host read the file. A timeout is written as a document writes a
+duration: `"250ms"`, `"30s"`, `"5m"`.
+
+### The destination
+
+| Field | Default | What it is |
+|---|---|---|
+| `schema` | `public` | The schema every table lands in, and the destination's own tables beside them |
+| `writers` | `8` | The most table writers staging at once, each on a connection of its own |
+| `json` | `jsonb` | The column type JSON lands in, `jsonb` or `json` ([types](types.md)) |
+
+### Refused configurations
+
+A configuration is refused when the destination is configured, before any connection, as a
+`Config` error whose message names the field and never quotes its value:
+
+| Code | Where |
+|---|---|
+| `connection_missing` | Neither `dsn` nor `host` is given; or neither names a user, which is refused at the first connection, before it is made |
+| `connection_ambiguous` | Both `dsn` and a field of the connection; a `dsn` whose `sslmode` is weaker than `tls.mode`; `tls.ca` with `tls.mode` `require`, which uses no root; TLS material with `tls.mode` `disable` |
+| `dsn_invalid` | A `dsn` that is not such a URL, or holds a parameter other than one `sslmode` |
+| `plaintext_refused` | `tls.mode` `disable` without `allow_plaintext` |
+| `client_identity_incomplete` | `tls.client_cert` without `tls.client_key`, or the reverse |
+| `tls_material_invalid` | TLS material that is not PEM of the kind its field holds |
+| `schema_reserved` | A `schema` that starts with `pg_`, or is `information_schema` |
+
+An unknown field is refused too, as the engine refuses it.
+
+## What it keeps in the database
+
+Every table the destination creates is in the configured schema, and every name it gives one of
+its own starts with `_nurt_`, a prefix no pipeline's table may take. A name it derives that
+would pass Postgres's 63 bytes is written as `_nurt_fit_` and a hash of the whole.
+
+### The catalog
+
+| Table | What it holds |
+|---|---|
+| `_nurt_epochs` | Each pipeline's fence row: its epoch, and the receipt of the commit that landed last |
+| `_nurt_state` | Each pipeline's committed state: its cursors, schemas and names |
+| `_nurt_tables` | The tables each pipeline writes, by the path of its stream |
+| `_nurt_owners` | The pipeline that created each table, the only one that writes it |
+| `_nurt_generations` | A replaced table's generation still being filled |
+| `_nurt_segments` | What each session staged, by segment, until a commit publishes or a newer session discards it |
+
+### Beside each table
+
+| Table | What it holds |
+|---|---|
+| `_nurt_staging__<table>` | Rows staged and not yet published, each with the pipeline, epoch, segment and generation that staged it |
+| `_nurt_generation_<generation>__<table>` | A replaced table's next generation, swapped in for the table at the commit that ends it |
+| `_nurt_tombstones__<table>` | The keys a change stream deleted, so a change older than the delete is not applied |
+
+The destination indexes a staging table by who staged its rows, `_nurt_staged__…`, while a
+table appends, and a keyed table and its staging by the key, `_nurt_key__…`. A commit drops what
+it published from staging, and a newer session of the pipeline drops what an older one staged
+and never committed.
+
+### Columns it adds
+
+| Column | Of which tables |
+|---|---|
+| `_nurt_load_epoch`, `_nurt_loaded_at` | Every table: the epoch of the session that wrote the row, and when |
+| `_nurt_seq` | A table merged by key, keeping history, or of a change stream: the row's place in its stream |
+| `_nurt_op`, `_nurt_unchanged` | A change stream's table kept as a log: each change's operation and the columns it left unchanged |
+| `_nurt_deleted_at` | A table whose change stream deletes softly: when its row was deleted |
+| `_nurt_valid_from`, `_nurt_valid_to`, `_nurt_is_current`, `_nurt_row_hash` | A table keeping history: when each version began and ended, whether it is current, and the hash of its data |
+| `_nurt_id`, `_nurt_parent_id`, `_nurt_root_id`, `_nurt_idx` | The tables of a normalized stream: each row's id, its parent's and its root's, and its place in its parent's list |
+
+### Locks
+
+A session serializes what changes a schema with Postgres's advisory locks, held to the end of a
+transaction: one of the text `sh.nurt.postgres/<schema>`, which every schema change of the schema
+takes, and one of `sh.nurt.postgres:pipeline/<pipeline>/<schema>`, which every catalog change of
+a pipeline's sessions takes first. Each is the `hashtextextended` of its text, and shows in
+`pg_locks` as an advisory lock. A flush takes neither, so table writers stage at once.
+
+## What each write mode makes
+
+A stream's write mode decides what a commit does with what was staged. Each commit is one
+transaction at `READ COMMITTED`, with `synchronous_commit` on, so a reader sees all of a commit
+or none of it, and the engine has a commit's receipt only once Postgres says it is durable.
+
+| Write mode | What the table holds |
+|---|---|
+| `append` | Every row of every load: a commit inserts its rows |
+| `replace` | The rows of the last load: each load fills a new generation, and the commit that ends it drops the table and renames the generation to it |
+| `merge` | One row a key: a commit deletes the rows of each key it holds and inserts the newest staged for it. The key is indexed, not unique, so a table that appended may take a merge |
+| `history` | Every version of each key: a changed row closes its key's current version, setting `_nurt_valid_to` and clearing `_nurt_is_current`, and opens another; an unchanged one opens none |
+
+A change stream, read with `read: cdc`, is merged by key or kept as a log of every change. Merged,
+its deletes are hard, removing the row; soft, setting `_nurt_deleted_at`; or ignored, as its
+`deletes` says, and a truncate deletes as they do, or is ignored, as its `on_truncate` says. An
+update that leaves columns unchanged changes only the others. The example
+[`postgres-load`](../../../examples/rust/postgres-load) loads a stream in each of the four modes.
+
+## Errors
+
+An error's kind tells the engine what to do, and its code tells an operator what happened.
+Postgres's own message is kept only where its class names schema objects and conditions; any
+other is described by its `SQLSTATE` and the name of its condition, since Postgres's text may
+quote a value. No error holds a secret or any part of a connection string.
+
+| Kind | Codes | What the engine does |
+|---|---|---|
+| `Transient` | `connection_lost`, `serialization_failed`, `deadlock`, `lock_timeout`, `statement_timeout`, `disk_full`, `too_many_connections` | Retries the run in a new attempt, while its retry policy allows |
+| `Auth` | `login_failed`, `login_method_refused` | Ends the run |
+| `Config` | `permission_denied`, `database_missing`, `schema_missing`, `server_encoding_unsupported`, `tls_untrusted`, `tls_unavailable`, `tls_handshake_failed`, `table_name_clash`, the configuration's codes above | Ends the run |
+| `Data` | `value_refused`, `column_missing`, and the refused values' codes on the [types](types.md) page | Ends the run |
+
+A lost connection fails every later call of its session, and the engine's next attempt opens a
+new one. A commit whose answer was lost is decided by the next session's open, which reads the
+pipeline's fence row: the engine counts the commit once whether it landed or not.
+
+## Limits
+
+- **One schema.** A pipeline's tables, and the destination's own, land in the single schema its
+  configuration names. Another schema takes another destination.
+- **Names** are kept as given, case included, up to 63 bytes, any character, since Postgres
+  would cut a longer one silently: the engine cuts a longer stream's or column's name to 63 bytes
+  itself, and adds a hash where two cut names would meet. The engine keeps its columns' names,
+  `_nurt_…`, and the destination keeps tables whose names start with `_nurt_` or `pg_`.
+- **Lists and structs land as JSON,** not as Postgres arrays or composite types, and a type
+  outside the type table as the [types](types.md) page says.
+- **Values** are stored as themselves or refused, never rounded, cut or moved to another zone;
+  the [types](types.md) page has the refusals and their codes.
+- **Staging is logged.** Staging tables are ordinary tables, so a load writes its rows to
+  Postgres's write-ahead log twice, staged and published.
+- **A row** holds at most 1,000,000,000 bytes of text and bytes, short of Postgres's own limit of
+  a row.
+
+## Placement
+
+The destination runs wherever the engine places a connector:
+
+- **In process,** compiled into the embedding program, with its access.
+- **Spawned,** from its binary, `nurt-connector-postgres`, which a host finds by that name in its
+  connectors' directory. On Linux the host spawns it in its sandbox, where it reaches the server
+  only with the network grant: `access: { network: true }` on the destination, which the host
+  allows with `--allow-network` or `Host::allow_network`. The network grant shares the host's
+  whole network namespace with the destination: every interface and route, the host's loopback
+  services and the abstract Unix sockets of that namespace, and, read only, the host's files
+  that resolve names and its trusted certificate authorities. Where that is too much, place the
+  destination remotely. On macOS, which has no sandbox, a spawned binary runs only as a trusted
+  one, with the host's access.
+- **Trusted,** spawned with the host's own access, where the host trusts its binaries.
+- **Remote,** its binary listening over mutual TLS on a machine or in a container of its own,
+  which is its isolation, reached at the `grpcs://` endpoint the document names:
+  `nurt-connector-postgres --listen 0.0.0.0:7443 --tls-cert … --tls-key … --tls-client-ca …
+  --tls-allow-host …`, as the engine's README says of every listening connector.
+
+The destination is certified in process, spawned and listening: every destination and protocol
+clause passes but `P-CREDIT`, which does not apply to a destination, since it grants credit and
+spends none.

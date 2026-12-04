@@ -297,6 +297,65 @@ async fn check_passes_exactly_when_open_does() {
     }
 }
 
+/// The statements of the user's guide that make the destination's role, from its first SQL
+/// block, each without its `;`.
+fn guide_grants() -> Vec<String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/connectors/postgres/destination.md");
+    let guide = std::fs::read_to_string(&path).expect("the guide's page of the destination");
+    let block = guide
+        .split("```sql\n")
+        .nth(1)
+        .and_then(|rest| rest.split("```").next())
+        .expect("the guide shows its grants in a SQL block");
+    block
+        .split(';')
+        .map(str::trim)
+        .filter(|statement| !statement.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn the_guides_grants_are_what_check_needs() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    // The testkit's database grants `PUBLIC` nothing, so the role holds what the guide grants.
+    let database = postgres.database().await;
+    let role = format!("{}_guide", database.user);
+    let grants: Vec<String> = guide_grants()
+        .iter()
+        .map(|statement| {
+            statement
+                .replace("nurt_loader", &role)
+                .replace("analytics", &database.name)
+        })
+        .collect();
+    let (last, first) = grants.split_last().expect("the guide grants something");
+    for statement in first {
+        execute(&database, statement).await;
+    }
+    let mut configured = config(&database);
+    configured["user"] = json!(role);
+    configured["password"] = json!("a password of its own");
+    configured["schema"] = json!("loads");
+    let error = connect(configured.clone())
+        .await
+        .expect("a destination")
+        .check()
+        .await
+        .expect_err("a role without the guide's last grant fails");
+    assert_eq!(error.code(), Some("permission_denied"), "{error}");
+    execute(&database, last).await;
+    let destination = connect(configured).await.expect("a destination");
+    destination
+        .check()
+        .await
+        .expect("a role with the guide's grants passes");
+    opened(&*destination, "guided").await;
+}
+
 /// A column of every type the destination stores, and the type Postgres declares it with.
 fn every_type() -> Vec<(&'static str, LogicalType, &'static str)> {
     let micro = TimeUnit::Microsecond;
