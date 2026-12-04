@@ -292,6 +292,26 @@ async fn a_discard_removes_what_older_sessions_staged_and_keeps_their_table() {
 }
 
 #[tokio::test]
+async fn a_table_under_pg_in_capitals_is_created() {
+    let Some(server) = Server::shared().await else {
+        return;
+    };
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    let mut opened = destination
+        .open(&context("capitals"))
+        .await
+        .expect("an open");
+    opened
+        .session
+        .apply_schema(&creates("PG_Accounts"))
+        .await
+        .expect("the table is created");
+    let created = "SELECT count(*) FROM pg_catalog.pg_class WHERE relname = 'PG_Accounts'";
+    assert_eq!(count(&database, created).await, 1);
+}
+
+#[tokio::test]
 async fn a_destination_and_a_session_name_nothing_of_the_connection() {
     let Some(server) = Server::shared().await else {
         return;

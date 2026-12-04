@@ -349,8 +349,13 @@ fn only_exact_widenings_are_planned() {
 #[test]
 fn a_name_under_pg_is_reserved() {
     let dialect = Postgres::default();
-    for name in ["pg_", "pg_x", "pg_catalog", "PG_x", "Pg_x", "pG_X", "pg_é"] {
+    for name in ["pg_", "pg_x", "pg_catalog", "pg_é"] {
         assert!(dialect.reserves_table(name), "{name}");
+    }
+    // Postgres's own relations are named in lower case, and a quoted name compares with its case,
+    // as the engine compares the prefix it escapes.
+    for name in ["PG_x", "Pg_x", "pG_X", "PG_Accounts"] {
+        assert!(!dialect.reserves_table(name), "{name}");
     }
     // Postgres cuts a name past 63 bytes, so two such names may be one.
     assert!(!dialect.reserves_table(&"a".repeat(63)));

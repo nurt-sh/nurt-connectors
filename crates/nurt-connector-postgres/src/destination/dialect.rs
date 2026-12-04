@@ -133,10 +133,9 @@ impl SqlDialect for Postgres {
     }
 
     fn reserves_table(&self, name: &str) -> bool {
-        // Postgres cuts a longer name, so two names may become one.
-        name.len() > usize::from(MAX_IDENTIFIER.get())
-            || name
-                .get(..RESERVED_PREFIX.len())
-                .is_some_and(|start| start.eq_ignore_ascii_case(RESERVED_PREFIX))
+        // Postgres cuts a longer name, so two names may become one. Its own relations are named
+        // in lower case, and a quoted name compares as written, so the prefix compares with its
+        // case, as the engine compares the prefix it escapes.
+        name.len() > usize::from(MAX_IDENTIFIER.get()) || name.starts_with(RESERVED_PREFIX)
     }
 }

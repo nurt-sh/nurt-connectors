@@ -202,7 +202,7 @@ async fn a_name_the_destination_keeps_is_refused_before_anything_is_dialed() {
     let destination = PostgresDestination::connect(config, &ConnectContext::new())
         .await
         .expect("connecting dials nothing");
-    for name in ["_nurt_owners", "pg_class", "PG_class"] {
+    for name in ["_nurt_owners", "pg_class"] {
         let table = TableRef {
             path: TablePath::new([name]).expect("a table path"),
             name: name.into(),
