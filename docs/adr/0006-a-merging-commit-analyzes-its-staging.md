@@ -25,6 +25,12 @@ analyzed once, however many tables read it: a child table's publish reads its ro
 too. A table that only appends is not analyzed, as it reads its staged rows once whatever the
 planner takes them for.
 
+Only staging the pipeline owns, and that has columns, is analyzed. `ANALYZE` locks what it
+reads, so a commit locks no staging of another pipeline's table. The publish that follows
+refuses the rest, a table another pipeline owns or a staging table with no columns, as one
+dropped by hand, before anything is published: every staging a commit publishes from is
+analyzed.
+
 The reason is a plan that does not depend on autovacuum: the statistics the publish is planned
 from are those of the rows the commit publishes, taken by the commit itself, at the moment it
 needs them.
