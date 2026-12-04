@@ -31,7 +31,7 @@ const SEED: u64 = 14;
 
 /// A directory holding the shipped binary alone, under the name a host finds it by: a copy of one
 /// name, where the build's output links it under a second, among other binaries.
-fn found() -> TempDir {
+pub(super) fn found() -> TempDir {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let copy = directory.path().join("nurt-connector-postgres");
     std::fs::copy(SHIPPED, copy).expect("the binary is copied");

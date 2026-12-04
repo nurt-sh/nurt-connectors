@@ -1,6 +1,6 @@
 //! Loads that converge through faults: connections cut while rows are staged and around a
-//! commit's `COMMIT`, the server restarted, the server stalled past the statement timeout, and
-//! the disk the tables sit on filled.
+//! commit's `COMMIT`, the server restarted, the server stalled past the statement timeout, the
+//! connector's binary killed, and the disk the tables sit on filled.
 //!
 //! Each test merges [`ROWS`] generated rows with a commit due every ten thousand, injects its
 //! fault once the table is created, or lets the load fill the disk, lets the engine's retries or a
@@ -12,6 +12,7 @@
 //! its first `COPY`, not at a commit by its number.
 
 mod disk;
+mod killed;
 
 use std::future::Future;
 use std::time::Duration;
@@ -235,14 +236,14 @@ async fn stall_while_copying(proxy: &Proxy, database: &Database, held: Duration,
 }
 
 /// Holds the run's first commit before it publishes: locks the table it publishes into, in a
-/// transaction of `admin`, and returns the transaction once the commit waits for the lock, its
-/// flushes done.
+/// transaction of `admin`, and returns the transaction once `watching`, a second superuser's
+/// client of the database, sees the commit wait for the lock, its flushes done.
 ///
 /// The lock, `SHARE`, keeps out only what writes the table: a flush locks the table's staging and
 /// reads the table alone.
 async fn holding_the_first_commit<'a>(
     admin: &'a mut Client,
-    database: &Database,
+    watching: &Client,
     ending: &Ending,
 ) -> Transaction<'a> {
     let holding = admin.transaction().await.expect("a transaction begins");
@@ -250,7 +251,6 @@ async fn holding_the_first_commit<'a>(
         .batch_execute(&format!("LOCK TABLE \"{TABLE}\" IN SHARE MODE"))
         .await
         .expect("the table locks");
-    let watching = database.admin().await;
     let waiting = format!(
         "SELECT count(*) FROM pg_locks WHERE relation = '\"{TABLE}\"'::regclass AND NOT granted"
     );
@@ -273,7 +273,8 @@ async fn cut_at_the_first_commit(
     ending: Ending,
 ) -> Armed {
     let mut admin = database.admin().await;
-    let holding = holding_the_first_commit(&mut admin, database, &ending).await;
+    let watching = database.admin().await;
+    let holding = holding_the_first_commit(&mut admin, &watching, &ending).await;
     let armed = proxy.cut_when(cut);
     holding.rollback().await.expect("the lock is released");
     armed
@@ -283,7 +284,8 @@ async fn cut_at_the_first_commit(
 /// and the lock's alike.
 async fn restart_at_the_first_commit(postgres: &Postgres, database: &Database, ending: Ending) {
     let mut admin = database.admin().await;
-    let _holding = holding_the_first_commit(&mut admin, database, &ending).await;
+    let watching = database.admin().await;
+    let _holding = holding_the_first_commit(&mut admin, &watching, &ending).await;
     postgres.restart().await;
 }
 
