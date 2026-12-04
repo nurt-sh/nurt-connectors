@@ -208,8 +208,9 @@ where
     });
 }
 
-/// `error`, which ended a login, as the connector's: a login method refused, a certificate that does not verify, a
-/// server with no TLS, a login that did not complete, or as `failed` has it.
+/// `error`, which ended a login, as the connector's: a login method refused, a certificate that
+/// does not verify, a handshake the server ended, a server with no TLS, a login that did not
+/// complete, or as `failed` has it.
 fn refused(error: tokio_postgres::Error, watch: &Watch) -> ConnectorError {
     match watch.stopped() {
         Some(Stop::Refused(method)) => {
@@ -230,24 +231,8 @@ fn refused(error: tokio_postgres::Error, watch: &Watch) -> ConnectorError {
         }
         None => {}
     }
-    match tls::cause(&error) {
-        Some(Cause::Certificate) => {
-            return ConnectorError::config("connecting: the server's certificate does not verify")
-                .with_code(errors::TLS_UNTRUSTED);
-        }
-        Some(Cause::Protocol) => {
-            return ConnectorError::config(
-                "connecting: the server ended the TLS handshake, for a reason other than its certificate",
-            )
-            .with_code(errors::TLS_HANDSHAKE_FAILED);
-        }
-        Some(Cause::Io) => {
-            return classify(
-                "connecting",
-                Failure::Lost("the connection failed during the TLS handshake"),
-            );
-        }
-        None => {}
+    if let Some(cause) = tls::cause(&error) {
+        return handshake_failed(cause);
     }
     if tls::unavailable(&error) {
         return ConnectorError::config(
@@ -301,6 +286,30 @@ fn reaches(current: Option<&str>, schema: &str) -> Result<()> {
         )
         .with_code(errors::SEARCH_PATH_OVERRIDDEN)),
         _ => Ok(()),
+    }
+}
+
+/// A login's TLS handshake that failed for `cause`, as the connector's error.
+fn handshake_failed(cause: Cause) -> ConnectorError {
+    match cause {
+        Cause::Certificate => {
+            ConnectorError::config("connecting: the server's certificate does not verify")
+                .with_code(errors::TLS_UNTRUSTED)
+        }
+        Cause::Alert(alert) => ConnectorError::config(format!(
+            "connecting: the server ended the TLS handshake with the alert {alert:?}: it refused \
+             the client's certificate, or shares no protocol version with the connector"
+        ))
+        .with_code(errors::TLS_HANDSHAKE_FAILED),
+        Cause::Protocol => ConnectorError::config(
+            "connecting: the TLS handshake failed, for a reason other than the server's \
+             certificate",
+        )
+        .with_code(errors::TLS_HANDSHAKE_FAILED),
+        Cause::Io => classify(
+            "connecting",
+            Failure::Lost("the connection failed during the TLS handshake"),
+        ),
     }
 }
 

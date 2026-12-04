@@ -269,6 +269,16 @@ async fn a_handshake_the_server_ends_is_told_from_one_the_connection_fails() {
     assert_eq!(error.code(), Some("tls_handshake_failed"));
     ends(server).await;
 
+    // A fatal alert, as a server that shares no protocol version sends, is named.
+    let (port, server) = agreeing_then(b"\x15\x03\x03\x00\x02\x02\x46").await;
+    let error = dial(&asked(port, true, &json!({})))
+        .await
+        .expect_err("a handshake the server ends with an alert");
+    assert_eq!(error.kind(), ConnectorErrorKind::Config);
+    assert_eq!(error.code(), Some("tls_handshake_failed"));
+    assert!(error.to_string().contains("ProtocolVersion"), "{error}");
+    ends(server).await;
+
     // The connection ends under the handshake.
     let (port, server) = agreeing_then(b"").await;
     let mut config = asked(port, true, &json!({}));

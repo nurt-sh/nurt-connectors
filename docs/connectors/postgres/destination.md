@@ -105,7 +105,7 @@ destination:
 | `dsn` | | The connection as one URL, in place of the five fields above, `postgres://` or `postgresql://`, whose only parameter may be `sslmode`, no weaker than `tls.mode`; a secret as a whole |
 | `tls.mode` | `verify-full` | `verify-full` checks the server's certificate against the trusted roots and its host name; `verify-ca` against `tls.ca` alone, which it needs, since any of the system's roots signs a certificate for a name its holder controls; `require` encrypts and trusts any certificate; `disable` sends everything, the password included, in the clear |
 | `tls.ca` | the system's roots, under `verify-full` | PEM text of the CA certificates to trust, such as `"${file:/etc/nurt/pg-ca.pem}"` |
-| `tls.client_cert` | | PEM text of a client certificate chain to present |
+| `tls.client_cert` | | PEM text of a client certificate chain to present where the server asks for one, as it does with an `ssl_ca_file`: a role whose `pg_hba.conf` line is `cert` logs in by it, with no password |
 | `tls.client_key` | | PEM text of the client certificate's key; a secret |
 | `login.channel_binding` | `prefer` | Whether the login binds to the TLS channel: `prefer` binds where the server offers it, `require` refuses a server that does not, `disable` never binds |
 | `login.allow_md5` | `false` | Accept a server that asks for an MD5 login |
@@ -233,6 +233,11 @@ which are parts of a connection string, so a refused login is never told in the 
 only its `SQLSTATE` and the name of its condition, such as `28P01 invalid_password`, and, for a
 role that lacks `CONNECT` on the database, the grant to make. The configuration's own debug output
 names no part of a connection either.
+
+A client certificate the server does not trust ends the TLS handshake, `tls_handshake_failed`,
+with the server's alert named, such as `UnknownCA`: under TLS 1.3 the alert arrives at the login's
+first read, after the destination's side of the handshake is done. A role that must log in by
+certificate and presents none, or one for another name, is refused as `login_failed`.
 
 | Kind | Codes | What the engine does |
 |---|---|---|

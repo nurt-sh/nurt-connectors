@@ -1,6 +1,6 @@
 //! Dialing over TLS: what the connector verifies, and what it refuses.
 
-use connectors_testkit::Postgres;
+use connectors_testkit::{Database, Login, Postgres};
 use nurt_connector::ConnectorErrorKind;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair, generate_simple_self_signed};
 use serde_json::json;
@@ -170,6 +170,78 @@ fn unparsable_tls_material_is_refused_quoting_nothing() {
         assert_eq!(error.code(), Some("tls_material_invalid"));
         assert!(!error.to_string().contains("AAAA"));
     }
+}
+
+/// The configuration that reaches `database` by its role's certificate, `identity`, or by none,
+/// verifying the server, with no password.
+fn by_certificate(database: &Database, identity: Option<(String, String)>) -> ConnectionConfig {
+    let mut tls = trusting(database);
+    if let Some((certificate, key)) = identity {
+        tls["client_cert"] = json!(certificate);
+        tls["client_key"] = json!(key);
+    }
+    let mut config = configuration(database, "localhost", &tls);
+    config.password = None;
+    config
+}
+
+/// A role that logs in by certificate: a certificate the server's CA signed for its name logs
+/// in; none, or one for another name, is a refused login; one the server does not trust ends
+/// the TLS session at the server's word.
+///
+/// Under TLS 1.3 the server checks the client's certificate after the client's side of the
+/// handshake is done, so its refusal is an alert the login's first read meets, which is no lost
+/// connection to try again.
+#[tokio::test]
+async fn a_client_certificate_logs_in_where_the_server_trusts_it() {
+    let Some(postgres) = Postgres::asking_for_certificates().await else {
+        return;
+    };
+    let database = postgres
+        .database_with(Login::Certificate)
+        .await
+        .expect("a role that logs in by certificate");
+    let identity = |user: &str| {
+        let made = postgres
+            .client_certificate(user)
+            .expect("a certificate of the CA of a server the testkit started");
+        Some((made.certificate, made.key))
+    };
+    let client = dial(&by_certificate(&database, identity(&database.user)))
+        .await
+        .expect("a login by the role's certificate");
+    let presented: String = client
+        .query_one(
+            "SELECT client_dn FROM pg_stat_ssl WHERE pid = pg_backend_pid()",
+            &[],
+        )
+        .await
+        .expect("the session's TLS")
+        .get(0);
+    assert_eq!(presented, format!("/CN={}", database.user));
+    for (identity, what) in [
+        (None, "no certificate"),
+        (
+            identity("nurt_someone_else"),
+            "a certificate for another role",
+        ),
+    ] {
+        let error = dial(&by_certificate(&database, identity))
+            .await
+            .expect_err(what);
+        assert_eq!(error.kind(), ConnectorErrorKind::Auth, "{what}: {error}");
+        assert_eq!(error.code(), Some("login_failed"), "{what}: {error}");
+    }
+    let untrusted =
+        generate_simple_self_signed(vec![database.user.clone()]).expect("a certificate");
+    let identity = (untrusted.cert.pem(), untrusted.signing_key.serialize_pem());
+    let error = dial(&by_certificate(&database, Some(identity)))
+        .await
+        .expect_err("a certificate the server's CA did not sign");
+    assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
+    assert_eq!(error.code(), Some("tls_handshake_failed"), "{error}");
+    assert!(error.to_string().contains("UnknownCA"), "{error}");
+    postgres.remove().await;
 }
 
 #[test]

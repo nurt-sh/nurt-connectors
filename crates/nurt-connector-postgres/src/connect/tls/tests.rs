@@ -3,6 +3,7 @@ use std::process::Command;
 
 use nurt_connector::ConnectorErrorKind;
 use rcgen::generate_simple_self_signed;
+use rustls::AlertDescription;
 use serde_json::json;
 
 use super::{Cause, Refused, Tls};
@@ -11,7 +12,13 @@ use crate::{ConnectionConfig, TlsConfig, TlsMode};
 
 #[test]
 fn a_refusal_says_why() {
-    let texts: Vec<String> = [Cause::Certificate, Cause::Protocol, Cause::Io]
+    let causes = [
+        Cause::Certificate,
+        Cause::Alert(AlertDescription::UnknownCA),
+        Cause::Protocol,
+        Cause::Io,
+    ];
+    let texts: Vec<String> = causes
         .into_iter()
         .map(|cause| Refused { cause }.to_string())
         .collect();

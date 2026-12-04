@@ -55,8 +55,11 @@ pub(crate) const TABLE_HAS_DEPENDENTS: &str = "table_has_dependents";
 pub(crate) const TLS_UNTRUSTED: &str = "tls_untrusted";
 /// The code of a server that offers no TLS where the configuration requires it.
 pub(crate) const TLS_UNAVAILABLE: &str = "tls_unavailable";
-/// The code of a TLS handshake the server ended for a reason that is not its certificate: it
-/// asks for a client certificate the configuration lacks, or shares no protocol version.
+/// The code of a TLS handshake that failed for a reason other than the server's certificate: the
+/// server refused the client's certificate, or shares no protocol version with the connector.
+///
+/// A server that asks for a certificate and is given none does not fail the handshake for it: it
+/// refuses the login where its `pg_hba.conf` needs one, `login_failed`.
 pub(crate) const TLS_HANDSHAKE_FAILED: &str = "tls_handshake_failed";
 
 /// The classes of `SQLSTATE` whose message text is kept: connection and feature conditions, the
