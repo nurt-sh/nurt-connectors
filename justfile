@@ -127,7 +127,10 @@ fuzz target seconds="60":
 
 # Run the test suite against one Postgres server for the whole run: the testkit's binary starts
 # one where NURT_TEST_POSTGRES_URL names none. The test that fills a disk starts a server of its own
-# on a small tmpfs, and runs only where NURT_TEST_POSTGRES_TMPFS=1 asks. Extra arguments go to
+# on a small tmpfs, and runs only where NURT_TEST_POSTGRES_TMPFS=1 asks. NURT_POSTGRES_VERSION picks the server's
+# major (nightly runs 15 to 19). Where each variable is set: CI sets NURT_REQUIRE_POSTGRES and
+# NURT_POSTGRES_VERSION; nightly adds NURT_REQUIRE_SANDBOX, and NURT_TEST_POSTGRES_TMPFS in its
+# fault job (`faults`); by hand none is set, and a test that cannot run skips. Extra arguments go to
 # nextest; a crate with no tests yet passes
 test *args:
     #!/usr/bin/env bash
@@ -135,6 +138,20 @@ test *args:
     source scripts/postgres-server.sh
     cargo nextest run --workspace --all-features --no-tests pass {{ args }}
     cargo test --workspace --all-features --doc
+
+# Run the fault tests `times` times (nextest has no repetition of its own), against one Postgres
+# server for the whole run as `test` has it, and stop at the first failure. `test` runs them once
+# among the rest; nightly runs this with NURT_TEST_POSTGRES_TMPFS=1, which adds the test that
+# fills a disk, and NURT_REQUIRE_SANDBOX=1, which has the killed connector fail where it cannot
+# be sandboxed. Extra arguments go to nextest
+faults times="20" *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source scripts/postgres-server.sh
+    for i in $(seq 1 {{ times }}); do
+        echo "faults: run $i of {{ times }}" >&2
+        cargo nextest run -p nurt-connector-postgres --all-features --test it -E 'test(/^faults::/)' {{ args }}
+    done
 
 # Certify the Postgres destination in its three placements: in process, read back through its own
 # read-back; and its certify binary spawned for each connection, sandboxed where a sandbox can be
@@ -196,7 +213,10 @@ coverage:
 # Mutation testing over this branch's changes, including uncommitted ones, against `base`, in
 # `jobs` parallel builds, with one Postgres server (the testkit's binary starts it) shared by every
 # mutant's tests; incremental builds are what make rebuilding per mutant cheap. Each
-# changed crate's mutants run its own tests
+# changed crate's mutants run its own tests, under nextest as `test` runs them, each test in a
+# process of its own, and without the fault tests (`faults::`), whose 200,000-row loads would
+# make each mutant's run long: the paths they load keep their own tests, `commit::faults::` and
+# `writer::faults::`, which run. `test` and CI run the fault tests, and nightly repeats them
 mutants-diff base="main" jobs="4":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -210,7 +230,8 @@ mutants-diff base="main" jobs="4":
         grep -q "^+++ b/crates/$crate/" target/mutants.diff || continue
         CARGO_INCREMENTAL=1 cargo mutants --package "$crate" \
             --in-diff target/mutants.diff -j {{ jobs }} --output "target/mutants/$crate" \
-            -- --profile mutants || failed=1
+            --test-tool nextest \
+            -- --cargo-profile mutants --no-tests pass -E 'not test(/^faults::/)' || failed=1
     done
     exit "$failed"
 

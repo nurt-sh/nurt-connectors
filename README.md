@@ -34,6 +34,7 @@ Install the tools with `mise install --locked`, then:
 | `just lint` | rustfmt, clippy, typos, taplo, cargo-deny, `STYLE.md` against the engine's, and `committed` over the branch |
 | `just pins` | that each action in the workflows is pinned to the commit of the version beside it |
 | `just test` | unit, integration and doc tests |
+| `just faults` | the fault tests, repeated (20 times by default), stopping at the first failure |
 | `just certify` | the engine's certification of the Postgres destination: in process, and its binary spawned and listening over mutual TLS |
 | `just shipped` | that the shipped binary, built as a release builds it, holds no surface of a test or of certification |
 | `just examples` | the examples' workspace: its formatting, clippy and docs, and each example run as its README shows |
@@ -48,6 +49,8 @@ ships, bubblewrap; where none can be made, that certification skips, unless
 `NURT_REQUIRE_SANDBOX=1` makes it fail. The check of the shipped binary builds a release, so it
 runs only where `NURT_CHECK_SHIPPED=1` asks, as `just shipped` does: `just test` skips it. The test
 that fills a disk starts a server of its own, whose tables sit on a small tmpfs, so it runs only
-where `NURT_TEST_POSTGRES_TMPFS=1` asks: `just test` skips it too.
+where `NURT_TEST_POSTGRES_TMPFS=1` asks: `just test` skips it too. `NURT_POSTGRES_VERSION` picks the
+server's major. CI and nightly set these as the justfile and CONTRIBUTING.md say; by hand, none is
+set. `just mutants-diff` leaves the fault tests out, for each mutant's run to stay short.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and the definition of done.
