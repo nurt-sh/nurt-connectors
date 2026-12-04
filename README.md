@@ -5,7 +5,8 @@ Each connector is a crate of its own that implements the engine's connector cont
 a binary a host spawns or reaches over mutual TLS. The repository is also the blueprint for later
 connector repositories: its workspace, lints, checks and workflows mirror the engine's.
 
-The engine is a git dependency pinned to one commit, named once in `Cargo.toml`.
+The engine is a git dependency pinned to one commit, named in `Cargo.toml` and again in the
+examples' workspace, `examples/rust/Cargo.toml`.
 
 ## Connectors
 
@@ -24,9 +25,10 @@ Install the tools with `mise install --locked`, then:
 | `just test` | unit, integration and doc tests |
 | `just certify` | the engine's certification of the Postgres destination: in process, and its binary spawned and listening over mutual TLS |
 | `just shipped` | that the shipped binary, built as a release builds it, holds no surface of a test or of certification |
+| `just examples` | the examples' workspace: its formatting, clippy and docs, and each example run as its README shows |
 | `just coverage` | line and branch coverage, held to the engine's limits |
 | `just mutants-diff` | mutation testing of the change |
-| `just ready` | before a push: lint, pins, test and mutants-diff |
+| `just ready` | before a push: lint, pins, test, examples and mutants-diff |
 | `just engine <args>` | one of the engine's `xtask` commands, run from the pinned commit |
 
 `just --list` shows every recipe. Integration tests that need a database start one in a container,

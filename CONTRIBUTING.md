@@ -16,16 +16,18 @@ applies here as it does there. This file holds what is this repository's own.
   `fix(postgres): release the connection on a failed commit`. Subjects are imperative,
   lowercase, at most 72 characters. Details go in the body, wrapped at 72.
 - Keep commits small and focused. Every fixed defect gets a regression test in the same change.
-- Run `just ready` before pushing: lint, pins, tests and mutation testing of your change, which CI does
-  not repeat. CI runs `just lint`, `just pins`, `just test`, `just certify`, `just shipped` and
-  `just coverage`.
+- Run `just ready` before pushing: lint, pins, tests, examples and mutation testing of your change,
+  which CI does not repeat. CI runs `just lint`, `just pins`, `just test`, `just certify`,
+  `just shipped`, `just examples` and `just coverage`.
 - Variables steer the tests that need more than a build. `NURT_REQUIRE_POSTGRES=1` and
   `NURT_REQUIRE_SANDBOX=1` make a test fail, not skip, where no database or sandbox can be had.
   `NURT_CHECK_SHIPPED=1` runs the check of the shipped binary, which builds a release.
   `NURT_TEST_POSTGRES_TMPFS=1` runs the test that fills a disk, on a server of its own whose
   tables sit on a small tmpfs.
-- The engine is pinned to one commit, named once in `Cargo.toml`. A change of the pin moves
-  `STYLE.md` with it, in the same commit: `just style-check` fails while they differ.
+- The engine is pinned to one commit, named in `Cargo.toml`, and again in
+  `examples/rust/Cargo.toml`, a workspace of its own that cannot read the first. A change of the
+  pin moves both, and `STYLE.md` with them, in the same commit: `just style-check` fails while
+  `STYLE.md` differs, and the examples do not compile while the two commits differ.
 
 ## Vocabulary
 

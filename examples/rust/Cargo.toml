@@ -1,0 +1,64 @@
+# The Rust examples, each a project of its own that depends on the connector by path and on the
+# engine from git, as a user's project depends on both. They are a workspace apart from the
+# product's, with a lockfile of their own, so what only an example needs, such as a client that
+# counts a table's rows, is in no product build.
+[workspace]
+resolver = "3"
+members = ["postgres-load"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# The engine at the commit the repository's own Cargo.toml names. It is named here again, since
+# one workspace cannot read another's dependencies; where the two differ, the connector and the
+# facade build against two copies of the engine's traits, and the examples do not compile.
+nurt = { git = "https://github.com/nurt-sh/nurt", rev = "d1ef9c1ca49b44a108d3faf10b47a4538abb726e" }                     # the facade a program runs a pipeline through
+nurt-connector-reference = { git = "https://github.com/nurt-sh/nurt", rev = "d1ef9c1ca49b44a108d3faf10b47a4538abb726e" } # the reference generator the examples load from
+nurt-connector-postgres = { path = "../../crates/nurt-connector-postgres" }
+# The repository's testkit, whose Postgres server the examples' tests run them against.
+connectors-testkit = { path = "../../crates/connectors-testkit" }
+tokio = { version = "1.53.3", default-features = false }
+tokio-postgres = "0.7.18"                                         # counts what a load left in each table
+
+# The product's lints, but for printing: what an example prints is what it shows.
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unreachable_pub = "warn"
+missing_debug_implementations = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unused_qualifications = "warn"
+let_underscore_drop = "warn"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+unwrap_used = "warn"
+large_futures = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unused_async_trait_impl = "allow"
+
+# The product's development profile: cargo reads profiles from a workspace's root alone.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# A spawned connector's digest hashes its binary, which this keeps to a fraction of a second.
+[profile.dev.package.sha2]
+opt-level = 3

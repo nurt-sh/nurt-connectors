@@ -20,19 +20,21 @@ mutant_test_limit := '''
 default:
     @just --list
 
-# Format Rust and TOML sources
+# Format Rust and TOML sources, the examples' workspace's among them
 fmt:
     cargo fmt --all
+    cargo fmt --all --manifest-path examples/rust/Cargo.toml
     taplo fmt
 
 # Run every static check CI runs, apart from the pins' (`pins`), which CI runs in a job of its own
 lint: checks commits
 
-# Fail when a workspace's lockfile, the fuzzing crate's included, is behind its manifests. It runs before any other cargo
-# command, since each would bring the lockfile up to date instead
+# Fail when a workspace's lockfile, the fuzzing crate's and the examples' included, is behind its manifests. It runs
+# before any other cargo command, since each would bring the lockfile up to date instead
 locked:
     cargo metadata --locked --format-version 1 > /dev/null
     cargo metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
+    cargo metadata --locked --format-version 1 --manifest-path examples/rust/Cargo.toml > /dev/null
 
 # Every static check that needs no credential: these build and run the workspace's and its
 # dependencies' code
@@ -62,11 +64,12 @@ commits:
     git rev-parse --verify --quiet "$base" > /dev/null || base="origin/$base"
     committed "$(git merge-base "$base" HEAD)..HEAD"
 
-# Check every workspace's locked dependencies, the fuzzing crate's included, for advisories, bans,
-# licenses and sources; a lockfile behind its manifest fails
+# Check every workspace's locked dependencies, the fuzzing crate's and the examples' included, for
+# advisories, bans, licenses and sources; a lockfile behind its manifest fails
 deny: locked
     cargo deny --locked check
     cargo deny --locked --manifest-path fuzz/Cargo.toml --config deny.toml check
+    cargo deny --locked --manifest-path examples/rust/Cargo.toml --config deny.toml check
 
 # Check out the engine at the commit Cargo.toml pins, into target/engine: the one place the pin is
 # read, and what `engine` and `style-check` use. Quiet where the checkout is already there
@@ -152,6 +155,23 @@ certify *args:
 shipped:
     NURT_CHECK_SHIPPED=1 cargo nextest run -p nurt-connector-postgres --features certify --test it -E 'test(/^shipped::/)'
 
+# Check the examples, a workspace of their own that builds into this one's target directory: its
+# formatting, clippy with every warning an error and its docs, then its tests, which run each
+# example against one Postgres server for the whole run as `test` has it. Extra arguments go to
+# nextest
+examples *args: locked
+    #!/usr/bin/env bash
+    set -euo pipefail
+    (
+        cd examples/rust
+        cargo fmt --all --check
+        cargo clippy --locked --workspace --all-targets -- -D warnings
+        RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
+    )
+    source scripts/postgres-server.sh
+    cd examples/rust
+    cargo nextest run --locked --workspace {{ args }}
+
 # Measure line and branch coverage of the code that ships, with the integration tests among those
 # that run, the tests, the benches, the fixtures they build on and the testkit (test infrastructure,
 # which the shared server leaves its start-up unrun in) left out, print both totals and
@@ -195,8 +215,8 @@ mutants-diff base="main" jobs="4":
     exit "$failed"
 
 # Everything the pull-request workflow runs
-ci: lint pins test certify shipped coverage
+ci: lint pins test certify shipped examples coverage
 
-# Everything to run before pushing: the checks, pins and tests the pull-request workflow runs, and
-# mutation testing of the change, which CI does not repeat
-ready base="main": lint pins test (mutants-diff base)
+# Everything to run before pushing: the checks, pins, tests and examples the pull-request workflow
+# runs, and mutation testing of the change, which CI does not repeat
+ready base="main": lint pins test examples (mutants-diff base)
