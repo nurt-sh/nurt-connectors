@@ -100,3 +100,10 @@ fn the_inspector_answers_each_ending_of_a_login() {
     assert_eq!(inspector.follow(&[b'R', 0, 0, 0, 0]), Verdict::Malformed);
     assert!(Verdict::Malformed.ends_the_connection());
 }
+
+#[test]
+fn the_inspector_is_of_a_fixed_size() {
+    // Nine bytes of a message at most, the place of the follower and what is allowed: a few dozen
+    // bytes, not a buffer that grows with what the server sends.
+    assert!(size_of::<Inspector>() <= 64);
+}

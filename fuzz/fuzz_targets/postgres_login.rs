@@ -1,9 +1,13 @@
 //! Following any bytes as the server's side of a login, cut at any points, under each choice of
 //! what the configuration allows, never panics, holds nothing that grows with the input (the
-//! allocation limit `just fuzz` sets, which a follower that held a message's length would pass),
+//! allocation limit `just fuzz` sets, which a follower that held a message's length would trip),
 //! and comes to the same verdict however the bytes are cut: the connection ends, or does not, at
 //! the same place, for the same reason, and with the same knowledge of whether a password was
 //! asked for.
+//!
+//! The verdict is the policy's, read from the stream by a parser of its own: a request for
+//! cleartext or MD5 that is not allowed ends the connection, and one that is, or one for `SASL`,
+//! does not.
 
 #![forbid(unsafe_code)]
 #![no_main]
@@ -28,8 +32,56 @@ fn byte_by_byte(stream: &[u8], cleartext: bool, md5: bool) -> (Verdict, bool, Op
     (verdict, inspector.asked_for_password(), None)
 }
 
+/// The longest authentication message the policy follows, as the protocol's reading of a login
+/// has it: past it the stream is not a login.
+const LONGEST_AUTHENTICATION: usize = 8 * 1024;
+
+/// What the policy says of `stream`, read as the server's messages, with no state machine and no
+/// part of the inspector: the first authentication request of a way that is not allowed ends the
+/// connection, as does a message whose length is not the protocol's; `AuthenticationOk` ends the
+/// login; `SASL` and the ways that are allowed go by; and a stream that stops short of any of
+/// those has not decided yet.
+fn policy(stream: &[u8], cleartext: bool, md5: bool) -> Verdict {
+    let mut at = 0;
+    loop {
+        let Some(header) = stream.get(at..at + 5) else {
+            return Verdict::Following;
+        };
+        let length = i32::from_be_bytes([header[1], header[2], header[3], header[4]]);
+        let Ok(length) = usize::try_from(length) else {
+            return Verdict::Malformed;
+        };
+        if length < 4 {
+            return Verdict::Malformed;
+        }
+        let end = at + 1 + length;
+        if header[0] == b'R' {
+            if length < 8 || length > LONGEST_AUTHENTICATION {
+                return Verdict::Malformed;
+            }
+            let Some(code) = stream.get(at + 5..at + 9) else {
+                return Verdict::Following;
+            };
+            match i32::from_be_bytes([code[0], code[1], code[2], code[3]]) {
+                0 => return Verdict::Done,
+                3 if !cleartext => return Verdict::CleartextRefused,
+                5 if !md5 => return Verdict::Md5Refused,
+                _ => {}
+            }
+        }
+        if end > stream.len() {
+            return Verdict::Following;
+        }
+        at = end;
+    }
+}
+
 fn check(stream: &[u8], cuts: &[usize], cleartext: bool, md5: bool) {
     let (verdict, asked, ended_at) = byte_by_byte(stream, cleartext, md5);
+
+    // What the policy says, whatever the inspector does: a login that asks for a way that is not
+    // allowed ends, and one that asks for a way that is, or for `SASL`, does not.
+    assert_eq!(verdict, policy(stream, cleartext, md5), "the policy");
 
     // The stream in one piece.
     let mut whole = Inspector::new(cleartext, md5);
