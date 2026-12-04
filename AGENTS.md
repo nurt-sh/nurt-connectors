@@ -3,10 +3,13 @@
 Notes for coding agents. Read `STYLE.md` and `CONTRIBUTING.md` first: the code standard, the
 vocabulary and the definition of done, which `just lint` enforces in part.
 
-- The engine is pinned to one commit, named in `Cargo.toml` and again in
-  `examples/rust/Cargo.toml`, and is never worked around: a gap in it is fixed in the engine, then
-  the pin moves in both, with `STYLE.md` copied again in the same commit (`just style-check` fails
-  while they differ, and the examples do not compile while the two pins differ).
+- The engine is pinned to one commit, named once in `Cargo.toml` for this repository's workspaces
+  (`fuzz/` reaches it through its path dependency), and is never worked around: a gap in it is
+  fixed in the engine, then the pin moves, with `STYLE.md` copied again in the same commit
+  (`just style-check` fails while they differ). The examples are a workspace of their own, as a
+  user's project is, and name the engine themselves in `examples/rust/Cargo.toml`. The build holds
+  that naming equal: at another commit the examples do not compile, and `just locked` fails first
+  where their lockfile was not brought along. A pin move changes both in its one commit.
 - `just engine <args>` runs the engine's `xtask` from the pinned commit, checked out into
   `target/engine`. That directory is the engine's, not this repository's: do not edit it.
 - Run `just ready` before you push: lint, pins, tests, examples and mutation testing of your

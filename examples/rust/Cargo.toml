@@ -14,16 +14,22 @@ license = "Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-# The engine at the commit the repository's own Cargo.toml names. It is named here again, since
-# one workspace cannot read another's dependencies; where the two differ, the connector and the
-# facade build against two copies of the engine's traits, and the examples do not compile.
-nurt = { git = "https://github.com/nurt-sh/nurt", rev = "d1ef9c1ca49b44a108d3faf10b47a4538abb726e" }                     # the facade a program runs a pipeline through
-nurt-connector-reference = { git = "https://github.com/nurt-sh/nurt", rev = "d1ef9c1ca49b44a108d3faf10b47a4538abb726e" } # the reference generator the examples load from
+# The engine, at the commit the repository's Cargo.toml names. The examples are a workspace of
+# their own, as a user's project is, so they name the engine themselves; the repository's own
+# workspaces name it once. The build holds the two equal: at another commit `nurt-connector` is
+# another crate, whose traits the connector does not implement, so the examples do not compile,
+# and `just locked` fails first where this lockfile was not brought along. A change of the pin
+# changes both in its one commit.
+# The facade a program runs a pipeline through.
+nurt = { git = "https://github.com/nurt-sh/nurt", rev = "d1ef9c1ca49b44a108d3faf10b47a4538abb726e" }
+# The reference generator the examples load from.
+nurt-connector-reference = { git = "https://github.com/nurt-sh/nurt", rev = "d1ef9c1ca49b44a108d3faf10b47a4538abb726e" }
 nurt-connector-postgres = { path = "../../crates/nurt-connector-postgres" }
 # The repository's testkit, whose Postgres server the examples' tests run them against.
 connectors-testkit = { path = "../../crates/connectors-testkit" }
 tokio = { version = "1.53.3", default-features = false }
-tokio-postgres = "0.7.18"                                         # counts what a load left in each table
+# Counts what a load left in each table.
+tokio-postgres = "0.7.18"
 
 # The product's lints, but for printing: what an example prints is what it shows.
 [workspace.lints.rust]

@@ -5,8 +5,10 @@ Each connector is a crate of its own that implements the engine's connector cont
 a binary a host spawns or reaches over mutual TLS. The repository is also the blueprint for later
 connector repositories: its workspace, lints, checks and workflows mirror the engine's.
 
-The engine is a git dependency pinned to one commit, named in `Cargo.toml` and again in the
-examples' workspace, `examples/rust/Cargo.toml`.
+The engine is a git dependency pinned to one commit, named once in `Cargo.toml` for this
+repository's workspaces. The examples are a workspace of their own, as a user's project is, and
+name the engine themselves at the same commit, which their build holds equal; a change of the pin
+changes both in one commit.
 
 ## Connectors
 

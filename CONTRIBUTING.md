@@ -24,10 +24,13 @@ applies here as it does there. This file holds what is this repository's own.
   `NURT_CHECK_SHIPPED=1` runs the check of the shipped binary, which builds a release.
   `NURT_TEST_POSTGRES_TMPFS=1` runs the test that fills a disk, on a server of its own whose
   tables sit on a small tmpfs.
-- The engine is pinned to one commit, named in `Cargo.toml`, and again in
-  `examples/rust/Cargo.toml`, a workspace of its own that cannot read the first. A change of the
-  pin moves both, and `STYLE.md` with them, in the same commit: `just style-check` fails while
-  `STYLE.md` differs, and the examples do not compile while the two commits differ.
+- The engine is pinned to one commit, named once in `Cargo.toml` for this repository's
+  workspaces, the fuzzing crate's through its path dependency. The examples are a workspace of
+  their own, as a user's project is, and name the engine themselves in `examples/rust/Cargo.toml`.
+  The build holds that naming equal: at another commit `nurt-connector` is another crate, whose
+  traits the connector does not implement, so the examples do not compile, and `just locked`
+  fails first where their lockfile was not brought along. A change of the pin moves both, and
+  `STYLE.md` with them, in one commit: `just style-check` fails while `STYLE.md` differs.
 
 ## Vocabulary
 
