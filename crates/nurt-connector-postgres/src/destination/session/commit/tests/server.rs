@@ -2,13 +2,13 @@
 
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, BinaryArray, Int64Array, RecordBatch, StringArray};
+use arrow_array::{ArrayRef, BinaryArray, Int8Array, Int64Array, RecordBatch, StringArray};
 use connectors_testkit::{Database, Postgres as Server};
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{SqlPlanner, Statement};
 use nurt_connector::{
-    CommitKey, CommitMeta, Field, MergeKey, Opened, PipelineId, SchemaVersion, SegmentId,
-    SegmentSet, TablePath,
+    ChangeColumns, ChangeOp, CommitKey, CommitMeta, Deletion, Field, MergeKey, Opened, PipelineId,
+    SchemaVersion, SegmentId, SegmentSet, TablePath,
 };
 
 use super::super::super::PostgresSession;
@@ -349,4 +349,54 @@ async fn an_append_is_published_without_its_staging_analyzed() {
         .expect("the append lands");
     assert_eq!(receipt.rows, u64::try_from(STAGED).expect("a count"));
     assert_eq!(statistics(&database, STAGING).await, 0);
+}
+
+#[tokio::test]
+async fn a_change_stream_is_published_with_its_staging_analyzed() {
+    let Some(server) = Server::shared().await else {
+        return;
+    };
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    let mut table = merged();
+    if let Some(key) = &mut table.merge {
+        key.changes = Some(ChangeColumns {
+            op: "op".into(),
+            unchanged: None,
+            deletion: Deletion::Hard,
+        });
+    }
+    let mut opened = destination.open(&context(PIPELINE)).await.expect("an open");
+    created(&database, &mut opened.session, &table).await;
+    let ids: Vec<i64> = (0..STAGED).collect();
+    let inserted = rows(&ids, "a", 1);
+    let names = inserted
+        .schema_ref()
+        .fields()
+        .iter()
+        .map(|field| field.name().clone());
+    let mut columns: Vec<(String, ArrayRef)> = names.zip(inserted.columns().to_vec()).collect();
+    let inserts = Int8Array::from_value(ChangeOp::Insert.code(), ids.len());
+    columns.push(("op".to_owned(), Arc::new(inserts)));
+    let changes = RecordBatch::try_from_iter(columns).expect("a batch");
+    stage(&mut opened.session, &table, 1, changes).await;
+    let key = CommitKey {
+        epoch: opened.epoch,
+        seq: 1,
+    };
+    let segments = SegmentSet::from_iter([SegmentId(1)]);
+    opened
+        .session
+        .commit(&commit(key, None, &segments))
+        .await
+        .expect("the changes land");
+    assert!(statistics(&database, STAGING).await > 0);
+    let held: i64 = database
+        .admin()
+        .await
+        .query_one("SELECT count(*) FROM t", &[])
+        .await
+        .expect("the table is counted")
+        .get(0);
+    assert_eq!(held, STAGED);
 }
