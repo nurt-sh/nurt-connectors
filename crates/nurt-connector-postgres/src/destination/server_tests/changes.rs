@@ -4,7 +4,11 @@
 use connectors_testkit::Database;
 use nurt_connector::{ChangeColumns, Deletion, LogicalType, TableRef};
 
-use super::session::{Cell, Fields, Op, Session, database, key, seconds, table, timestamp};
+use super::{
+    cell::{Cell, Op},
+    fixtures::{Fields, database, key, seconds, table, timestamp},
+    session::Session,
+};
 
 /// A change of `orders`: its key, name and quantity, sequence, deletion time, op, and the columns
 /// it flags unchanged, as bytes over the table's columns.

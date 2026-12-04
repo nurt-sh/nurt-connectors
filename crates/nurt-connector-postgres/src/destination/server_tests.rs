@@ -7,8 +7,11 @@
 //! database takes or refuses.
 
 mod append;
+mod cell;
 mod changes;
+mod fixtures;
 mod history;
 mod lifecycle;
 mod session;
 mod state;
+mod steps;

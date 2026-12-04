@@ -4,7 +4,7 @@ use bytes::Bytes;
 use nurt_connector::sqlgen::{SqlDialect as _, SqlValue};
 use nurt_connector::{StateChange, StateRecord};
 
-use super::session::{Session, answers, database};
+use super::{fixtures::database, session::Session, steps::answers};
 
 fn put(key: &str, value: &str) -> StateChange {
     StateChange::Put(StateRecord {

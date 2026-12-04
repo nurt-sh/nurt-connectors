@@ -3,7 +3,11 @@
 use connectors_testkit::Database;
 use nurt_connector::{ChangeColumns, Deletion, HistoryColumns, LogicalType, TableRef};
 
-use super::session::{Cell, Op, Session, database, key, seconds, table, timestamp};
+use super::{
+    cell::{Cell, Op},
+    fixtures::{database, key, seconds, table, timestamp},
+    session::Session,
+};
 
 /// How a history table's deletes are written.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

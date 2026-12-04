@@ -1,0 +1,159 @@
+//! What a session is set to, and what an error from the server keeps of what it said.
+
+use connectors_testkit::Postgres;
+use nurt_connector::ConnectorErrorKind;
+
+use super::{configuration, dial, purpose, trusting};
+use crate::connect::{Dialer, Purpose};
+
+#[tokio::test]
+async fn a_database_that_is_not_utf8_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let admin = database.admin().await;
+    let name = format!("{}_ascii", database.name);
+    admin
+        .batch_execute(&format!(
+            "CREATE DATABASE \"{name}\" ENCODING 'SQL_ASCII' TEMPLATE template0 \
+             LC_COLLATE 'C' LC_CTYPE 'C'"
+        ))
+        .await
+        .expect("a database of another encoding");
+    let mut ascii = database.clone();
+    ascii.name.clone_from(&name);
+    let dialed = dial(&configuration(&ascii, "localhost", &trusting(&ascii))).await;
+    admin
+        .batch_execute(&format!("DROP DATABASE \"{name}\""))
+        .await
+        .expect("the database is dropped");
+    let error = dialed.expect_err("a server that is not UTF-8");
+    assert_eq!(error.code(), Some("server_encoding_unsupported"));
+    assert!(error.to_string().contains("SQL_ASCII"), "{error}");
+}
+
+async fn show(client: &tokio_postgres::Client, name: &str) -> String {
+    let row = client
+        .query_one(&format!("SHOW {name}"), &[])
+        .await
+        .expect("a setting");
+    row.get(0)
+}
+
+#[tokio::test]
+async fn a_session_is_set_as_its_purpose_says() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let dialer = Dialer::new(&configuration(&database, "localhost", &trusting(&database)))
+        .expect("a dialer");
+    let reading = dialer.dial(&purpose(true)).await.expect("a connection");
+    assert_eq!(show(&reading, "search_path").await, "public");
+    assert_eq!(show(&reading, "default_transaction_read_only").await, "on");
+    assert_eq!(show(&reading, "TimeZone").await, "UTC");
+    assert_eq!(
+        show(&reading, "application_name").await,
+        "nurt-postgres-destination"
+    );
+    assert_eq!(show(&reading, "statement_timeout").await, "30min");
+    assert_eq!(show(&reading, "lock_timeout").await, "30s");
+    assert_eq!(
+        show(&reading, "idle_in_transaction_session_timeout").await,
+        "5min"
+    );
+    assert_eq!(show(&reading, "standard_conforming_strings").await, "on");
+    assert_eq!(show(&reading, "client_encoding").await, "UTF8");
+    assert_eq!(show(&reading, "DateStyle").await, "ISO, MDY");
+    assert_eq!(show(&reading, "IntervalStyle").await, "iso_8601");
+    assert_eq!(show(&reading, "extra_float_digits").await, "3");
+    let writing = dialer.dial(&purpose(false)).await.expect("a connection");
+    assert_eq!(show(&writing, "default_transaction_read_only").await, "off");
+    // A schema's name is quoted: a name with a quote or a comma is one schema.
+    let odd = Purpose {
+        search_path: "a\"b,c".to_owned(),
+        ..purpose(false)
+    };
+    let odd = dialer.dial(&odd).await.expect("a connection");
+    assert_eq!(show(&odd, "search_path").await, "\"a\"\"b,c\"");
+}
+
+#[tokio::test]
+async fn a_message_holds_no_detail() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let client = dial(&configuration(&database, "localhost", &trusting(&database)))
+        .await
+        .expect("a connection");
+    client
+        .batch_execute("CREATE TABLE t (id text PRIMARY KEY); INSERT INTO t VALUES ('secret-row')")
+        .await
+        .expect("a table");
+    let error = client
+        .batch_execute("INSERT INTO t VALUES ('secret-row')")
+        .await
+        .map_err(crate::connect::errors::failed("inserting"))
+        .expect_err("a duplicate");
+    assert_eq!(error.kind(), ConnectorErrorKind::Data);
+    assert_eq!(error.code(), Some("value_refused"));
+    assert!(error.to_string().starts_with("inserting: 23505: "));
+    for text in [error.to_string(), format!("{error:?}")] {
+        assert!(!text.contains("secret-row"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_server_message_that_quotes_a_value_is_not_kept() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let client = dial(&configuration(&database, "localhost", &trusting(&database)))
+        .await
+        .expect("a connection");
+    let error = client
+        .batch_execute("SELECT 'nurt-secret-value'::int")
+        .await
+        .map_err(crate::connect::errors::failed("running"))
+        .expect_err("text that is not an integer");
+    assert_eq!(error.kind(), ConnectorErrorKind::Data);
+    assert_eq!(
+        error.to_string(),
+        "running: 22P02 invalid_text_representation"
+    );
+    for text in [error.to_string(), format!("{error:?}")] {
+        assert!(!text.contains("nurt-secret-value"), "{text}");
+    }
+    // A class whose text names a schema object keeps it.
+    let error = client
+        .batch_execute("SELECT * FROM no_such_table")
+        .await
+        .map_err(crate::connect::errors::failed("running"))
+        .expect_err("a table that is not there");
+    assert!(error.to_string().contains("no_such_table"), "{error}");
+}
+
+#[tokio::test]
+async fn a_database_that_is_not_there_is_named_by_no_message() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let mut config = configuration(&database, "localhost", &trusting(&database));
+    config.database = Some("nurt_no_such_database".to_owned());
+    let error = dial(&config)
+        .await
+        .expect_err("a database that is not there");
+    // The role may not connect to it, or it is not there: either is the server's refusal.
+    assert!(
+        matches!(error.code(), Some("database_missing" | "login_failed")),
+        "{error}"
+    );
+    for text in [error.to_string(), format!("{error:?}")] {
+        assert!(!text.contains("nurt_no_such_database"), "{text}");
+        assert!(!text.contains(&database.user), "{text}");
+    }
+}

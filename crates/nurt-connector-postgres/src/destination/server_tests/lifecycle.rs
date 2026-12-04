@@ -4,7 +4,11 @@
 use connectors_testkit::Database;
 use nurt_connector::{ChangeColumns, Deletion, Epoch, GenerationId, SegmentId, SegmentSet};
 
-use super::session::{Cell, KEYED, ORDERS, Op, Session, database, generation, key, pair, table};
+use super::{
+    cell::{Cell, Op, pair},
+    fixtures::{KEYED, ORDERS, database, generation, key, table},
+    session::Session,
+};
 
 const KEYED_NAMES: [&str; 3] = ["id", "name", "seq"];
 
