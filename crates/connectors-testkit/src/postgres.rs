@@ -16,7 +16,7 @@ use tokio_postgres::{Client, Config, NoTls, config::Host};
 
 pub use self::certificates::ClientCertificate;
 pub(crate) use self::container::Purpose;
-use self::container::{Container, find_runtime, requested_major, start};
+use self::container::{Container, as_asked, find_runtime, requested_major, start};
 use self::error::SetupError;
 pub use self::{
     error::Refused,
@@ -491,15 +491,6 @@ async fn prepared(target: Target, container: Option<Container>) -> Result<Postgr
         container,
         on_tmpfs: false,
     })
-}
-
-/// Refuses a server of the major `served` where the testkit asked for `asked`.
-fn as_asked(asked: u32, served: u32) -> Result<(), SetupError> {
-    if asked == served {
-        Ok(())
-    } else {
-        Err(SetupError::WrongMajor { asked, served })
-    }
 }
 
 /// The server `NURT_TEST_POSTGRES_URL` names.

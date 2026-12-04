@@ -248,6 +248,15 @@ pub(super) fn requested_major() -> Result<u32, SetupError> {
     }
 }
 
+/// Refuses a server of the major `served` where the testkit asked for `asked`.
+pub(super) fn as_asked(asked: u32, served: u32) -> Result<(), SetupError> {
+    if asked == served {
+        Ok(())
+    } else {
+        Err(SetupError::WrongMajor { asked, served })
+    }
+}
+
 /// Where the image keeps its data: the directory its image declares a volume, which a named
 /// volume mounted there takes the place of.
 ///
