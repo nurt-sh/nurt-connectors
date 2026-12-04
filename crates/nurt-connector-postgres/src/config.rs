@@ -41,7 +41,7 @@ fn refusal(code: &'static str, message: impl Into<String>) -> ConnectorError {
 
 /// How to reach a PostgreSQL server: its address and login as fields or as one `dsn`, and the
 /// TLS, login policy and timeouts that apply to either.
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectionConfig {
     /// The server's host name or address.
@@ -70,6 +70,20 @@ pub struct ConnectionConfig {
     /// Allow `tls.mode` `disable`, which sends everything, the password included, in the clear.
     #[serde(default)]
     pub allow_plaintext: bool,
+}
+
+impl fmt::Debug for ConnectionConfig {
+    /// Names nothing of the connection, as `Target`'s does: its host, port, database, user,
+    /// password and `dsn` are a connection string's parts.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ConnectionConfig")
+            .field("tls", &self.tls)
+            .field("login", &self.login)
+            .field("timeouts", &self.timeouts)
+            .field("allow_plaintext", &self.allow_plaintext)
+            .finish_non_exhaustive()
+    }
 }
 
 /// How long each step of a connection may take, written as a pipeline document writes a

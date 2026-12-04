@@ -381,6 +381,24 @@ fn debug_prints_no_secret() {
     );
 }
 
+/// The host, port, database and user are parts of a connection string, which `Debug` names none
+/// of; it shows how the connection is secured and bounded.
+#[test]
+fn debug_prints_no_part_of_a_connection_string() {
+    let config = config(json!({
+        "host": "canary-host", "port": 6543, "database": "canary-database",
+        "user": "canary-user", "timeouts": { "connect": "7s" }
+    }));
+    let shown = format!("{config:?}");
+    for part in ["canary-host", "6543", "canary-database", "canary-user"] {
+        assert!(!shown.contains(part), "{part} in {shown}");
+    }
+    assert!(
+        shown.starts_with("ConnectionConfig {") && shown.contains("connect: 7s"),
+        "{shown}"
+    );
+}
+
 #[test]
 fn the_schema_marks_secrets() {
     let schema = serde_json::to_value(schema_for!(ConnectionConfig)).unwrap();
