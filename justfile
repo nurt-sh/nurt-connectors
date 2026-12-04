@@ -318,8 +318,7 @@ mutants-diff base="main" jobs="4":
         grep -q "^+++ b/crates/$crate/" target/mutants.diff || continue
         CARGO_INCREMENTAL=1 cargo mutants --package "$crate" \
             --in-diff target/mutants.diff -j {{ jobs }} --output "target/mutants/$crate" \
-            --test-tool nextest \
-            -- --cargo-profile mutants --no-tests pass -E 'not test(/^faults::/)' || failed=1
+            -- --no-tests pass -E 'not test(/^faults::/)' || failed=1
     done
     exit "$failed"
 
