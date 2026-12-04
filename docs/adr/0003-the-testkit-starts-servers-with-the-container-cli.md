@@ -46,14 +46,14 @@ none. The TLS tests verify against its CA, and the tests that cut connections re
 clear through the testkit's proxy, which reads the protocol. One container serves both.
 
 **One server for a whole run,** since a server a test process keeps would be a server a test.
-`just test`, `just certify`, `just examples`, `just coverage` and `just mutants-diff` source
-`scripts/postgres-server.sh`, which starts the testkit's binary, `connectors-testkit-postgres`,
-once. It starts the container as `Postgres::shared` would and prints `NURT_TEST_POSTGRES_URL` and
-`NURT_TEST_POSTGRES_CA`, the URL of its superuser and its CA; every test process then reaches that
-server instead of starting one. Each test takes a database and a role of its own from it,
-`Postgres::database`, the role holding only what a destination needs, so tests run in parallel on
-one server. A test that restarts a server takes one of its own, `Postgres::dedicated`, which the
-run's server is not.
+`just test`, `just faults`, `just soak`, `just certify`, `just examples`, `just bench-check`,
+`just coverage`, `just mutants-diff` and `just mutants` source `scripts/postgres-server.sh`,
+which starts the testkit's binary, `connectors-testkit-postgres`, once. It starts the container
+as `Postgres::shared` would and prints `NURT_TEST_POSTGRES_URL` and `NURT_TEST_POSTGRES_CA`, the
+URL of its superuser and its CA; every test process then reaches that server instead of starting
+one. Each test takes a database and a role of its own from it, `Postgres::database`, the role
+holding only what a destination needs, so tests run in parallel on one server. A test that
+restarts a server takes one of its own, `Postgres::dedicated`, which the run's server is not.
 
 **Nothing outlives its run,** which the testkit sees to itself, as a library's reaper would. A
 container runs with a label naming the process that owns it, and without `--rm`, so one whose
