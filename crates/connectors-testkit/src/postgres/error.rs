@@ -31,6 +31,9 @@ pub(crate) enum SetupError {
     /// The runtime could not start the container, or not within the attempts allowed.
     #[error("starting the Postgres container failed: {0}")]
     Launch(CommandError),
+    /// The runtime could not create the named volume a bench server's data is on.
+    #[error("creating the volume of the Postgres server's data failed: {0}")]
+    Volume(CommandError),
     /// No port to publish the server on was found.
     #[error("finding a free port failed: {0}")]
     FreePort(io::Error),

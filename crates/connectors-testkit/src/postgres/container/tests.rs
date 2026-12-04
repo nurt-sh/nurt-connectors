@@ -1,4 +1,5 @@
-use super::{IMAGES, image, is_alive, is_port_clash, owner_of, run_within};
+use super::cleanup::{is_alive, owner_of};
+use super::{IMAGES, image, is_port_clash, run_within};
 
 #[test]
 fn an_image_is_pinned_by_digest() {

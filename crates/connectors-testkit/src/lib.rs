@@ -9,9 +9,13 @@
 //! [`certify`] reaches a connector to certify: a [`ReadingProbe`](certify::ReadingProbe) reads
 //! back what a destination published in process, [`certify::spawned`] spawns a connector's binary
 //! as a host does, and [`certify::listening`] starts one listening over mutual TLS.
+//! [`bench`](mod@bench) holds the method of a bench: a server of its own, synced to disk, which
+//! [`Postgres::bench`] starts, and a database for each run, copied from one that holds what the
+//! run starts from.
 
 #![forbid(unsafe_code)]
 
+pub mod bench;
 pub mod certify;
 mod postgres;
 

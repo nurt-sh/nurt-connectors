@@ -6,7 +6,7 @@ use tokio_postgres::Client;
 
 use super::container::TMPFS_DIRECTORY;
 use super::error::SetupError;
-use super::{Database, Failure, Postgres, connect, say, setup};
+use super::{Database, Failure, Postgres, Purpose, connect, missing, say, setup, started};
 
 /// The variable that, set to `1`, lets a test start a server on a tmpfs.
 const TMPFS_VARIABLE: &str = "NURT_TEST_POSTGRES_TMPFS";
@@ -39,7 +39,13 @@ impl Postgres {
             ));
             return None;
         }
-        Self::own(Some(bytes)).await
+        match started(Purpose::Tmpfs { bytes }).await {
+            Ok(postgres) => Some(postgres),
+            Err(failure) => {
+                missing(&failure);
+                None
+            }
+        }
     }
 
     /// Moves every table and index of `database` off the tmpfs onto the server's own disk, where

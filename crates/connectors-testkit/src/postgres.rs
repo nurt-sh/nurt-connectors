@@ -1,5 +1,5 @@
 //! A Postgres server tests share, a container the testkit starts or one it is told of, and one a
-//! test starts for itself alone.
+//! test or a bench starts for itself alone.
 
 use std::{
     collections::hash_map::RandomState,
@@ -14,6 +14,7 @@ use std::{
 use tokio::sync::OnceCell;
 use tokio_postgres::{Client, Config, NoTls, config::Host};
 
+pub(crate) use self::container::Purpose;
 use self::container::{Container, find_runtime, start};
 use self::error::SetupError;
 pub use self::{
@@ -167,22 +168,7 @@ impl Postgres {
     /// Where `NURT_REQUIRE_POSTGRES=1` and no server can run, and where a server that should
     /// start does not.
     pub async fn dedicated() -> Option<Self> {
-        Self::own(None).await
-    }
-
-    /// A server the testkit starts for the caller alone, with a tablespace on a tmpfs of `tmpfs`
-    /// bytes where it gives a size; `None` where none can run.
-    async fn own(tmpfs: Option<u64>) -> Option<Self> {
-        let started = async {
-            let runtime = find_runtime().await?;
-            let (target, container) = start(runtime, tmpfs).await.map_err(Failure::Broken)?;
-            let mut postgres = prepared(target, Some(container)).await?;
-            if tmpfs.is_some() {
-                tmpfs::tablespace(&mut postgres).await?;
-            }
-            Ok(postgres)
-        };
-        match started.await {
+        match started(Purpose::Test).await {
             Ok(postgres) => Some(postgres),
             Err(failure) => {
                 missing(&failure);
@@ -349,7 +335,20 @@ impl Postgres {
         }
     }
 
-    async fn superuser_client(&self, database: &str) -> Client {
+    /// The named volume the server's data is on, where the testkit started it with one.
+    #[cfg(test)]
+    pub(crate) fn volume(&self) -> Option<&str> {
+        self.container.as_ref().and_then(Container::volume)
+    }
+
+    /// What the runtime of the server's container prints, run with `arguments`; none where it
+    /// fails, or where the testkit did not start the server.
+    #[cfg(test)]
+    pub(crate) async fn ask_runtime(&self, arguments: &[&str]) -> Option<String> {
+        self.container.as_ref()?.ask(arguments).await
+    }
+
+    pub(crate) async fn superuser_client(&self, database: &str) -> Client {
         connect(&self.target, database)
             .await
             .unwrap_or_else(|error| panic!("connecting to the Postgres server failed: {error}"))
@@ -375,9 +374,17 @@ impl Database {
             .await
             .unwrap_or_else(|error| panic!("connecting to the database failed: {error}"))
     }
+
+    /// This database's role, server and CA, for the database named `name`.
+    pub(crate) fn named(&self, name: String) -> Self {
+        Self {
+            name,
+            ..self.clone()
+        }
+    }
 }
 
-async fn setup(client: &Client, statement: &str) {
+pub(crate) async fn setup(client: &Client, statement: &str) {
     client
         .batch_execute(statement)
         .await
@@ -386,7 +393,7 @@ async fn setup(client: &Client, statement: &str) {
 
 /// Says why a test has no server and returns, where none can run and none is required; panics
 /// where one is required, or should have run.
-fn missing(failure: &Failure) {
+pub(crate) fn missing(failure: &Failure) {
     match failure {
         Failure::Unavailable(reason) => {
             assert!(
@@ -408,10 +415,24 @@ async fn open() -> Result<Postgres, Failure> {
         )
     } else {
         let runtime = find_runtime().await?;
-        let (target, container) = start(runtime, None).await.map_err(Failure::Broken)?;
+        let (target, container) = start(runtime, Purpose::Test)
+            .await
+            .map_err(Failure::Broken)?;
         (target, Some(container))
     };
     prepared(target, container).await
+}
+
+/// A server the testkit starts for `purpose`, whatever `NURT_TEST_POSTGRES_URL` says, with its
+/// tablespace on the tmpfs where `purpose` gives it one.
+pub(crate) async fn started(purpose: Purpose) -> Result<Postgres, Failure> {
+    let runtime = find_runtime().await?;
+    let (target, container) = start(runtime, purpose).await.map_err(Failure::Broken)?;
+    let mut postgres = prepared(target, Some(container)).await?;
+    if let Purpose::Tmpfs { .. } = purpose {
+        tmpfs::tablespace(&mut postgres).await?;
+    }
+    Ok(postgres)
 }
 
 /// The server `target` reaches, which `container` holds where the testkit started it, once its
@@ -500,7 +521,7 @@ async fn connect(target: &Target, database: &str) -> Result<Client, tokio_postgr
 }
 
 /// Sixteen random hex digits.
-fn token() -> String {
+pub(crate) fn token() -> String {
     format!("{:016x}", RandomState::new().hash_one(process::id()))
 }
 
