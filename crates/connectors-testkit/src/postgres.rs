@@ -25,6 +25,7 @@ mod container;
 mod error;
 mod proxy;
 mod tls;
+mod tmpfs;
 
 #[cfg(test)]
 mod tests;
@@ -47,6 +48,8 @@ pub struct Postgres {
     target: Target,
     major: u32,
     container: Option<Container>,
+    /// Whether each database the server makes keeps its tables on its tmpfs.
+    on_tmpfs: bool,
 }
 
 /// The way a server asks a role to log in, where it is not its default, `scram-sha-256`.
@@ -164,10 +167,20 @@ impl Postgres {
     /// Where `NURT_REQUIRE_POSTGRES=1` and no server can run, and where a server that should
     /// start does not.
     pub async fn dedicated() -> Option<Self> {
+        Self::own(None).await
+    }
+
+    /// A server the testkit starts for the caller alone, with a tablespace on a tmpfs of `tmpfs`
+    /// bytes where it gives a size; `None` where none can run.
+    async fn own(tmpfs: Option<u64>) -> Option<Self> {
         let started = async {
             let runtime = find_runtime().await?;
-            let (target, container) = start(runtime).await.map_err(Failure::Broken)?;
-            prepared(target, Some(container)).await
+            let (target, container) = start(runtime, tmpfs).await.map_err(Failure::Broken)?;
+            let mut postgres = prepared(target, Some(container)).await?;
+            if tmpfs.is_some() {
+                tmpfs::tablespace(&mut postgres).await?;
+            }
+            Ok(postgres)
         };
         match started.await {
             Ok(postgres) => Some(postgres),
@@ -204,6 +217,9 @@ impl Postgres {
 
     /// A new, empty database with a role of its own that holds only what a destination needs:
     /// `CONNECT`, and `USAGE` and `CREATE` on schema `public`.
+    ///
+    /// On a server [on a tmpfs](Self::on_tmpfs), the database keeps its tables on the tmpfs, and
+    /// the role may create them there.
     ///
     /// # Panics
     ///
@@ -272,6 +288,9 @@ impl Postgres {
             &format!("GRANT USAGE, CREATE ON SCHEMA public TO \"{user}\""),
         )
         .await;
+        if self.on_tmpfs {
+            tmpfs::kept(&maintenance, &name, &user).await;
+        }
         Ok(Database {
             host: self.target.host.clone(),
             port: self.target.port,
@@ -389,7 +408,7 @@ async fn open() -> Result<Postgres, Failure> {
         )
     } else {
         let runtime = find_runtime().await?;
-        let (target, container) = start(runtime).await.map_err(Failure::Broken)?;
+        let (target, container) = start(runtime, None).await.map_err(Failure::Broken)?;
         (target, Some(container))
     };
     prepared(target, container).await
@@ -428,6 +447,7 @@ async fn prepared(target: Target, container: Option<Container>) -> Result<Postgr
         target,
         major,
         container,
+        on_tmpfs: false,
     })
 }
 

@@ -221,6 +221,37 @@ async fn restart_keeps_the_data() {
 }
 
 #[tokio::test]
+async fn a_database_on_a_tmpfs_fills_it_until_its_tables_move_off() {
+    // Eight MiB, and rows of a kilobyte each, a few thousand more than fit.
+    let Some(postgres) = Postgres::on_tmpfs(8 << 20).await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let client = connect_plain(&database).await;
+    client
+        .batch_execute("CREATE TABLE filled (filler text)")
+        .await
+        .unwrap();
+    let tablespace = "SELECT t.spcname FROM pg_class c JOIN pg_tablespace t \
+                      ON t.oid = c.reltablespace WHERE c.relname = 'filled'";
+    let admin = database.admin().await;
+    let on: String = admin.query_one(tablespace, &[]).await.unwrap().get(0);
+    assert_eq!(on, "nurt_tmpfs");
+    let filling = "INSERT INTO filled SELECT repeat('x', 1000) FROM generate_series(1, 16000)";
+    let refused = client.batch_execute(filling).await.unwrap_err();
+    assert_eq!(refused.code(), Some(&SqlState::DISK_FULL), "{refused}");
+    postgres.off_tmpfs(&database).await;
+    assert!(admin.query_opt(tablespace, &[]).await.unwrap().is_none());
+    client.batch_execute(filling).await.unwrap();
+    let count = client
+        .query_one("SELECT count(*) FROM filled", &[])
+        .await
+        .unwrap();
+    assert_eq!(count.get::<_, i64>(0), 16_000);
+    postgres.remove().await;
+}
+
+#[tokio::test]
 async fn a_role_logs_in_the_way_it_was_made_for() {
     let Some(postgres) = Postgres::shared().await else {
         return;

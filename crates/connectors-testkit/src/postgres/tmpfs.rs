@@ -1,0 +1,95 @@
+//! A server whose databases keep their tables on a small tmpfs, a disk a load can fill.
+
+use std::env;
+
+use tokio_postgres::Client;
+
+use super::container::TMPFS_DIRECTORY;
+use super::error::SetupError;
+use super::{Database, Failure, Postgres, connect, say, setup};
+
+/// The variable that, set to `1`, lets a test start a server on a tmpfs.
+const TMPFS_VARIABLE: &str = "NURT_TEST_POSTGRES_TMPFS";
+
+/// The tablespace on the tmpfs.
+const TABLESPACE: &str = "nurt_tmpfs";
+
+impl Postgres {
+    /// A server of the caller's own, as [`dedicated`](Self::dedicated) starts one, with a
+    /// tablespace on a tmpfs of `bytes` bytes, where each [`database`](Self::database) it makes
+    /// keeps its tables, a disk a load can fill; `None` unless `NURT_TEST_POSTGRES_TMPFS=1` asks
+    /// for one, and where none can run.
+    ///
+    /// Only the tables are on the tmpfs: the server's catalogs and its write-ahead log are on the
+    /// container's own disk, so a full tmpfs fails what writes a table and nothing else.
+    /// [`off_tmpfs`](Self::off_tmpfs) moves a database's tables off it. A
+    /// [`restart`](Self::restart) loses what the tmpfs held.
+    ///
+    /// # Panics
+    ///
+    /// Where `NURT_TEST_POSTGRES_TMPFS=1`, as [`dedicated`](Self::dedicated) panics, and where the
+    /// server refuses the tablespace.
+    pub async fn on_tmpfs(bytes: u64) -> Option<Self> {
+        if env::var(TMPFS_VARIABLE).as_deref() != Ok("1") {
+            say(&format!(
+                "skipped, a server on a tmpfs starts only where {TMPFS_VARIABLE}=1"
+            ));
+            return None;
+        }
+        Self::own(Some(bytes)).await
+    }
+
+    /// Moves every table and index of `database` off the tmpfs onto the server's own disk, where
+    /// the database keeps its tables from then on: room for a load that filled the tmpfs.
+    ///
+    /// Each table is locked while it moves, so a connection that holds one waits it out.
+    ///
+    /// # Panics
+    ///
+    /// Where the server is not [on a tmpfs](Self::on_tmpfs), cannot be reached, or refuses a
+    /// move.
+    pub async fn off_tmpfs(&self, database: &Database) {
+        assert!(
+            self.on_tmpfs,
+            "off_tmpfs needs a server on a tmpfs, which `on_tmpfs` starts"
+        );
+        let own = self.superuser_client(&database.name).await;
+        for kind in ["TABLE", "INDEX"] {
+            let moved =
+                format!("ALTER {kind} ALL IN TABLESPACE {TABLESPACE} SET TABLESPACE pg_default");
+            setup(&own, &moved).await;
+        }
+        let kept = format!(
+            "ALTER DATABASE \"{}\" RESET default_tablespace",
+            database.name
+        );
+        setup(&own, &kept).await;
+    }
+}
+
+/// Makes the tablespace on the tmpfs of `postgres`, a server started with one, whose databases
+/// keep their tables there from then on.
+pub(super) async fn tablespace(postgres: &mut Postgres) -> Result<(), Failure> {
+    let broken = |what: &'static str, source: tokio_postgres::Error| {
+        Failure::Broken(SetupError::Server { what, source })
+    };
+    let client = connect(&postgres.target, "postgres")
+        .await
+        .map_err(|error| broken("connecting to the Postgres server", error))?;
+    let made = format!("CREATE TABLESPACE {TABLESPACE} LOCATION '{TMPFS_DIRECTORY}'");
+    client
+        .batch_execute(&made)
+        .await
+        .map_err(|error| broken("making the tablespace on the tmpfs", error))?;
+    postgres.on_tmpfs = true;
+    Ok(())
+}
+
+/// Has the database `name` keep its tables on the tmpfs, where the role `user` may create them,
+/// through `maintenance`, a superuser's client.
+pub(super) async fn kept(maintenance: &Client, name: &str, user: &str) {
+    let granted = format!("GRANT CREATE ON TABLESPACE {TABLESPACE} TO \"{user}\"");
+    setup(maintenance, &granted).await;
+    let kept = format!("ALTER DATABASE \"{name}\" SET default_tablespace = {TABLESPACE}");
+    setup(maintenance, &kept).await;
+}

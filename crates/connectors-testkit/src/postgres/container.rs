@@ -81,6 +81,12 @@ const START_SCRIPT: &str = "install -m 600 -o postgres -g postgres /testkit/serv
     -c ssl_cert_file=/tmp/server.pem -c ssl_key_file=/tmp/server.key \
     -c hba_file=/tmp/pg_hba.conf -c fsync=off -c max_connections=500";
 
+/// Where a server's tmpfs is mounted, and the directory on it that its tablespace keeps its files
+/// in: the `postgres` user's, as a tablespace's directory must be its server's user's, where the
+/// tmpfs itself is root's.
+const TMPFS_MOUNT: &str = "/nurt-tmpfs";
+pub(super) const TMPFS_DIRECTORY: &str = "/nurt-tmpfs/tablespace";
+
 /// The roles whose members the server asks for an MD5 digest and for the password in the clear,
 /// where its default is `scram-sha-256`.
 pub(super) const MD5_GROUP: &str = "nurt_testkit_md5";
@@ -108,7 +114,8 @@ pub(super) struct Container {
 }
 
 impl Container {
-    /// Stops the container and starts it again, keeping its data, and waits for the server.
+    /// Stops the container and starts it again, keeping its data but what a tmpfs held, and waits
+    /// for the server.
     pub(super) async fn restart(&self, target: &Target) {
         run(&self.runtime, &["restart", "--time", "30", &self.name])
             .await
@@ -168,7 +175,12 @@ fn requested_major() -> Result<u32, SetupError> {
     }
 }
 
-pub(super) async fn start(runtime: OsString) -> Result<(Target, Container), SetupError> {
+/// Starts a server in a container of `runtime`'s, with a tmpfs of `tmpfs` bytes where it gives a
+/// size, and waits until it answers.
+pub(super) async fn start(
+    runtime: OsString,
+    tmpfs: Option<u64>,
+) -> Result<(Target, Container), SetupError> {
     let image = image(requested_major()?)?;
     let owner = process::id();
     sweep(&runtime).await;
@@ -193,7 +205,7 @@ pub(super) async fn start(runtime: OsString) -> Result<(Target, Container), Setu
         directory,
     };
     let started = match watch(&container, owner) {
-        Ok(()) => launch(&container, &image, owner, files.ca).await,
+        Ok(()) => launch(&container, &image, owner, files.ca, tmpfs).await,
         Err(reason) => Err(reason),
     };
     match started {
@@ -224,12 +236,13 @@ async fn launch(
     image: &str,
     owner: u32,
     ca: PathBuf,
+    tmpfs: Option<u64>,
 ) -> Result<Target, SetupError> {
     let password = token();
     let mut attempt = 1;
     let port = loop {
         let port = free_port()?;
-        match run_container(container, image, port, &password, owner).await {
+        match run_container(container, image, port, &password, owner, tmpfs).await {
             Ok(()) => break port,
             Err(reason) if attempt < START_ATTEMPTS && is_port_clash(&reason.to_string()) => {
                 attempt += 1;
@@ -259,6 +272,7 @@ async fn run_container(
     port: u16,
     password: &str,
     owner: u32,
+    tmpfs: Option<u64>,
 ) -> Result<(), CommandError> {
     let mount = format!("{}:/testkit:ro,z", container.directory.display());
     let publish = format!("127.0.0.1:{port}:5432");
@@ -281,8 +295,16 @@ async fn run_container(
             &mount,
             "--env",
             "POSTGRES_PASSWORD",
-        ])
-        .args(["--entrypoint", "sh", image, "-c", START_SCRIPT])
+        ]);
+    let script = match tmpfs {
+        Some(bytes) => {
+            command.args(["--tmpfs", &format!("{TMPFS_MOUNT}:size={bytes}")]);
+            format!("install -d -m 700 -o postgres -g postgres {TMPFS_DIRECTORY} && {START_SCRIPT}")
+        }
+        None => START_SCRIPT.to_owned(),
+    };
+    command
+        .args(["--entrypoint", "sh", image, "-c", &script])
         .env("POSTGRES_PASSWORD", password);
     output(command, PULL_LIMIT).await.map(drop)
 }
