@@ -1,5 +1,5 @@
 //! Loads that converge through faults: connections cut while rows are staged and around a
-//! commit's `COMMIT`.
+//! commit's `COMMIT`, and the server stalled past the statement timeout.
 //!
 //! Each test merges [`ROWS`] generated rows with a commit due every 10,000, injects its fault once
 //! the table is created, lets the engine's retries finish the run, and holds the table to the
@@ -15,7 +15,7 @@ use std::time::Duration;
 use connectors_testkit::{Cut, Database, Postgres, Proxy};
 use nurt::{
     Commit, Connector, ErrorKind, ErrorReport, Event, EventKind, Host, Outcome, Pipeline,
-    PipelineBuilder, Retry, Scope, Side, Stream, WriteMode,
+    PipelineBuilder, Retry, Scope, Side, Stream, WriteMode, json,
 };
 use tokio::sync::watch;
 use tokio_postgres::Client;
@@ -37,6 +37,9 @@ const STAGING: &str = "_nurt_staging__events";
 
 /// The code of an error of a connection that was lost.
 const CONNECTION_LOST: &str = "connection_lost";
+
+/// The code of an error of a statement that ran longer than the session allows.
+const STATEMENT_TIMEOUT: &str = "statement_timeout";
 
 /// A merge of [`ROWS`] generated rows into `destination`, a commit due every 10,000.
 ///
@@ -149,12 +152,14 @@ async fn converged(database: &Database) {
     assert_eq!(staged, [], "rows left in staging, by epoch");
 }
 
-/// Whether a backend of the database `admin` is connected to, other than its own, runs a `COPY`.
+/// Whether a backend of the database `admin` is connected to, other than its own, runs a `COPY`
+/// and waits for the client to send it rows.
 async fn copying(admin: &Client) -> bool {
     admin
         .query_one(
             "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
-             AND pid <> pg_backend_pid() AND state = 'active' AND query LIKE 'COPY %'",
+             AND pid <> pg_backend_pid() AND state = 'active' AND query LIKE 'COPY %' \
+             AND wait_event = 'ClientRead'",
             &[],
         )
         .await
@@ -163,23 +168,36 @@ async fn copying(admin: &Client) -> bool {
         > 0
 }
 
-/// Cuts every connection through `proxy` while a `COPY` into staging is in flight: holds the
-/// proxy's bytes back, so what the server shows stands still, until it shows one, which then
-/// waits for rows the cut keeps from it.
-async fn cut_while_copying(proxy: &Proxy, database: &Database) {
+/// Holds every byte through `proxy` back, and returns once a `COPY` into staging is in flight and
+/// waits for rows the proxy holds: stalls, lets what the server shows settle, and looks, until it
+/// finds one.
+async fn stall_at_a_copy(proxy: &Proxy, database: &Database) {
     let admin = database.admin().await;
     loop {
         proxy.stall(true);
-        let found = copying(&admin).await;
-        if found {
-            proxy.cut_now();
-        }
-        proxy.stall(false);
-        if found {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        if copying(&admin).await {
             return;
         }
+        proxy.stall(false);
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+}
+
+/// Cuts every connection through `proxy` while a `COPY` into staging waits for its rows, so the
+/// cut lands inside a flush's transaction.
+async fn cut_while_copying(proxy: &Proxy, database: &Database) {
+    stall_at_a_copy(proxy, database).await;
+    proxy.cut_now();
+    proxy.stall(false);
+}
+
+/// Holds every byte through `proxy` back for `held` while a `COPY` into staging waits for its
+/// rows, which keeps the statement running on the server for as long.
+async fn stall_while_copying(proxy: &Proxy, database: &Database, held: Duration) {
+    stall_at_a_copy(proxy, database).await;
+    tokio::time::sleep(held).await;
+    proxy.stall(false);
 }
 
 /// Arms `cut` for the `COMMIT` of the run's first commit: holds a lock on the table that keeps the
@@ -311,4 +329,27 @@ async fn connections_cut_during_a_commit() {
         );
         converged(&database).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_server_stalls_past_the_statement_timeout() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let proxy = Proxy::before(&database).await;
+    // Wide enough that no statement of the load meets it on a busy machine but the stalled one.
+    let mut config = plain(&proxy.database());
+    config["timeouts"] = json!({ "statement": "3s" });
+    let destination = Side::new(Connector::new("sh.nurt.postgres")).config(config);
+    let fault = stall_while_copying(&proxy, &database, Duration::from_secs(4));
+    let (outcome, _) = Box::pin(faulted(&host(), merging(destination), fault)).await;
+    let outcome = succeeded(outcome);
+    assert!(
+        failures(&outcome).contains(&transient(STATEMENT_TIMEOUT)),
+        "{:?}",
+        failures(&outcome)
+    );
+    assert_eq!(outcome.report.rows, ROWS, "each row is counted once");
+    converged(&database).await;
 }
