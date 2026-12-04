@@ -206,8 +206,10 @@ a pipeline's sessions takes first. Each is the `hashtextextended` of its text, a
 ## What each write mode makes
 
 A stream's write mode decides what a commit does with what was staged. Each commit is one
-transaction at `READ COMMITTED`, with `synchronous_commit` on, so a reader sees all of a commit
-or none of it, and the engine has a commit's receipt only once Postgres says it is durable.
+transaction at `READ COMMITTED`, with `synchronous_commit` at least `on`, so a reader sees all of
+a commit or none of it, and the engine has a commit's receipt only once Postgres says it is
+durable: a server whose setting waits for less, `off`, `local` or `remote_write`, waits as `on`
+does for the commit, and one set to `remote_apply` keeps it.
 
 | Write mode | What the table holds |
 |---|---|

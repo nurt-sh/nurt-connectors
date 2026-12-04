@@ -31,6 +31,20 @@ use commit::{drop_tables, fence, finish, publish};
 use owners::{catalog, changed, created, discard, distinct};
 pub use writer::PostgresWriter;
 
+/// What the text a schema's lock is taken on starts with, so it is no other program's lock.
+const LOCK_NAMESPACE: &str = "sh.nurt.postgres/";
+
+/// What the text a pipeline's lock is taken on starts with: no schema's lock text starts so, and
+/// a pipeline id holds no `/`, so each text names one pipeline and one schema.
+const PIPELINE_LOCK_NAMESPACE: &str = "sh.nurt.postgres:pipeline/";
+
+/// The statement that has a commit's transaction answered only once Postgres says it is durable,
+/// as `synchronous_commit` `on` has it, where the server's own setting waits for less; one that
+/// waits for more, until a standby applies the commit, is kept.
+const DURABLE: &str = "SELECT pg_catalog.set_config('synchronous_commit', 'on', true) \
+                       WHERE pg_catalog.current_setting('synchronous_commit') \
+                       IN ('off', 'local', 'remote_write')";
+
 /// A [`PostgresDestination`](super::PostgresDestination) session, on a connection of its own.
 ///
 /// The connection is dialed when the session opens and kept for its life. Where it is lost every
@@ -159,13 +173,6 @@ async fn advisory(tx: &Transaction<'_>, key: String) -> Result<()> {
     };
     run(tx, &lock).await.map(drop)
 }
-
-/// What the text a schema's lock is taken on starts with, so it is no other program's lock.
-const LOCK_NAMESPACE: &str = "sh.nurt.postgres/";
-
-/// What the text a pipeline's lock is taken on starts with: no schema's lock text starts so, and
-/// a pipeline id holds no `/`, so each text names one pipeline and one schema.
-const PIPELINE_LOCK_NAMESPACE: &str = "sh.nurt.postgres:pipeline/";
 
 /// Takes the schema's lock, then refuses a `schema` that is missing, or that the role may not use
 /// or create in, and a database that takes the name of a catalog table for another table; then
@@ -380,7 +387,7 @@ impl Session for PostgresSession {
         let (planner, pipeline, epoch) = (&*self.planner, &self.pipeline, self.epoch);
         let noted = self.written.of(&meta.segments);
         let tx = begin(&mut self.client).await?;
-        tx.batch_execute("SET LOCAL synchronous_commit TO on")
+        tx.batch_execute(DURABLE)
             .await
             .map_err(failed("making a commit durable"))?;
         serialize_pipeline(&tx, &self.schema, pipeline).await?;
