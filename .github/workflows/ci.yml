@@ -201,8 +201,9 @@ jobs:
 
   # The line and branch coverage of the code that ships, the integration tests among those that
   # run, against a Postgres in a container at the default major and in the sandbox nurt ships, so
-  # that the tests that spawn a binary count; it fails where the server cannot start or no sandbox
-  # can be made, and where either total falls below its limit.
+  # that the tests that spawn a binary run rather than skip. What such a binary runs is not
+  # counted: in the sandbox it can write no coverage profile the run reads. It fails where the
+  # server cannot start or no sandbox can be made, and where either total falls below its limit.
   coverage:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
