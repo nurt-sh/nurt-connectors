@@ -1,13 +1,17 @@
 //! Loads that converge through faults: connections cut while rows are staged and around a
-//! commit's `COMMIT`, the server restarted, and the server stalled past the statement timeout.
+//! commit's `COMMIT`, the server restarted, the server stalled past the statement timeout, and
+//! the disk the tables sit on filled.
 //!
 //! Each test merges [`ROWS`] generated rows with a commit due every ten thousand, injects its
-//! fault once the table is created, lets the engine's retries or a second run finish the load, and
-//! holds the table to the generator's model, each row once, and its staging to no row.
+//! fault once the table is created, or lets the load fill the disk, lets the engine's retries or a
+//! second run finish the load, and holds the table to the generator's model, each row once, and
+//! its staging to no row.
 //!
 //! The generator reads far faster than a commit lands, so a run commits a few times, each taking
 //! what was sealed when it began; a fault is aimed at what every run does, its first commit and
 //! its first `COPY`, not at a commit by its number.
+
+mod disk;
 
 use std::future::Future;
 use std::time::Duration;
