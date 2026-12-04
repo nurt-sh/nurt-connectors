@@ -12,4 +12,4 @@ mod certify;
 mod postgres;
 
 pub use certify::ReadingProbe;
-pub use postgres::{Cut, Database, Login, Postgres, Proxy};
+pub use postgres::{Cut, Database, Login, Postgres, Proxy, Refused};

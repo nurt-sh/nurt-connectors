@@ -29,6 +29,7 @@ tokio = { workspace = true, features = [
   "sync",
   "time",
 ] } # container CLI, readiness waits, the binary's signals, the proxy's connections
+thiserror.workspace = true # the testkit's typed errors
 tokio-postgres.workspace = true # reaches the server
 
 [dev-dependencies]

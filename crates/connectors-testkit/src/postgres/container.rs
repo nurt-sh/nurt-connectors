@@ -17,18 +17,22 @@ use tokio::{
     time::{self, Instant},
 };
 
-use super::{Credentials, Failure, Target, URL_VARIABLE, connect, tls, token};
+use super::{
+    Credentials, Failure, Target, URL_VARIABLE, connect,
+    error::{CommandError, SetupError},
+    tls, token,
+};
 
 #[cfg(test)]
 mod tests;
 
 const RUNTIME_VARIABLE: &str = "NURT_CONTAINER_RUNTIME";
-const VERSION_VARIABLE: &str = "NURT_POSTGRES_VERSION";
+pub(super) const VERSION_VARIABLE: &str = "NURT_POSTGRES_VERSION";
 
 const DEFAULT_MAJOR: u32 = 18;
 
-/// The images, by major version, each pinned to the digest of its multi-platform index.
-const IMAGES: &[(u32, &str)] = &[
+/// The images, by major version, each named by the digest of its multi-platform index.
+pub(super) const IMAGES: &[(u32, &str)] = &[
     (
         15,
         "sha256:868b5ee219026c0f34c99d696d4494ccb3705cf1a18bed1e0b9de64d9c011ccd",
@@ -78,12 +82,13 @@ const START_SCRIPT: &str = "install -m 600 -o postgres -g postgres /testkit/serv
     -c hba_file=/tmp/pg_hba.conf -c fsync=off -c max_connections=500";
 
 /// The roles whose members the server asks for an MD5 digest and for the password in the clear,
-/// where its default is SCRAM-SHA-256.
+/// where its default is `scram-sha-256`.
 pub(super) const MD5_GROUP: &str = "nurt_testkit_md5";
 pub(super) const PASSWORD_GROUP: &str = "nurt_testkit_password";
 
-/// One `host` line covers connections with TLS and without, which tests of both rely on. The
-/// first line that matches decides, so the two of the groups come before the general one.
+/// One `host` line covers connections with TLS and without, which tests of both rely on.
+///
+/// The first line that matches decides, so the two of the groups come before the general one.
 const PG_HBA: &str = "local all all trust\n\
     host all +nurt_testkit_md5 all md5\n\
     host all +nurt_testkit_password all password\n\
@@ -122,8 +127,8 @@ impl Container {
     }
 }
 
-/// The first container runtime that answers: the one `NURT_CONTAINER_RUNTIME` names, or else
-/// `docker`, or else `podman`.
+/// The first container runtime that answers: `NURT_CONTAINER_RUNTIME`'s, or else `docker`, or else
+/// `podman`.
 pub(super) async fn find_runtime() -> Result<OsString, Failure> {
     let candidates: Vec<OsString> = match env::var_os(RUNTIME_VARIABLE) {
         Some(named) => vec![named],
@@ -142,31 +147,28 @@ pub(super) async fn find_runtime() -> Result<OsString, Failure> {
     )))
 }
 
-fn image(major: u32) -> Result<String, String> {
+fn image(major: u32) -> Result<String, SetupError> {
     let (_, digest) = IMAGES
         .iter()
         .find(|(known, _)| *known == major)
-        .ok_or_else(|| {
-            let known: Vec<String> = IMAGES.iter().map(|(known, _)| known.to_string()).collect();
-            format!(
-                "{VERSION_VARIABLE}={major} has no image pinned; the majors are {}",
-                known.join(", ")
-            )
+        .ok_or_else(|| SetupError::NoImage {
+            major,
+            known: IMAGES.iter().map(|(known, _)| *known).collect(),
         })?;
     Ok(format!("docker.io/library/postgres:{major}@{digest}"))
 }
 
-fn requested_major() -> Result<u32, String> {
+fn requested_major() -> Result<u32, SetupError> {
     match env::var(VERSION_VARIABLE) {
         Ok(text) => text
             .trim()
             .parse()
-            .map_err(|_| format!("{VERSION_VARIABLE} is {text:?}, which is not a major version")),
+            .map_err(|_| SetupError::NotAMajor { text }),
         Err(_) => Ok(DEFAULT_MAJOR),
     }
 }
 
-pub(super) async fn start(runtime: OsString) -> Result<(Target, Container), String> {
+pub(super) async fn start(runtime: OsString) -> Result<(Target, Container), SetupError> {
     let image = image(requested_major()?)?;
     let owner = process::id();
     sweep(&runtime).await;
@@ -174,7 +176,7 @@ pub(super) async fn start(runtime: OsString) -> Result<(Target, Container), Stri
     let directory = private_directory()?;
     let prepared = tls::write(&directory).and_then(|files| {
         fs::write(directory.join("pg_hba.conf"), PG_HBA)
-            .map_err(|error| format!("writing pg_hba.conf failed: {error}"))
+            .map_err(SetupError::HbaFile)
             .map(|()| files)
     });
     let files = match prepared {
@@ -205,12 +207,15 @@ pub(super) async fn start(runtime: OsString) -> Result<(Target, Container), Stri
 
 /// A directory of this process's own that only its user can enter, made new so that none put there
 /// beforehand, or a link in its place, can redirect what is written into it.
-fn private_directory() -> Result<PathBuf, String> {
+fn private_directory() -> Result<PathBuf, SetupError> {
     let path = env::temp_dir().join(format!("{NAME_PREFIX}{}-{}", process::id(), token()));
     DirBuilder::new()
         .mode(0o700)
         .create(&path)
-        .map_err(|error| format!("making {} failed: {error}", path.display()))?;
+        .map_err(|source| SetupError::Directory {
+            path: path.clone(),
+            source,
+        })?;
     Ok(path)
 }
 
@@ -219,20 +224,20 @@ async fn launch(
     image: &str,
     owner: u32,
     ca: PathBuf,
-) -> Result<Target, String> {
+) -> Result<Target, SetupError> {
     let password = token();
     let mut attempt = 1;
     let port = loop {
         let port = free_port()?;
         match run_container(container, image, port, &password, owner).await {
             Ok(()) => break port,
-            Err(reason) if attempt < START_ATTEMPTS && is_port_clash(&reason) => {
+            Err(reason) if attempt < START_ATTEMPTS && is_port_clash(&reason.to_string()) => {
                 attempt += 1;
                 run(&container.runtime, &["rm", "--force", &container.name])
                     .await
                     .ok();
             }
-            Err(reason) => return Err(format!("starting the Postgres container failed: {reason}")),
+            Err(reason) => return Err(SetupError::Launch(reason)),
         }
     };
     let target = Target {
@@ -254,7 +259,7 @@ async fn run_container(
     port: u16,
     password: &str,
     owner: u32,
-) -> Result<(), String> {
+) -> Result<(), CommandError> {
     let mount = format!("{}:/testkit:ro,z", container.directory.display());
     let publish = format!("127.0.0.1:{port}:5432");
     let label = format!("{LABEL}={owner}");
@@ -289,18 +294,21 @@ fn is_port_clash(reason: &str) -> bool {
         || reason.contains("address in use")
 }
 
-/// A port nothing listens on now, which the container then publishes. Another process can take
-/// it in between; the start is tried again then.
-fn free_port() -> Result<u16, String> {
+/// A port nothing listens on now, which the container then publishes.
+///
+/// Another process can take it in between; the start is tried again then.
+fn free_port() -> Result<u16, SetupError> {
     TcpListener::bind("127.0.0.1:0")
         .and_then(|listener| listener.local_addr())
         .map(|address| address.port())
-        .map_err(|error| format!("finding a free port failed: {error}"))
+        .map_err(SetupError::FreePort)
 }
 
 /// Starts a process that removes the container and the files once this one has ended, however it
-/// ended. It is in a process group of its own, so an interrupt of the terminal's does not reach it.
-fn watch(container: &Container, owner: u32) -> Result<(), String> {
+/// ended.
+///
+/// It is in a process group of its own, so an interrupt of the terminal's does not reach it.
+fn watch(container: &Container, owner: u32) -> Result<(), SetupError> {
     process::Command::new("sh")
         .args(["-c", WATCHDOG, "sh", &owner.to_string()])
         .arg(&container.runtime)
@@ -312,7 +320,7 @@ fn watch(container: &Container, owner: u32) -> Result<(), String> {
         .process_group(0)
         .spawn()
         .map(drop)
-        .map_err(|error| format!("starting the process that cleans up failed: {error}"))
+        .map_err(SetupError::Watchdog)
 }
 
 /// Removes the containers of processes that are gone, which their own cleanup did not.
@@ -353,8 +361,9 @@ fn owner_of(name: &str) -> Option<u32> {
     owner.parse().ok()
 }
 
-/// Whether the process is running. Where that cannot be told, it is: a container is never removed
-/// on a guess.
+/// Whether the process is running.
+///
+/// Where that cannot be told, it is: a container is never removed on a guess.
 async fn is_alive(owner: u32) -> bool {
     if Path::new("/proc/self").exists() {
         return Path::new(&format!("/proc/{owner}")).exists();
@@ -370,7 +379,7 @@ async fn is_alive(owner: u32) -> bool {
 }
 
 /// Waits until the server answers on its port, which it does only after the image has set it up.
-async fn wait_ready(target: &Target, container: &Container) -> Result<(), String> {
+async fn wait_ready(target: &Target, container: &Container) -> Result<(), SetupError> {
     let deadline = Instant::now() + READY_LIMIT;
     loop {
         let attempt = time::timeout(ATTEMPT_LIMIT, connect(target, "postgres")).await;
@@ -386,16 +395,18 @@ async fn wait_ready(target: &Target, container: &Container) -> Result<(), String
             )
             .await
             .unwrap_or_default();
-            return Err(format!(
-                "the Postgres server did not answer in {READY_LIMIT:?} (last: {reason})\n{logs}"
-            ));
+            return Err(SetupError::NotReady {
+                limit: READY_LIMIT,
+                last: reason,
+                logs,
+            });
         }
         time::sleep(Duration::from_millis(250)).await;
     }
 }
 
 /// Runs the runtime with `arguments`; its standard output, or its standard error where it fails.
-async fn run(runtime: &OsStr, arguments: &[&str]) -> Result<String, String> {
+async fn run(runtime: &OsStr, arguments: &[&str]) -> Result<String, CommandError> {
     run_within(runtime, arguments, COMMAND_LIMIT).await
 }
 
@@ -403,27 +414,27 @@ async fn run_within(
     runtime: &OsStr,
     arguments: &[&str],
     limit: Duration,
-) -> Result<String, String> {
+) -> Result<String, CommandError> {
     let mut command = Command::new(runtime);
     command.args(arguments);
     output(command, limit).await
 }
 
-/// Runs the command to its end, which it must reach within `limit`: a runtime that does not answer
-/// is a failure to report, not a wait without end.
-async fn output(mut command: Command, limit: Duration) -> Result<String, String> {
+/// Runs the command to its end, which it must reach within `limit`.
+///
+/// A runtime that does not answer is a failure to report, not a wait without end.
+async fn output(mut command: Command, limit: Duration) -> Result<String, CommandError> {
     let waited = command.stdin(Stdio::null()).kill_on_drop(true).output();
     let output = time::timeout(limit, waited)
         .await
-        .map_err(|_| format!("no end to the command in {limit:?}"))?
-        .map_err(|error| error.to_string())?;
+        .map_err(|_| CommandError::TimedOut { limit })?
+        .map_err(CommandError::Spawn)?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     } else {
-        Err(format!(
-            "{}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
+        Err(CommandError::Failed {
+            status: output.status,
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        })
     }
 }

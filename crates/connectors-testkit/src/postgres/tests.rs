@@ -4,7 +4,9 @@ use super::attached;
 
 #[test]
 fn a_url_without_its_ca_is_refused_and_says_so() {
-    let error = attached("postgres://u:p@localhost:5432/postgres", None).unwrap_err();
+    let error = attached("postgres://u:p@localhost:5432/postgres", None)
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("NURT_TEST_POSTGRES_CA"), "{error}");
 }
 
@@ -14,7 +16,8 @@ fn a_ca_that_is_no_file_is_refused() {
         "postgres://u:p@localhost:5432/postgres",
         Some(OsString::from("/nonexistent/ca.pem")),
     )
-    .unwrap_err();
+    .unwrap_err()
+    .to_string();
     assert!(error.contains("/nonexistent/ca.pem"), "{error}");
 }
 

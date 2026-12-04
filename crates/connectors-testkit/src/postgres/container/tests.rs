@@ -14,7 +14,7 @@ fn an_image_is_pinned_by_digest() {
 
 #[test]
 fn a_major_without_an_image_names_those_there_are() {
-    let error = image(7).unwrap_err();
+    let error = image(7).unwrap_err().to_string();
     assert!(error.contains("15, 16, 17, 18, 19"), "{error}");
 }
 
@@ -53,6 +53,7 @@ async fn a_command_that_does_not_end_is_reported() {
         std::time::Duration::from_millis(200),
     )
     .await
-    .unwrap_err();
+    .unwrap_err()
+    .to_string();
     assert!(error.contains("no end"), "{error}");
 }

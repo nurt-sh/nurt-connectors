@@ -428,6 +428,7 @@ dependencies = [
  "rcgen",
  "rustls",
  "serde_json",
+ "thiserror",
  "tokio",
  "tokio-postgres",
  "tokio-postgres-rustls",

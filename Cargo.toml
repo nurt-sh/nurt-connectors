@@ -25,6 +25,7 @@ nurt-testkit = { git = "https://github.com/nurt-sh/nurt", rev = "d1ef9c1ca49b44a
 # What the testkit, the connector's dialing and the tests that use them build on.
 tokio = { version = "1.53.3", default-features = false } # async runtime: the container CLI's child processes, the waits for a server, the connector's sockets, timeouts and pool, and the tests' tasks
 tokio-postgres = "0.7.18" # the client the testkit and the connector talk to a server with
+thiserror = "2.0.21" # the typed errors the testkit returns instead of strings
 rcgen = "0.14.10" # the CA and server certificate the testkit's Postgres serves TLS with, made at test time
 rustls = { version = "0.23.45", default-features = false, features = [
   "aws_lc_rs",

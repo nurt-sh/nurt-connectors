@@ -5,6 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use super::error::SetupError;
+
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     KeyUsagePurpose,
@@ -18,15 +20,18 @@ pub(super) struct Files {
 
 /// Makes a CA and a server certificate valid for the name `localhost` and no IP address, and
 /// writes `ca.pem`, `server.pem` and `server.key` into `directory`.
-pub(super) fn write(directory: &Path) -> Result<Files, String> {
-    let made = make().map_err(|error| format!("making the test certificates failed: {error}"))?;
+pub(super) fn write(directory: &Path) -> Result<Files, SetupError> {
+    let made = make().map_err(SetupError::Certificates)?;
     fs::create_dir_all(directory)
         .and_then(|()| {
             fs::write(directory.join("ca.pem"), &made.ca)?;
             fs::write(directory.join("server.pem"), &made.certificate)?;
             write_private(&directory.join("server.key"), &made.key)
         })
-        .map_err(|error| format!("writing {} failed: {error}", directory.display()))?;
+        .map_err(|source| SetupError::CertificateFiles {
+            directory: directory.to_owned(),
+            source,
+        })?;
     Ok(Files {
         ca: directory.join("ca.pem"),
     })

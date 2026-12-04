@@ -14,9 +14,14 @@ use tokio::sync::OnceCell;
 use tokio_postgres::{Client, Config, NoTls, config::Host};
 
 use self::container::{Container, find_runtime, start};
-pub use self::proxy::{Cut, Proxy};
+use self::error::SetupError;
+pub use self::{
+    error::Refused,
+    proxy::{Cut, Proxy},
+};
 
 mod container;
+mod error;
 mod proxy;
 mod tls;
 
@@ -43,7 +48,7 @@ pub struct Postgres {
     container: Option<Container>,
 }
 
-/// The way a server asks a role to log in, where it is not its default, SCRAM-SHA-256.
+/// The way a server asks a role to log in, where it is not its default, `scram-sha-256`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Login {
     /// An MD5 digest of the password, which the role's password is also stored as.
@@ -125,7 +130,7 @@ pub(super) enum Failure {
     /// None can run here, which makes a test return early unless a server is required.
     Unavailable(String),
     /// One that should run did not, or could not be reached.
-    Broken(String),
+    Broken(SetupError),
 }
 
 impl Postgres {
@@ -175,7 +180,7 @@ impl Postgres {
     }
 
     /// A new, empty database with a role of its own that holds only what a destination needs:
-    /// CONNECT, and USAGE and CREATE on schema `public`.
+    /// `CONNECT`, and `USAGE` and `CREATE` on schema `public`.
     ///
     /// # Panics
     ///
@@ -196,11 +201,11 @@ impl Postgres {
     /// # Panics
     ///
     /// Where the server cannot be reached or refuses any other part of the setup.
-    pub async fn database_with(&self, login: Login) -> Result<Database, String> {
+    pub async fn database_with(&self, login: Login) -> Result<Database, Refused> {
         self.create(Some(login)).await
     }
 
-    async fn create(&self, login: Option<Login>) -> Result<Database, String> {
+    async fn create(&self, login: Option<Login>) -> Result<Database, Refused> {
         let id = token();
         let (name, user, password) = (format!("nurt_{id}"), format!("nurt_{id}"), token());
         let maintenance = self.superuser_client("postgres").await;
@@ -215,11 +220,7 @@ impl Postgres {
             maintenance
                 .batch_execute("SET password_encryption = 'md5'")
                 .await
-                .map_err(|error| {
-                    error
-                        .as_db_error()
-                        .map_or_else(|| error.to_string(), |db| db.message().to_owned())
-                })?;
+                .map_err(|error| Refused::of(&error))?;
         }
         let created = maintenance.batch_execute(&create).await;
         if login == Some(Login::Md5) {
@@ -229,9 +230,7 @@ impl Postgres {
                 .expect("resetting the password encryption failed");
         }
         if let Err(error) = created {
-            return Err(error
-                .as_db_error()
-                .map_or_else(|| error.to_string(), |db| db.message().to_owned()));
+            return Err(Refused::of(&error));
         }
         setup(&maintenance, &format!("CREATE DATABASE \"{name}\"")).await;
         setup(
@@ -261,8 +260,7 @@ impl Postgres {
         })
     }
 
-    /// Ends every connection of `database`, but the one this call makes, as
-    /// `pg_terminate_backend` does.
+    /// Ends every connection of `database` but this call's own, as `pg_terminate_backend` does.
     ///
     /// # Panics
     ///
@@ -355,8 +353,8 @@ async fn open() -> Result<Postgres, Failure> {
         let (target, container) = start(runtime).await.map_err(Failure::Broken)?;
         (target, Some(container))
     };
-    let broken = |what: &str, error: tokio_postgres::Error| {
-        Failure::Broken(format!("{what} failed: {error}"))
+    let broken = |what: &'static str, source: tokio_postgres::Error| {
+        Failure::Broken(SetupError::Server { what, source })
     };
     let client = connect(&target, "postgres")
         .await
@@ -388,31 +386,25 @@ async fn open() -> Result<Postgres, Failure> {
     })
 }
 
-/// The server `NURT_TEST_POSTGRES_URL` names. It never prints the URL, which holds a password.
-fn attached(url: &str, ca: Option<OsString>) -> Result<Target, String> {
+/// The server `NURT_TEST_POSTGRES_URL` names.
+///
+/// It never prints the URL, which holds a password.
+fn attached(url: &str, ca: Option<OsString>) -> Result<Target, SetupError> {
     let Some(ca) = ca else {
-        return Err(format!(
-            "{URL_VARIABLE} names a server, and {CA_VARIABLE} must name the PEM file of the CA that \
-             signed its certificate; it is not set"
-        ));
+        return Err(SetupError::NoCa);
     };
     let ca = PathBuf::from(ca);
     if !ca.is_file() {
-        return Err(format!(
-            "{CA_VARIABLE} names {}, which is not a file",
-            ca.display()
-        ));
+        return Err(SetupError::CaNotFile { path: ca });
     }
     let config: Config = url
         .parse()
-        .map_err(|error| format!("{URL_VARIABLE} is not a connection URL: {error}"))?;
+        .map_err(|source| SetupError::NotAUrl { source })?;
     let Some(Host::Tcp(host)) = config.get_hosts().first() else {
-        return Err(format!("{URL_VARIABLE} names no host to dial over TCP"));
+        return Err(SetupError::NoHost);
     };
     let port = config.get_ports().first().copied().unwrap_or(5432);
-    let user = config
-        .get_user()
-        .ok_or_else(|| format!("{URL_VARIABLE} names no user"))?;
+    let user = config.get_user().ok_or(SetupError::NoUser)?;
     let password = config.get_password().map_or_else(String::new, |bytes| {
         String::from_utf8_lossy(bytes).into_owned()
     });

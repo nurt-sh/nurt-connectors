@@ -1,0 +1,117 @@
+//! What goes wrong in starting a Postgres server of the testkit, or in reaching one.
+
+use std::{io, path::PathBuf, process::ExitStatus, time::Duration};
+
+use super::{CA_VARIABLE, URL_VARIABLE, container::VERSION_VARIABLE};
+
+/// Why the testkit could not start a server, attach to one, or set it up.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SetupError {
+    /// The version asked for has no image.
+    #[error("{}={major} has no image pinned; the majors are {}", VERSION_VARIABLE, majors(.known))]
+    NoImage { major: u32, known: Vec<u32> },
+    /// The version variable holds something that is no major version.
+    #[error("{} is {text:?}, which is not a major version", VERSION_VARIABLE)]
+    NotAMajor { text: String },
+    /// The directory a container's files are written into could not be made.
+    #[error("making {} failed: {source}", path.display())]
+    Directory { path: PathBuf, source: io::Error },
+    /// The `pg_hba.conf` a container mounts could not be written.
+    #[error("writing pg_hba.conf failed: {0}")]
+    HbaFile(io::Error),
+    /// The test CA and certificate could not be made.
+    #[error("making the test certificates failed: {0}")]
+    Certificates(rcgen::Error),
+    /// The test CA and certificate could not be written.
+    #[error("writing {} failed: {source}", directory.display())]
+    CertificateFiles {
+        directory: PathBuf,
+        source: io::Error,
+    },
+    /// The runtime could not start the container, or not within the attempts allowed.
+    #[error("starting the Postgres container failed: {0}")]
+    Launch(CommandError),
+    /// No port to publish the server on was found.
+    #[error("finding a free port failed: {0}")]
+    FreePort(io::Error),
+    /// The process that removes the container when this one ends could not start.
+    #[error("starting the process that cleans up failed: {0}")]
+    Watchdog(io::Error),
+    /// The server did not answer within the time allowed.
+    #[error("the Postgres server did not answer in {limit:?} (last: {last})\n{logs}")]
+    NotReady {
+        limit: Duration,
+        last: String,
+        logs: String,
+    },
+    /// A server is named by its URL, but no CA is.
+    #[error(
+        "{} names a server, and {} must name the PEM file of the CA that signed its certificate; \
+         it is not set",
+        URL_VARIABLE,
+        CA_VARIABLE
+    )]
+    NoCa,
+    /// The CA the variable names is no file.
+    #[error("{} names {}, which is not a file", CA_VARIABLE, path.display())]
+    CaNotFile { path: PathBuf },
+    /// The URL does not parse.
+    #[error("{} is not a connection URL: {source}", URL_VARIABLE)]
+    NotAUrl { source: tokio_postgres::Error },
+    /// The URL names no host to dial over TCP.
+    #[error("{} names no host to dial over TCP", URL_VARIABLE)]
+    NoHost,
+    /// The URL names no user.
+    #[error("{} names no user", URL_VARIABLE)]
+    NoUser,
+    /// The server refused a step of the setup, or could not be reached.
+    #[error("{what} failed: {source}")]
+    Server {
+        what: &'static str,
+        source: tokio_postgres::Error,
+    },
+}
+
+/// Why a command of the container runtime did not give its output.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CommandError {
+    /// It did not end within the limit.
+    #[error("no end to the command in {limit:?}")]
+    TimedOut { limit: Duration },
+    /// It could not be started or waited for.
+    #[error("{0}")]
+    Spawn(io::Error),
+    /// It ended with a failure, and said why on its standard error.
+    #[error("{status}: {stderr}")]
+    Failed { status: ExitStatus, stderr: String },
+}
+
+/// The server refused to make a role that logs in as asked, which the server's own message says
+/// why.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub struct Refused {
+    message: String,
+}
+
+impl Refused {
+    pub(super) fn of(error: &tokio_postgres::Error) -> Self {
+        let message = error
+            .as_db_error()
+            .map_or_else(|| error.to_string(), |db| db.message().to_owned());
+        Self { message }
+    }
+
+    /// The server's message, or the client's where the server did not answer.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+fn majors(known: &[u32]) -> String {
+    known
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
