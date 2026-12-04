@@ -1,0 +1,43 @@
+# The blueprint
+
+A connector of this repository, or of a later repository that copies it, is done when each line
+of the checklist in [CONTRIBUTING.md](../CONTRIBUTING.md#definition-of-done) holds. Postgres is
+the first to meet it. For each line, this page names the files that show it done for the
+Postgres destination, which is what to read and copy, and what the Postgres source, still to
+come, owes it. A path under `crates/` is in `crates/nurt-connector-postgres` unless it names
+another crate.
+
+The source comes in two more steps of work: first the queried source, its discovery, the read
+direction of every Postgres type, and full and incremental reads; then change data capture,
+opened by its four spikes.
+
+| | The line | Done for the destination by | Owed by the source |
+|---|---|---|---|
+| 1 | One crate with the module cut of the Postgres connector's; one shipped binary whose `main` only serves; one certify binary behind a feature | `crates/nurt-connector-postgres/`: `src/lib.rs` and its modules, `src/bin/nurt-connector-postgres.rs`, `src/bin/nurt-connector-postgres-certify.rs` behind `certify` in `Cargo.toml`; `tests/it/shipped.rs`, which `just shipped` runs; [ADR 0002](adr/0002-one-crate-a-connector.md) | The `source` module, on the same `config`, `connect` and `types`, served by the same binaries |
+| 2 | A configuration type with a JSON Schema, every credential a `Secret`, unknown fields refused, and every refusal a typed `Config` error that quotes no value | `src/config.rs`, `src/config/tls.rs`, `src/config/login.rs`, `PostgresDestinationConfig` in `src/destination.rs`; `src/config/tests.rs`; `tests/it/session.rs`; `fuzz/fuzz_targets/postgres_config.rs` | The source's fields: the schemas it reads, the publication, the slot and whether to create it, and each table's cursor column and columns read as text |
+| 3 | `check` succeeds exactly when a run can read or write, and names the missing grant when it cannot | `check` in `src/destination.rs`, `prepared` and `granted` in `src/destination/session.rs`; `tests/it/session.rs`: `check_names_a_missing_grant`, `check_names_a_missing_usage`, `check_passes_exactly_when_open_does`, `the_guides_grants_are_what_check_needs` | The source's `check`: `CONNECT`, `USAGE` and `SELECT` for a queried source, and the `REPLICATION` attribute, the publication, the slot and each published table's replica identity for change data capture |
+| 4 | Certification of each role in the three placements: in process, spawned, and listening over mutual TLS | `tests/it/certify.rs` in process, `tests/it/wire.rs` spawned and listening, `crates/connectors-testkit/src/certify.rs`; `just certify` and CI's `certify` job | The queried source's and the change source's certification, each with the report the design expects of it |
+| 5 | A type table in the user's guide, generated from or checked by a test: every type of the system, what it lands as, and what is refused | [types](connectors/postgres/types.md), `src/types.rs`; `src/types/tests/guide.rs`, `the_type_table_in_the_guide_is_the_code_s`; the round trips against Postgres in `src/types/tests/server.rs` | The read direction of every Postgres type: numerics with and without precision and their special values, times and intervals, arrays, enums, domains, ranges, composites, network and geometric types and extensions' types, and the `as_text` way out, in the same table |
+| 6 | Fuzz targets for every decoder of bytes the connector does not control | `fuzz/fuzz_targets/postgres_copy_decode.rs`, the binary `COPY` decoder; `fuzz/fuzz_targets/postgres_config.rs`, the configuration and its `dsn`; `just fuzz` and the nightly `fuzz` job | The `pgoutput` decoder. Owed now as well: the login follower, `src/connect/login.rs`, reads the server's login messages and has no fuzz target of its own, which the decision to inspect the login asked for |
+| 7 | Fault tests: the connector killed, its connections cut, the system restarted, each converging to every row once | `tests/it/faults.rs`: connections cut while staging and at each point of a commit, Postgres restarted, a statement stalled past its timeout; `tests/it/commit/faults.rs`, `tests/it/writer/faults.rs`; the testkit's proxy, `crates/connectors-testkit/src/postgres/proxy.rs`. Planned in `tests/it/faults.rs`, in work not yet on this branch: the shipped binary killed during a run, and a full disk; and the nightly runs of the faults | The source's faults, and change data capture's: the slot dropped, and the slot never ahead of the destination through every kill |
+| 8 | A secret scan: no credential in any error, log, span or report, checked by a test that plants one at every boundary | Planned in `tests/it/secrets.rs`, `no_secret_leaves_the_connector`, in work not yet on this branch | The source's boundaries in the same scan |
+| 9 | Benchmarks with a bare-system baseline, and a record in `docs/perf` with its machine, method, commit and range | Planned in `benches/destination.rs`, `crates/connectors-testkit/src/bench.rs` and `docs/perf/postgres-destination.md`, in work not yet on this branch; the record's measured rounds wait for an idle machine | The source's benches, a snapshot's rows a second against a bare `COPY … TO STDOUT` and changes a second against `pg_recvlogical`, with their records |
+| 10 | Examples that run with one command, print what their README shows, and are tested | `examples/rust/postgres-load/`: its README, `src/main.rs`, `nurt.yaml`, `compose.yaml` and `tests/it/main.rs`; `just examples` and CI's `examples` job | `postgres/query`, a table into SQLite in full and then incrementally, and `postgres/replicate`, Postgres into Postgres by change data capture while rows change |
+| 11 | A user's guide: setup of the system, least-privilege grants, every configuration field, the type table, and the limits | [`docs/connectors/postgres/`](connectors/postgres/README.md): [the destination](connectors/postgres/destination.md) and [types](connectors/postgres/types.md) | The source's page: its grants, fields, how each table is read and what each read assumes, and the limits of a shared slot |
+| 12 | A decision record for each choice a later connector would otherwise make again | [ADR 0001](adr/0001-the-postgres-dialect.md), the dialect and what the destination declares; [0002](adr/0002-one-crate-a-connector.md), one crate a connector; [0003](adr/0003-the-testkit-starts-servers-with-the-container-cli.md), the testkit's server; [0004](adr/0004-a-session-owns-one-connection-and-writers-share-a-pool.md), sessions and the pool; [0005](adr/0005-staging-by-binary-copy-through-stage-bulk.md), staging by binary `COPY` | A record of each spike that opens change data capture, of the replication transport, and of the slot shared by a source's streams |
+
+## For a later connector
+
+Copy the layout and the checks, then each line's files in turn:
+
+- the workspace, its lints, `justfile`, `mise.toml`, `deny.toml` and the workflows, which mirror
+  the engine's, with `STYLE.md` checked against the engine's at the commit the workspace names;
+- `crates/connectors-testkit`, which holds only what a second connector would also use, and
+  takes a module of its own for another system's server;
+- a crate cut as [ADR 0002](adr/0002-one-crate-a-connector.md) says, its tests where they reach
+  what they test;
+- an example in `examples/rust`, its README's console block checked by its test;
+- a guide in `docs/connectors/<name>`, its type table checked by a test.
+
+A connector meets the checklist line by line, and a line it cannot meet is a gap to close,
+named here, not a line to drop.

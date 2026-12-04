@@ -10,9 +10,18 @@ examples' workspace, `examples/rust/Cargo.toml`.
 
 ## Connectors
 
-| Connector | Crate | Status |
-|---|---|---|
-| Postgres | `nurt-connector-postgres` | in progress |
+| Connector | Id and crate | Status | Guide | Example |
+|---|---|---|---|---|
+| Postgres | `sh.nurt.postgres`, `nurt-connector-postgres` | destination complete; source to come | [docs/connectors/postgres](docs/connectors/postgres/README.md) | [postgres-load](examples/rust/postgres-load) |
+
+## Documentation
+
+- [The user's guides](docs/connectors), one directory a connector: setting up the system, the
+  configuration, the type table and the limits.
+- [The examples](examples/README.md), each run with one command and tested.
+- [The decision records](docs/adr), each choice a later connector would otherwise make again.
+- [The blueprint](docs/blueprint.md): the checklist a connector meets, each line with the files
+  that show it done for Postgres, and what is still owed.
 
 ## Commands
 
