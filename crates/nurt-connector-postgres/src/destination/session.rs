@@ -2,8 +2,8 @@
 //! discards and commits that run on it, each one transaction at `READ COMMITTED`.
 //!
 //! The fence row's `FOR UPDATE` orders two sessions: a transaction that reads it waits for the
-//! one that holds it, then sees what that one committed. Each transaction takes its locks in the
-//! order `serialize_pipeline` documents, so no two wait for each other.
+//! one that holds it, then sees what that one committed. What keeps two transactions from
+//! waiting for each other on it is the order of locks [`serialize_pipeline`] documents.
 
 mod commit;
 pub(super) mod owners;
@@ -122,12 +122,15 @@ pub(super) async fn begin(client: &mut Client) -> Result<Transaction<'_>> {
 /// Takes the lock of `pipeline`'s sessions in `schema`, which the transaction's end releases, so
 /// two sessions of one pipeline run their transactions one after the other.
 ///
-/// Every transaction takes its locks in one order, so no two wait for each other: this lock
-/// first; then the schema's ([`serialize`]), where the transaction changes a table's or the
-/// catalog's schema; then the pipeline's fence row; then tables. `open`, `apply_schema`,
-/// `writer`, `discard_staged` and every commit take this lock, and a commit takes the schema's
-/// only where it drops a table or swaps a generation in. `check`, which serves no pipeline, takes
-/// the schema's alone; a flush takes neither, since it changes no schema and reads no fence row.
+/// Every transaction that takes this lock takes it first. The schema's lock ([`serialize`]),
+/// where the transaction takes it, comes next, and no transaction locks a pipeline's fence row
+/// without holding that pipeline's lock first, so the sessions of one pipeline reach its fence row
+/// one at a time.
+///
+/// `open`, `apply_schema`, `writer`, `discard_staged` and every commit take this lock, and a
+/// commit takes the schema's only where it drops a table or swaps a generation in. `check`, which
+/// serves no pipeline, takes the schema's alone; a flush takes neither, since it changes no
+/// schema and reads no fence row.
 pub(super) async fn serialize_pipeline(
     tx: &Transaction<'_>,
     schema: &str,
@@ -137,8 +140,8 @@ pub(super) async fn serialize_pipeline(
 }
 
 /// Takes the lock every transaction that changes a table's or the catalog's schema in `schema`
-/// takes before the fence row and the tables, which the transaction's end releases: two such
-/// transactions run one after the other, so neither meets a table or a type the other is
+/// takes, after its pipeline's lock where it takes one, which the transaction's end releases: two
+/// such transactions run one after the other, so neither meets a table or a type the other is
 /// creating.
 pub(super) async fn serialize(tx: &Transaction<'_>, schema: &str) -> Result<()> {
     advisory(tx, format!("{LOCK_NAMESPACE}{schema}")).await
