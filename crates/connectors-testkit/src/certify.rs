@@ -19,7 +19,7 @@ type Dropping = Box<dyn Fn(&TableRef, &str) -> BoxFuture<'static, Result<()>> + 
 pub struct ReadingProbe<D> {
     reader: Arc<dyn PublishedReader>,
     drop: Dropping,
-    destination: PhantomData<D>,
+    destination: PhantomData<fn() -> D>,
 }
 
 impl<D: ReadBack> ReadingProbe<D> {
