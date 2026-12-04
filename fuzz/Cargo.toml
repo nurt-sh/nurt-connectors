@@ -29,5 +29,12 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "postgres_login"
+path = "fuzz_targets/postgres_login.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]
 members = ["."]

@@ -123,7 +123,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [postgres_copy_decode, postgres_config]
+        target: [postgres_copy_decode, postgres_config, postgres_login]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

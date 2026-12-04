@@ -23,14 +23,14 @@ const SASL: i32 = 10;
 
 /// Which of the two weaker ways of logging in the configuration allows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Allowed {
-    pub(super) cleartext: bool,
-    pub(super) md5: bool,
+pub(crate) struct Allowed {
+    pub(crate) cleartext: bool,
+    pub(crate) md5: bool,
 }
 
 /// A way of logging in that the server asked for and the configuration does not allow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Method {
+pub(crate) enum Method {
     /// The password sent as it is.
     Cleartext,
     /// The password sent as an MD5 digest.
@@ -39,7 +39,7 @@ pub(super) enum Method {
 
 /// Why a connection ends before the driver sees the server's request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Stop {
+pub(crate) enum Stop {
     /// The server asked for a way of logging in that is not allowed.
     Refused(Method),
     /// The server's messages are not the protocol's.
@@ -48,7 +48,7 @@ pub(super) enum Stop {
 
 /// How far the login has gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Progress {
+pub(crate) enum Progress {
     /// The server has not yet said the login is done.
     Following,
     /// `AuthenticationOk` went by: nothing more is followed.
@@ -80,7 +80,7 @@ enum Place {
 /// It holds at most nine bytes, whatever the server sends, and passes none of them on: the
 /// stream does that unchanged.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Follower {
+pub(crate) struct Follower {
     place: Place,
     asked: bool,
 }
@@ -99,12 +99,12 @@ impl Default for Follower {
 
 impl Follower {
     /// Whether the server has asked for a password, in any way.
-    pub(super) fn asked_for_password(&self) -> bool {
+    pub(crate) fn asked_for_password(&self) -> bool {
         self.asked
     }
 
     /// Follows `bytes`, the next ones the server sent, under what `allowed` says.
-    pub(super) fn follow(&mut self, bytes: &[u8], allowed: Allowed) -> Result<Progress, Stop> {
+    pub(crate) fn follow(&mut self, bytes: &[u8], allowed: Allowed) -> Result<Progress, Stop> {
         if let Place::Stopped(stop) = self.place {
             return Err(stop);
         }

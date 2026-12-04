@@ -4,7 +4,7 @@
 //! The destination and the sources dial only through this.
 
 mod errors;
-mod login;
+pub(crate) mod login;
 mod pool;
 #[cfg(test)]
 pub(crate) mod tests;

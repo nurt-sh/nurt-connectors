@@ -111,7 +111,12 @@ style-check: engine-checkout
 # `postgres_copy_decode` is handed inputs of at most 64 KiB, a header, columns, cuts and a stream,
 # from which it holds at most the stream, a batch of 32 rows and the buffers that grow to hold
 # them, none near 2 MiB: an allocation of that size in one call is the decoder allocating what a
-# field's length says, which no input of that size holds, and is a finding
+# field's length says, which no input of that size holds, and is a finding. `postgres_login` is
+# handed the same, a count of cuts, the cuts and a stream, from which it holds the cuts and, in four
+# runs of the inspector, nine bytes each: the 8 KiB limit on an authentication message is the
+# most any input can make a follower hold, and 1 MiB is far above that and far below the 2 GiB a
+# message's length can name, so an allocation of that size in one call is the inspector buffering
+# what a length says, and is a finding
 fuzz target seconds="60":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -122,6 +127,7 @@ fuzz target seconds="60":
     if [[ -d "$seeds" ]]; then corpora+=("$seeds"); fi
     options=(-max_total_time={{ seconds }})
     if [[ "{{ target }}" == postgres_copy_decode ]]; then options+=(-max_len=65536 -malloc_limit_mb=2); fi
+    if [[ "{{ target }}" == postgres_login ]]; then options+=(-max_len=65536 -malloc_limit_mb=1); fi
     cd fuzz
     cargo +{{ nightly }} fuzz run {{ target }} --target "$(rustc -vV | sed -n 's/host: //p')" "${corpora[@]}" -- "${options[@]}"
 
