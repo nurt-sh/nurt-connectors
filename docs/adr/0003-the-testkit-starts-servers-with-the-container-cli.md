@@ -39,9 +39,11 @@ makes it fail instead, as CI's Linux jobs set it.
 **One server serves TLS and plain connections on one port.** It runs with `ssl=on`, a CA and a
 certificate for `localhost` the testkit makes at start, and a `pg_hba.conf` that asks every role
 for `scram-sha-256` either way, with a line each for roles that log in by MD5 or by password, so
-the tests of those refusals run on it too. The TLS tests verify against its CA, and the tests
-that cut connections reach it in the clear through the testkit's proxy, which reads the protocol.
-One container serves both.
+the tests of those refusals run on it too, and one for roles that log in over TLS by a
+certificate. Only a server a test takes for itself, `Postgres::asking_for_certificates`, asks each
+client over TLS for a certificate, and refuses one its CA did not sign; the run's server asks for
+none. The TLS tests verify against its CA, and the tests that cut connections reach it in the
+clear through the testkit's proxy, which reads the protocol. One container serves both.
 
 **One server for a whole run,** since a server a test process keeps would be a server a test.
 `just test`, `just certify`, `just examples`, `just coverage` and `just mutants-diff` source
@@ -56,10 +58,10 @@ run's server is not.
 **Nothing outlives its run,** which the testkit sees to itself, as a library's reaper would. A
 container runs with a label naming the process that owns it, and without `--rm`, so one whose
 server ends while it starts keeps what it wrote, which the start reports at once. A watchdog
-removes the container, its volume and its private directory, which holds its CA, its server's
-key and its `pg_hba.conf`, once that process ends, however it ends; each start sweeps away the
-labelled containers and volumes, and the private directories, whose owner is gone; and the binary
-removes its container when the recipe that started it ends or is killed.
+removes the container, its volume and its private directory, which holds its CA and the CA's
+key, its server's key and its `pg_hba.conf`, once that process ends, however it ends; each start
+sweeps away the labelled containers and volumes, and the private directories, whose owner is
+gone; and the binary removes its container when the recipe that started it ends or is killed.
 
 An owner is told by its process id, which the sweep looks up in its own pid namespace. The
 testkit assumes that the processes sharing a runtime's daemon share one pid namespace, as on a
