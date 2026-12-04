@@ -1,17 +1,17 @@
 use std::sync::Arc;
 
 use arrow_array::builder::{FixedSizeBinaryBuilder, StringDictionaryBuilder};
-use arrow_array::types::Int8Type;
+use arrow_array::types::{ArrowDictionaryKeyType, Int8Type};
 use arrow_array::{
     ArrayRef, BinaryArray, BinaryViewArray, BooleanArray, Date32Array, Date64Array,
     Decimal128Array, Decimal256Array, DictionaryArray, DurationMicrosecondArray,
     FixedSizeBinaryArray, Float32Array, Float64Array, Int8Array, Int16Array, Int32Array,
-    Int64Array, LargeBinaryArray, LargeStringArray, RecordBatch, StringArray, StringViewArray,
-    Time32MillisecondArray, Time32SecondArray, Time64MicrosecondArray, Time64NanosecondArray,
-    TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
-    TimestampSecondArray, new_empty_array,
+    Int64Array, LargeBinaryArray, LargeStringArray, PrimitiveArray, RecordBatch, StringArray,
+    StringViewArray, Time32MillisecondArray, Time32SecondArray, Time64MicrosecondArray,
+    Time64NanosecondArray, TimestampMicrosecondArray, TimestampMillisecondArray,
+    TimestampNanosecondArray, TimestampSecondArray, new_empty_array,
 };
-use arrow_buffer::i256;
+use arrow_buffer::{ArrowNativeType as _, i256};
 use arrow_schema::{DataType, Field, Schema};
 use bytes::BytesMut;
 use nurt_connector::{ConnectorError, ConnectorErrorKind, DecimalType, LogicalType, TimeUnit};
@@ -19,7 +19,7 @@ use proptest::prelude::*;
 
 use super::{
     TEXT_UNSTORABLE, TYPE_UNSTORABLE, VALUE_OUT_OF_RANGE, VALUE_UNREPRESENTABLE, encode, length,
-    numeric_to_sql, storable,
+    numeric_to_sql, storable, within,
 };
 use crate::types::{self, JsonColumn, Native};
 
@@ -923,13 +923,26 @@ fn jsonb_takes_what_postgres_holds() {
 }
 
 #[test]
-fn jsonb_refuses_what_postgres_does_not_hold() {
-    let refused_texts = [
+fn jsonb_refuses_an_escaped_nul_as_text() {
+    let escapes = [
         r#""\u0000""#,
         r#"{"\u0000":1}"#,
         r#"["a", "b\u0000c"]"#,
         r#"["\\", "\u0000"]"#,
         r#""\"\u0000 is written""#,
+    ];
+    for text in escapes {
+        let array: ArrayRef = Arc::new(StringArray::from(vec![text]));
+        let batch = batch(vec![json("j", array)]);
+        let error = refused(&batch, &[Native::Jsonb]);
+        assert_eq!(error.code(), Some(TEXT_UNSTORABLE), "{text}");
+        assert!(storable(&batch, &[Native::Json]).is_ok(), "{text}");
+    }
+}
+
+#[test]
+fn jsonb_refuses_what_postgres_does_not_hold() {
+    let refused_texts = [
         "1e131072",
         "-1e131072",
         "10e131071",
@@ -1030,7 +1043,7 @@ fn a_numeric_is_grouped_from_its_point() {
         written(value(12_345), 2, 2),
         [0, 2, 0, 0, 0, 0, 0, 2, 0, 123, 0x11, 0x94]
     );
-    // 0.005: 50 ten-thousandths, weight -1.
+    // Five thousandths: 50 ten-thousandths, weight -1.
     assert_eq!(
         written(value(5), 3, 3),
         [0, 1, 0xff, 0xff, 0, 0, 0, 3, 0, 50]
@@ -1115,4 +1128,74 @@ fn a_sliced_batch_writes_its_own_rows() {
     let error = refused(&whole.slice(1, 3), &natives);
     assert_eq!(error.code(), Some(TEXT_UNSTORABLE));
     assert!(error.to_string().contains("\"w\", row 1:"), "{error}");
+}
+
+#[test]
+fn a_row_past_what_postgres_forms_is_refused() {
+    // Rows of ten bytes at most, counted in their text and bytes; other columns count nothing.
+    let texts = StringArray::from(vec![Some("aaaaa"), Some("aaaaaa"), None, Some("")]);
+    let blobs: Vec<Option<&[u8]>> = vec![Some(b"bbbbb"), Some(b"bbbb"), Some(b"0123456789a"), None];
+    let json = StringArray::from(vec![Some("[1]"), None, None, Some("12345678901")]);
+    let columns = vec![
+        plain("t", Arc::new(texts)),
+        plain("y", Arc::new(BinaryArray::from(blobs))),
+        plain("n", Arc::new(Int64Array::from(vec![1, 2, 3, 4]))),
+        column("j", Arc::new(json), Some(&LogicalType::Json)),
+    ];
+    let natives = [Native::Text, Native::Bytea, Native::BigInt, Native::Jsonb];
+    let whole = batch(columns);
+    // Each of the first two rows is ten bytes but for its JSON; the third is eleven.
+    let error = within(&whole.slice(0, 3), &natives, 10).expect_err("a row too long");
+    assert_eq!(error.code(), Some(VALUE_OUT_OF_RANGE));
+    assert!(
+        error.to_string().contains("column \"y\", row 2:"),
+        "{error}"
+    );
+    within(&whole.slice(1, 1), &natives, 10).expect("ten bytes");
+    let error = within(&whole.slice(0, 1), &natives, 12).expect_err("13 bytes with its JSON");
+    assert!(
+        error.to_string().contains("column \"j\", row 0:"),
+        "{error}"
+    );
+    within(&whole.slice(0, 1), &natives, 13).expect("13 bytes");
+    let error = within(&whole.slice(3, 1), &natives, 10).expect_err("JSON alone too long");
+    assert!(
+        error.to_string().contains("column \"j\", row 0:"),
+        "{error}"
+    );
+}
+
+/// `values` keyed by `keys` of the key type `K`.
+fn keyed<K: ArrowDictionaryKeyType>(keys: Vec<Option<usize>>, values: &ArrayRef) -> ArrayRef {
+    let key = |key: usize| K::Native::from_usize(key).expect("a small key");
+    let keys = PrimitiveArray::<K>::from_iter(keys.into_iter().map(|index| index.map(key)));
+    let dictionary =
+        DictionaryArray::<K>::try_new(keys, Arc::clone(values)).expect("keys in range");
+    Arc::new(dictionary)
+}
+
+#[test]
+fn a_dictionary_of_any_key_type_is_read() {
+    use arrow_array::types::{
+        Int16Type, Int32Type, Int64Type, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
+    };
+    let values: ArrayRef = Arc::new(StringArray::from(vec!["x", "y"]));
+    let texts = StringArray::from(vec![Some("y"), None, Some("x")]);
+    let expected = encoded(&batch(vec![plain("t", Arc::new(texts))]), &[Native::Text]);
+    let keys = || vec![Some(1), None, Some(0)];
+    let dictionaries = [
+        keyed::<Int8Type>(keys(), &values),
+        keyed::<Int16Type>(keys(), &values),
+        keyed::<Int32Type>(keys(), &values),
+        keyed::<Int64Type>(keys(), &values),
+        keyed::<UInt8Type>(keys(), &values),
+        keyed::<UInt16Type>(keys(), &values),
+        keyed::<UInt32Type>(keys(), &values),
+        keyed::<UInt64Type>(keys(), &values),
+    ];
+    for dictionary in dictionaries {
+        let described = dictionary.data_type().to_string();
+        let batch = batch(vec![plain("t", dictionary)]);
+        assert_eq!(encoded(&batch, &[Native::Text]), expected, "{described}");
+    }
 }

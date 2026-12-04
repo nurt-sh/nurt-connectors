@@ -19,14 +19,13 @@ use arrow_array::types::{
     Date32Type, Decimal128Type, Decimal256Type, Float32Type, Float64Type, Int8Type, Int16Type,
     Int32Type, Int64Type, Time32MillisecondType, Time32SecondType, Time64MicrosecondType,
     Time64NanosecondType, TimestampMicrosecondType, TimestampMillisecondType,
-    TimestampNanosecondType, TimestampSecondType,
+    TimestampNanosecondType, TimestampSecondType, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
 };
 use arrow_array::{
-    AnyDictionaryArray, Array, ArrayRef, BinaryArray, BinaryViewArray, BooleanArray,
-    FixedSizeBinaryArray, LargeBinaryArray, LargeStringArray, RecordBatch, StringArray,
-    StringViewArray,
+    Array, ArrayRef, BinaryArray, BinaryViewArray, BooleanArray, FixedSizeBinaryArray,
+    LargeBinaryArray, LargeStringArray, RecordBatch, StringArray, StringViewArray,
 };
-use arrow_buffer::{ScalarBuffer, i256};
+use arrow_buffer::{NullBuffer, ScalarBuffer, i256};
 use arrow_schema::{DataType, Field, TimeUnit};
 use bytes::{BufMut as _, BytesMut};
 use nurt_connector::{ConnectorError, DecimalType, LogicalType, Result};
@@ -37,12 +36,12 @@ use super::{
     POSTGRES_EPOCH_MICROS,
 };
 
-/// The code of a text value holding a NUL, which Postgres's text does not store.
+/// The code of text holding a NUL, or JSON escaping one, which Postgres's text does not store.
 pub(crate) const TEXT_UNSTORABLE: &str = "text_unstorable";
 
 /// The code of a value outside what its column stores: a date or a timestamp outside Postgres's
-/// calendar, a time outside a day, a decimal of more digits than its column, a JSON value `jsonb`
-/// does not hold, or a value longer than a field.
+/// calendar, a time outside a day, a decimal of more digits than its column, a JSON number
+/// `jsonb` does not hold, or a value that takes its row past what Postgres stores.
 pub(crate) const VALUE_OUT_OF_RANGE: &str = "value_out_of_range";
 
 /// The code of a time or a timestamp finer than the microsecond, which Postgres keeps.
@@ -83,22 +82,42 @@ const JSONB_SCALE: i64 = 16_383;
 /// The highest power of ten a `jsonb` number's leading digit may have: base-10000 weight 32767.
 const JSONB_POWER: i64 = 131_071;
 
+/// The most bytes of text and bytes one row may hold.
+///
+/// Postgres forms a row whole, before it moves long values out of line, in one allocation of at
+/// most 1 GiB less a byte, and moves no value out of line near 1 GiB; past either it fails with
+/// an internal error (SQLSTATE `XX000`). It stores a row of 1,000,000,000 bytes, compressible or
+/// not, and the rest of a row, of fixed widths, numerics of at most 50 bytes and headers, takes
+/// far less than what lies between.
+const MAX_ROW: usize = 1_000_000_000;
+
 /// Checks that the destination can store every value of `batch`'s columns as `columns` declares
 /// them, before anything is sent.
 ///
 /// A refusal is a `Data` error naming the column, and the row's index in the batch where one row
 /// is refused, never the value: `type_unstorable` for a column of an Arrow type its table's column
-/// does not hold, `text_unstorable` for text holding a NUL, `value_out_of_range` for a value
-/// outside what its column stores, and `value_unrepresentable` for a time or a timestamp finer
-/// than a microsecond.
+/// does not hold, `text_unstorable` for text holding or JSON escaping a NUL, `value_out_of_range`
+/// for a value outside what its column stores or a row longer than Postgres stores, and
+/// `value_unrepresentable` for a time or a timestamp finer than a microsecond.
 pub(crate) fn storable(batch: &RecordBatch, columns: &[Native]) -> Result<()> {
+    within(batch, columns, MAX_ROW)
+}
+
+/// [`storable`], with rows of at most `limit` bytes of text and bytes.
+fn within(batch: &RecordBatch, columns: &[Native], limit: usize) -> Result<()> {
+    let mut sizes = vec![0; batch.num_rows()];
     for column in resolved(batch, columns)? {
-        for row in 0..batch.num_rows() {
-            if let Some(index) = column.rows.value(row) {
-                column
-                    .values
-                    .check(index)
-                    .map_err(|refusal| refusal.at(column.name, row))?;
+        for (row, size) in sizes.iter_mut().enumerate() {
+            let Some(index) = column.rows.value(row) else {
+                continue;
+            };
+            column
+                .values
+                .check(index)
+                .map_err(|refusal| refusal.at(column.name, row))?;
+            *size += column.values.bytes(index);
+            if *size > limit {
+                return Err(Refusal::Long.at(column.name, row));
             }
         }
     }
@@ -108,9 +127,10 @@ pub(crate) fn storable(batch: &RecordBatch, columns: &[Native]) -> Result<()> {
 /// Appends `batch`'s rows to `out` as binary COPY tuples, each starting with `leading`, already
 /// encoded as `leading_fields` fields.
 ///
-/// Writes no header and no trailer. `batch` is one [`storable`] accepted. A date, a time or a timestamp it would refuse is refused
-/// here alike, since writing one converts it; any other value it would refuse reaches Postgres,
-/// which refuses it.
+/// Writes no header and no trailer. `batch` is one [`storable`] accepted. A date, a time or a
+/// timestamp it would refuse is refused here alike, since writing one converts it; any other value
+/// it would refuse reaches Postgres, which refuses it. After an error `out` holds part of a tuple,
+/// and is to be dropped.
 pub(crate) fn encode(
     batch: &RecordBatch,
     columns: &[Native],
@@ -177,6 +197,8 @@ enum Refusal {
     OutOfRange,
     /// A time or a timestamp finer than a microsecond.
     Unrepresentable,
+    /// A value that takes its row past [`MAX_ROW`].
+    Long,
 }
 
 impl Refusal {
@@ -191,6 +213,10 @@ impl Refusal {
             Self::Unrepresentable => (
                 VALUE_UNREPRESENTABLE,
                 "is finer than the microsecond Postgres keeps",
+            ),
+            Self::Long => (
+                VALUE_OUT_OF_RANGE,
+                "takes its row past the bytes Postgres stores in a row",
             ),
         };
         ConnectorError::data(format!("column {column:?}, row {row}: the value {reason}"))
@@ -209,12 +235,24 @@ impl<'a> Column<'a> {
     /// `array`, the column `field` names, as the column of `native` takes it; a `Data` error
     /// where that column does not hold its type.
     fn new(field: &'a Field, array: &'a ArrayRef, native: Native) -> Result<Self> {
-        let (rows, values) = match array.as_any_dictionary_opt() {
-            Some(dictionary) => (Rows::keyed(dictionary), dictionary.values()),
-            None => (Rows::Own(array.as_ref()), array),
+        let (rows, values) = if let Some(dictionary) = array.as_any_dictionary_opt() {
+            let values = dictionary.values();
+            let keys = Keys::new(dictionary.keys()).map(|keys| (keys, values.nulls()));
+            let nulls = dictionary.keys().nulls();
+            (
+                keys.map(|keys| Rows {
+                    nulls,
+                    keys: Some(keys),
+                }),
+                values,
+            )
+        } else {
+            let nulls = array.nulls();
+            (Some(Rows { nulls, keys: None }), array)
         };
         let extension = nurt_connector::Field::extension_type(field);
-        let values = Values::new(native, values.as_ref(), extension.as_ref()).ok_or_else(|| {
+        let values = Values::new(native, values.as_ref(), extension.as_ref());
+        let rows_and_values = rows.zip(values).ok_or_else(|| {
             ConnectorError::data(format!(
                 "column {:?}: its Arrow type {} is not one a column of {native} holds",
                 field.name(),
@@ -222,6 +260,7 @@ impl<'a> Column<'a> {
             ))
             .with_code(TYPE_UNSTORABLE)
         })?;
+        let (rows, values) = rows_and_values;
         Ok(Self {
             name: field.name(),
             values,
@@ -231,47 +270,70 @@ impl<'a> Column<'a> {
 }
 
 /// Which value of its column each row holds.
-enum Rows<'a> {
-    /// Its own, unless it is null.
-    Own(&'a dyn Array),
-    /// The value its dictionary key names, unless the key or the value is null.
-    Keyed {
-        keys: &'a dyn Array,
-        values: &'a dyn Array,
-        indexes: Vec<usize>,
-    },
+struct Rows<'a> {
+    /// Which rows are null: the column's own, or a dictionary's keys'.
+    nulls: Option<&'a NullBuffer>,
+    /// For a dictionary, its keys, and which of the values they name are null.
+    keys: Option<(Keys<'a>, Option<&'a NullBuffer>)>,
 }
 
-impl<'a> Rows<'a> {
-    fn keyed(dictionary: &'a dyn AnyDictionaryArray) -> Self {
-        let values = dictionary.values().as_ref();
-        // A dictionary of no values has no key that is not null, and `normalized_keys` panics on
-        // it.
-        let indexes = if values.is_empty() {
-            Vec::new()
-        } else {
-            dictionary.normalized_keys()
-        };
-        Self::Keyed {
-            keys: dictionary.keys(),
-            values,
-            indexes,
-        }
-    }
-
+impl Rows<'_> {
     /// The index of the value `row` holds, none where it holds a null.
     fn value(&self, row: usize) -> Option<usize> {
-        match self {
-            Self::Own(array) => array.is_valid(row).then_some(row),
-            Self::Keyed {
-                keys,
-                values,
-                indexes,
-            } => {
-                let index = *indexes.get(row)?;
-                (keys.is_valid(row) && values.is_valid(index)).then_some(index)
-            }
+        if self.nulls.is_some_and(|nulls| nulls.is_null(row)) {
+            return None;
         }
+        let Some((keys, nulls)) = self.keys else {
+            return Some(row);
+        };
+        let index = keys.index(row);
+        (!nulls.is_some_and(|nulls| nulls.is_null(index))).then_some(index)
+    }
+}
+
+/// A dictionary's keys, of any of the integer types Arrow keys a dictionary with.
+#[derive(Clone, Copy)]
+enum Keys<'a> {
+    I8(&'a ScalarBuffer<i8>),
+    I16(&'a ScalarBuffer<i16>),
+    I32(&'a ScalarBuffer<i32>),
+    I64(&'a ScalarBuffer<i64>),
+    U8(&'a ScalarBuffer<u8>),
+    U16(&'a ScalarBuffer<u16>),
+    U32(&'a ScalarBuffer<u32>),
+    U64(&'a ScalarBuffer<u64>),
+}
+
+impl<'a> Keys<'a> {
+    fn new(keys: &'a dyn Array) -> Option<Self> {
+        use DataType as D;
+        Some(match keys.data_type() {
+            D::Int8 => Self::I8(keys.as_primitive::<Int8Type>().values()),
+            D::Int16 => Self::I16(keys.as_primitive::<Int16Type>().values()),
+            D::Int32 => Self::I32(keys.as_primitive::<Int32Type>().values()),
+            D::Int64 => Self::I64(keys.as_primitive::<Int64Type>().values()),
+            D::UInt8 => Self::U8(keys.as_primitive::<UInt8Type>().values()),
+            D::UInt16 => Self::U16(keys.as_primitive::<UInt16Type>().values()),
+            D::UInt32 => Self::U32(keys.as_primitive::<UInt32Type>().values()),
+            D::UInt64 => Self::U64(keys.as_primitive::<UInt64Type>().values()),
+            _ => return None,
+        })
+    }
+
+    /// The index of the value the key of `row`, which is not null, names.
+    fn index(self, row: usize) -> usize {
+        let index = match self {
+            Self::I8(keys) => usize::try_from(keys[row]).ok(),
+            Self::I16(keys) => usize::try_from(keys[row]).ok(),
+            Self::I32(keys) => usize::try_from(keys[row]).ok(),
+            Self::I64(keys) => usize::try_from(keys[row]).ok(),
+            Self::U8(keys) => Some(usize::from(keys[row])),
+            Self::U16(keys) => Some(usize::from(keys[row])),
+            Self::U32(keys) => usize::try_from(keys[row]).ok(),
+            Self::U64(keys) => usize::try_from(keys[row]).ok(),
+        };
+        index
+            .expect("Arrow checks that a key that is not null names one of its dictionary's values")
     }
 }
 
@@ -366,23 +428,37 @@ impl<'a> Values<'a> {
             | Self::BigInt(_)
             | Self::Real(_)
             | Self::Double(_)
+            | Self::Bytea(_)
             | Self::Uuid(_) => Ok(()),
             Self::Numeric(numerics) => numerics.check(index),
-            Self::Text(texts) => {
-                let text = texts.value(index);
-                length(text.len())?;
-                without_nul(text)
-            }
+            Self::Text(texts) => without_nul(texts.value(index)),
             Self::Jsonb(texts) => {
                 let text = texts.value(index);
-                length(text.len() + 1)?;
                 without_nul(text)?;
                 jsonb(text.as_bytes())
             }
-            Self::Bytea(blobs) => length(blobs.value(index).len()).map(drop),
             Self::Date(days) => date(days[index]).map(drop),
             Self::Time(ticks) => time(ticks.micros(index)?).map(drop),
             Self::Timestamp(ticks) => timestamp(ticks.micros(index)?).map(drop),
+        }
+    }
+
+    /// The bytes of text or bytes the value at `index` holds; none for a value of fixed width.
+    fn bytes(&self, index: usize) -> usize {
+        match self {
+            Self::Text(texts) | Self::Jsonb(texts) => texts.value(index).len(),
+            Self::Bytea(blobs) => blobs.value(index).len(),
+            Self::Boolean(_)
+            | Self::SmallInt(_)
+            | Self::Integer(_)
+            | Self::BigInt(_)
+            | Self::Real(_)
+            | Self::Double(_)
+            | Self::Numeric(_)
+            | Self::Uuid(_)
+            | Self::Date(_)
+            | Self::Time(_)
+            | Self::Timestamp(_) => 0,
         }
     }
 
@@ -788,8 +864,9 @@ fn short(count: usize) -> i16 {
 /// What JSON text is scanned as: its bytes, each taken once.
 type Scan<'a> = Peekable<Copied<slice::Iter<'a, u8>>>;
 
-/// Refuses the JSON `text` where `jsonb` does not hold it: where a string escapes a NUL, which
-/// Postgres's text does not store, or a number lies past `numeric`, which `jsonb` keeps numbers as.
+/// Refuses the JSON `text` where `jsonb` does not hold it: as text where a string escapes a NUL,
+/// which Postgres's text does not store, and as out of range where a number lies past `numeric`,
+/// which `jsonb` keeps numbers as.
 ///
 /// Text that is not JSON is passed over as far as it can be, for Postgres to refuse.
 fn jsonb(text: &[u8]) -> Result<(), Refusal> {
@@ -816,7 +893,7 @@ fn string(scan: &mut Scan<'_>) -> Result<(), Refusal> {
                 if escaped == Some(b'u')
                     && [scan.next(), scan.next(), scan.next(), scan.next()] == nul
                 {
-                    return Err(Refusal::OutOfRange);
+                    return Err(Refusal::Nul);
                 }
             }
             _ => {}

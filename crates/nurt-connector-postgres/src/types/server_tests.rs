@@ -315,7 +315,7 @@ fn expected(native: Native, shape: &Shape, value: &Scalar) -> Result<Expected, &
         (Scalar::Utf8(text), ..) if text.contains('\0') => return Err(TEXT_UNSTORABLE),
         (Scalar::Utf8(text), ..) => Expected::Text(text.clone()),
         (Scalar::Json(json), Native::Jsonb, _) if escapes_nul(json) => {
-            return Err(VALUE_OUT_OF_RANGE);
+            return Err(TEXT_UNSTORABLE);
         }
         (Scalar::Json(json), Native::Jsonb, _) => Expected::Json(canon::json(json)),
         (Scalar::Json(json), ..) => Expected::Text(json.to_string()),
