@@ -27,5 +27,6 @@ tokio = { workspace = true, features = [
 tokio-postgres.workspace = true # reaches the server
 
 [dev-dependencies]
+futures-util.workspace = true          # the sink a COPY through the proxy is sent into
 rustls.workspace = true                # a client that trusts only the testkit's CA
 tokio-postgres-rustls.workspace = true # dials the server with verification on

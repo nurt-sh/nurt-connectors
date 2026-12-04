@@ -1,8 +1,10 @@
 //! The proxy: what it forwards, and where it cuts a connection or holds its bytes back.
 
+use std::pin::pin;
 use std::time::Duration;
 
 use connectors_testkit::{Cut, Database, Postgres, Proxy};
+use futures_util::SinkExt as _;
 use rustls::{ClientConfig, RootCertStore};
 use tokio::task::JoinHandle;
 use tokio::time;
@@ -176,6 +178,28 @@ async fn a_cut_after_a_query_is_answered_returns_its_answer() {
     assert_eq!(answered(&before.expect("an answer")), ["1"]);
     assert_eq!(answered(&named.expect("an answer")), ["42"]);
     cut(after.map(drop));
+}
+
+#[tokio::test]
+async fn a_cut_after_a_copy_falls_on_the_query_it_names() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let (database, proxy, client) = proxied(postgres).await;
+    client.batch_execute("BEGIN").await.expect("a transaction");
+    // The extended protocol's copy, which syncs before its data and again after it.
+    for rows in [&b"1\n"[..], &b"2\n3\n"[..]] {
+        let sink = client
+            .copy_in::<_, &'static [u8]>("COPY t FROM STDIN")
+            .await
+            .expect("a copy");
+        let mut sink = pin!(sink);
+        sink.send(rows).await.expect("the rows are sent");
+        sink.as_mut().finish().await.expect("the copy ends");
+    }
+    proxy.cut_when(Cut::AfterSent("COMMIT"));
+    cut(client.batch_execute("COMMIT").await);
+    assert_eq!(rows(&database).await, 3, "the commit ran");
 }
 
 #[tokio::test]

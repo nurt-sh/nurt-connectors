@@ -8,6 +8,7 @@
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
@@ -15,11 +16,15 @@ use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
+use tokio::time;
 
 use super::Database;
 
 /// The address the proxy listens on.
 const LOOPBACK: &str = "127.0.0.1";
+
+/// How long the proxy waits after it failed to accept a connection, before it tries again.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 
 /// The codes a client sends in place of its startup message to ask for TLS, and for GSS
 /// encryption.
@@ -138,6 +143,8 @@ async fn accept(listener: TcpListener, upstream: (String, u16), shared: Arc<Shar
     let mut connections = JoinSet::new();
     loop {
         let Ok((client, _)) = listener.accept().await else {
+            // An error that lasts, as one of no file descriptors left, is waited out, not spun on.
+            time::sleep(ACCEPT_BACKOFF).await;
             continue;
         };
         let cuts = shared.cuts.subscribe();
@@ -167,14 +174,62 @@ async fn serve(
     }
 }
 
-/// The answers, by number, at which a connection's cuts fall, which its two directions share:
-/// the server answers each query, sync and function call with one `ReadyForQuery`.
+/// The answers, by number, at which a connection's cuts fall, which its two directions share.
+///
+/// The server answers the startup message, each query, each sync and each function call with one
+/// `ReadyForQuery`, but for a sync it reads in copy-in mode, which it ignores (see [`Asks`]).
 #[derive(Debug, Default)]
 struct Link {
     /// The answer that is held back, after which the connection is cut; 0 for none.
     held: AtomicU64,
     /// The answer after which, returned, the connection is cut; 0 for none.
     last: AtomicU64,
+    /// How many times the server entered copy-in mode, as its `CopyInResponse` says.
+    copies: AtomicU64,
+}
+
+/// What a client asked that the server answers with one `ReadyForQuery` each, counted as the
+/// server counts it.
+#[derive(Debug)]
+struct Asks {
+    /// The asks so far, the startup message's included, which is answered once the login is done.
+    asked: u64,
+    /// The syncs sent since the last Execute, while nothing else has been.
+    synced: Option<u64>,
+    /// The times the server entered copy-in mode that are counted here.
+    copies: u64,
+}
+
+impl Asks {
+    /// Counts a message of type `kind` the client sends.
+    ///
+    /// A copy-in the extended protocol starts enters copy-in mode at its Execute, so the server
+    /// ignores each sync sent right after it. The copy's first data, its end or its failure takes
+    /// those syncs back, where the server's `CopyInResponse` says the copy began: a `COPY` that
+    /// failed at its Execute entered no copy-in mode and answered them.
+    fn count(&mut self, kind: u8, link: &Link) {
+        match kind {
+            b'Q' | b'F' => {
+                self.asked += 1;
+                self.synced = None;
+            }
+            b'S' => {
+                self.asked += 1;
+                self.synced = self.synced.map(|synced| synced + 1);
+            }
+            b'E' => self.synced = Some(0),
+            b'H' => {}
+            b'd' | b'c' | b'f' => {
+                let entered = link.copies.load(Ordering::SeqCst);
+                if entered > self.copies {
+                    self.copies = entered;
+                    self.asked -= self.synced.unwrap_or(0);
+                }
+                self.synced = None;
+            }
+            _ => self.synced = None,
+        }
+    }
 }
 
 /// Forwards the client's startup message, then each message both ways, until one direction ends.
@@ -227,13 +282,16 @@ async fn frontend(
     (shared, link): (&Shared, &Link),
     mut stalled: watch::Receiver<bool>,
 ) -> io::Result<()> {
-    // The startup message is answered by a `ReadyForQuery` too, once the login is done.
-    let (mut message, mut asked) = (Vec::new(), 1);
+    let mut message = Vec::new();
+    let mut asks = Asks {
+        asked: 1,
+        synced: None,
+        copies: 0,
+    };
     loop {
         read_message(&mut from, &mut message).await?;
-        if matches!(message[0], b'Q' | b'S' | b'F') {
-            asked += 1;
-        }
+        asks.count(message[0], link);
+        let asked = asks.asked;
         let cut = if message[0] == b'Q' {
             shared.take(&message[5..])
         } else {
@@ -261,6 +319,10 @@ async fn backend(
     let (mut message, mut answered) = (Vec::new(), 0);
     loop {
         read_message(&mut from, &mut message).await?;
+        // Counted before the client can see it, and so before the client sends the copy's data.
+        if message[0] == b'G' {
+            link.copies.fetch_add(1, Ordering::SeqCst);
+        }
         let held = link.held.load(Ordering::SeqCst) == answered + 1;
         if !held {
             forward(&mut to, &message, &mut stalled).await?;
