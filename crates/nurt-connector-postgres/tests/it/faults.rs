@@ -12,7 +12,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use connectors_testkit::{Cut, Database, Postgres, Proxy};
+use connectors_testkit::{Armed, Cut, Database, Postgres, Proxy};
 use nurt::{
     Commit, Connector, ErrorKind, ErrorReport, Event, EventKind, Host, Outcome, Pipeline,
     PipelineBuilder, Retry, RunStatus, Scope, Side, Stream, WriteMode, json,
@@ -74,17 +74,30 @@ impl Ending {
     }
 }
 
+/// A run a fault was injected into.
+struct Faulted<T> {
+    /// How the run ended.
+    outcome: Outcome,
+    /// Every event the run told from the fault on.
+    told: Vec<Event>,
+    /// What the fault returned.
+    fault: T,
+}
+
 /// Builds `builder` on `host` and runs it to its end, injecting the fault `fault` makes once the
-/// run has created its table; the outcome, and every event told from then on.
+/// run has created its table.
+///
+/// The run's events are read while the fault is injected, so none waits on it to be read.
 ///
 /// # Panics
 ///
-/// Where the run ends before it creates its table.
-async fn faulted<F: Future<Output = ()>>(
+/// Where the run ends before it creates its table, and where a reader falls so far behind that
+/// an event it needs is missed.
+async fn faulted<T, F: Future<Output = T>>(
     host: &Host,
     builder: PipelineBuilder,
     fault: impl FnOnce(Ending) -> F,
-) -> (Outcome, Vec<Event>) {
+) -> Faulted<T> {
     let pipeline = within(builder.build(host))
         .await
         .expect("the pipeline builds");
@@ -104,14 +117,21 @@ async fn faulted<F: Future<Output = ()>>(
                 break;
             }
         }
-        fault(Ending(ending)).await;
-        let mut told = Vec::new();
-        while let Some(event) = events.next().await {
-            told.push(event.expect("no event is missed"));
-        }
-        told
+        let telling = async {
+            let mut told = Vec::new();
+            while let Some(event) = events.next().await {
+                told.push(event.expect("no event is missed"));
+            }
+            told
+        };
+        tokio::join!(fault(Ending(ending)), telling)
     };
-    tokio::join!(run, injecting)
+    let (outcome, (fault, told)) = tokio::join!(run, injecting);
+    Faulted {
+        outcome,
+        told,
+        fault,
+    }
 }
 
 /// Each attempt of `outcome` that failed, as its error's kind, whether it was retryable, and the
@@ -148,13 +168,13 @@ async fn converged(database: &Database) {
         .zip(&expected)
         .find(|(held, expected)| held != expected);
     assert_eq!(differing, None, "the first row that differs from the model");
+    // `admin` panics on its own where the connection is at fault, naming it.
+    let admin = database.admin().await;
     let sql = format!("SELECT _nurt_epoch, count(*) FROM \"{STAGING}\" GROUP BY 1 ORDER BY 1");
-    let staged: Vec<(i64, i64)> = database
-        .admin()
-        .await
+    let staged: Vec<(i64, i64)> = admin
         .query(&sql, &[])
         .await
-        .expect("the staging table reads")
+        .unwrap_or_else(|error| panic!("reading the staging table {STAGING} failed: {error}"))
         .iter()
         .map(|row| (row.get(0), row.get(1)))
         .collect();
@@ -241,12 +261,18 @@ async fn holding_the_first_commit<'a>(
 }
 
 /// Arms `cut` for the `COMMIT` of the run's first commit: holds the commit until its flushes are
-/// done, then arms the cut and lets it go on, so no other `COMMIT` comes first.
-async fn cut_at_the_first_commit(proxy: &Proxy, database: &Database, cut: Cut, ending: Ending) {
+/// done, then arms the cut and lets it go on, so no other `COMMIT` comes first; the cut armed.
+async fn cut_at_the_first_commit(
+    proxy: &Proxy,
+    database: &Database,
+    cut: Cut,
+    ending: Ending,
+) -> Armed {
     let mut admin = database.admin().await;
     let holding = holding_the_first_commit(&mut admin, database, &ending).await;
-    proxy.cut_when(cut);
+    let armed = proxy.cut_when(cut);
     holding.rollback().await.expect("the lock is released");
+    armed
 }
 
 /// Restarts `postgres` while the run's first commit is held, which ends the commit's connection
@@ -300,8 +326,8 @@ async fn connections_cut_during_staging() {
     let database = postgres.database().await;
     let proxy = Proxy::before(&database).await;
     let fault = |ending| cut_while_copying(&proxy, &database, ending);
-    let (outcome, _) = faulted(&host(), merging(through(&proxy)), fault).await;
-    let outcome = succeeded(outcome);
+    let injected = faulted(&host(), merging(through(&proxy)), fault).await;
+    let outcome = succeeded(injected.outcome);
     assert!(
         failures(&outcome).contains(&transient(CONNECTION_LOST)),
         "{:?}",
@@ -324,7 +350,15 @@ async fn connections_cut_during_a_commit() {
         let database = postgres.database().await;
         let proxy = Proxy::before(&database).await;
         let fault = |ending| cut_at_the_first_commit(&proxy, &database, cut, ending);
-        let (outcome, told) = Box::pin(faulted(&host(), merging(through(&proxy)), fault)).await;
+        let Faulted {
+            outcome,
+            told,
+            fault: armed,
+        } = Box::pin(faulted(&host(), merging(through(&proxy)), fault)).await;
+        assert!(
+            armed.fired(),
+            "{cut:?}: the cut never fell on the commit's COMMIT"
+        );
         let outcome = succeeded(outcome);
         let first = committed_in(&told, 1);
         let lost = commit_retries(&told).contains(&transient(CONNECTION_LOST));
@@ -344,7 +378,8 @@ async fn connections_cut_during_a_commit() {
                 assert_eq!(credited(&told).len(), 1, "{cut:?}");
             }
             // The commit landed and was answered, then its connection was cut: a commit after it,
-            // where rows were left for one, met the lost connection.
+            // where rows were left for one, met the lost connection; where none was, the cut that
+            // fired harmed nothing.
             Cut::AfterAnswered(_) => {
                 assert_eq!(first.len(), 1, "{cut:?}: {first:?}");
                 assert!(
@@ -370,13 +405,14 @@ async fn the_server_stalls_past_the_statement_timeout() {
     };
     let database = postgres.database().await;
     let proxy = Proxy::before(&database).await;
-    // Wide enough that no statement of the load meets it on a busy machine but the stalled one.
+    // The timeout is the session's, so it covers every statement of the load, not the stalled
+    // one alone: wide enough that no other meets it on a busy machine.
     let mut config = plain(&proxy.database());
     config["timeouts"] = json!({ "statement": "3s" });
     let destination = Side::new(Connector::new("sh.nurt.postgres")).config(config);
     let fault = |ending| stall_while_copying(&proxy, &database, Duration::from_secs(4), ending);
-    let (outcome, _) = Box::pin(faulted(&host(), merging(destination), fault)).await;
-    let outcome = succeeded(outcome);
+    let injected = Box::pin(faulted(&host(), merging(destination), fault)).await;
+    let outcome = succeeded(injected.outcome);
     assert!(
         failures(&outcome).contains(&transient(STATEMENT_TIMEOUT)),
         "{:?}",
@@ -397,7 +433,7 @@ async fn the_server_restarts_during_a_run() {
     // against how long the server takes to come back, and the next run is the next attempt.
     let once = || merging(destination(&database)).retry(Retry::new().max_attempts(1));
     let fault = |ending| restart_at_the_first_commit(&postgres, &database, ending);
-    let (cut_short, _) = Box::pin(faulted(&host, once(), fault)).await;
+    let cut_short = Box::pin(faulted(&host, once(), fault)).await.outcome;
     assert_eq!(
         cut_short.status(),
         RunStatus::Failed,
