@@ -6,7 +6,7 @@ mod server_tests;
 mod tests;
 
 use nurt_connector::LogicalType;
-use nurt_connector::sqlgen::{SqlDialect, SqlValue, Statement, Upserts};
+use nurt_connector::sqlgen::{SqlDialect, SqlValue, Statement, Upserts, ValueAt};
 
 use super::MAX_IDENTIFIER;
 use crate::JsonColumn;
@@ -116,6 +116,12 @@ impl SqlDialect for Postgres {
 
     fn upserts(&self) -> Upserts {
         Upserts::OnConflict
+    }
+
+    fn value_at(&self) -> ValueAt {
+        // Postgres reads `NTH_VALUE`'s number from each row, so every flagged column is read in
+        // one pass rather than a sort each.
+        ValueAt::NthValue
     }
 
     fn max_identifier(&self) -> Option<usize> {

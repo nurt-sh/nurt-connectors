@@ -1,5 +1,5 @@
 use nurt_connector::sqlgen::{
-    Column, Owned, SqlDialect as _, SqlPlanner, SqlValue, Statement, Upserts,
+    Column, Owned, SqlDialect as _, SqlPlanner, SqlValue, Statement, Upserts, ValueAt,
 };
 use nurt_connector::strategy;
 use nurt_connector::{
@@ -36,6 +36,7 @@ fn the_dialect_says_how_postgres_writes() {
     assert!(dialect.transactional_ddl());
     assert_eq!(dialect.max_identifier(), Some(63));
     assert_eq!(dialect.max_params(), 65_535);
+    assert_eq!(dialect.value_at(), ValueAt::NthValue);
     // What the dialect leaves to the planner's defaults.
     assert_eq!(dialect.quote("a\"b"), "\"a\"\"b\"");
     assert_eq!(dialect.folds("MixedCase"), "MixedCase");
