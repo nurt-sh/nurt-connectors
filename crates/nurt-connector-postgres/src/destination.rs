@@ -231,8 +231,9 @@ fn stored_kinds(json: JsonColumn) -> BTreeSet<TypeKind> {
 }
 
 /// The widenings that change no value: a wider integer, `real` to `double precision`, and a
-/// numeric that keeps its digits on both sides of the point. `Int8` and `Int16` are both
-/// `smallint`, so widening one to the other changes nothing.
+/// numeric that keeps its digits on both sides of the point.
+///
+/// `Int8` and `Int16` are both `smallint`, so widening one to the other changes nothing.
 fn widenings() -> BTreeSet<(TypeKind, TypeKind)> {
     use TypeKind as K;
     BTreeSet::from([
