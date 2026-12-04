@@ -89,8 +89,8 @@ fn within(batch: &RecordBatch, columns: &[Native], limit: usize) -> Result<()> {
 /// Writes no header and no trailer. `batch` is one [`storable`] accepted for the target's types,
 /// which may differ from `columns`, the types it is staged as. A date, a time or a timestamp
 /// [`storable`] would refuse is refused here alike, since writing one converts it; any other value
-/// it would refuse reaches Postgres, which refuses it. After an error `out` holds part of a tuple, and is to
-/// be dropped.
+/// it would refuse reaches Postgres, which refuses it. After an error `out` holds part of a tuple,
+/// and is to be dropped.
 pub(crate) fn encode(
     batch: &RecordBatch,
     columns: &[Native],
