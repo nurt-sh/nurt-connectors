@@ -8,7 +8,7 @@
 
 use std::env;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use connectors_testkit::Postgres;
@@ -92,16 +92,12 @@ async fn kill_at_the_first_commit(server: &str, name: &str, ending: Ending) -> u
 }
 
 /// The load whose connector is killed, which [`the_connector_is_killed_during_a_run`] runs in a
-/// process of its own and reads what it says of its run from.
-///
-/// It runs only where `NURT_TEST_KILLED_RUN` is set, as the outer test sets it for that process
-/// alone: run on its own, as a suite runs it, it says so and returns.
+/// process of its own, as a stand-in, and reads what it says of its run from; nothing where no
+/// test runs it so.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "a stand-in, run by the_connector_is_killed_during_a_run in a process of its own"]
 async fn a_load_whose_connector_is_killed() {
     let Ok(given) = env::var(KILLED_RUN) else {
-        eprintln!(
-            "skipped, this runs only in the process the_connector_is_killed_during_a_run starts"
-        );
         return;
     };
     let given: Value = serde_json::from_str(&given).expect("the outer test's JSON");
@@ -129,9 +125,8 @@ async fn the_connector_is_killed_during_a_run() {
     let given = json!({ "destination": config(&database), "server": postgres.url() });
     let (_, path) = module_path!().split_once("::").expect("a crate's module");
     let inner = format!("{path}::a_load_whose_connector_is_killed");
-    let mut command = Command::new(env::current_exe().expect("the test binary"));
+    let mut command = nurt_testkit::process::stand_in(&inner);
     command
-        .args(["--exact", &inner, "--nocapture"])
         .env(KILLED_RUN, given.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
