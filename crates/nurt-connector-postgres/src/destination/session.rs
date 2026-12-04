@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nurt_connector::prelude::*;
-use nurt_connector::sqlgen::{self, SqlPlanner, SqlValue, Statement};
+use nurt_connector::sqlgen::{self, SqlDialect as _, SqlPlanner, SqlValue, Statement};
 use nurt_connector::{
     Epoch, GenerationId, MergeKey, PipelineId, SCHEMA_CONFLICT, SegmentId, SegmentSet, StateRecord,
 };
@@ -71,8 +71,16 @@ pub struct PostgresSession {
     indexed: HashSet<Indexed>,
 }
 
-/// What indexing a table reads of it: its name, the generation it fills and how it merges.
-type Indexed = (Arc<str>, Option<GenerationId>, Option<MergeKey>);
+/// What indexing a table reads of it.
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct Indexed {
+    /// The table's name.
+    name: Arc<str>,
+    /// The generation of it a table writer fills.
+    generation: Option<GenerationId>,
+    /// How it merges.
+    merge: Option<MergeKey>,
+}
 
 /// The columns the session's table writers staged rows with, by segment, then by table and the
 /// generation of it the rows fill.
@@ -185,14 +193,14 @@ pub(super) async fn prepared(
     schema: &str,
 ) -> Result<()> {
     serialize(tx, schema).await?;
-    granted(tx, schema).await?;
+    granted(tx, planner.dialect(), schema).await?;
     catalog(tx, planner).await?;
     run_all(tx, &planner.bootstrap()).await
 }
 
 /// Refuses `schema` where it is missing, or where the role lacks `USAGE` or `CREATE` on it, as a
-/// `Config` error that names the schema and the grant.
-async fn granted(tx: &Transaction<'_>, schema: &str) -> Result<()> {
+/// `Config` error that names the schema and the grant, the schema quoted as `dialect` quotes it.
+async fn granted(tx: &Transaction<'_>, dialect: &Postgres, schema: &str) -> Result<()> {
     let privilege = |privilege: &str| {
         format!(
             "CASE WHEN pg_catalog.has_schema_privilege(current_user, _nurt_n.oid, '{privilege}') \
@@ -225,7 +233,7 @@ async fn granted(tx: &Transaction<'_>, schema: &str) -> Result<()> {
             return Err(ConnectorError::config(format!(
                 "the role the connection logs in as lacks {grant} on the schema {schema:?}: \
                  GRANT {grant} ON SCHEMA {} TO it",
-                quoted(schema)
+                dialect.quote(schema)
             ))
             .with_code(PERMISSION_DENIED));
         }
@@ -253,11 +261,6 @@ async fn applied(tx: &Transaction<'_>, change: &TableChange, plan: &[Statement])
         answered(tx, statement, &SqlState::FEATURE_NOT_SUPPORTED, conflict).await?;
     }
     Ok(())
-}
-
-/// `name` as one quoted identifier.
-fn quoted(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 impl PostgresSession {
@@ -353,11 +356,11 @@ impl Session for PostgresSession {
         serialize(&tx, &self.schema).await?;
         let table_owner =
             writer::ready(&tx, &self.planner, &self.pipeline, self.epoch, table).await?;
-        let indexed = (
-            Arc::clone(&table.name),
-            table.generation,
-            table.merge.clone(),
-        );
+        let indexed = Indexed {
+            name: Arc::clone(&table.name),
+            generation: table.generation,
+            merge: table.merge.clone(),
+        };
         if !self.indexed.contains(&indexed) {
             writer::index(&tx, &self.planner, &table_owner, table).await?;
         }
@@ -427,7 +430,7 @@ impl Session for PostgresSession {
                 self.written.forget(segments);
             }
             self.indexed
-                .retain(|(name, ..)| !changed.iter().any(|gone| **gone == **name));
+                .retain(|indexed| !changed.iter().any(|gone| **gone == *indexed.name));
         }
         Ok(receipt)
     }

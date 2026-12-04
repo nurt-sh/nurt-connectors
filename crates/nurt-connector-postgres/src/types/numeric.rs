@@ -54,7 +54,7 @@ pub(crate) fn numeric_from_sql(
     let mut total = i256::ZERO;
     for position in 0..count {
         let digit = u16::from_be_bytes(field(8 + 2 * position)?);
-        if digit >= 10_000 {
+        if u64::from(digit) >= NUMERIC_BASE {
             return Err("a numeric has a digit past its base".into());
         }
         if digit == 0 {

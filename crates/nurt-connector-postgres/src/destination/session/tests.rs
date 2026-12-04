@@ -17,7 +17,7 @@ use nurt_connector::{
 use serde_json::{Value, json};
 use tokio::time;
 
-use super::{PostgresSession, Written, quoted};
+use super::{PostgresSession, Written};
 use crate::connect::tests::server as connect_server;
 use crate::destination::database::run_all;
 use crate::destination::dialect::Postgres;
@@ -90,12 +90,6 @@ fn a_noted_set_is_shared_by_its_clones() {
     let shared = written.clone();
     shared.note(&table("t", None), SegmentId(1), ["a".to_owned()]);
     assert_eq!(written.of(&segments(&[1])).len(), 1);
-}
-
-#[test]
-fn a_schema_is_quoted_as_one_identifier() {
-    assert_eq!(quoted("public"), "\"public\"");
-    assert_eq!(quoted("a\"b"), "\"a\"\"b\"");
 }
 
 fn configuration(database: &Database) -> Value {
