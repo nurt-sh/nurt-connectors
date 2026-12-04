@@ -1,0 +1,62 @@
+# ADR 0003: The testkit starts a real server with the container CLI, one for a whole run
+
+Status: accepted, 2026-12-04.
+
+## Context
+
+Most of a connector's code runs only against its system: the dialect's statements, binary
+`COPY`, the login, TLS, the commit's transaction. Its tests need a real server of each supported
+version, Postgres 15 to 19, on Linux and macOS, on a developer's machine and in CI, and they must
+skip where no server can start, or fail where CI requires one, as the engine's sandbox tests skip
+or fail. Its integration tests also cut connections and restart the server, which needs a server
+the test controls.
+
+A server can be started through a client library that speaks the Docker Engine's API over its
+socket, or by running the container CLI. Podman runs without a daemon unless its API service is
+started, and both CLIs take the same commands. nextest runs each test in a process of its own, so
+a server kept by a test process is a server a test.
+
+## Decision
+
+**The container CLI starts the server.** `connectors-testkit` runs `docker` or `podman`: the one
+`NURT_CONTAINER_RUNTIME` names, or else the first on `PATH` that answers `info`. The image is
+`docker.io/library/postgres:<major>`, named by its digest, one table of them in
+`postgres/container.rs` for 15 to 19; `NURT_POSTGRES_VERSION` picks the major, 18 by default.
+Where no runtime answers and no server is named, `Postgres::shared` returns none and the test
+returns early, saying why; `NURT_REQUIRE_POSTGRES=1` makes it fail instead, as CI's Linux jobs
+set it.
+
+**One server serves TLS and plain connections on one port.** It runs with `ssl=on`, a CA and a
+certificate for `localhost` the testkit makes at start, and a `pg_hba.conf` that asks every role
+for `scram-sha-256` either way, with a line each for roles that log in by MD5 or by password, so
+the tests of those refusals run on it too. The TLS tests verify against its CA, and the tests
+that cut connections reach it in the clear through the testkit's proxy, which reads the protocol.
+One container serves both.
+
+**One server for a whole run.** `just test`, `just certify`, `just examples`, `just coverage` and
+`just mutants-diff` source `scripts/postgres-server.sh`, which starts the testkit's binary,
+`connectors-testkit-postgres`, once. It starts the container as `Postgres::shared` would and
+prints `NURT_TEST_POSTGRES_URL` and `NURT_TEST_POSTGRES_CA`, the URL of its superuser and its CA;
+every test process then reaches that server instead of starting one. Each test takes a database
+and a role of its own from it, `Postgres::database`, the role holding only what a destination
+needs, so tests run in parallel on one server. A test that restarts a server takes one of its
+own, `Postgres::dedicated`, which the run's server is not.
+
+**Nothing outlives its run.** A container runs with `--rm` and a label naming the process that
+owns it. A watchdog removes it once that process ends, however it ends; each start sweeps away
+labelled containers whose owner is gone; and the binary removes its container when the recipe
+that started it ends or is killed.
+
+**The testkit is test infrastructure.** Coverage and mutation testing leave it out, as the
+engine leaves out its simulation: run against one server, its own start-up and refusals are never
+reached.
+
+## Consequences
+
+- A developer with Docker or Podman runs every test; one without runs those that need no server.
+- A server named by `NURT_TEST_POSTGRES_URL` runs the suite in place of a container, which the
+  testkit cannot restart: the tests that restart one take a server of their own.
+- Moving to a new image is one table, and the example's `compose.yaml` names the same digest of
+  the default major.
+- The CLI's output, not an API's types, is what the testkit reads; each command it runs is one an
+  operator can type to see what it sees.
