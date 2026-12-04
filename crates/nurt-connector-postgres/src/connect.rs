@@ -7,9 +7,7 @@ mod errors;
 mod login;
 mod pool;
 #[cfg(test)]
-pub(crate) mod server_tests;
-#[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod tls;
 mod watch;
 

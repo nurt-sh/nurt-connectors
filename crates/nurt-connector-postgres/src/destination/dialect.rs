@@ -1,8 +1,6 @@
 //! The Postgres dialect of the engine's SQL planner.
 
 #[cfg(test)]
-mod server_tests;
-#[cfg(test)]
 mod tests;
 
 use nurt_connector::LogicalType;

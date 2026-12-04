@@ -1,3 +1,5 @@
+mod server;
+
 use nurt_connector::sqlgen::{
     Column, Owned, SqlDialect as _, SqlPlanner, SqlValue, Statement, Upserts, ValueAt,
 };

@@ -19,8 +19,8 @@ use nurt_testkit::drawn::{Encoding, Shape};
 use tokio::runtime::Runtime;
 use tokio_postgres::Client;
 
-use super::{COPY_HEADER, COPY_TRAILER, Decoder, Native, encode, storable};
-use crate::connect::server_tests::connected;
+use super::super::{COPY_HEADER, COPY_TRAILER, Decoder, Native, encode, storable};
+use crate::connect::tests::server::connected;
 
 /// The settings the expected texts are written for.
 const SETTINGS: &str = "SET TimeZone = 'UTC'; SET DateStyle = 'ISO, MDY'; \

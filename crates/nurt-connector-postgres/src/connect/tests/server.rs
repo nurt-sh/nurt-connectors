@@ -13,7 +13,7 @@ use nurt_connector::ConnectorError;
 use serde_json::{Value, json};
 use tokio::{task::JoinHandle, time};
 
-use super::{Dialer, Purpose};
+use super::super::{Dialer, Purpose};
 use crate::ConnectionConfig;
 
 /// What a stub server came to, which it does within seconds or its client never reached it.

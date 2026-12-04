@@ -1,3 +1,5 @@
+mod server;
+
 use bytes::{Bytes, BytesMut};
 use nurt_connector::sqlgen::SqlValue;
 use nurt_connector::{ConnectorError, ConnectorErrorKind};

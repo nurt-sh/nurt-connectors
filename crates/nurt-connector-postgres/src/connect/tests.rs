@@ -1,3 +1,5 @@
+pub(crate) mod server;
+
 use futures_util::FutureExt as _;
 use nurt_connector::ConnectorErrorKind::{Auth, Config, Data, Internal, Transient};
 use serde_json::{Value, json};

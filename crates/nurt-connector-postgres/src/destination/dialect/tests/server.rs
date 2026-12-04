@@ -9,9 +9,9 @@ use nurt_connector::{DecimalType, LogicalType, TimeUnit};
 use tokio_postgres::Client;
 use tokio_postgres::types::ToSql;
 
-use super::Postgres;
+use super::super::Postgres;
 use crate::JsonColumn;
-use crate::connect::server_tests;
+use crate::connect::tests::server as connect_server;
 
 /// A database of its own, as the role a destination logs in as, and a superuser's client of it for
 /// the setup a destination's role cannot make.
@@ -19,7 +19,7 @@ async fn fixture() -> Option<(Client, Client)> {
     let server = Server::shared().await?;
     let database: Database = server.database().await;
     Some((
-        server_tests::connected(&database).await,
+        connect_server::connected(&database).await,
         database.admin().await,
     ))
 }

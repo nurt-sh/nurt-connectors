@@ -1,3 +1,5 @@
+mod server;
+
 use std::sync::Arc;
 
 use nurt_connector::{DecimalType, Field, Fields, LogicalType, TimeUnit};

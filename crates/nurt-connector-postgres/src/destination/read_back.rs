@@ -5,8 +5,6 @@
 //! there is nothing to read.
 
 #[cfg(test)]
-mod server_tests;
-#[cfg(test)]
 mod tests;
 
 use std::pin::pin;

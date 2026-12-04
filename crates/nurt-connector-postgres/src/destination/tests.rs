@@ -1,3 +1,5 @@
+mod server;
+
 use std::collections::BTreeSet;
 use std::num::NonZeroU16;
 

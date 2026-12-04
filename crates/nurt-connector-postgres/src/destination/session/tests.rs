@@ -18,7 +18,7 @@ use serde_json::json;
 use tokio::time;
 
 use super::{PostgresSession, Written, quoted};
-use crate::connect::server_tests;
+use crate::connect::tests::server as connect_server;
 use crate::destination::database::run_all;
 use crate::destination::dialect::Postgres;
 use crate::destination::{PostgresDestination, PostgresDestinationConfig};
@@ -124,7 +124,7 @@ fn context(pipeline: &str) -> OpenContext {
 
 /// Runs `statements` on a connection of its own, as another writer of the database would.
 async fn plant(database: &Database, statements: &[sqlgen::Statement]) {
-    let mut client = server_tests::connected(database).await;
+    let mut client = connect_server::connected(database).await;
     let tx = client.transaction().await.expect("a transaction");
     run_all(&tx, statements).await.expect("the statements run");
     tx.commit().await.expect("the plant commits");
@@ -204,7 +204,7 @@ async fn a_discard_releases_a_table_whose_staging_is_gone() {
         .await
         .expect("an open");
     // An owner record that no create left a staging table for.
-    server_tests::connected(&database)
+    connect_server::connected(&database)
         .await
         .batch_execute("INSERT INTO _nurt_owners (name, pipeline) VALUES ('ghost', 'releasing')")
         .await

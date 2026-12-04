@@ -18,7 +18,7 @@ use super::steps::{
     Noted, answers, derived, described, distinct, drop_tables, execute, fence, finish, owned,
     publish, shown, standing,
 };
-use crate::connect::server_tests;
+use crate::connect::tests::server as connect_server;
 use crate::destination::database::text;
 use crate::destination::dialect::Postgres;
 
@@ -36,7 +36,7 @@ pub(super) struct Session {
 impl Session {
     /// Creates the catalog where it is missing and opens `pipeline`, which increments its epoch.
     pub(super) async fn open(database: &Database, pipeline: &str) -> Self {
-        let mut client = server_tests::connected(database).await;
+        let mut client = connect_server::connected(database).await;
         let planner = SqlPlanner::try_new(Postgres::default()).expect("a planner");
         let pipeline = PipelineId::parse(pipeline).expect("a pipeline id");
         let tx = client.transaction().await.expect("a transaction");

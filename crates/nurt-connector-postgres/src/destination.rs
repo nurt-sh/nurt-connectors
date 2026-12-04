@@ -4,8 +4,6 @@ mod database;
 mod dialect;
 #[cfg(feature = "certify")]
 mod read_back;
-#[cfg(test)]
-mod server_tests;
 mod session;
 #[cfg(test)]
 mod tests;

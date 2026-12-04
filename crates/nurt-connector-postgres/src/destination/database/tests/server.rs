@@ -6,14 +6,14 @@ use nurt_connector::ConnectorErrorKind;
 use nurt_connector::sqlgen::{Column, SqlValue, Statement};
 use tokio_postgres::Client;
 
-use super::{columns, query, run, run_all};
+use super::super::{columns, query, run, run_all};
 use crate::JsonColumn;
-use crate::connect::server_tests;
+use crate::connect::tests::server as connect_server;
 use crate::destination::dialect::Postgres;
 
 async fn client() -> Option<Client> {
     let database = Server::shared().await?.database().await;
-    Some(server_tests::connected(&database).await)
+    Some(connect_server::connected(&database).await)
 }
 
 fn statement(sql: &str, params: Vec<SqlValue>) -> Statement {
