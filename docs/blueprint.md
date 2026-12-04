@@ -52,9 +52,11 @@ not reach a second connector until each is changed:
 - **Recipes** (`justfile`). `certify`, `shipped`, `faults`, `soak` and `soak-build` name
   `-p nurt-connector-postgres` and its `--test it`, `certify` and `shipped` its
   `--features certify`, and `faults` the testkit's own test of a server on a tmpfs beside the
-  destination's `faults::`. A second crate's `shipped::` test never runs where `just shipped` does
-  not name it, since `NURT_CHECK_SHIPPED=1` is set only there, so its sandboxed certification never
-  runs on a pull request, its faults are never repeated and its soak never runs: add its own line to
+  destination's `faults::`. A second crate's `shipped::` test never runs, since
+  `NURT_CHECK_SHIPPED=1` is set only by `just shipped`, which names Postgres's crate alone. Its
+  certification never runs in `just certify` or CI's `certify` job, which certify Postgres's crate
+  alone. Its faults are never repeated, since `just faults`, which nightly runs 20 times, names
+  Postgres's crate alone, and its soak never runs, since `just soak` does too. Add its own line to
   each, or make the recipe loop over `crates/nurt-connector-*`. `fuzz` gives the options of the two
   Postgres targets that need them (`postgres_copy_decode`, `postgres_login`); another target's
   options go beside them. `compose-check` compares the example's `compose.yaml` with the testkit's
