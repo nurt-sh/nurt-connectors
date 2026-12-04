@@ -48,7 +48,8 @@ fn the_sqlstate_map() {
         ("54023", Internal, None),
         // A server that takes no write, as a standby does until it is promoted.
         ("25006", Transient, Some("server_read_only")),
-        ("25P02", Internal, None),
+        // A statement sent into a transaction an earlier error aborted, which the driver lost.
+        ("25P02", Transient, Some("transaction_aborted")),
         ("25001", Internal, None),
         // A table a view or another object of the reader's depends on, which a swap or a drop
         // would take from under it.

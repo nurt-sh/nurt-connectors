@@ -31,6 +31,9 @@ pub(crate) const DISK_FULL: &str = "disk_full";
 pub(crate) const TOO_MANY_CONNECTIONS: &str = "too_many_connections";
 /// The code of a statement that ran longer than the session allows.
 pub(crate) const STATEMENT_TIMEOUT: &str = "statement_timeout";
+/// The code of a statement sent into a transaction an earlier error aborted, which a new
+/// transaction runs again.
+pub(crate) const TRANSACTION_ABORTED: &str = "transaction_aborted";
 /// The code of a login the server refused.
 pub(crate) const LOGIN_FAILED: &str = "login_failed";
 /// The code of a server that asked for a way of logging in the configuration does not allow.
@@ -201,6 +204,9 @@ fn kind_and_code(sqlstate: &str) -> (ConnectorErrorKind, Option<&'static str>) {
         ("53100", _) => (Transient, Some(DISK_FULL)),
         ("53300", _) => (Transient, Some(TOO_MANY_CONNECTIONS)),
         ("57014", _) => (Transient, Some(STATEMENT_TIMEOUT)),
+        // An earlier error is classified where it arrives, so this comes only where the driver
+        // lost that error: the transaction is dead, and a new attempt runs it again.
+        ("25P02", _) => (Transient, Some(TRANSACTION_ABORTED)),
         ("25006", _) => (Transient, Some(SERVER_READ_ONLY)),
         (_, "28") => (Auth, Some(LOGIN_FAILED)),
         (INSUFFICIENT_PRIVILEGE, _) => (Config, Some(PERMISSION_DENIED)),
