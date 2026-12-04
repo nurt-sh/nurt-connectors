@@ -12,8 +12,10 @@ publish = false
 workspace = true
 
 [dependencies]
+parking_lot.workspace = true # the cut a proxy holds armed, a lock that is never held across an await
 rcgen.workspace = true # the test CA and server certificate
 tokio = { workspace = true, features = [
+  "io-util",
   "macros",
   "net",
   "process",
@@ -21,7 +23,7 @@ tokio = { workspace = true, features = [
   "signal",
   "sync",
   "time",
-] } # container CLI, readiness waits, the binary's signals
+] } # container CLI, readiness waits, the binary's signals, the proxy's connections
 tokio-postgres.workspace = true # reaches the server
 
 [dev-dependencies]

@@ -1,0 +1,311 @@
+//! A TCP proxy in front of a [`Database`], which cuts its connections or holds their bytes back
+//! where a test says.
+//!
+//! It reads the protocol's messages in the clear, so it declines a client's request for TLS or
+//! for GSS encryption, as a server that offers neither does: the client goes on in the clear, or
+//! gives up. It is a test fixture, not a way a connector reaches a server.
+
+use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use parking_lot::Mutex;
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::net::tcp::OwnedWriteHalf;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use tokio::task::{JoinHandle, JoinSet};
+
+use super::Database;
+
+/// The address the proxy listens on.
+const LOOPBACK: &str = "127.0.0.1";
+
+/// The codes a client sends in place of its startup message to ask for TLS, and for GSS
+/// encryption.
+const ENCRYPTION_REQUESTS: [u32; 2] = [80_877_103, 80_877_104];
+
+/// A TCP proxy in front of a [`Database`], which a test tells when to cut its connections.
+#[derive(Debug)]
+pub struct Proxy {
+    database: Database,
+    shared: Arc<Shared>,
+    accepting: JoinHandle<()>,
+}
+
+/// When a proxy cuts a connection, by the simple query whose text starts with the SQL given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cut {
+    /// Before the query is forwarded to the server.
+    Before(&'static str),
+    /// Once the query is forwarded, before any of its answer is returned.
+    ///
+    /// The proxy holds the answer back until the server has sent all of it, so the query ran.
+    AfterSent(&'static str),
+    /// Once its whole answer is returned.
+    AfterAnswered(&'static str),
+}
+
+impl Cut {
+    const fn sql(self) -> &'static str {
+        match self {
+            Self::Before(sql) | Self::AfterSent(sql) | Self::AfterAnswered(sql) => sql,
+        }
+    }
+}
+
+/// What the proxy and each connection it forwards share.
+#[derive(Debug)]
+struct Shared {
+    /// The cut the next simple query it matches takes, on whichever connection sends it.
+    armed: Mutex<Option<Cut>>,
+    /// How many times every open connection was cut.
+    cuts: watch::Sender<u64>,
+    stalled: watch::Sender<bool>,
+}
+
+impl Shared {
+    /// The armed cut, taken, where the text of a simple query, `text`, starts with its SQL.
+    fn take(&self, text: &[u8]) -> Option<Cut> {
+        self.armed
+            .lock()
+            .take_if(|cut| text.starts_with(cut.sql().as_bytes()))
+    }
+}
+
+impl Proxy {
+    /// A proxy that forwards each connection made to it to `database`, until it is dropped.
+    ///
+    /// # Panics
+    ///
+    /// Where it cannot listen on a port of the loopback address.
+    pub async fn before(database: &Database) -> Self {
+        let listener = TcpListener::bind((LOOPBACK, 0))
+            .await
+            .expect("the proxy listens on the loopback address");
+        let port = listener
+            .local_addr()
+            .expect("a listener has an address")
+            .port();
+        let shared = Arc::new(Shared {
+            armed: Mutex::new(None),
+            cuts: watch::Sender::new(0),
+            stalled: watch::Sender::new(false),
+        });
+        let upstream = (database.host.clone(), database.port);
+        let accepting = tokio::spawn(accept(listener, upstream, Arc::clone(&shared)));
+        Self {
+            database: Database {
+                host: LOOPBACK.to_owned(),
+                port,
+                ..database.clone()
+            },
+            shared,
+            accepting,
+        }
+    }
+
+    /// The database as reached through the proxy.
+    pub fn database(&self) -> Database {
+        self.database.clone()
+    }
+
+    /// Cuts every connection open now; one made later is forwarded.
+    pub fn cut_now(&self) {
+        self.shared.cuts.send_modify(|cuts| *cuts += 1);
+    }
+
+    /// Cuts the connection that next sends a simple query `when` matches, as `when` says, once.
+    pub fn cut_when(&self, when: Cut) {
+        *self.shared.armed.lock() = Some(when);
+    }
+
+    /// Holds every byte back while `stalled`.
+    pub fn stall(&self, stalled: bool) {
+        self.shared.stalled.send_replace(stalled);
+    }
+}
+
+impl Drop for Proxy {
+    /// Ends the proxy's connections with it.
+    fn drop(&mut self) {
+        self.accepting.abort();
+    }
+}
+
+/// Forwards each connection `listener` accepts to `upstream`, in a task the set ends with it.
+async fn accept(listener: TcpListener, upstream: (String, u16), shared: Arc<Shared>) {
+    let mut connections = JoinSet::new();
+    loop {
+        let Ok((client, _)) = listener.accept().await else {
+            continue;
+        };
+        let cuts = shared.cuts.subscribe();
+        connections.spawn(serve(client, upstream.clone(), Arc::clone(&shared), cuts));
+        while connections.try_join_next().is_some() {}
+    }
+}
+
+/// Forwards `client` to a connection of its own to `upstream`, until either ends or the proxy
+/// cuts it.
+async fn serve(
+    client: TcpStream,
+    upstream: (String, u16),
+    shared: Arc<Shared>,
+    mut cuts: watch::Receiver<u64>,
+) {
+    let Ok(server) = TcpStream::connect(upstream).await else {
+        return;
+    };
+    for stream in [&client, &server] {
+        stream.set_nodelay(true).ok();
+    }
+    tokio::select! {
+        biased;
+        _ = cuts.changed() => {}
+        _ = forward_both(client, server, &shared) => {}
+    }
+}
+
+/// The answers, by number, at which a connection's cuts fall, which its two directions share:
+/// the server answers each query, sync and function call with one `ReadyForQuery`.
+#[derive(Debug, Default)]
+struct Link {
+    /// The answer that is held back, after which the connection is cut; 0 for none.
+    held: AtomicU64,
+    /// The answer after which, returned, the connection is cut; 0 for none.
+    last: AtomicU64,
+}
+
+/// Forwards the client's startup message, then each message both ways, until one direction ends.
+async fn forward_both(client: TcpStream, server: TcpStream, shared: &Shared) -> io::Result<()> {
+    let (client_read, mut client_write) = client.into_split();
+    let (server_read, mut server_write) = server.into_split();
+    let mut client_read = BufReader::new(client_read);
+    let mut stalled = shared.stalled.subscribe();
+    startup(
+        &mut client_read,
+        [&mut client_write, &mut server_write],
+        &mut stalled,
+    )
+    .await?;
+    let link = Link::default();
+    tokio::select! {
+        biased;
+        ended = frontend(client_read, server_write, (shared, &link), stalled.clone()) => ended,
+        ended = backend(BufReader::new(server_read), client_write, &link, stalled) => ended,
+    }
+}
+
+/// Forwards the client's startup message, which has no type byte, to the server; declines each
+/// request for encryption before it.
+async fn startup(
+    from: &mut (impl AsyncRead + Unpin),
+    [client, server]: [&mut OwnedWriteHalf; 2],
+    stalled: &mut watch::Receiver<bool>,
+) -> io::Result<()> {
+    loop {
+        let mut length = [0; 4];
+        from.read_exact(&mut length).await?;
+        let mut message = length.to_vec();
+        message.resize(length_of(length, 8)?, 0);
+        from.read_exact(&mut message[4..]).await?;
+        let code = u32::from_be_bytes([message[4], message[5], message[6], message[7]]);
+        if message.len() == 8 && ENCRYPTION_REQUESTS.contains(&code) {
+            forward(client, b"N", stalled).await?;
+            continue;
+        }
+        return forward(server, &message, stalled).await;
+    }
+}
+
+/// Forwards the client's messages to the server, but where a query takes a cut that falls
+/// before it.
+async fn frontend(
+    mut from: impl AsyncRead + Unpin,
+    mut to: OwnedWriteHalf,
+    (shared, link): (&Shared, &Link),
+    mut stalled: watch::Receiver<bool>,
+) -> io::Result<()> {
+    // The startup message is answered by a `ReadyForQuery` too, once the login is done.
+    let (mut message, mut asked) = (Vec::new(), 1);
+    loop {
+        read_message(&mut from, &mut message).await?;
+        if matches!(message[0], b'Q' | b'S' | b'F') {
+            asked += 1;
+        }
+        let cut = if message[0] == b'Q' {
+            shared.take(&message[5..])
+        } else {
+            None
+        };
+        // The other direction learns where a cut falls before the server can answer.
+        match cut {
+            Some(Cut::Before(_)) => return Ok(()),
+            Some(Cut::AfterSent(_)) => link.held.store(asked, Ordering::SeqCst),
+            Some(Cut::AfterAnswered(_)) => link.last.store(asked, Ordering::SeqCst),
+            None => {}
+        }
+        forward(&mut to, &message, &mut stalled).await?;
+    }
+}
+
+/// Forwards the server's messages to the client, but those of the answer a cut holds back, and
+/// ends once the answer a cut falls after has come.
+async fn backend(
+    mut from: impl AsyncRead + Unpin,
+    mut to: OwnedWriteHalf,
+    link: &Link,
+    mut stalled: watch::Receiver<bool>,
+) -> io::Result<()> {
+    let (mut message, mut answered) = (Vec::new(), 0);
+    loop {
+        read_message(&mut from, &mut message).await?;
+        let held = link.held.load(Ordering::SeqCst) == answered + 1;
+        if !held {
+            forward(&mut to, &message, &mut stalled).await?;
+        }
+        if message[0] == b'Z' {
+            answered += 1;
+            if held || link.last.load(Ordering::SeqCst) == answered {
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// Reads one message, its type byte and its length included, into `message`.
+async fn read_message(
+    from: &mut (impl AsyncRead + Unpin),
+    message: &mut Vec<u8>,
+) -> io::Result<()> {
+    message.resize(5, 0);
+    from.read_exact(message).await?;
+    let length = length_of([message[1], message[2], message[3], message[4]], 4)?;
+    message.resize(1 + length, 0);
+    from.read_exact(&mut message[5..]).await?;
+    Ok(())
+}
+
+/// The length a message's length field holds, which counts the field; an error where it is less
+/// than `least`.
+fn length_of(field: [u8; 4], least: usize) -> io::Result<usize> {
+    usize::try_from(u32::from_be_bytes(field))
+        .ok()
+        .filter(|length| *length >= least)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "a message's length is wrong"))
+}
+
+/// Writes `bytes` to `to`, once the proxy is not stalled.
+async fn forward(
+    to: &mut OwnedWriteHalf,
+    bytes: &[u8],
+    stalled: &mut watch::Receiver<bool>,
+) -> io::Result<()> {
+    stalled
+        .wait_for(|stalled| !*stalled)
+        .await
+        .map(drop)
+        .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+    to.write_all(bytes).await
+}

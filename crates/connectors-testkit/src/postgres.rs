@@ -14,8 +14,10 @@ use tokio::sync::OnceCell;
 use tokio_postgres::{Client, Config, NoTls, config::Host};
 
 use self::container::{Container, find_runtime, start};
+pub use self::proxy::{Cut, Proxy};
 
 mod container;
+mod proxy;
 mod tls;
 
 #[cfg(test)]
