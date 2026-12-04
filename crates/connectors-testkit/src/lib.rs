@@ -4,8 +4,10 @@
 //! [`Postgres::shared`] gives a test the server of its process: a container started from the
 //! container CLI, or the server `NURT_TEST_POSTGRES_URL` names. Each test takes a [`Database`] of
 //! its own from it, and may reach it through a [`Proxy`] that cuts its connections. A test that
-//! restarts its server starts one of its own, [`Postgres::dedicated`], and one that fills a disk
-//! starts one whose databases keep their tables on a small tmpfs, [`Postgres::on_tmpfs`].
+//! restarts its server starts one of its own, [`Postgres::dedicated`], one that fills a disk
+//! starts one whose databases keep their tables on a small tmpfs, [`Postgres::on_tmpfs`], and one
+//! that logs in by a client's certificate starts one that asks for it,
+//! [`Postgres::asking_for_certificates`].
 //! [`certify`] reaches a connector to certify: a [`ReadingProbe`](certify::ReadingProbe) reads
 //! back what a destination published in process, [`certify::spawned`] spawns a connector's binary
 //! as a host does, and [`certify::listening`] starts one listening over mutual TLS.
@@ -19,4 +21,4 @@ pub mod bench;
 pub mod certify;
 mod postgres;
 
-pub use postgres::{Armed, Cut, Database, Login, Postgres, Proxy, Refused};
+pub use postgres::{Armed, ClientCertificate, Cut, Database, Login, Postgres, Proxy, Refused};

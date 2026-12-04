@@ -14,6 +14,7 @@ use std::{
 use tokio::sync::OnceCell;
 use tokio_postgres::{Client, Config, NoTls, config::Host};
 
+pub use self::certificates::ClientCertificate;
 pub(crate) use self::container::Purpose;
 use self::container::{Container, find_runtime, requested_major, start};
 use self::error::SetupError;
@@ -22,6 +23,7 @@ pub use self::{
     proxy::{Armed, Cut, Proxy},
 };
 
+mod certificates;
 mod container;
 mod error;
 mod proxy;
@@ -60,6 +62,10 @@ pub enum Login {
     Md5,
     /// The password itself, in the clear.
     Password,
+    /// Over TLS, a certificate for the role's name that the server's CA signed, in place of a
+    /// password, which only a server [asking for certificates](Postgres::asking_for_certificates)
+    /// can check.
+    Certificate,
 }
 
 impl Login {
@@ -68,6 +74,7 @@ impl Login {
         match self {
             Self::Md5 => container::MD5_GROUP,
             Self::Password => container::PASSWORD_GROUP,
+            Self::Certificate => container::CERTIFICATE_GROUP,
         }
     }
 }
@@ -465,7 +472,11 @@ async fn prepared(target: Target, container: Option<Container>) -> Result<Postgr
     }
     // The roles whose members log in the ways of `Login`; a server not started by the testkit
     // has no `pg_hba.conf` lines for them, which only a test of `database_with` would find.
-    for group in [container::MD5_GROUP, container::PASSWORD_GROUP] {
+    for group in [
+        container::MD5_GROUP,
+        container::PASSWORD_GROUP,
+        container::CERTIFICATE_GROUP,
+    ] {
         client
             .batch_execute(&format!(
                 "DO $$ BEGIN CREATE ROLE {group} NOLOGIN; \

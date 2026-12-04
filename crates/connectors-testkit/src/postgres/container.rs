@@ -17,7 +17,7 @@ use tokio::{process::Command, time};
 use self::cleanup::{sweep, watch};
 use self::ready::wait_ready;
 use super::{
-    Credentials, Failure, Target, URL_VARIABLE,
+    ClientCertificate, Credentials, Failure, Target, URL_VARIABLE,
     error::{CommandError, SetupError},
     tls, token,
 };
@@ -80,6 +80,7 @@ const START_ATTEMPTS: u32 = 3;
 /// image's own entrypoint, the settings of the server's [`Purpose`] following as its arguments.
 const START_SCRIPT: &str = "install -m 600 -o postgres -g postgres /testkit/server.key /tmp/server.key \
     && install -m 644 -o postgres -g postgres /testkit/server.pem /tmp/server.pem \
+    && install -m 644 -o postgres -g postgres /testkit/ca.pem /tmp/ca.pem \
     && install -m 644 -o postgres -g postgres /testkit/pg_hba.conf /tmp/pg_hba.conf \
     && exec docker-entrypoint.sh postgres -c listen_addresses=* -c ssl=on \
     -c ssl_cert_file=/tmp/server.pem -c ssl_key_file=/tmp/server.key \
@@ -88,6 +89,14 @@ const START_SCRIPT: &str = "install -m 600 -o postgres -g postgres /testkit/serv
 /// What a test server runs with beyond its image's defaults: nothing synced to disk, which no
 /// test's assertion depends on, and connections enough for every test of a run at once.
 const TEST_SETTINGS: [&str; 2] = ["fsync=off", "max_connections=500"];
+
+/// What a server that asks for clients' certificates runs with: a test server's settings, and the
+/// testkit's CA, which a client's certificate must chain to.
+const CERTIFICATE_SETTINGS: [&str; 3] = [
+    "fsync=off",
+    "max_connections=500",
+    "ssl_ca_file=/tmp/ca.pem",
+];
 
 /// What a server on a tmpfs runs with: a test server's settings, and no autovacuum, so what a load
 /// takes of the tmpfs does not hang on when a vacuum runs.
@@ -103,6 +112,8 @@ pub(super) const TMPFS_DIRECTORY: &str = "/nurt-tmpfs/tablespace";
 /// where its default is `scram-sha-256`.
 pub(super) const MD5_GROUP: &str = "nurt_testkit_md5";
 pub(super) const PASSWORD_GROUP: &str = "nurt_testkit_password";
+/// The role whose members the server asks over TLS for a certificate in place of a password.
+pub(super) const CERTIFICATE_GROUP: &str = "nurt_testkit_certificate";
 
 /// One `host` line covers connections with TLS and without, which tests of both rely on.
 ///
@@ -110,6 +121,7 @@ pub(super) const PASSWORD_GROUP: &str = "nurt_testkit_password";
 const PG_HBA: &str = "local all all trust\n\
     host all +nurt_testkit_md5 all md5\n\
     host all +nurt_testkit_password all password\n\
+    hostssl all +nurt_testkit_certificate all cert\n\
     host all all all scram-sha-256\n";
 
 /// What a server is started for, which decides its settings and where its data lives.
@@ -120,6 +132,9 @@ pub(crate) enum Purpose {
     /// Tests that fill a disk: as [`Test`](Self::Test), with a tmpfs of `bytes` bytes mounted for
     /// a tablespace, and no autovacuum.
     Tmpfs { bytes: u64 },
+    /// Tests of a client's certificate: as [`Test`](Self::Test), and the server asks each client
+    /// over TLS for a certificate, and refuses one its CA did not sign.
+    Certificates,
     /// Benches: synced to disk as the bench settings say, its data on a named volume on the
     /// host's disk, on the CPUs `NURT_BENCH_SERVER_CORES` lists where it is set.
     Bench,
@@ -131,6 +146,7 @@ impl Purpose {
         match self {
             Self::Test => &TEST_SETTINGS,
             Self::Tmpfs { .. } => &TMPFS_SETTINGS,
+            Self::Certificates => &CERTIFICATE_SETTINGS,
             Self::Bench => &crate::bench::SETTINGS,
         }
     }
@@ -175,6 +191,11 @@ impl Container {
     /// The named volume the server's data is on, where it has one.
     pub(super) fn volume(&self) -> Option<&str> {
         self.volume.as_deref()
+    }
+
+    /// A certificate for the client `name`, which the CA of the server's certificate signed.
+    pub(super) fn client(&self, name: &str) -> ClientCertificate {
+        tls::client(&self.directory, name)
     }
 
     /// What the container's runtime prints, run with `arguments`; none where it fails.
@@ -409,7 +430,7 @@ async fn run_container(
             command.args(["--tmpfs", &format!("{TMPFS_MOUNT}:size={bytes}")]);
             format!("install -d -m 700 -o postgres -g postgres {TMPFS_DIRECTORY} && {START_SCRIPT}")
         }
-        Purpose::Test | Purpose::Bench => START_SCRIPT.to_owned(),
+        Purpose::Test | Purpose::Certificates | Purpose::Bench => START_SCRIPT.to_owned(),
     };
     command.args(["--entrypoint", "sh", &launching.image, "-c", &script, "sh"]);
     for setting in launching.settings {
