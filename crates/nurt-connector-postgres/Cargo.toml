@@ -63,10 +63,17 @@ nurt-connector = { workspace = true, features = [
   "strategy",
   "testing",
 ] } # draws the logical types the type table is tested over, and certifies the destination
+nurt = { workspace = true, features = [
+  "remote",
+] } # runs pipelines into the destination, in process, spawned and listening, as an embedder does
 nurt-certify.workspace = true # certifies the binaries spawned and listening, reading back through them
-nurt-testkit.workspace = true # drawn batches of every type and encoding, and what their values mean
-proptest.workspace = true # the type table's property test
+nurt-connector-reference.workspace = true # the sources the pipelines load from, and the SQLite destination the differential test holds the dialect to
+nurt-host.workspace = true # whether the sandbox a host spawns the binary in can be made here
+nurt-testkit.workspace = true # drawn batches of every type and encoding, what their values mean, and a listening binary's certificates
+proptest.workspace = true # the type table's and the differential test's properties
 rcgen.workspace = true # a CA the server does not use, for the tests of an untrusted certificate
+rusqlite.workspace = true # reads the SQLite destination's tables by SQL, its tombstones among them
+tempfile.workspace = true # a test's SQLite databases and source files, and the directory a spawned binary is found in
 serde_json.workspace = true # the configuration as JSON, and its schema
 tokio = { workspace = true, features = [
   "io-util",

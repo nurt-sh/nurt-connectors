@@ -48,6 +48,10 @@ futures-util = { version = "0.3.34", default-features = false, features = [
 
 # What the connector's tests are drawn from.
 proptest = "1.11.0" # property tests of the type table, over the logical types the SDK's strategies draw
+rusqlite = { version = "0.41.1", default-features = false, features = [
+  "bundled",
+] } # reads by SQL the tables the engine's SQLite destination keeps, in the differential test: its tombstones too, which its read-back refuses
+tempfile = "3.27.0" # the directories a test's SQLite databases, files and copied binaries live in, removed with it
 
 # What the connector's destination takes batches in.
 arrow-array = { version = "59.2", default-features = false } # the batch a table writer is given, which the SDK's trait names

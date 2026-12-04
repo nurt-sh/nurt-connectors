@@ -6,6 +6,8 @@
 #[cfg(feature = "certify")]
 mod certify;
 mod commit;
+mod loads;
+mod placements;
 mod session;
 mod shipped;
 // The certify binary, which certification over the wire reaches, is built with `certify` alone.
