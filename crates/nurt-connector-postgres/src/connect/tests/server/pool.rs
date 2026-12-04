@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use connectors_testkit::Postgres;
+use connectors_testkit::{Database, Postgres};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::TcpListener,
@@ -125,6 +125,53 @@ async fn a_connection_in_a_transaction_is_not_released() {
         assert_ne!(pid, backend_pid(&second).await, "{statements}");
         second.release().await;
     }
+}
+
+/// How many transactions of `database` the server has counted as rolled back, read on a
+/// connection of its own, whose first statement reads the counts afresh.
+async fn rolled_back(database: &Database) -> i64 {
+    database
+        .admin()
+        .await
+        .query_one(
+            "SELECT xact_rollback FROM pg_stat_database WHERE datname = current_database()",
+            &[],
+        )
+        .await
+        .expect("the database's counts")
+        .get(0)
+}
+
+/// A release asks whether its connection is in a transaction without an error, so the server
+/// logs no `ERROR` and counts no rollback for it: a busy pipeline releases one at every flush.
+#[tokio::test]
+async fn a_release_rolls_nothing_back() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let dialer = Dialer::new(&configuration(&database, "localhost", &trusting(&database)))
+        .expect("a dialer");
+    let pool = Pool::new(dialer, purpose(false), 1.try_into().expect("one"));
+    let before = rolled_back(&database).await;
+    for _ in 0..3 {
+        pool.get().await.expect("a connection").release().await;
+    }
+    // A rollback of the test's own, which the count must show: it is read once the server has
+    // counted what the connection did.
+    let connection = pool.get().await.expect("a connection");
+    connection
+        .batch_execute("BEGIN; ROLLBACK")
+        .await
+        .expect("a rollback");
+    connection.release().await;
+    // A backend counts what it did by the time it has ended, which this waits for.
+    postgres.terminate(&database).await;
+    assert_eq!(
+        rolled_back(&database).await - before,
+        1,
+        "a release rolled a transaction back"
+    );
 }
 
 #[tokio::test]

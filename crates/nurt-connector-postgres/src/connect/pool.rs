@@ -16,7 +16,7 @@ use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore},
     time,
 };
-use tokio_postgres::{Client, error::SqlState};
+use tokio_postgres::{Client, SimpleQueryMessage};
 
 use super::{Dialer, Purpose};
 
@@ -112,14 +112,21 @@ impl Pooled {
     }
 }
 
-/// Whether `client` answers and is in no transaction block, which a statement only a
-/// transaction block allows says: it is refused there with `no_active_sql_transaction`, and
-/// does nothing.
+/// Whether `client` answers and is in no transaction block, which it asks without an error, so
+/// the server logs none and counts no rollback.
+///
+/// A transaction starts at its first statement, so the time it started is that statement's own
+/// exactly where the statement is sent alone, as a simple query is, outside any block. In an
+/// open block it is the time of an earlier one; an aborted block refuses the statement.
 async fn outside_transaction(client: &Client) -> bool {
-    match client.batch_execute("SAVEPOINT nurt_probe").await {
-        Ok(()) => false,
-        Err(error) => error.code() == Some(&SqlState::NO_ACTIVE_SQL_TRANSACTION),
-    }
+    let probe = "SELECT pg_catalog.statement_timestamp() = pg_catalog.transaction_timestamp()";
+    let Ok(answer) = client.simple_query(probe).await else {
+        return false;
+    };
+    answer.iter().any(|message| match message {
+        SimpleQueryMessage::Row(row) => row.get(0) == Some("t"),
+        _ => false,
+    })
 }
 
 impl Deref for Pooled {
