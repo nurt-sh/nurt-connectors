@@ -91,9 +91,9 @@ refuses every value its column cannot hold as the value itself:
 | A time or a timestamp finer than a microsecond | `Data`, `value_unrepresentable` |
 | A column of an Arrow type its table's column does not hold | `Data`, `type_unstorable` |
 
-- Each refusal names the table's column and the row's place in its batch, never the value, which
-  may be a secret. A `Data` error ends the run, which the engine does not retry: the same batch
-  fails the same way.
+- Each refusal names the table, its column and the row's place in its batch, never the value,
+  which may be a secret. A `Data` error ends the run, which the engine does not retry: the same
+  batch fails the same way.
 - Postgres would read a date or a timestamp past its calendar as `infinity` or `-infinity`, or
   refuse it, so the destination refuses it first.
 - `json` columns store what `jsonb` refuses: a NUL escaped as `\u0000` in a JSON string, and a

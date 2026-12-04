@@ -354,6 +354,12 @@ async fn a_flush_stages_all_of_its_batches_or_none() {
     let error = refused(writer.flush().await);
     assert_eq!(error.kind(), ConnectorErrorKind::Data);
     assert_eq!(error.code(), Some("text_unstorable"));
+    assert!(
+        error
+            .to_string()
+            .starts_with("table t: column \"name\", row 0: "),
+        "{error}"
+    );
     assert_eq!(loading.staged_count("t").await, 0);
     assert!(loading.recorded().await.is_empty());
 }

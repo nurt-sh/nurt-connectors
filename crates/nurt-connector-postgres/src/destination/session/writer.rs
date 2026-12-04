@@ -234,7 +234,7 @@ async fn stage(tx: &Transaction<'_>, writer: &PostgresWriter) -> Result<WriteSta
         let names: Vec<&str> = fields.map(|field| field.name().as_str()).collect();
         let bulk = planner.stage_bulk(&staging_owner, table, *epoch, *segment, &names)?;
         let [stored, staged] = natives(table, [&target, &staging], &names)?;
-        storable(&batch, &stored)?;
+        storable(&batch, &stored).map_err(|refusal| in_table(table, &refusal))?;
         let leading = leading(&bulk.leading)?;
         prepared.push(Prepared {
             segment: *segment,
@@ -309,6 +309,15 @@ fn natives(
         stored.push(in_target.map_or(Ok(staged_as), |column| native(table, column))?);
     }
     Ok([stored, staged])
+}
+
+/// `refusal`, of a batch of `table`, naming the table, of the kind and with the code it had.
+fn in_table(table: &TableRef, refusal: &ConnectorError) -> ConnectorError {
+    let named = ConnectorError::new(refusal.kind(), format!("table {}: {refusal}", table.name));
+    match refusal.code() {
+        Some(code) => named.with_code(code),
+        None => named,
+    }
 }
 
 /// The type `column` of `table` is declared as, where the destination writes it.
