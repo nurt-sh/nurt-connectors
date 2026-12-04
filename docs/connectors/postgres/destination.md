@@ -217,8 +217,8 @@ cancelled and tried again from its start. Give a pipeline with large tables a sc
 ## Readers
 
 The destination's role owns the tables it creates, so another role reads them only by a grant.
-Grant it as the role creates them, by the role's default privileges in the schema, which its
-owner or a superuser sets:
+Grant it as the role creates them, by the role's default privileges in the schema, which the role
+itself, a member of it or a superuser sets; the schema's owner may not:
 
 ```sql
 ALTER DEFAULT PRIVILEGES FOR ROLE nurt_loader IN SCHEMA loads GRANT SELECT ON TABLES TO analyst;
@@ -312,7 +312,12 @@ pipeline's fence row: the engine counts the commit once whether it landed or not
 - **Staging is logged.** Staging tables are ordinary tables, so a load writes its rows to
   Postgres's write-ahead log twice, staged and published.
 - **A row** holds at most 1,000,000,000 bytes of text and bytes, short of Postgres's own limit of
-  a row.
+  a row. A `jsonb` value counts by its text, and Postgres's form of it can be larger, so a row
+  near the bound can still pass Postgres's limit, which it refuses as an internal error, `XX000`.
+- **A merge key** is indexed in its table and its staging by a btree, whose entry holds at most
+  2,704 bytes: a key past that once compressed, as a long text of no repeats, is refused by
+  Postgres in the flush as `program_limit_exceeded`, `54000`, a `Data` error coded
+  `value_refused`.
 
 ## Placement
 

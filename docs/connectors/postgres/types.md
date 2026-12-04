@@ -112,7 +112,9 @@ refuses every value its column cannot hold as the value itself:
   refuse it, so the destination refuses it first.
 - `json` columns store what `jsonb` refuses: a NUL escaped as `\u0000` in a JSON string, and a
   number past `numeric`'s range.
-- A value the destination cannot judge before sending it, such as a `jsonb` document past
-  Postgres's own limits, is refused by Postgres inside the flush's transaction, which then stages
-  nothing. It is a `Data` error coded `value_refused`, with Postgres's `SQLSTATE` and the name of
-  its condition, and none of Postgres's own text, which may quote the value.
+- A value the destination cannot judge before sending it is refused by Postgres inside the
+  flush's transaction, which then stages nothing, as a `Data` error coded `value_refused`. One
+  that Postgres refuses as a data exception, class `22`, is told by its `SQLSTATE` and the name of
+  its condition alone, since Postgres's text may quote it. A `jsonb` document past Postgres's own
+  limits, or a merge key past the size of an index's entry, is refused as
+  `program_limit_exceeded`, `54000`, whose text names the limit, not the value, and is kept.
