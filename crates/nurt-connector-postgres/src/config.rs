@@ -1,6 +1,5 @@
 //! The configuration both roles of the connector share to reach a PostgreSQL server.
 
-mod duration;
 mod login;
 #[cfg(test)]
 mod tests;
@@ -9,6 +8,7 @@ mod tls;
 use std::fmt;
 use std::time::Duration;
 
+use nurt_connector::units::{self, DurationText};
 use nurt_connector::{ConnectorError, Secret};
 use percent_encoding::percent_decode_str;
 use schemars::JsonSchema;
@@ -78,21 +78,23 @@ pub struct ConnectionConfig {
 #[serde(deny_unknown_fields, default)]
 #[schemars(transform = timeout_defaults)]
 pub struct Timeouts {
+    // `schema_with` writes each duration's schema in place, where `with` would refer to one
+    // shared definition.
     /// Reaching the server and logging in; 10 seconds.
-    #[serde(deserialize_with = "duration::deserialize")]
-    #[schemars(schema_with = "duration::schema")]
+    #[serde(deserialize_with = "units::duration::deserialize")]
+    #[schemars(schema_with = "DurationText::json_schema")]
     pub connect: Duration,
     /// Running one statement; 30 minutes.
-    #[serde(deserialize_with = "duration::deserialize")]
-    #[schemars(schema_with = "duration::schema")]
+    #[serde(deserialize_with = "units::duration::deserialize")]
+    #[schemars(schema_with = "DurationText::json_schema")]
     pub statement: Duration,
     /// Waiting for one lock; 30 seconds.
-    #[serde(deserialize_with = "duration::deserialize")]
-    #[schemars(schema_with = "duration::schema")]
+    #[serde(deserialize_with = "units::duration::deserialize")]
+    #[schemars(schema_with = "DurationText::json_schema")]
     pub lock: Duration,
     /// Holding a transaction open without a statement; 5 minutes.
-    #[serde(deserialize_with = "duration::deserialize")]
-    #[schemars(schema_with = "duration::schema")]
+    #[serde(deserialize_with = "units::duration::deserialize")]
+    #[schemars(schema_with = "DurationText::json_schema")]
     pub idle_in_transaction: Duration,
 }
 

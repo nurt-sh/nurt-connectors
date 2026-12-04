@@ -32,7 +32,6 @@ fn said() -> &'static str {
     SAID.get_or_init(|| {
         let sources = [
             include_str!("../../crates/nurt-connector-postgres/src/config.rs"),
-            include_str!("../../crates/nurt-connector-postgres/src/config/duration.rs"),
             include_str!("../../crates/nurt-connector-postgres/src/config/login.rs"),
             include_str!("../../crates/nurt-connector-postgres/src/config/tls.rs"),
         ];

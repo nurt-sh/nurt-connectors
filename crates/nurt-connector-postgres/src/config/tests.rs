@@ -336,16 +336,18 @@ fn a_timeout_the_grammar_refuses_quotes_nothing() {
 
 #[test]
 fn units_span_what_the_grammar_says() {
-    use duration::span;
-    assert_eq!(span("1ns"), Some(Duration::from_nanos(1)));
-    assert_eq!(span("1us"), Some(Duration::from_micros(1)));
-    assert_eq!(span("1h"), Some(Duration::from_secs(3600)));
-    assert_eq!(span("1500ms"), Some(Duration::from_millis(1500)));
+    assert_eq!(units::parse_duration("1ns"), Some(Duration::from_nanos(1)));
+    assert_eq!(units::parse_duration("1us"), Some(Duration::from_micros(1)));
+    assert_eq!(units::parse_duration("1h"), Some(Duration::from_secs(3600)));
     assert_eq!(
-        span("18446744073709551615s"),
+        units::parse_duration("1500ms"),
+        Some(Duration::from_millis(1500))
+    );
+    assert_eq!(
+        units::parse_duration("18446744073709551615s"),
         Some(Duration::from_secs(u64::MAX))
     );
-    assert_eq!(span("18446744073709551616s"), None);
+    assert_eq!(units::parse_duration("18446744073709551616s"), None);
 }
 
 #[test]
@@ -405,18 +407,18 @@ fn a_timeout_is_not_read_from_other_types() {
     use serde::de::IntoDeserializer as _;
     use serde::de::value::{BytesDeserializer, Error};
     assert!(
-        duration::deserialize(
+        units::duration::deserialize(
             1u128.into_deserializer() as serde::de::value::U128Deserializer<Error>
         )
         .is_err()
     );
     assert!(
-        duration::deserialize(
+        units::duration::deserialize(
             1i128.into_deserializer() as serde::de::value::I128Deserializer<Error>
         )
         .is_err()
     );
-    assert!(duration::deserialize(BytesDeserializer::<Error>::new(b"10s")).is_err());
+    assert!(units::duration::deserialize(BytesDeserializer::<Error>::new(b"10s")).is_err());
 }
 
 #[test]
@@ -477,7 +479,11 @@ fn every_default_in_the_schema_fits_its_schema() {
         ("idle_in_transaction", "5m"),
     ] {
         assert_eq!(timeouts[name]["default"], text, "{name}");
-        assert_eq!(duration::span(text), Some(duration_of(name)), "{name}");
+        assert_eq!(
+            units::parse_duration(text),
+            Some(duration_of(name)),
+            "{name}"
+        );
     }
 }
 
