@@ -3,11 +3,12 @@
 use std::sync::Arc;
 
 use connectors_testkit::{ClientCertificate, Database, Login, Postgres};
-use rustls::{
-    ClientConfig, RootCertStore,
-    pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
-};
-use tokio_postgres::{Client, Config, config::SslMode, error::SqlState};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::{ClientConfig, RootCertStore};
+use tokio_postgres::config::SslMode;
+use tokio_postgres::error::SqlState;
+use tokio_postgres::{Client, Config};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 /// A connection to `database` over TLS that trusts the server's CA, presenting `certificate`
