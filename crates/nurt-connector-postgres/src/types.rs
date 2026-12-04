@@ -24,6 +24,7 @@ mod decode;
     )
 )]
 mod encode;
+mod numeric;
 #[cfg(test)]
 mod server_tests;
 #[cfg(test)]
@@ -43,8 +44,6 @@ use serde::Deserialize;
     )
 )]
 pub(crate) use decode::Decoder;
-pub(crate) use decode::numeric_from_sql;
-pub(crate) use encode::numeric_to_sql;
 #[cfg_attr(
     not(test),
     expect(
@@ -52,10 +51,38 @@ pub(crate) use encode::numeric_to_sql;
         reason = "the table writer stages rows through these, in the changes that follow"
     )
 )]
-pub(crate) use encode::{COPY_HEADER, COPY_TRAILER, encode, storable};
+pub(crate) use encode::{encode, storable};
+pub(crate) use numeric::{numeric_from_sql, numeric_to_sql};
 
-/// The sign of a numeric's binary form where it is negative.
-const NUMERIC_NEGATIVE: u16 = 0x4000;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the table writer and the read-back use it, in the changes that follow"
+    )
+)]
+/// What binary `COPY` data starts with: its signature, no flags and no header extension.
+pub(crate) const COPY_HEADER: &[u8] = b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0";
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the table writer and the read-back use it, in the changes that follow"
+    )
+)]
+/// What binary `COPY` data ends with: a field count of -1.
+pub(crate) const COPY_TRAILER: &[u8] = &[0xff, 0xff];
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the table writer and the read-back use it, in the changes that follow"
+    )
+)]
+/// The version byte a `jsonb` value's binary form starts with.
+const JSONB_VERSION: u8 = 1;
 
 /// Days from 1970-01-01, which Arrow counts dates from, to 2000-01-01, which Postgres does.
 const POSTGRES_EPOCH_DAYS: i32 = 10_957;

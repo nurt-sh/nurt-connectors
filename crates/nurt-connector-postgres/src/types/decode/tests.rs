@@ -12,8 +12,8 @@ use bytes::{Bytes, BytesMut};
 use nurt_connector::{ConnectorErrorKind, LogicalType};
 use proptest::prelude::*;
 
-use super::{Decoder, numeric_from_sql};
-use crate::types::encode::{COPY_HEADER, COPY_TRAILER, numeric_to_sql};
+use super::Decoder;
+use crate::types::{COPY_HEADER, COPY_TRAILER, numeric_to_sql};
 use crate::types::{Native, encode};
 
 fn numeric(precision: u8, scale: u8) -> Native {
@@ -622,77 +622,6 @@ fn a_decoder_reads_batch_after_batch() {
             .downcast_ref::<Decimal128Array>()
             .expect("decimals");
         assert_eq!(decimals.value(0), 150);
-    }
-}
-
-#[test]
-fn a_numeric_reads_at_its_scale_exactly() {
-    let raw = |value: i128, scale: u8| {
-        let mut out = BytesMut::new();
-        numeric_to_sql(i256::from_i128(value), scale, u16::from(scale), &mut out);
-        out.to_vec()
-    };
-    let read =
-        |raw: &[u8], scale: u8| numeric_from_sql(raw, scale).map_err(|error| error.to_string());
-    let value = i256::from_i128;
-    assert_eq!(read(&raw(12_345, 2), 2), Ok(value(12_345)));
-    assert_eq!(read(&raw(12_345, 2), 5), Ok(value(12_345_000)));
-    assert!(read(&raw(12_345, 2), 1).is_err());
-    assert_eq!(read(&raw(12_340, 2), 1), Ok(value(1_234)));
-    assert_eq!(read(&raw(-5, 3), 3), Ok(value(-5)));
-    assert_eq!(read(&raw(-5, 3), 4), Ok(value(-50)));
-    assert!(read(&raw(-5, 3), 2).is_err());
-    assert_eq!(read(&raw(10_000, 4), 0), Ok(value(1)));
-    assert_eq!(read(&raw(0, 4), 0), Ok(value(0)));
-    // A digit of the fourth place past the scale.
-    assert!(read(&raw(1, 4), 0).is_err());
-    assert!(read(&raw(1, 8), 3).is_err());
-    // A leading zero digit of any weight counts nothing.
-    assert_eq!(
-        read(&[0, 2, 0x7f, 0xff, 0, 0, 0, 0, 0, 0, 0, 7], 0),
-        Err("a numeric exceeds 256 bits".to_owned())
-    );
-    assert_eq!(read(&[0, 2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 7], 0), Ok(value(7)));
-    // Ten to the 76th reads, to the 77th does not.
-    assert_eq!(
-        read(&[0, 1, 0, 19, 0, 0, 0, 0, 0, 1], 0),
-        Ok(i256::from_i128(10).checked_pow(76).expect("10^76"))
-    );
-    assert!(read(&[0, 1, 0, 19, 0, 0, 0, 0, 0, 10], 0).is_err());
-    assert!(read(&[0, 1, 0, 20, 0, 0, 0, 0, 0, 1], 0).is_err());
-    // A sign that is no number's, a length that is not its digits', a digit past the base.
-    for sign in [0xc000_u16, 0xd000, 0xf000, 0x1234] {
-        let mut raw = vec![0, 1, 0, 0];
-        raw.extend(sign.to_be_bytes());
-        raw.extend([0, 0, 0, 1]);
-        assert!(read(&raw, 0).is_err(), "{sign:x}");
-    }
-    assert!(read(&[0, 2, 0, 0, 0, 0, 0, 0, 0, 1], 0).is_err());
-    assert!(read(&[0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0], 0).is_err());
-    assert!(read(&[0, 1, 0, 0, 0, 0, 0, 0, 0x27, 0x10], 0).is_err());
-    assert_eq!(
-        read(&[0, 1, 0, 0, 0, 0, 0, 0, 0x27, 0x0f], 0),
-        Ok(value(9_999))
-    );
-    assert!(read(&[0, 1, 0, 0], 0).is_err());
-}
-
-proptest! {
-    #[test]
-    fn a_numeric_reads_as_it_was_written(
-        low in any::<u128>(),
-        high in any::<i128>(),
-        scale in 0_u8..=60,
-        more in 0_u8..=16,
-    ) {
-        let value = i256::from_parts(low, high);
-        let mut out = BytesMut::new();
-        numeric_to_sql(value, scale, 0, &mut out);
-        prop_assert_eq!(numeric_from_sql(&out, scale).ok(), Some(value));
-        let scaled = i256::from_i128(10)
-            .checked_pow(u32::from(more))
-            .and_then(|place| value.checked_mul(place));
-        prop_assert_eq!(numeric_from_sql(&out, scale + more).ok(), scaled);
     }
 }
 
