@@ -40,6 +40,7 @@ checks: locked style-check
     cargo fmt --all --check
     taplo fmt --check
     typos
+    just engine lint --root .
     cargo clippy --workspace --all-targets --all-features -- -D warnings
     just deny
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
