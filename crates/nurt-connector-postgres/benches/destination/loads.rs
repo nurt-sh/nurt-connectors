@@ -97,15 +97,14 @@ impl Session {
 
 /// Loads `batches`, the rows of segments numbered from `first`, into `table` of `database` through
 /// a session of the destination, creating the table first where `schema` gives it, and committing
-/// as `commits` says; how long it took from the session's open to its last commit's answer, and
-/// the commits it made.
+/// as `commits` says; how long it took from the session's open to its last commit's answer.
 pub(crate) async fn load(
     database: &Database,
     (table, schema): (&TableRef, Option<&TableSchema>),
     batches: &[RecordBatch],
     first: u64,
     commits: Commits,
-) -> (Duration, usize) {
+) -> Duration {
     let destination = destination(database).await;
     let every = match commits {
         Commits::Once => batches.len(),
@@ -131,7 +130,6 @@ pub(crate) async fn load(
         .writer(table)
         .await
         .expect("a table writer opens");
-    let mut made = 0;
     let firsts = (first..).step_by(every.max(1));
     for (first, chunk) in firsts.zip(batches.chunks(every.max(1))) {
         let mut segments = Vec::with_capacity(chunk.len());
@@ -145,9 +143,28 @@ pub(crate) async fn load(
         }
         writer.flush().await.expect("the batches are staged");
         session.commit(segments.into_iter().collect()).await;
-        made += 1;
     }
-    (started.elapsed(), made)
+    started.elapsed()
+}
+
+/// How many commits of the bench's pipeline landed in `database`, and the rows the last of them
+/// published, as the destination's fence row holds them, read as its superuser.
+///
+/// The bench numbers its commits from 1, each one past the last that landed, and the destination
+/// lands a commit only where the key it expects landed is the key that did, so the place of the
+/// last is how many landed.
+pub(crate) async fn landed(database: &Database) -> (usize, usize) {
+    let admin = database.admin().await;
+    let fence = "SELECT landed_seq, landed_rows FROM _nurt_epochs WHERE pipeline = $1";
+    let row = admin
+        .query_one(fence, &[&PIPELINE])
+        .await
+        .expect("the pipeline has a fence row");
+    let number = |column: usize| {
+        let number: i64 = row.get(column);
+        usize::try_from(number).expect("a commit's place and rows are not negative")
+    };
+    (number(0), number(1))
 }
 
 /// A client of `database` as its role, in the clear as the destination reaches it here.

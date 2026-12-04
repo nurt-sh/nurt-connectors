@@ -1,27 +1,34 @@
 //! The Postgres destination beside bare `COPY`: a million rows appended at one commit and at a
-//! commit every 10k rows, beside one binary `COPY` of the same encoded bytes into a plain table
-//! in one transaction; a million rows merged by key into a table of a million, a tenth of them
-//! updates, beside `INSERT … ON CONFLICT (id) DO UPDATE` from a staging table the same `COPY`
-//! fills; and a thousand changes into a table of a million, its deletes hard and soft, with no
-//! baseline.
+//! commit every 10k rows, beside one binary `COPY` of the same rows, encoded by the destination's
+//! own encoder, into a plain table in one transaction; a million rows merged by key into a table
+//! of a million, a tenth of them updates, beside `INSERT … ON CONFLICT (id) DO UPDATE` from a
+//! staging table the same `COPY` fills; and a thousand changes into a table of a million, its
+//! deletes hard and soft, with no baseline.
 //!
 //! The rows are the engine's passthrough bench's ten mixed columns with the columns the engine
-//! adds, built through `nurt-testkit` (`rows`). The destination is driven through its session as
-//! the engine drives it, so each load commits exactly where it says: each batch a segment, an
-//! append's batches of 10k rows, the merge's of 50k; `once` writes every batch, flushes once
-//! and commits once, `10000` flushes and commits after each batch. A load is timed from its
-//! session's open to its last commit's answer, the table's creation included where it appends; a
-//! baseline from its transaction's start to its commit's answer, its bytes encoded once by the
-//! destination's own encoder before any run, outside its time. Both reach the server in the clear.
+//! adds, built through `nurt-testkit` (`rows`). The destination's own `COPY`, into its staging
+//! table, carries four more fields a row than the baselines' does: the pipeline, epoch, segment and
+//! generation that staged it. The destination is driven through its session as the engine drives
+//! it, so each load commits exactly where it says: each batch a segment, an append's batches of 10k
+//! rows, the merge's of 50k; `once` writes every batch, flushes once and commits once, `10000`
+//! flushes and commits after each batch. A load is timed from its session's open to its last
+//! commit's answer, the table's creation included where it appends; a baseline from its
+//! transaction's start to its commit's answer, its table made before it, and its bytes encoded once
+//! before any run, both outside its time. Both reach the server in the clear.
 //!
 //! Each run takes a database of its own, copied from one that holds what it starts from: the
 //! merge's table is the destination's merge of a million rows; the changes' table is created by
 //! the destination and its million rows, those a merge of their inserts leaves, copied in bare,
 //! since a first commit of a million changes is not what those cases measure. Each start is
-//! vacuumed and analyzed once it is made, so every run starts from the same settled tables and
-//! the planner's statistics of them, whenever autovacuum would have reached them. After a
-//! checkpoint a run loads, then reads the table back for its rows, checks its staging is empty,
-//! and drops the database; none of that but the load is timed.
+//! vacuumed and analyzed once it is made, so every run starts from the same settled tables: the
+//! table a merge or the changes go into holds the statistics autovacuum would take of it, which
+//! the destination never takes itself, beside an empty staging table. A commit that merges
+//! analyzes its staging before it publishes, so the merge and the changes are planned from the
+//! rows they staged; an append's staging is never analyzed, and its publish reads the staged
+//! rows once. Autovacuum runs as the server's defaults have it. The timed run prints this
+//! preparation beside the server's settings. After a checkpoint a run loads, then reads the
+//! table back for its rows, checks its staging is empty and, where it appends, that the fence
+//! row holds the commits it made, and drops the database; none of that but the load is timed.
 //!
 //! Timed (`--bench`), the cases run against a server of the bench's own, which the testkit starts
 //! with its bench settings, and each prints its median beside its baseline's. As a test, each runs
@@ -47,7 +54,8 @@ use nurt_connector::{ChangeOp, DELETED_AT_COLUMN, LogicalType};
 use tokio::runtime::Runtime;
 
 use loads::{
-    Commits, STAGING, bare_copy, bare_table, bare_upsert, count, declared, fill, load, settle,
+    Commits, STAGING, bare_copy, bare_table, bare_upsert, count, declared, fill, landed, load,
+    settle,
 };
 use rows::{
     APPEND_BATCH, CHANGES, Deletes, ROWS, TABLE, Written, appended, as_changed, as_merged,
@@ -65,6 +73,14 @@ const RUN_SEGMENTS: u64 = 1_000;
 
 /// The staging table the destination keeps beside the table.
 const DESTINATION_STAGING: &str = "_nurt_staging__events";
+
+/// What a run starts from, as the timed run prints it.
+const PREPARED: &str = "each case's start is made once, then vacuumed and analyzed, and each run \
+    loads into a copy of it after a checkpoint; the merge's table is the destination's merge, the \
+    changes' million rows are copied in bare, and the table a merge or the changes go into holds \
+    the statistics autovacuum would take, which the destination never takes; a commit that merges \
+    analyzes its own staging before it publishes, an append's staging is never analyzed; \
+    autovacuum is as the server's defaults have it";
 
 /// A case, or the bare baseline of one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -426,6 +442,7 @@ async fn describe(postgres: &Postgres) {
         "destination: the bench's own server, on a named volume: {}",
         shown.join(", ")
     );
+    println!("destination: {PREPARED}");
 }
 
 /// One run of `case`, loading `data` into a copy of `start`, checked once it is done; how long its
@@ -436,23 +453,27 @@ async fn run(postgres: &Postgres, start: &Database, case: Case, data: &Data) -> 
     let took = match (case, data) {
         (Case::Append(commits), Data::Batches(batches)) => {
             let created = (&table(Written::Appended), Some(&schema(Written::Appended)));
-            let (took, made) = load(&database, created, batches, RUN_SEGMENTS, commits).await;
-            let expected = match commits {
-                Commits::Once => 1,
-                Commits::Every(every) => batches.len().div_ceil(every),
-            };
-            assert_eq!(made, expected, "the commits of {case:?}");
+            let took = load(&database, created, batches, RUN_SEGMENTS, commits).await;
+            let every = match commits {
+                Commits::Once => batches.len(),
+                Commits::Every(every) => every,
+            }
+            .max(1);
+            let last = batches.chunks(every).last().unwrap_or_default();
+            let expected = (
+                batches.len().div_ceil(every),
+                last.iter().map(RecordBatch::num_rows).sum(),
+            );
+            assert_eq!(landed(&database).await, expected, "the commits of {case:?}");
             took
         }
         (Case::Merge, Data::Batches(batches)) => {
             let merged = (&table(Written::Merged), None);
-            let (took, _) = load(&database, merged, batches, RUN_SEGMENTS, Commits::Once).await;
-            took
+            load(&database, merged, batches, RUN_SEGMENTS, Commits::Once).await
         }
         (Case::Changes(deletes), Data::Batches(batches)) => {
             let changed = (&table(Written::Changed(deletes)), None);
-            let (took, _) = load(&database, changed, batches, RUN_SEGMENTS, Commits::Once).await;
-            took
+            load(&database, changed, batches, RUN_SEGMENTS, Commits::Once).await
         }
         (Case::Copy, Data::Copy(data)) => {
             bare_copy(&database, data, &stored(Written::Appended)).await
