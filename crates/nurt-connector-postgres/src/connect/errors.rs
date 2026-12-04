@@ -2,8 +2,8 @@
 //!
 //! A server's message text can quote what it was given: a value that is not an integer, the
 //! user a login failed for, the database that does not exist. So its text is kept only for the
-//! classes of SQLSTATE whose messages name schema objects and conditions, which [`TEXT_CLASSES`]
-//! lists, and every other class, and any class that is not listed, is described by its SQLSTATE
+//! classes of `SQLSTATE` whose messages name schema objects and conditions, which [`TEXT_CLASSES`]
+//! lists, and every other class, and any class that is not listed, is described by its `SQLSTATE`
 //! and the condition's name, with the identifiers of the schema objects the server names in
 //! fields of their own. The `DETAIL`, `HINT` and `WHERE` fields are never kept, and no driver
 //! error is attached as a cause, since its `Debug` holds them.
@@ -49,7 +49,7 @@ pub(crate) const TLS_UNAVAILABLE: &str = "tls_unavailable";
 /// asks for a client certificate the configuration lacks, or shares no protocol version.
 pub(crate) const TLS_HANDSHAKE_FAILED: &str = "tls_handshake_failed";
 
-/// The classes of SQLSTATE whose message text is kept: connection and feature conditions, the
+/// The classes of `SQLSTATE` whose message text is kept: connection and feature conditions, the
 /// violations of constraints (their values are in `DETAIL`, which is dropped), transaction
 /// states and aborts, syntax and access rule violations, resource limits and operator
 /// interventions, and system errors.
@@ -57,7 +57,7 @@ const TEXT_CLASSES: [&str; 11] = [
     "08", "0A", "23", "25", "40", "42", "53", "54", "55", "57", "58",
 ];
 
-/// The names of the conditions most often met, by SQLSTATE; a class's own name stands for the
+/// The names of the conditions most often met, by `SQLSTATE`; a class's own name stands for the
 /// others.
 const CONDITIONS: [(&str, &str); 14] = [
     ("22001", "string_data_right_truncation"),
@@ -106,7 +106,9 @@ pub(super) enum Failure<'a> {
         objects: Objects<'a>,
     },
     /// The connection ended, or could not be used: an I/O error, or the driver's report that it
-    /// is closed. Its text is the operating system's or the driver's.
+    /// is closed.
+    ///
+    /// Its text is the operating system's or the driver's.
     Lost(&'a str),
     /// The driver refused to do what was asked, as it does for a value it cannot encode or a
     /// row that is not the shape asked for: a mistake of the caller's or of the connector's,
@@ -174,7 +176,7 @@ fn kind_and_code(sqlstate: &str) -> (ConnectorErrorKind, Option<&'static str>) {
     }
 }
 
-/// The class of a SQLSTATE: its first two characters.
+/// The class of a `SQLSTATE`: its first two characters.
 fn class(sqlstate: &str) -> &str {
     sqlstate.get(..2).unwrap_or_default()
 }

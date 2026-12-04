@@ -221,7 +221,9 @@ async fn tables_beside_their_tables(owner: &mut Session) -> (String, String) {
 }
 
 /// A table is dropped with its generations, tombstones and registrations, and again: nothing is
-/// left to drop. Another pipeline may then create a table of its name.
+/// left to drop.
+///
+/// Another pipeline may then create a table of its name.
 async fn dropped(database: &Database, theirs: &mut Session) {
     let mut owner = Session::open(database, "owner").await;
     let (tombstones, generation_table) = tables_beside_their_tables(&mut owner).await;

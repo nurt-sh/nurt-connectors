@@ -414,7 +414,9 @@ fn acceptor() -> TlsAcceptor {
 }
 
 /// A server that answers a startup with `request`, an authentication request, and says what the
-/// client sent next, if anything. It speaks TLS where `tls` is set.
+/// client sent next, if anything.
+///
+/// It speaks TLS where `tls` is set.
 async fn asking(request: Vec<u8>, tls: bool) -> (u16, JoinHandle<Vec<u8>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
     let port = listener.local_addr().expect("an address").port();
@@ -1031,7 +1033,7 @@ async fn a_server_that_never_answers_is_given_up_on_within_the_connect_timeout()
 
 #[tokio::test]
 async fn a_connection_that_ends_during_a_login_is_transient_where_a_password_was_asked_for() {
-    // The server asks for SCRAM, and ends the connection where the client answers.
+    // The server asks for `SCRAM`, and ends the connection where the client answers.
     let (port, server) = asking(request(10, b"SCRAM-SHA-256\0\0"), false).await;
     let error = dial(&asked(port, false, &json!({})))
         .await

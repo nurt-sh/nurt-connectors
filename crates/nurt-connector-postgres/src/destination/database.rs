@@ -3,7 +3,7 @@
 //!
 //! A statement's text never holds a value, and nothing here puts one in a message: a bind that
 //! cannot be made names the two types, and an error from the server goes through
-//! [`failed`](crate::connect::failed), which keeps its text for the classes of SQLSTATE that hold
+//! [`failed`](crate::connect::failed), which keeps its text for the classes of `SQLSTATE` that hold
 //! none.
 
 #[cfg(test)]

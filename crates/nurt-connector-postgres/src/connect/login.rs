@@ -1,5 +1,5 @@
-//! Following the server's side of a login, for the one thing the driver does not let the
-//! configuration decide: which ways of logging in the connector goes along with.
+//! Following the server's side of a login, for what the driver does not let the configuration
+//! decide: which ways of logging in the connector goes along with.
 //!
 //! The driver answers whatever the server asks for. This follows the backend's messages from the
 //! start of the connection to `AuthenticationOk`, as bytes, and names the first request for a way
@@ -9,8 +9,10 @@
 #[cfg(test)]
 mod tests;
 
-/// The longest authentication message followed: a SASL exchange's messages are the longest, and
-/// a few hundred bytes. A longer one is not a login, and nothing is held for it.
+/// The longest authentication message followed: a `SASL` exchange's messages are the longest, and
+/// a few hundred bytes.
+///
+/// A longer one is not a login, and nothing is held for it.
 const LONGEST_AUTHENTICATION: i32 = 8 * 1024;
 
 /// The codes of the authentication requests that are decided here.

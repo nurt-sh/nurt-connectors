@@ -88,11 +88,13 @@ impl SqlDialect for Postgres {
         }
     }
 
+    /// The query for what the database takes `name` for.
+    ///
+    /// A table, a view, an index and a sequence are rows of `pg_class`, a composite type is one
+    /// of it and of `pg_type`, and an enum or a domain is one of `pg_type` alone: each of them
+    /// takes the name, once, whichever catalog says it. The array type made beside a table or a
+    /// type is left out, since creating a table of its name moves it aside.
     fn resolves(&self, name: &str) -> Statement {
-        // A table, a view, an index and a sequence are rows of `pg_class`, a composite type is one
-        // of it and of `pg_type`, and an enum or a domain is one of `pg_type` alone: each of them
-        // takes the name, once, whichever catalog says it. The array type made beside a table or
-        // a type is left out, since creating a table of its name moves it aside.
         Statement {
             sql: format!(
                 "SELECT _nurt_c.relname::pg_catalog.text FROM pg_catalog.pg_class _nurt_c \

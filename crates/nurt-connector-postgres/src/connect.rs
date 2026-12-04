@@ -1,5 +1,7 @@
 //! Opening connections to the server a configuration names: TLS, the login, then the session's
-//! settings. The destination and the sources dial only through this.
+//! settings.
+//!
+//! The destination and the sources dial only through this.
 
 mod errors;
 mod login;
@@ -44,7 +46,7 @@ pub(crate) use pool::Pool;
 pub(crate) struct Purpose {
     /// The name the server shows for the session.
     pub application_name: &'static str,
-    /// The one schema a bare name may reach.
+    /// The only schema a bare name may reach.
     pub search_path: String,
     /// Whether the session's transactions are read only unless they say otherwise.
     pub read_only: bool,
@@ -135,7 +137,7 @@ impl Dialer {
             config.password(password.expose());
         }
         let stream = self.socket().await?;
-        // The one place the stream the protocol runs over is made: above TLS, or in plaintext
+        // The only place the stream the protocol runs over is made: above TLS, or in plaintext
         // the socket itself, and either way one that watches the login go by.
         let watch = Watch::new(self.allowed);
         let client = if let Some(tls) = &self.tls {
@@ -261,7 +263,7 @@ fn refused(error: tokio_postgres::Error, watch: &Watch) -> ConnectorError {
         .with_code(errors::TLS_UNAVAILABLE);
     }
     // The driver refused the login itself, which it does where the server asked for a password
-    // the configuration lacks, or proved it does not know the one given: the login failed.
+    // the configuration lacks, or proved it does not know the password given: the login failed.
     if error.as_db_error().is_none() && !errors::lost(&error) && watch.asked_for_password() {
         return ConnectorError::new(
             ConnectorErrorKind::Auth,

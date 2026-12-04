@@ -18,7 +18,7 @@ pub enum ChannelBinding {
 
 /// Which ways of logging in the connector accepts; a server that asks for another is refused.
 ///
-/// SCRAM-SHA-256 is always accepted. The two weaker ways, which send a secret a listener on the
+/// `SCRAM-SHA-256` is always accepted. The two weaker ways, which send a secret a listener on the
 /// network could use, are accepted only where the configuration says so.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]

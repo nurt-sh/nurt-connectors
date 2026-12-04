@@ -47,7 +47,9 @@ impl Pool {
     }
 
     /// Waits for a place, then hands out an idle connection that answers within the connect
-    /// timeout, or dials. An idle connection that does not answer is ended.
+    /// timeout, or dials.
+    ///
+    /// An idle connection that does not answer is ended.
     pub(crate) async fn get(&self) -> Result<Pooled> {
         let place = Arc::clone(&self.shared.places)
             .acquire_owned()
@@ -81,7 +83,9 @@ impl Pool {
     }
 }
 
-/// A pooled connection. Dropped, its connection ends; [`release`](Self::release) returns it.
+/// A pooled connection, whose connection ends when it is dropped.
+///
+/// [`release`](Self::release) returns it to the pool.
 #[derive(Debug)]
 pub(crate) struct Pooled {
     client: Option<Client>,
@@ -91,7 +95,9 @@ pub(crate) struct Pooled {
 
 impl Pooled {
     /// Returns the connection to the pool, where it is idle: out of any transaction, and
-    /// answering within the connect timeout. Where it is not, it is ended instead.
+    /// answering within the connect timeout.
+    ///
+    /// Where it is not, it is ended instead.
     pub(crate) async fn release(mut self) {
         let Some(client) = self.client.take() else {
             return;

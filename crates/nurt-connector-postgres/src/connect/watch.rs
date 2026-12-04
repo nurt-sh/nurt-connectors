@@ -61,7 +61,9 @@ impl Watch {
 
 /// A stream that passes every byte on unchanged, and ends the connection with an error, before
 /// the driver reads them, where the server's first request of a login asks for a way the
-/// configuration does not allow. Once the login is done it only passes bytes on.
+/// configuration does not allow.
+///
+/// Once the login is done it only passes bytes on.
 #[derive(Debug)]
 pub(super) struct Watched<S> {
     stream: S,

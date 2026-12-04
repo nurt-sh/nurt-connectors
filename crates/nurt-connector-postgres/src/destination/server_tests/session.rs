@@ -178,7 +178,7 @@ pub(super) fn timestamp() -> LogicalType {
     LogicalType::Timestamp(TimeUnit::Microsecond, None)
 }
 
-/// Runs `statements`, naming the one the database refuses.
+/// Runs `statements`, naming the statement the database refuses.
 async fn execute(tx: &Transaction<'_>, statements: &[Statement]) {
     for statement in statements {
         if let Err(error) = run(tx, statement).await {
