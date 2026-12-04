@@ -1,24 +1,11 @@
 //! A commit whose connection is lost around its `COMMIT`: before it reaches the server, and after
 //! the server ran it but before its answer came back.
 
-use connectors_testkit::{Cut, Database, Postgres, Proxy};
+use connectors_testkit::{Cut, Postgres, Proxy};
 use nurt_connector::ConnectorErrorKind;
-use serde_json::{Value, json};
 
 use super::{Committing, NAMED, named, put, refused, state, table};
-
-/// The configuration of a destination that reaches `database` in the clear, as a proxy reads it.
-fn plain(database: &Database) -> Value {
-    json!({
-        "host": database.host,
-        "port": database.port,
-        "database": database.name,
-        "user": database.user,
-        "password": database.password,
-        "tls": { "mode": "disable" },
-        "allow_plaintext": true,
-    })
-}
+use crate::plain;
 
 /// A destination of a new database, reached through a proxy, with a session that staged `t`.
 async fn proxied(postgres: &Postgres) -> (Proxy, Committing) {

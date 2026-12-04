@@ -6,6 +6,7 @@
 #[cfg(feature = "certify")]
 mod certify;
 mod commit;
+mod faults;
 mod loads;
 mod placements;
 mod session;
@@ -30,5 +31,18 @@ fn config(database: &Database) -> Value {
         "user": database.user,
         "password": database.password,
         "tls": { "ca": fs::read_to_string(&database.ca).expect("the CA file") },
+    })
+}
+
+/// The configuration of a destination that reaches `database` in the clear, as a proxy reads it.
+fn plain(database: &Database) -> Value {
+    json!({
+        "host": database.host,
+        "port": database.port,
+        "database": database.name,
+        "user": database.user,
+        "password": database.password,
+        "tls": { "mode": "disable" },
+        "allow_plaintext": true,
     })
 }

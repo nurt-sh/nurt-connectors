@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use super::config;
 
 /// A host running the reference sources and the destination in its own process.
-fn host() -> Host {
+pub(super) fn host() -> Host {
     Host::new()
         .source::<GeneratorSource>()
         .source::<ChangesSource>()
@@ -53,7 +53,7 @@ pub(super) async fn within<F: IntoFuture>(work: F) -> F::Output {
 }
 
 /// Builds `builder` on `host`, and runs the pipeline once to its end.
-async fn run(host: &Host, builder: PipelineBuilder) -> Outcome {
+pub(super) async fn run(host: &Host, builder: PipelineBuilder) -> Outcome {
     let pipeline = within(builder.build(host))
         .await
         .expect("the pipeline builds");
@@ -61,7 +61,7 @@ async fn run(host: &Host, builder: PipelineBuilder) -> Outcome {
 }
 
 /// `outcome`, of a run that succeeded.
-fn succeeded(outcome: Outcome) -> Outcome {
+pub(super) fn succeeded(outcome: Outcome) -> Outcome {
     assert_eq!(
         outcome.status(),
         RunStatus::Succeeded,
