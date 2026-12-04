@@ -215,9 +215,10 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h / /tmp
-      # Two mutants at once on four cores, linked by mold.
+      # Two mutants at once on four cores, each tested on two threads, and linked by mold.
       - run: just mutants "${{ matrix.crate }}" --shard "${{ matrix.shard }}/8" -j 2
         env:
+          NEXTEST_TEST_THREADS: "2"
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
 
   # A red scheduled night, the newest, opens the issue that tracks red nights, labelled

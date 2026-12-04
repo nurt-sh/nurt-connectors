@@ -225,7 +225,11 @@ jobs:
       - name: Make a sandbox available
         timeout-minutes: 15
         run: ./.github/sandbox.sh
-      - run: just coverage --profile ci
+      # cargo-llvm-cov's own `--profile` names a build profile, so nextest's is chosen by the
+      # environment.
+      - run: just coverage
+        env:
+          NEXTEST_PROFILE: ci
 
   # The examples, a workspace of their own: formatted, linted and tested, each example run against
   # a Postgres in a container at the default major; it fails where the server cannot start. `lint`

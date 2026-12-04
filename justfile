@@ -125,7 +125,7 @@ compose-check:
     #!/usr/bin/env bash
     set -euo pipefail
     compose=examples/rust/postgres-load/compose.yaml
-    read -r major digest < <(sed -n 's|^ *image: docker.io/library/postgres:\([0-9]*\)@\(sha256:[0-9a-f]*\) *$|\1 \2|p' "$compose")
+    read -r major digest < <(sed -n 's|^ *image: docker.io/library/postgres:\([0-9]*\)@\(sha256:[0-9a-f]*\) *$|\1 \2|p' "$compose") || true
     [[ -n ${digest:-} ]] || { echo "$compose names no Postgres image by major and digest" >&2; exit 1; }
     held=$(awk -v major="$major" '$0 ~ "^ *" major ",$" { getline; gsub(/[" ,]/, ""); print; exit }' crates/connectors-testkit/src/postgres/container.rs)
     [[ $held == "$digest" ]] || {
@@ -280,12 +280,17 @@ bench $name $cores="" $filter="" $server="":
     list='^[0-9]{1,4}(-[0-9]{1,4})?(,[0-9]{1,4}(-[0-9]{1,4})?)*$'
     [[ $cores =~ $list ]] || { echo "cores must be a CPU list such as 0-3" >&2; exit 2; }
     [[ -z $server || $server =~ $list ]] || { echo "server must be a CPU list such as 4-11" >&2; exit 2; }
-    load=$(cut -d' ' -f1 /proc/loadavg)
-    limit=${NURT_BENCH_LOAD_LIMIT:-1.0}
-    [[ $(awk -v now="$load" -v most="$limit" 'BEGIN { print (now <= most) ? "quiet" : "loaded" }') == quiet ]] || {
-        echo "the one-minute load average is $load, above $limit: wait for the machine to quiet, or set NURT_BENCH_LOAD_LIMIT to the load you accept, which the record names" >&2
-        exit 3
+    # Checked now, for a refusal before a build, and again once the build is done and the round is
+    # about to start, since a build loads the machine: a cold one is followed by a wait
+    quiet() {
+        local load limit=${NURT_BENCH_LOAD_LIMIT:-1.0}
+        load=$(cut -d' ' -f1 /proc/loadavg)
+        [[ $(awk -v now="$load" -v most="$limit" 'BEGIN { print (now <= most) ? "quiet" : "loaded" }') == quiet ]] || {
+            echo "the one-minute load average is $load, above $limit: wait for the machine to quiet, or set NURT_BENCH_LOAD_LIMIT to the load you accept, which the record names" >&2
+            exit 3
+        }
     }
+    quiet
     mkdir -p target/bench
     changed=$(git status --porcelain --untracked-files=no)
     commit=$(git rev-parse --short=12 HEAD)${changed:+-changed}
@@ -299,6 +304,7 @@ bench $name $cores="" $filter="" $server="":
     fi
     mapfile -t apart < <([[ -z $server ]] || expand "$server")
     [[ -z $server ]] || export NURT_BENCH_SERVER_CORES=$server
+    quiet
     {
         echo "bench $name${filter:+ matching $filter}, commit $(git rev-parse HEAD)${changed:+ with uncommitted changes}"
         echo "$(rustc -V), $(uname -sr)"
@@ -319,14 +325,14 @@ bench $name $cores="" $filter="" $server="":
 # apply the engine's gate. The floors are the spec's, 97 for lines and 94 for branches, which the
 # totals measured when they were set cleared (97.82 and 98.90): a floor is a limit to hold, not
 # the last total. A run in which no code of the workspace ran fails, as llvm-cov has no data
-coverage *args:
+coverage:
     #!/usr/bin/env bash
     set -euo pipefail
     source scripts/postgres-server.sh
     rustup toolchain install {{ nightly }} --profile minimal --component llvm-tools-preview
     mkdir -p target
     rm -f target/coverage.json
-    cargo +{{ nightly }} llvm-cov nextest --failure-mode all --branch --workspace --all-features --no-tests pass --json --summary-only --output-path target/coverage.json --ignore-filename-regex '/tests?(\.rs|/)|/bench|/fixtures(\.rs|/)|/generated/|/crates/connectors-testkit/' {{ args }}
+    cargo +{{ nightly }} llvm-cov nextest --failure-mode all --branch --workspace --all-features --no-tests pass --json --summary-only --output-path target/coverage.json --ignore-filename-regex '/tests?(\.rs|/)|/bench|/fixtures(\.rs|/)|/generated/|/crates/connectors-testkit/'
     just engine coverage-gate target/coverage.json --lines 97 --branches 94
 
 # Mutation testing over this branch's changes against `base`, uncommitted ones and files not yet
