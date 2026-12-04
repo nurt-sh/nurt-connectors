@@ -1,9 +1,9 @@
 //! Loads that converge through faults: connections cut while rows are staged and around a
-//! commit's `COMMIT`, and the server stalled past the statement timeout.
+//! commit's `COMMIT`, the server restarted, and the server stalled past the statement timeout.
 //!
 //! Each test merges [`ROWS`] generated rows with a commit due every 10,000, injects its fault once
-//! the table is created, lets the engine's retries finish the run, and holds the table to the
-//! generator's model, each row once, and its staging to no row.
+//! the table is created, lets the engine's retries or a second run finish the load, and holds the
+//! table to the generator's model, each row once, and its staging to no row.
 //!
 //! The generator reads far faster than a commit lands, so a run commits a few times, each taking
 //! what was sealed when it began; a fault is aimed at what every run does, its first commit and
@@ -15,12 +15,14 @@ use std::time::Duration;
 use connectors_testkit::{Cut, Database, Postgres, Proxy};
 use nurt::{
     Commit, Connector, ErrorKind, ErrorReport, Event, EventKind, Host, Outcome, Pipeline,
-    PipelineBuilder, Retry, Scope, Side, Stream, WriteMode, json,
+    PipelineBuilder, Retry, RunStatus, Scope, Side, Stream, WriteMode, json,
 };
 use tokio::sync::watch;
-use tokio_postgres::Client;
+use tokio_postgres::{Client, Transaction};
 
-use super::loads::{generated, generated_rows, generator, host, succeeded, within};
+use super::loads::{
+    destination, generated, generated_rows, generator, host, run, succeeded, within,
+};
 use crate::plain;
 
 /// The seed of the generated rows.
@@ -60,16 +62,28 @@ fn through(proxy: &Proxy) -> Side {
     Side::new(Connector::new("sh.nurt.postgres")).config(plain(&proxy.database()))
 }
 
-/// Builds `builder` on `host` and runs it to its end, awaiting `fault` once the run has created
-/// its table; the outcome, and every event told from then on.
+/// Whether the run a fault is injected into has ended, which a fault that waits for the run to
+/// reach a point looks at, so it fails rather than wait for ever.
+#[derive(Debug)]
+struct Ending(watch::Receiver<bool>);
+
+impl Ending {
+    /// Panics where the run has ended, before `what`.
+    fn before(&self, what: &str) {
+        assert!(!*self.0.borrow(), "the run ended before {what}");
+    }
+}
+
+/// Builds `builder` on `host` and runs it to its end, injecting the fault `fault` makes once the
+/// run has created its table; the outcome, and every event told from then on.
 ///
 /// # Panics
 ///
-/// Where the run ends before `fault` does.
-async fn faulted(
+/// Where the run ends before it creates its table.
+async fn faulted<F: Future<Output = ()>>(
     host: &Host,
     builder: PipelineBuilder,
-    fault: impl Future<Output = ()>,
+    fault: impl FnOnce(Ending) -> F,
 ) -> (Outcome, Vec<Event>) {
     let pipeline = within(builder.build(host))
         .await
@@ -90,12 +104,7 @@ async fn faulted(
                 break;
             }
         }
-        let mut ending = ending;
-        tokio::select! {
-            biased;
-            () = fault => {}
-            _ = ending.wait_for(|ended| *ended) => panic!("the run ended before its fault"),
-        }
+        fault(Ending(ending)).await;
         let mut told = Vec::new();
         while let Some(event) = events.next().await {
             told.push(event.expect("no event is missed"));
@@ -171,9 +180,10 @@ async fn copying(admin: &Client) -> bool {
 /// Holds every byte through `proxy` back, and returns once a `COPY` into staging is in flight and
 /// waits for rows the proxy holds: stalls, lets what the server shows settle, and looks, until it
 /// finds one.
-async fn stall_at_a_copy(proxy: &Proxy, database: &Database) {
+async fn stall_at_a_copy(proxy: &Proxy, database: &Database, ending: &Ending) {
     let admin = database.admin().await;
     loop {
+        ending.before("a COPY waited for its rows");
         proxy.stall(true);
         tokio::time::sleep(Duration::from_millis(10)).await;
         if copying(&admin).await {
@@ -186,25 +196,31 @@ async fn stall_at_a_copy(proxy: &Proxy, database: &Database) {
 
 /// Cuts every connection through `proxy` while a `COPY` into staging waits for its rows, so the
 /// cut lands inside a flush's transaction.
-async fn cut_while_copying(proxy: &Proxy, database: &Database) {
-    stall_at_a_copy(proxy, database).await;
+async fn cut_while_copying(proxy: &Proxy, database: &Database, ending: Ending) {
+    stall_at_a_copy(proxy, database, &ending).await;
     proxy.cut_now();
     proxy.stall(false);
 }
 
 /// Holds every byte through `proxy` back for `held` while a `COPY` into staging waits for its
 /// rows, which keeps the statement running on the server for as long.
-async fn stall_while_copying(proxy: &Proxy, database: &Database, held: Duration) {
-    stall_at_a_copy(proxy, database).await;
+async fn stall_while_copying(proxy: &Proxy, database: &Database, held: Duration, ending: Ending) {
+    stall_at_a_copy(proxy, database, &ending).await;
     tokio::time::sleep(held).await;
     proxy.stall(false);
 }
 
-/// Arms `cut` for the `COMMIT` of the run's first commit: holds a lock on the table that keeps the
-/// commit from publishing into it until the commit waits for it, its flushes done, then arms the
-/// cut and lets the commit go on, so no other `COMMIT` comes first.
-async fn cut_at_the_first_commit(proxy: &Proxy, database: &Database, cut: Cut) {
-    let mut admin = database.admin().await;
+/// Holds the run's first commit before it publishes: locks the table it publishes into, in a
+/// transaction of `admin`, and returns the transaction once the commit waits for the lock, its
+/// flushes done.
+///
+/// The lock, `SHARE`, keeps out only what writes the table: a flush locks the table's staging and
+/// reads the table alone.
+async fn holding_the_first_commit<'a>(
+    admin: &'a mut Client,
+    database: &Database,
+    ending: &Ending,
+) -> Transaction<'a> {
     let holding = admin.transaction().await.expect("a transaction begins");
     holding
         .batch_execute(&format!("LOCK TABLE \"{TABLE}\" IN SHARE MODE"))
@@ -215,14 +231,30 @@ async fn cut_at_the_first_commit(proxy: &Proxy, database: &Database, cut: Cut) {
         "SELECT count(*) FROM pg_locks WHERE relation = '\"{TABLE}\"'::regclass AND NOT granted"
     );
     loop {
+        ending.before("its first commit waited for the table");
         let row = watching.query_one(&waiting, &[]).await;
         if row.expect("the server's locks read").get::<_, i64>(0) > 0 {
-            break;
+            return holding;
         }
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
+}
+
+/// Arms `cut` for the `COMMIT` of the run's first commit: holds the commit until its flushes are
+/// done, then arms the cut and lets it go on, so no other `COMMIT` comes first.
+async fn cut_at_the_first_commit(proxy: &Proxy, database: &Database, cut: Cut, ending: Ending) {
+    let mut admin = database.admin().await;
+    let holding = holding_the_first_commit(&mut admin, database, &ending).await;
     proxy.cut_when(cut);
     holding.rollback().await.expect("the lock is released");
+}
+
+/// Restarts `postgres` while the run's first commit is held, which ends the commit's connection
+/// and the lock's alike.
+async fn restart_at_the_first_commit(postgres: &Postgres, database: &Database, ending: Ending) {
+    let mut admin = database.admin().await;
+    let _holding = holding_the_first_commit(&mut admin, database, &ending).await;
+    postgres.restart().await;
 }
 
 /// The rows of each commit that landed in `attempt` and was answered, as the run told them.
@@ -267,7 +299,7 @@ async fn connections_cut_during_staging() {
     };
     let database = postgres.database().await;
     let proxy = Proxy::before(&database).await;
-    let fault = cut_while_copying(&proxy, &database);
+    let fault = |ending| cut_while_copying(&proxy, &database, ending);
     let (outcome, _) = faulted(&host(), merging(through(&proxy)), fault).await;
     let outcome = succeeded(outcome);
     assert!(
@@ -291,7 +323,7 @@ async fn connections_cut_during_a_commit() {
     ] {
         let database = postgres.database().await;
         let proxy = Proxy::before(&database).await;
-        let fault = cut_at_the_first_commit(&proxy, &database, cut);
+        let fault = |ending| cut_at_the_first_commit(&proxy, &database, cut, ending);
         let (outcome, told) = Box::pin(faulted(&host(), merging(through(&proxy)), fault)).await;
         let outcome = succeeded(outcome);
         let first = committed_in(&told, 1);
@@ -342,7 +374,7 @@ async fn the_server_stalls_past_the_statement_timeout() {
     let mut config = plain(&proxy.database());
     config["timeouts"] = json!({ "statement": "3s" });
     let destination = Side::new(Connector::new("sh.nurt.postgres")).config(config);
-    let fault = stall_while_copying(&proxy, &database, Duration::from_secs(4));
+    let fault = |ending| stall_while_copying(&proxy, &database, Duration::from_secs(4), ending);
     let (outcome, _) = Box::pin(faulted(&host(), merging(destination), fault)).await;
     let outcome = succeeded(outcome);
     assert!(
@@ -352,4 +384,29 @@ async fn the_server_stalls_past_the_statement_timeout() {
     );
     assert_eq!(outcome.report.rows, ROWS, "each row is counted once");
     converged(&database).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_server_restarts_during_a_run() {
+    let Some(postgres) = Postgres::dedicated().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let host = host();
+    // One attempt a run: the restart ends the run whatever the engine's backoff would draw
+    // against how long the server takes to come back, and the next run is the next attempt.
+    let once = || merging(destination(&database)).retry(Retry::new().max_attempts(1));
+    let fault = |ending| restart_at_the_first_commit(&postgres, &database, ending);
+    let (cut_short, _) = Box::pin(faulted(&host, once(), fault)).await;
+    assert_eq!(
+        cut_short.status(),
+        RunStatus::Failed,
+        "{:?}",
+        cut_short.error
+    );
+    assert_eq!(failures(&cut_short), [transient(CONNECTION_LOST)]);
+    let next = succeeded(run(&host, once()).await);
+    assert_eq!(next.report.rows, ROWS, "nothing of the first run landed");
+    converged(&database).await;
+    postgres.remove().await;
 }
