@@ -92,3 +92,32 @@ async fn the_stream_passes_reads_on_unchanged_and_ends_a_refused_login() {
     assert_eq!(error.kind(), io::ErrorKind::Other);
     assert!(watch.stopped().is_some());
 }
+
+#[tokio::test]
+async fn a_login_that_was_ended_is_not_read_on_from() {
+    let (mut server, client) = tokio::io::duplex(64);
+    let watch = Watch::new(Allowed::default());
+    let mut watched = watch.over(client);
+    // An MD5 request, which nothing allows.
+    server
+        .write_all(&[b'R', 0, 0, 0, 12, 0, 0, 0, 5, 1, 2, 3, 4])
+        .await
+        .expect("a write");
+    let mut read = [0_u8; 13];
+    watched
+        .read_exact(&mut read)
+        .await
+        .expect_err("a refused login");
+    server.write_all(b"after").await.expect("a write");
+    let error = watched
+        .read(&mut [0_u8; 5])
+        .await
+        .expect_err("an ended login");
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    assert_eq!(error.to_string(), "the login was ended");
+    // What the server sent after the refusal is still there, unread.
+    let mut client = watched.into_inner();
+    let mut after = [0_u8; 5];
+    client.read_exact(&mut after).await.expect("a read");
+    assert_eq!(&after, b"after");
+}

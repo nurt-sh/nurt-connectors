@@ -118,6 +118,7 @@ fn tls_material_is_pem() {
         "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n",
         "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n",
         "-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----\n",
+        "-----BEGIN CERTIFICATE-----\nA===\n-----END CERTIFICATE-----\n",
         "junk\n-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
     ] {
         refused(
@@ -145,6 +146,17 @@ fn tls_material_is_pem() {
             .resolved()
             .is_ok()
     );
+}
+
+#[test]
+fn a_client_certificate_is_pem_of_certificates() {
+    let error = config(json!({"host": "h", "tls": {"client_cert": KEY, "client_key": KEY}}))
+        .resolved()
+        .expect_err("a key is no certificate");
+    assert_eq!(error.kind(), ConnectorErrorKind::Config);
+    assert_eq!(error.code(), Some(TLS_MATERIAL_INVALID));
+    assert!(error.to_string().contains("tls.client_cert"), "{error}");
+    quotes_none(&error, &["AAAAAAAA"]);
 }
 
 #[test]
@@ -504,6 +516,31 @@ fn an_ipv6_host_is_the_same_in_fields_and_a_dsn() {
     let dsn = config(json!({"dsn": "postgres://u:p@[::1]:5432"}));
     assert_eq!(fields.resolved().unwrap(), dsn.resolved().unwrap());
     assert_eq!(dsn.resolved().unwrap().host, "::1");
+}
+
+#[test]
+fn an_ipv4_host_is_the_same_in_fields_and_a_dsn() {
+    let fields = config(json!({"host": "127.0.0.1", "user": "u", "password": "p"}));
+    let dsn = config(json!({"dsn": "postgres://u:p@127.0.0.1"}));
+    assert_eq!(fields.resolved().unwrap(), dsn.resolved().unwrap());
+    assert_eq!(dsn.resolved().unwrap().host, "127.0.0.1");
+}
+
+#[test]
+fn under_disable_a_dsn_takes_any_sslmode() {
+    for sslmode in [
+        "disable",
+        "allow",
+        "prefer",
+        "require",
+        "verify-ca",
+        "verify-full",
+    ] {
+        let dsn = format!("postgres://h/d?sslmode={sslmode}");
+        config(json!({"dsn": dsn, "allow_plaintext": true, "tls": {"mode": "disable"}}))
+            .resolved()
+            .expect("an sslmode tls.mode disable does not weaken");
+    }
 }
 
 #[test]

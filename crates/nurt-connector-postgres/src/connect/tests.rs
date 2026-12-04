@@ -1,6 +1,11 @@
+use futures_util::FutureExt as _;
 use nurt_connector::ConnectorErrorKind::{Auth, Config, Data, Internal, Transient};
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
 
 use super::errors::{Failure, Objects, classify};
+use super::{Dialer, Purpose};
+use crate::ConnectionConfig;
 
 fn server<'a>(sqlstate: &'a str, message: &'a str) -> Failure<'a> {
     Failure::Server {
@@ -147,7 +152,7 @@ fn the_objects_a_server_names_are_kept_and_nothing_else() {
 #[tokio::test]
 async fn a_socket_is_tuned_to_notice_a_peer_that_is_gone() {
     use socket2::SockRef;
-    use tokio::net::{TcpListener, TcpStream};
+    use tokio::net::TcpStream;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
     let port = listener.local_addr().expect("an address").port();
@@ -170,6 +175,63 @@ async fn a_socket_is_tuned_to_notice_a_peer_that_is_gone() {
     assert_eq!(
         socket.tcp_user_timeout().expect("a user timeout"),
         Some(super::USER_TIMEOUT)
+    );
+}
+
+/// A dialer of the server at `port` of the loopback address, configured with `fields` beside it,
+/// over TLS that trusts any certificate.
+fn dialer(port: u16, fields: Value) -> Dialer {
+    let mut config = json!({
+        "host": "127.0.0.1", "port": port, "tls": { "mode": "require" },
+    });
+    let (Some(object), Value::Object(fields)) = (config.as_object_mut(), fields) else {
+        panic!("a configuration's fields are an object");
+    };
+    object.extend(fields);
+    let config: ConnectionConfig = serde_json::from_value(config).expect("a configuration");
+    Dialer::new(&config).expect("a dialer")
+}
+
+fn purpose() -> Purpose {
+    Purpose {
+        application_name: "nurt-postgres-destination",
+        search_path: "public".to_owned(),
+        read_only: false,
+    }
+}
+
+#[tokio::test]
+async fn a_connection_without_a_user_is_refused_before_anything_is_dialed() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+    let port = listener.local_addr().expect("an address").port();
+    let error = dialer(port, json!({ "password": "hunter2" }))
+        .dial(&purpose())
+        .await
+        .expect_err("a connection needs a user");
+    assert_eq!(error.kind(), Config);
+    assert_eq!(error.code(), Some("connection_missing"));
+    assert_eq!(error.to_string(), "the connection needs a user");
+    assert!(
+        listener.accept().now_or_never().is_none(),
+        "the server was dialed"
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_cannot_be_reached_is_a_lost_connection() {
+    // A port that was free a moment ago, which nothing listens on now.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+    let port = listener.local_addr().expect("an address").port();
+    drop(listener);
+    let error = dialer(port, json!({ "user": "u", "password": "hunter2" }))
+        .dial(&purpose())
+        .await
+        .expect_err("nothing listens");
+    assert_eq!(error.kind(), Transient);
+    assert_eq!(error.code(), Some("connection_lost"));
+    assert_eq!(
+        error.to_string(),
+        "connecting: the server could not be reached"
     );
 }
 
