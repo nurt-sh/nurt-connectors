@@ -107,9 +107,10 @@ fn timeout_defaults(schema: &mut schemars::Schema) {
         ("lock", "30s"),
         ("idle_in_transaction", "5m"),
     ] {
-        if let Some(property) = schema.pointer_mut(&format!("/properties/{name}")) {
-            property["default"] = text.into();
-        }
+        let property = schema
+            .pointer_mut(&format!("/properties/{name}"))
+            .expect("the schema of `Timeouts` has a property of each of its fields");
+        property["default"] = text.into();
     }
 }
 
