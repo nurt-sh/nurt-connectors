@@ -23,7 +23,7 @@ const SURFACES: [(&str, &[&str]); 5] = [
     ("nurt-connector-reference", &["certify", "test-connectors"]),
     ("nurt-engine", &["bench", "failpoints", "sim"]),
     ("nurt-sql", &["bench"]),
-    ("nurt-connector-postgres", &["certify", "fuzzing"]),
+    ("nurt-connector-postgres", &["bench", "certify", "fuzzing"]),
 ];
 
 /// The variable that, set to `1`, asks for the check and its release build.

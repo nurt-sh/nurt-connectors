@@ -12,6 +12,9 @@ publish = false
 workspace = true
 
 [features]
+# What the benches reach: rows as one binary COPY in the destination's encoding, which their bare
+# baselines send, through `bench`. A build without it holds none of that.
+bench = []
 # What the fuzz targets in `fuzz/` reach: the COPY decoder and the configuration's resolution,
 # through `fuzzing`. A build without it holds none of that.
 fuzzing = []
