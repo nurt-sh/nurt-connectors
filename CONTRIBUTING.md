@@ -25,12 +25,14 @@ applies here as it does there. This file holds what is this repository's own.
   `NURT_CHECK_BENCHES=1` runs each case of every bench once, as a test; each loads a million rows,
   so `just test` runs none. `NURT_TEST_POSTGRES_TMPFS=1` runs the test that fills a disk, on a
   server of its own whose tables sit on a small tmpfs. `NURT_POSTGRES_VERSION` picks the server's
-  major. Where each is set: CI sets `NURT_REQUIRE_POSTGRES` on Linux, `NURT_REQUIRE_SANDBOX` for
+  major. `NURT_SOAK_SECONDS` is how long `just soak` loads, a minute where it is unset; the suite
+  leaves the soak out, and nightly runs it for an hour. Where each is set: CI sets `NURT_REQUIRE_POSTGRES` on Linux, `NURT_REQUIRE_SANDBOX` for
   `certify`, `NURT_POSTGRES_VERSION` in each job that starts a server, `NURT_CHECK_SHIPPED`
   through `just shipped` and `NURT_CHECK_BENCHES` through `just bench-check`; nightly sets
   `NURT_REQUIRE_POSTGRES`, `NURT_REQUIRE_SANDBOX` and `NURT_POSTGRES_VERSION` for every major from
   15 to 19, never `NURT_CHECK_SHIPPED` or `NURT_CHECK_BENCHES`, and `NURT_TEST_POSTGRES_TMPFS` in
-  its fault job alone, which repeats the fault tests twenty times (`just faults`). By hand, none
+  its fault job, which repeats the fault tests twenty times (`just faults`), and in its test job
+  of the newest major. By hand, none
   is set, and a test that cannot run skips.
 - `just mutants-diff` runs each mutant's tests under nextest and without the fault tests
   (`faults::`), whose 200,000-row loads would make each run long. `just test`, CI and nightly

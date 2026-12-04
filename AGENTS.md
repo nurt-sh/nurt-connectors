@@ -21,11 +21,13 @@ vocabulary and the definition of done, which `just lint` enforces in part.
   `just shipped` does. Each case of a bench loads a million rows, so a bench runs its cases as
   tests only where `NURT_CHECK_BENCHES=1` asks, as `just bench-check` does. The test that fills a
   disk starts a server of its own, whose tables sit on a small tmpfs, and runs only where
-  `NURT_TEST_POSTGRES_TMPFS=1` asks. `NURT_POSTGRES_VERSION` picks the server's major. CI sets
+  `NURT_TEST_POSTGRES_TMPFS=1` asks. `NURT_POSTGRES_VERSION` picks the server's major.
+  `NURT_SOAK_SECONDS` is how long `just soak` loads, a minute where it is unset; the suite leaves
+  the soak out, and nightly runs it for an hour. CI sets
   `NURT_REQUIRE_POSTGRES` (on Linux), `NURT_POSTGRES_VERSION` (in each job that starts a server),
   `NURT_REQUIRE_SANDBOX` (for `certify`), `NURT_CHECK_SHIPPED` (through `just shipped`) and
   `NURT_CHECK_BENCHES` (through `just bench-check`); nightly sets `NURT_REQUIRE_POSTGRES`,
   `NURT_REQUIRE_SANDBOX` and `NURT_POSTGRES_VERSION` across every major, never
   `NURT_CHECK_SHIPPED` or `NURT_CHECK_BENCHES`, and `NURT_TEST_POSTGRES_TMPFS` in its fault job
-  alone. By hand, none is set, so each such test skips where it cannot run: set them to see it
+  and its test job of the newest major. By hand, none is set, so each such test skips where it cannot run: set them to see it
   fail instead.

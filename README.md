@@ -55,7 +55,9 @@ that fills a disk starts a server of its own, whose tables sit on a small tmpfs,
 where `NURT_TEST_POSTGRES_TMPFS=1` asks: `just test` skips it too. Each case of a bench loads a
 million rows, so a bench runs its cases as tests only where `NURT_CHECK_BENCHES=1` asks, as
 `just bench-check` does; `just bench` times them against a server of the bench's own, synced to
-disk. `NURT_POSTGRES_VERSION` picks the server's major. CI and nightly set these as the justfile
+disk. `NURT_POSTGRES_VERSION` picks the server's major. `NURT_SOAK_SECONDS` is how long
+`just soak` loads, a minute where it is unset; `just test` leaves the soak out, and nightly runs it
+for an hour. CI and nightly set these as the justfile
 and CONTRIBUTING.md say; by hand, none is set. `just mutants-diff` leaves the fault tests out, for
 each mutant's run to stay short.
 

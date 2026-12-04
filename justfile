@@ -136,7 +136,7 @@ fuzz target seconds="60":
 # on a small tmpfs, and runs only where NURT_TEST_POSTGRES_TMPFS=1 asks. NURT_POSTGRES_VERSION
 # picks the server's major (nightly runs 15 to 19). Where each variable is set: CI sets NURT_REQUIRE_POSTGRES and
 # NURT_POSTGRES_VERSION; nightly adds NURT_REQUIRE_SANDBOX, and NURT_TEST_POSTGRES_TMPFS in its
-# fault job (`faults`); by hand none is set, and a test that cannot run skips. Extra arguments go to
+# fault job (`faults`) and at 19; by hand none is set, and a test that cannot run skips. Extra arguments go to
 # nextest; a crate with no tests yet passes
 test *args:
     #!/usr/bin/env bash
@@ -148,16 +148,33 @@ test *args:
 # Run the fault tests `times` times (nextest has no repetition of its own), against one Postgres
 # server for the whole run as `test` has it, and stop at the first failure. `test` runs them once
 # among the rest; nightly runs this with NURT_TEST_POSTGRES_TMPFS=1, which adds the test that
-# fills a disk, and NURT_REQUIRE_SANDBOX=1, which has the killed connector fail where it cannot
-# be sandboxed. Extra arguments go to nextest
+# fills a disk and the testkit's own test of a server on a tmpfs, and NURT_REQUIRE_SANDBOX=1,
+# which has the killed connector fail where it cannot be sandboxed. Extra arguments go to nextest
 faults times="20" *args:
     #!/usr/bin/env bash
     set -euo pipefail
     source scripts/postgres-server.sh
     for i in $(seq 1 {{ times }}); do
         echo "faults: run $i of {{ times }}" >&2
-        cargo nextest run -p nurt-connector-postgres --all-features --test it -E 'test(/^faults::/)' {{ args }}
+        cargo nextest run -p nurt-connector-postgres -p connectors-testkit --all-features --test it \
+            -E '(package(nurt-connector-postgres) & test(/^faults::/)) | (package(connectors-testkit) & test(=postgres::a_database_on_a_tmpfs_fills_it_until_its_tables_move_off))' {{ args }}
     done
+
+# Build what `soak` runs: the testkit's binary, which starts its server, and the tests
+soak-build:
+    cargo build --quiet -p connectors-testkit --bin connectors-testkit-postgres
+    cargo nextest run -p nurt-connector-postgres --all-features --test it --no-run
+
+# Follow a log that grows on the real clock, read incrementally, into an append table and a
+# merge table for `seconds` (NURT_SOAK_SECONDS, a minute where it is unset), against one Postgres
+# server as `test` has it: the destination holds no more connections than its writers and its
+# session throughout, and each table every offset the run committed once at the end. Nightly runs
+# it for an hour
+soak seconds=env("NURT_SOAK_SECONDS", "60"): soak-build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source scripts/postgres-server.sh
+    NURT_SOAK_SECONDS="{{ seconds }}" cargo nextest run -p nurt-connector-postgres --all-features --test it --run-ignored ignored-only -E 'test(/^soak::/)'
 
 # Certify the Postgres destination in its three placements: in process, read back through its own
 # read-back; and its certify binary spawned for each connection, sandboxed where a sandbox can be
