@@ -1,10 +1,11 @@
 //! What the connector accepts of the server's way of logging a client in.
 
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Whether the login binds to the TLS channel it runs over.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+// `Serialize` lets the schema write the default as a document writes it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ChannelBinding {
     /// Bind where the server offers it, and log in without where it does not.

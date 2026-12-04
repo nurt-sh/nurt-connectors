@@ -2,12 +2,13 @@
 
 use nurt_connector::{ConnectorError, Secret};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{TLS_MATERIAL_INVALID, refusal};
 
 /// How far the connection checks the server it reaches.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+// `Serialize` lets the schema write the default as a document writes it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum TlsMode {
     /// Encrypt, and check the server's certificate against the trusted roots and its host name.

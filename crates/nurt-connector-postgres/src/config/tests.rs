@@ -558,6 +558,22 @@ fn every_default_in_the_schema_fits_its_schema() {
     }
 }
 
+/// The schema shows the safe defaults a document gets where it names no mode, as the text it
+/// would write.
+#[test]
+fn the_schema_says_the_safe_modes() {
+    let schema = serde_json::to_value(schema_for!(ConnectionConfig)).unwrap();
+    let defs = &schema["$defs"];
+    assert_eq!(
+        defs["TlsConfig"]["properties"]["mode"]["default"],
+        "verify-full"
+    );
+    assert_eq!(
+        defs["Login"]["properties"]["channel_binding"]["default"],
+        "prefer"
+    );
+}
+
 /// The default of the timeout `name`.
 fn duration_of(name: &str) -> Duration {
     let timeouts = Timeouts::default();
