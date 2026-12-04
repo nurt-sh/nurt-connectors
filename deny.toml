@@ -37,6 +37,14 @@ exceptions = [
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
+# No OpenSSL and no libpq, which the README and the blueprint state: TLS is rustls with
+# aws-lc-rs, and the wire is tokio-postgres. A crate that pulls in any of these fails the lint.
+deny = [
+  { crate = "openssl" },
+  { crate = "openssl-sys" },
+  { crate = "native-tls" },
+  { crate = "pq-sys" },
+]
 
 [sources]
 unknown-registry = "deny"
