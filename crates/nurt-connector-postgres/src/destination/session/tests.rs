@@ -110,13 +110,13 @@ fn configuration(database: &Database) -> PostgresDestinationConfig {
     .expect("a configuration")
 }
 
-async fn destination(database: &Database) -> PostgresDestination {
+pub(super) async fn destination(database: &Database) -> PostgresDestination {
     PostgresDestination::connect(configuration(database), &ConnectContext::new())
         .await
         .expect("a destination")
 }
 
-fn context(pipeline: &str) -> OpenContext {
+pub(super) fn context(pipeline: &str) -> OpenContext {
     OpenContext {
         pipeline: PipelineId::parse(pipeline).expect("a pipeline id"),
     }

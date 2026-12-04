@@ -1,0 +1,352 @@
+//! A commit's publish on a server: planned from what the planner knows of the rows it publishes.
+
+use std::sync::Arc;
+
+use arrow_array::{ArrayRef, BinaryArray, Int64Array, RecordBatch, StringArray};
+use connectors_testkit::{Database, Postgres as Server};
+use nurt_connector::prelude::*;
+use nurt_connector::sqlgen::{SqlPlanner, Statement};
+use nurt_connector::{
+    CommitKey, CommitMeta, Field, MergeKey, Opened, PipelineId, SchemaVersion, SegmentId,
+    SegmentSet, TablePath,
+};
+
+use super::super::super::PostgresSession;
+use super::super::super::owners::owned;
+use super::super::super::tests::{context, destination};
+use super::super::{analyze, staged_segment};
+use crate::connect::tests::server as connect_server;
+use crate::destination::database::{columns, query, text};
+use crate::destination::dialect::Postgres;
+
+/// The rows the table holds before the merge: enough that, taking the staged rows for one, the
+/// planner reads the staging whole for each row the merge replaces, as Postgres 15 and 19 do from
+/// about 50k.
+const HELD: i64 = 100_000;
+
+/// The rows the merge stages, a tenth of them of keys the table holds.
+const STAGED: i64 = 2_000;
+
+/// The pipeline the tests commit for.
+const PIPELINE: &str = "analyzing";
+
+/// The staging table of the tests' table, `t`.
+const STAGING: &str = "_nurt_staging__t";
+
+/// The table `t`, merged by `id` in the order of `seq`.
+fn merged() -> TableRef {
+    TableRef {
+        path: TablePath::new(["t"]).expect("a table path"),
+        name: "t".into(),
+        version: SchemaVersion(1),
+        generation: None,
+        merge: Some(MergeKey {
+            columns: vec!["id".into()],
+            seq: "seq".into(),
+            root: None,
+            changes: None,
+            history: None,
+        }),
+    }
+}
+
+/// A row of each of `ids`, named `name`, sequenced by `round` then its id.
+fn rows(ids: &[i64], name: &str, round: u8) -> RecordBatch {
+    let seq = |id: &i64| {
+        let mut seq = [0; 16];
+        seq[0] = round;
+        seq[8..].copy_from_slice(&id.to_be_bytes());
+        seq
+    };
+    let columns: [(&str, ArrayRef); 3] = [
+        ("id", Arc::new(Int64Array::from(ids.to_vec()))),
+        (
+            "name",
+            Arc::new(StringArray::from_iter_values(ids.iter().map(|_| name))),
+        ),
+        (
+            "seq",
+            Arc::new(BinaryArray::from_iter_values(ids.iter().map(seq))),
+        ),
+    ];
+    RecordBatch::try_from_iter(columns).expect("a batch")
+}
+
+/// Stages `batch` in `segment` of `table`, through a table writer of `session`'s.
+async fn stage(session: &mut PostgresSession, table: &TableRef, segment: u64, batch: RecordBatch) {
+    let mut writer = session.writer(table).await.expect("a table writer");
+    writer
+        .write(SegmentId(segment), batch)
+        .await
+        .expect("the batch is taken");
+    writer.flush().await.expect("the rows are staged");
+}
+
+/// The commit of `segments` at `key`, after `after`.
+fn commit(key: CommitKey, after: Option<CommitKey>, segments: &SegmentSet) -> CommitMeta {
+    CommitMeta {
+        key,
+        after,
+        segments: segments.clone(),
+        abandoned: SegmentSet::new(),
+        state_delta: Vec::new(),
+        finish_generations: Vec::new(),
+        child_tables: Vec::new(),
+        drop_tables: Vec::new(),
+    }
+}
+
+/// The statistics the database keeps of `table`'s columns.
+async fn statistics(database: &Database, table: &str) -> i64 {
+    database
+        .admin()
+        .await
+        .query_one(
+            "SELECT count(*) FROM pg_catalog.pg_statistic \
+             WHERE starelid = pg_catalog.to_regclass($1::pg_catalog.text)",
+            &[&format!("\"{table}\"")],
+        )
+        .await
+        .expect("the statistics are counted")
+        .get(0)
+}
+
+/// Whether `plan`, the lines `EXPLAIN` printed, holds a nested loop whose inner side scans `table`
+/// sequentially, itself or materialized: one that reads the table whole for each row of its outer
+/// side.
+fn rescans(plan: &[String], table: &str) -> bool {
+    // Each node with the column its arrow starts at; the root's is none, and a line of a node's
+    // properties is no node.
+    let nodes: Vec<(usize, &str)> = plan
+        .iter()
+        .filter_map(|line| match line.find("->  ") {
+            Some(at) => Some((at + 1, &line[at + 4..])),
+            None if !line.starts_with(' ') => Some((0, line.as_str())),
+            None => None,
+        })
+        .collect();
+    let nodes = &nodes;
+    let below = |at: usize| {
+        let depth = nodes[at].0;
+        (at + 1..nodes.len()).take_while(move |&next| nodes[next].0 > depth)
+    };
+    let scan = format!("Seq Scan on {table} ");
+    nodes.iter().enumerate().any(|(at, (_, node))| {
+        if !node.starts_with("Nested Loop") {
+            return false;
+        }
+        let Some(first) = below(at).next() else {
+            return false;
+        };
+        let children: Vec<usize> = below(at)
+            .filter(|&child| nodes[child].0 == nodes[first].0)
+            .collect();
+        children.get(1).is_some_and(|&inner| {
+            [inner]
+                .into_iter()
+                .chain(below(inner))
+                .any(|scanned| format!("{} ", nodes[scanned].1).starts_with(&scan))
+        })
+    })
+}
+
+#[test]
+fn a_nested_loop_reading_a_table_whole_for_each_row_is_found() {
+    let lines = |plan: &str| -> Vec<String> { plan.lines().map(str::to_owned).collect() };
+    let quadratic = lines(
+        "Delete on t\n  ->  Nested Loop Semi Join\n        Join Filter: (t.id = _nurt_s.id)\n        \
+         ->  Nested Loop\n              ->  Seq Scan on s _nurt_s_1\n              ->  Index Scan \
+         using k on t\n        ->  Materialize\n              ->  Seq Scan on s _nurt_s",
+    );
+    assert!(rescans(&quadratic, "s"));
+    // The same loop over the other table, or over an index of this one, reads it once a key.
+    assert!(!rescans(&quadratic, "t"));
+    let indexed = lines(
+        "Delete on t\n  ->  Nested Loop Semi Join\n        ->  Seq Scan on s\n        ->  Index Scan \
+         using k on s _nurt_s",
+    );
+    assert!(!rescans(&indexed, "s"));
+    let hashed = lines(
+        "Delete on t\n  ->  Hash Semi Join\n        ->  Seq Scan on t\n        ->  Hash\n              \
+         ->  Seq Scan on s",
+    );
+    assert!(!rescans(&hashed, "s"));
+    let direct = lines("Nested Loop\n  ->  Seq Scan on t\n  ->  Seq Scan on s");
+    assert!(rescans(&direct, "s"));
+    assert!(!rescans(&lines("Nested Loop\n  ->  Seq Scan on s"), "s"));
+    assert!(!rescans(&lines("Nested Loop"), "s"));
+}
+
+/// Creates `table`, of an id, a name and a sequence, in `session`, and readies its staging, which
+/// autovacuum then leaves alone, as it does the table: what the planner knows of them is what the
+/// test and the destination leave.
+async fn created(database: &Database, session: &mut PostgresSession, table: &TableRef) {
+    let fields = vec![
+        Field::new("id", LogicalType::Int64, false),
+        Field::new("name", LogicalType::Utf8, true),
+        Field::new("seq", LogicalType::Binary, false),
+    ];
+    let create = TableChange::Create {
+        table: table.clone(),
+        schema: TableSchema::new(fields).expect("a schema"),
+    };
+    session
+        .apply_schema(&create)
+        .await
+        .expect("the table is created");
+    drop(session.writer(table).await.expect("a table writer"));
+    database
+        .admin()
+        .await
+        .batch_execute(&format!(
+            "ALTER TABLE t SET (autovacuum_enabled = off); \
+             ALTER TABLE \"{STAGING}\" SET (autovacuum_enabled = off)"
+        ))
+        .await
+        .expect("autovacuum is off for the tables");
+}
+
+/// The lines `EXPLAIN` prints of the first statement of the merge `opened` would commit of
+/// `segments`, planned as the commit plans it, after what the commit does before it.
+async fn explained(
+    database: &Database,
+    opened: &Opened<PostgresSession>,
+    segments: &SegmentSet,
+) -> Vec<String> {
+    let planner = SqlPlanner::try_new(Postgres::default()).expect("a planner");
+    let pipeline = PipelineId::parse(PIPELINE).expect("a pipeline id");
+    let mut client = connect_server::connected(database).await;
+    let tx = client.transaction().await.expect("a transaction");
+    let listed = planner
+        .staged(&pipeline, opened.epoch, segments)
+        .expect("a query");
+    let staged: Vec<_> = query(&tx, &listed)
+        .await
+        .expect("the staged segments")
+        .iter()
+        .map(|row| staged_segment(row).expect("a staged segment").0)
+        .collect();
+    analyze(&tx, &planner, &staged)
+        .await
+        .expect("the staging is analyzed");
+    let owner = owned(&tx, &planner, &pipeline, "t")
+        .await
+        .expect("the pipeline's table");
+    let mut tables = Vec::new();
+    for table in ["t", STAGING] {
+        tables.push(
+            columns(&tx, planner.dialect(), table)
+                .await
+                .expect("the columns"),
+        );
+    }
+    let noted = opened.session.written.of(segments);
+    let names: Vec<&str> = noted[&("t".to_owned(), None)]
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let tables = [tables[0].as_slice(), tables[1].as_slice()];
+    let plan = planner
+        .publish(&owner, &staged[0], tables, &names, opened.epoch, segments)
+        .expect("a plan");
+    let explain = Statement {
+        sql: format!("EXPLAIN (COSTS OFF) {}", plan[0].sql),
+        params: plan[0].params.clone(),
+    };
+    let lines = query(&tx, &explain)
+        .await
+        .expect("the plan is explained")
+        .iter()
+        .map(|row| text(&row[0]).expect("a line"))
+        .collect();
+    tx.rollback().await.expect("the transaction rolls back");
+    lines
+}
+
+#[tokio::test]
+async fn a_merge_is_planned_from_the_rows_its_commit_staged() {
+    let Some(server) = Server::shared().await else {
+        return;
+    };
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    let table = merged();
+    let mut opened = destination.open(&context(PIPELINE)).await.expect("an open");
+    created(&database, &mut opened.session, &table).await;
+    // What a bulk load leaves: the table loaded from empty and never analyzed, its staging empty.
+    let admin = database.admin().await;
+    admin
+        .batch_execute(&format!(
+            "INSERT INTO t (id, name, seq) SELECT i, 'a', \
+             decode(lpad(to_hex(i), 32, '0'), 'hex') FROM generate_series(0, {}) AS i",
+            HELD - 1
+        ))
+        .await
+        .expect("the table is loaded");
+    admin
+        .batch_execute(&format!("VACUUM \"{STAGING}\""))
+        .await
+        .expect("the staging is vacuumed");
+    let ids: Vec<i64> = (0..STAGED / 10)
+        .chain(HELD..HELD + STAGED - STAGED / 10)
+        .collect();
+    stage(&mut opened.session, &table, 1, rows(&ids, "b", 1)).await;
+    let segments = SegmentSet::from_iter([SegmentId(1)]);
+
+    let plan = explained(&database, &opened, &segments).await;
+    assert!(
+        !rescans(&plan, STAGING),
+        "the merge reads its staging whole for each row it replaces:\n{}",
+        plan.join("\n")
+    );
+    // The commit takes the statistics itself, and they stay with the staging.
+    assert_eq!(statistics(&database, STAGING).await, 0);
+    let key = CommitKey {
+        epoch: opened.epoch,
+        seq: 1,
+    };
+    opened
+        .session
+        .commit(&commit(key, None, &segments))
+        .await
+        .expect("the merge lands");
+    assert!(statistics(&database, STAGING).await > 0);
+    let counted = admin
+        .query_one(
+            "SELECT count(*), count(*) FILTER (WHERE name = 'b') FROM t",
+            &[],
+        )
+        .await
+        .expect("the table is counted");
+    let counts: (i64, i64) = (counted.get(0), counted.get(1));
+    assert_eq!(counts, (HELD + STAGED - STAGED / 10, STAGED));
+}
+
+#[tokio::test]
+async fn an_append_is_published_without_its_staging_analyzed() {
+    let Some(server) = Server::shared().await else {
+        return;
+    };
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    let table = TableRef {
+        merge: None,
+        ..merged()
+    };
+    let mut opened = destination.open(&context(PIPELINE)).await.expect("an open");
+    created(&database, &mut opened.session, &table).await;
+    let ids: Vec<i64> = (0..STAGED).collect();
+    stage(&mut opened.session, &table, 1, rows(&ids, "a", 1)).await;
+    let segments = SegmentSet::from_iter([SegmentId(1)]);
+    let key = CommitKey {
+        epoch: opened.epoch,
+        seq: 1,
+    };
+    let receipt = opened
+        .session
+        .commit(&commit(key, None, &segments))
+        .await
+        .expect("the append lands");
+    assert_eq!(receipt.rows, u64::try_from(STAGED).expect("a count"));
+    assert_eq!(statistics(&database, STAGING).await, 0);
+}

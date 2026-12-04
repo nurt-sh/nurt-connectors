@@ -163,7 +163,9 @@ would pass Postgres's 63 bytes is written as `_nurt_fit_` and a hash of the whol
 The destination indexes a staging table by who staged its rows, `_nurt_staged__…`, while a
 table appends, and a keyed table and its staging by the key, `_nurt_key__…`. A commit drops what
 it published from staging, and a newer session of the pipeline drops what an older one staged
-and never committed.
+and never committed. A commit that merges first runs `ANALYZE` on the staging tables it publishes
+from, so Postgres plans the merge from the rows the commit staged, not from statistics taken
+before they were there.
 
 ### Columns it adds
 

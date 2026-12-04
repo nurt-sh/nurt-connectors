@@ -4,7 +4,11 @@
 #[cfg(test)]
 mod tests;
 
-use nurt_connector::sqlgen::{self, Owned, SqlPlanner, SqlValue, Staged};
+use std::collections::BTreeSet;
+
+use nurt_connector::sqlgen::{
+    self, Owned, SqlDialect as _, SqlPlanner, SqlValue, Staged, Statement,
+};
 use nurt_connector::{
     CommitMeta, ConnectorError, Epoch, Fence, GenerationId, PipelineId, Result, SegmentSet,
 };
@@ -73,6 +77,7 @@ pub(super) async fn publish(
         staged.push(table);
     }
     let written: Vec<String> = staged.iter().map(|staged| staged.name.clone()).collect();
+    analyze(tx, planner, &staged).await?;
     for staged in planner.publishing(staged, &meta.child_tables) {
         let target = match staged.generation {
             Some(generation) => planner.generation_table(&staged.name, generation),
@@ -99,6 +104,32 @@ pub(super) async fn publish(
     run(tx, &planner.forget(pipeline, epoch, &meta.segments)?).await?;
     abandon(tx, planner, (pipeline, epoch), &meta.abandoned).await?;
     Ok((rows, bytes))
+}
+
+/// Analyzes the staging table of each table `staged` names that merges, before anything is
+/// published, so the planner knows the rows the commit staged there.
+///
+/// Statistics taken before the rows were staged say nothing of them: without these the planner
+/// takes the commit's rows for one, and plans a merge that reads its staging whole for each row it
+/// replaces. A child table, which publishes before its root, reads its root's staging too. An
+/// append reads its staged rows once, whatever the planner takes them for.
+async fn analyze(
+    tx: &Transaction<'_>,
+    planner: &SqlPlanner<Postgres>,
+    staged: &[Staged],
+) -> Result<()> {
+    let merging = staged.iter().filter(|staged| staged.merge.is_some());
+    let stagings: BTreeSet<String> = merging
+        .map(|staged| planner.staging_table(&staged.name))
+        .collect();
+    for staging in stagings {
+        let statement = Statement {
+            sql: format!("ANALYZE {}", planner.dialect().quote(&staging)),
+            params: Vec::new(),
+        };
+        run(tx, &statement).await?;
+    }
+    Ok(())
 }
 
 /// Removes what this session staged in `abandoned`, segments the load abandoned, which nothing
