@@ -7,7 +7,7 @@ use tokio_postgres::Transaction;
 
 use super::super::database::{columns, query, run_all, text};
 use super::super::dialect::Postgres;
-use super::fence;
+use super::commit::fence;
 
 /// How the table `name` stands in `tx`: who owns it and what the database takes its name for.
 pub(super) async fn standing<'t>(

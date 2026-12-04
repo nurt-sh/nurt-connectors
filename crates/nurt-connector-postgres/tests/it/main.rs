@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+mod commit;
 mod session;
 mod writer;
 

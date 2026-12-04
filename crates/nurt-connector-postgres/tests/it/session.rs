@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use connectors_testkit::{Database, Postgres};
 use nurt_connector::{
-    CommitKey, CommitMeta, ConnectContext, ConnectorError, ConnectorErrorKind, DecimalType,
-    Destination, Field, LogicalType, OpenContext, OpenedSession, PipelineId, SchemaVersion,
-    SegmentSet, TableChange, TablePath, TableRef, TableSchema, TimeUnit, destination_factory,
+    ConnectContext, ConnectorError, ConnectorErrorKind, DecimalType, Destination, Field,
+    LogicalType, OpenContext, OpenedSession, PipelineId, SchemaVersion, TableChange, TablePath,
+    TableRef, TableSchema, TimeUnit, destination_factory,
 };
 use nurt_connector_postgres::PostgresDestination;
 use serde_json::{Value, json};
@@ -757,34 +757,6 @@ async fn tables_are_created_in_the_configured_schema() {
         .get(0);
     assert_eq!(found, 1);
     assert!(columns(&database, "here").await.is_empty(), "not in public");
-}
-
-#[tokio::test]
-async fn a_commit_is_not_yet_supported() {
-    let Some(postgres) = Postgres::shared().await else {
-        return;
-    };
-    let database = postgres.database().await;
-    let destination = connected(&database).await;
-    let mut session = opened(&*destination, "unsupported").await;
-    let key = CommitKey {
-        epoch: session.epoch,
-        seq: 1,
-    };
-    let meta = CommitMeta {
-        key,
-        after: None,
-        segments: SegmentSet::new(),
-        abandoned: SegmentSet::new(),
-        state_delta: Vec::new(),
-        finish_generations: Vec::new(),
-        child_tables: Vec::new(),
-        drop_tables: Vec::new(),
-    };
-    let Err(error) = session.session.commit(&meta).await else {
-        panic!("a commit is not supplied yet");
-    };
-    assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
 }
 
 #[tokio::test]

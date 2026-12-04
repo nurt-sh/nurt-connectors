@@ -1,9 +1,11 @@
-//! A Postgres session: its own connection, the epoch it opened at, and the schema changes and
-//! discards that run on it, each one transaction at `READ COMMITTED`.
+//! A Postgres session: its own connection, the epoch it opened at, and the schema changes,
+//! discards and commits that run on it, each one transaction at `READ COMMITTED`.
 //!
 //! The fence row's `FOR UPDATE` orders two sessions: a transaction that reads it waits for the
-//! one that holds it, then sees what that one committed.
+//! one that holds it, then sees what that one committed. A transaction that takes the schema's
+//! lock takes it before the fence row's, so two never wait for each other.
 
+mod commit;
 mod owners;
 #[cfg(test)]
 mod tests;
@@ -11,12 +13,12 @@ mod writer;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{self, SqlPlanner, SqlValue, Statement};
 use nurt_connector::{
-    ConnectorErrorKind, Epoch, Fence, GenerationId, MergeKey, PipelineId, SegmentId, SegmentSet,
-    StateRecord,
+    Epoch, GenerationId, MergeKey, PipelineId, SegmentId, SegmentSet, StateRecord,
 };
 use parking_lot::Mutex;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
@@ -24,6 +26,7 @@ use tokio_postgres::{Client, IsolationLevel, Transaction};
 use super::database::{columns, integer, query, run, run_all, text};
 use super::dialect::Postgres;
 use crate::connect::{PERMISSION_DENIED, Pool, SCHEMA_MISSING, failed};
+use commit::{drop_tables, fence, finish, publish};
 use owners::{catalog, changed, created, discard, distinct};
 pub use writer::PostgresWriter;
 
@@ -46,18 +49,15 @@ pub struct PostgresSession {
     /// Creating them again would wait: in Postgres, `CREATE INDEX IF NOT EXISTS` takes a `SHARE`
     /// lock on its table, which waits for every flush of it in flight, even where the index
     /// exists. A schema change forgets none, since an index covers a merge key and the staging
-    /// columns, which an added column leaves alone and a widen rebuilds the index over. Like the
-    /// connection, it is changed only under the session's `&mut`, so two table writers of one
-    /// table opened at once create the indexes once.
+    /// columns, which an added column leaves alone and a widen rebuilds the index over; a commit
+    /// that drops a table, or swaps a generation in as it, forgets the table, whose indexes went
+    /// with it. Like the connection, it is changed only under the session's `&mut`, so two table
+    /// writers of one table opened at once create the indexes once.
     indexed: HashSet<Indexed>,
 }
 
 /// What indexing a table reads of it: its name, the generation it fills and how it merges.
 type Indexed = (Arc<str>, Option<GenerationId>, Option<MergeKey>);
-
-fn not_yet(message: &str) -> ConnectorError {
-    ConnectorError::new(ConnectorErrorKind::Unsupported, message)
-}
 
 /// The columns the session's table writers staged rows with, by segment, then by table and the
 /// generation of it the rows fill.
@@ -70,10 +70,6 @@ pub(super) struct Written(Arc<Mutex<BTreeMap<SegmentId, Columns>>>);
 /// The columns rows of each table, and of each generation of it, were staged with.
 pub(super) type Columns = BTreeMap<(String, Option<GenerationId>), BTreeSet<String>>;
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the commit uses it, in the change that follows")
-)]
 impl Written {
     /// Notes that rows of `table` were staged in `segment` with `columns`.
     pub(super) fn note(
@@ -203,45 +199,6 @@ fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-/// `pipeline`'s fence row: its epoch and the receipt of its last commit that landed, read under
-/// the transaction's row lock.
-pub(super) async fn fence(
-    tx: &Transaction<'_>,
-    planner: &SqlPlanner<Postgres>,
-    pipeline: &PipelineId,
-) -> Result<Fence> {
-    let rows = query(tx, &planner.fence(pipeline)).await?;
-    let Some(row) = rows.first() else {
-        return Err(ConnectorError::internal(format!(
-            "pipeline {pipeline} has no fence row"
-        )));
-    };
-    let [epoch, landed @ ..] = &row[..] else {
-        return Err(ConnectorError::internal("a fence row has no epoch"));
-    };
-    let epoch = Epoch(sqlgen::unsigned(integer(epoch)?));
-    let landed = match landed {
-        [
-            SqlValue::Null,
-            SqlValue::Null,
-            SqlValue::Null,
-            SqlValue::Null,
-            SqlValue::Null,
-        ] => None,
-        [key, seq, at, rows, bytes] => Some(sqlgen::receipt(
-            integer(key)?,
-            integer(seq)?,
-            integer(at)?,
-            integer(rows)?,
-            integer(bytes)?,
-        )),
-        _ => {
-            return Err(ConnectorError::internal("a fence row has missing fields"));
-        }
-    };
-    Ok(Fence { epoch, landed })
-}
-
 impl PostgresSession {
     /// Creates the catalog where it is missing, increments `pipeline`'s epoch and reads its last
     /// commit that landed, its state and the tables it owns, on `client`, which the session keeps.
@@ -361,8 +318,52 @@ impl Session for PostgresSession {
         tx.commit().await.map_err(failed("discarding staging"))
     }
 
-    async fn commit(&mut self, _meta: &CommitMeta) -> Result<Receipt> {
-        Err(not_yet("commits are supplied by task 12"))
+    async fn commit(&mut self, meta: &CommitMeta) -> Result<Receipt> {
+        let (planner, pipeline, epoch) = (&*self.planner, &self.pipeline, self.epoch);
+        let noted = self.written.of(&meta.segments);
+        let tx = begin(&mut self.client).await?;
+        tx.batch_execute("SET LOCAL synchronous_commit TO on")
+            .await
+            .map_err(failed("making a commit durable"))?;
+        // A commit that drops or swaps tables changes the schema, so it takes the schema's lock
+        // first, as every change of the schema does.
+        if !meta.drop_tables.is_empty() || !meta.finish_generations.is_empty() {
+            serialize(&tx, &self.schema).await?;
+        }
+        let decided = fence(&tx, planner, pipeline).await?.decide(meta)?;
+        let (receipt, changed) = if let Some(landed) = decided {
+            (landed, None)
+        } else {
+            if meta.key.epoch != epoch {
+                return Err(ConnectorError::fenced(format!(
+                    "a session of epoch {epoch} cannot apply {}",
+                    meta.key
+                )));
+            }
+            let (rows, bytes) = publish(&tx, planner, (pipeline, epoch), meta, &noted).await?;
+            let mut changed = finish(&tx, planner, pipeline, meta).await?;
+            changed.extend(drop_tables(&tx, planner, pipeline, meta).await?);
+            run_all(&tx, &planner.state_changes(pipeline, &meta.state_delta)).await?;
+            let committed_at = sqlgen::micros(SystemTime::now());
+            let receipt = Receipt {
+                key: meta.key,
+                committed_at: UNIX_EPOCH + Duration::from_micros(committed_at),
+                rows,
+                bytes,
+            };
+            run(&tx, &planner.land(pipeline, &receipt)).await?;
+            (receipt, Some(changed))
+        };
+        tx.commit().await.map_err(failed("committing"))?;
+        // A commit answered as landed publishes nothing, so its segments' columns stay noted.
+        if let Some(changed) = changed {
+            for segments in [&meta.segments, &meta.abandoned] {
+                self.written.forget(segments);
+            }
+            self.indexed
+                .retain(|(name, ..)| !changed.iter().any(|gone| **gone == **name));
+        }
+        Ok(receipt)
     }
 
     async fn close(self) -> Result<()> {
