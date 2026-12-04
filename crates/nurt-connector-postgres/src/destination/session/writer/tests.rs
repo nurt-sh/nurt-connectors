@@ -1,3 +1,5 @@
+mod server;
+
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::Arc;

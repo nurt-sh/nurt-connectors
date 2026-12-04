@@ -16,9 +16,9 @@ use nurt_connector::sqlgen::{
 };
 use nurt_connector::{COLUMN_MISSING, Epoch, PipelineId, SegmentId};
 use tokio_postgres::Transaction;
-use tokio_postgres::error::Severity;
+use tokio_postgres::error::{Severity, SqlState};
 
-use super::super::database::{columns, run, run_all};
+use super::super::database::{answered, columns, run, run_all};
 use super::super::dialect::Postgres;
 use super::owners::{changed, derived, distinct, owned};
 use super::{Written, begin};
@@ -31,6 +31,9 @@ const CHUNK: usize = 1 << 20;
 
 /// The fields every staged row starts with: pipeline, epoch, segment and generation.
 const LEADING_FIELDS: u16 = 4;
+
+/// The code of a table no pipeline owns, as the engine's planner refuses one.
+const TABLE_UNOWNED: &str = "table_unowned";
 
 /// Readies `table`, which its pipeline created, for a table writer of `pipeline`'s session: readies
 /// a change stream's tables, checks that it holds its merge key, and creates the generation table
@@ -183,6 +186,30 @@ struct Prepared {
     leading: Bytes,
 }
 
+/// Takes the lock a `COPY` into `table`'s staging table takes, then reads its owner record: the
+/// table may have been dropped, and claimed by another pipeline, since the table writer opened,
+/// and neither commits once the lock is held.
+///
+/// A staging table that is gone is refused as a table no pipeline owns.
+async fn locked<'t>(
+    tx: &'t Transaction<'_>,
+    planner: &SqlPlanner<Postgres>,
+    pipeline: &PipelineId,
+    table: &TableRef,
+) -> Result<Owned<'t>> {
+    let gone = |_| {
+        ConnectorError::config(format!(
+            "table {}: its staging table is gone, as where the table was dropped since the table \
+             writer opened",
+            table.name
+        ))
+        .with_code(TABLE_UNOWNED)
+    };
+    let lock = copy_lock(*planner.dialect(), &planner.staging_table(&table.name));
+    answered(tx, &lock, &SqlState::UNDEFINED_TABLE, gone).await?;
+    owned(tx, planner, pipeline, &table.name).await
+}
+
 /// Stages `writer`'s batches in `tx`: refuses them all, before anything is sent, where one is
 /// refused, then copies each run of batches of the same columns in one `COPY`, and records each
 /// batch's segment.
@@ -195,11 +222,8 @@ async fn stage(tx: &Transaction<'_>, writer: &PostgresWriter) -> Result<WriteSta
         ..
     } = writer;
     let dialect = planner.dialect();
-    // The table may have been dropped and claimed by another pipeline since the table writer
-    // opened.
-    let staging_owner = owned(tx, planner, pipeline, &table.name).await?;
+    let staging_owner = locked(tx, planner, pipeline, table).await?;
     let staging_table = planner.staging_table(&table.name);
-    run(tx, &copy_lock(*dialect, &staging_table)).await?;
     let target = columns(tx, dialect, &planner.target(table)).await?;
     let staging = columns(tx, dialect, &staging_table).await?;
     let mut prepared = Vec::with_capacity(writer.buffered.len());
@@ -326,8 +350,9 @@ fn leading(leading: &[SqlValue; 4]) -> Result<Bytes> {
     Ok(fields.freeze())
 }
 
-/// The statement taking the lock a `COPY` into `table` takes, which a flush takes before it reads
-/// the columns, so a schema change in flight commits first.
+/// The statement taking the lock a `COPY` into `table` takes, which a flush takes first, before it
+/// reads the table's owner record and columns, so a schema change or a drop in flight commits
+/// first.
 fn copy_lock(dialect: Postgres, table: &str) -> Statement {
     Statement {
         sql: format!("LOCK TABLE {} IN ROW EXCLUSIVE MODE", dialect.quote(table)),

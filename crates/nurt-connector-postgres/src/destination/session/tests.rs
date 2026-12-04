@@ -246,7 +246,7 @@ async fn a_discard_releases_a_table_whose_staging_is_gone() {
 }
 
 /// The number the query `sql` counts in `database`.
-async fn count(database: &Database, sql: &str) -> i64 {
+pub(super) async fn count(database: &Database, sql: &str) -> i64 {
     database
         .admin()
         .await
@@ -452,7 +452,8 @@ async fn is_free(client: &tokio_postgres::Client, text: &str) -> bool {
         .get(0)
 }
 
-fn creates(name: &str) -> TableChange {
+/// The creation of the table `name`, of one nullable `id`.
+pub(super) fn creates(name: &str) -> TableChange {
     TableChange::Create {
         table: table(name, None),
         schema: TableSchema::new(vec![Field::new("id", LogicalType::Int64, true)])

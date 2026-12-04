@@ -32,8 +32,10 @@ records it for every SQL destination.
 **The destination stages by binary `COPY` into those columns.** A flush is one transaction on a
 connection of the destination's pool:
 
-1. It checks the table's owner record and takes the staging table's `ROW EXCLUSIVE` lock, then
-   reads the table's and the staging table's columns.
+1. It takes the staging table's `ROW EXCLUSIVE` lock first, then checks the table's owner record
+   and reads the table's and the staging table's columns: a schema change, a drop of the table
+   or another pipeline's claim of its name commits before the flush reads them, or waits for the
+   flush to end. A staging table that is gone is refused as a table no pipeline owns.
 2. For each buffered batch it takes `staged_batch`, asks `stage_bulk` where it goes, and takes
    each column's type from what the catalog says the column is declared as, not from the
    batch's type, so a value lands in the column that holds it. Every value of every batch is then
