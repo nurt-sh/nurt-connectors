@@ -1,5 +1,7 @@
 # Both phases of a mutant's run, the build and the tests, build under the `mutants` profile, where
-# a flag after `--` would reach the tests' alone and have each mutant compile twice.
+# a flag after `--` would reach the tests' alone and have each mutant compile twice. That is
+# cargo's profile; nextest's of the same name, which bounds each test and leaves the fault tests
+# out, is named after `--` by the recipes.
 test_tool = "nextest"
 profile = "mutants"
 # The testkit is test infrastructure, as the engine's `nurt-sim` is, and not code that ships. Run

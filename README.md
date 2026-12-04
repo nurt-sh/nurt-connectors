@@ -35,6 +35,7 @@ Install the tools with `mise install --locked`, then:
 | `just pins` | that each action in the workflows is pinned to the commit of the version beside it |
 | `just test` | unit, integration and doc tests |
 | `just faults` | the fault tests, repeated (20 times by default), stopping at the first failure |
+| `just soak [seconds]` | one pipeline following a growing log into an append table and a merge table, for a minute by default (`NURT_SOAK_SECONDS`), its connections held to its writers' and session's and every offset landed once; nightly runs it for an hour |
 | `just bench-check` | each case of every bench run once, as a test |
 | `just bench <name>` | a bench timed as its record is, the record written under `target/bench`; it refuses above a one-minute load average of 1.0 |
 | `just certify` | the engine's certification of the Postgres destination: in process, and its binary spawned and listening over mutual TLS |

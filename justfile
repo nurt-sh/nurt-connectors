@@ -197,12 +197,12 @@ soak-build:
 # merge table for `seconds` (NURT_SOAK_SECONDS, a minute where it is unset), against one Postgres
 # server as `test` has it: the destination holds no more connections than its writers and its
 # session throughout, and each table every offset the run committed once at the end. Nightly runs
-# it for an hour
-soak seconds=env("NURT_SOAK_SECONDS", "60"): soak-build
+# it for an hour. Extra arguments go to nextest
+soak seconds=env("NURT_SOAK_SECONDS", "60") *args: soak-build
     #!/usr/bin/env bash
     set -euo pipefail
     source scripts/postgres-server.sh
-    NURT_SOAK_SECONDS="{{ seconds }}" cargo nextest run -p nurt-connector-postgres --all-features --test it --run-ignored ignored-only -E 'test(/^soak::/)'
+    NURT_SOAK_SECONDS="{{ seconds }}" cargo nextest run -p nurt-connector-postgres --all-features --test it --run-ignored ignored-only -E 'test(/^soak::/)' {{ args }}
 
 # Certify the Postgres destination in its three placements: in process, read back through its own
 # read-back; and its certify binary spawned for each connection, sandboxed where a sandbox can be
@@ -219,9 +219,9 @@ certify *args:
 # Check that the shipped binary, built as a release builds it, its package alone, holds no surface
 # of a test or of certification, as the engine's `xtask shipped` checks its own. The check builds a
 # release, so it runs only where NURT_CHECK_SHIPPED=1 asks, as here: `test`, `coverage` and each
-# mutant's run skip it. It needs no server
-shipped:
-    NURT_CHECK_SHIPPED=1 cargo nextest run -p nurt-connector-postgres --features certify --test it -E 'test(/^shipped::/)'
+# mutant's run skip it. It needs no server. Extra arguments go to nextest
+shipped *args:
+    NURT_CHECK_SHIPPED=1 cargo nextest run -p nurt-connector-postgres --features certify --test it -E 'test(/^shipped::/)' {{ args }}
 
 # Check the examples, a workspace of their own that builds into this one's target directory: its
 # formatting, clippy with every warning an error and its docs, then its tests, which run each
@@ -339,7 +339,8 @@ coverage:
 # added under `crates/` among them, in `jobs` parallel builds, with one Postgres server (the
 # testkit's binary starts it) shared by every mutant's tests; incremental builds are what make
 # rebuilding per mutant cheap. Each changed crate's mutants run its own tests, under nextest as
-# `test` runs them, each test in a process of its own, and without the fault tests (`faults::`),
+# `test` runs them, each test in a process of its own, with nextest's `mutants` profile
+# (.config/nextest.toml), which bounds each test and leaves the fault tests (`faults::`) out,
 # whose 200,000-row loads would make each mutant's run long: the paths they load keep their own
 # tests, `commit::faults::` and `writer::faults::`, which run. `test` and CI run the fault tests,
 # and nightly repeats them
@@ -360,7 +361,7 @@ mutants-diff base="main" jobs="4":
         grep -q "^+++ b/crates/$crate/" target/mutants.diff || continue
         CARGO_INCREMENTAL=1 cargo mutants --package "$crate" \
             --in-diff target/mutants.diff -j {{ jobs }} --output "target/mutants/$crate" \
-            -- --no-tests pass -E 'not test(/^faults::/)' || failed=1
+            -- --profile mutants --no-tests pass || failed=1
     done
     exit "$failed"
 
@@ -374,7 +375,7 @@ mutants crate *args:
     {{ mutant_test_limit }}
     source scripts/postgres-server.sh
     CARGO_INCREMENTAL=1 cargo mutants --package "{{ crate }}" --output "target/mutants/{{ crate }}" {{ args }} \
-        -- --no-tests pass -E 'not test(/^faults::/)'
+        -- --profile mutants --no-tests pass
 
 # Everything the pull-request workflow runs
 ci: lint pins test bench-check certify shipped examples coverage

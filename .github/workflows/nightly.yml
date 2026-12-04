@@ -24,6 +24,8 @@ env:
   # mise installs a tool only as mise.lock holds it: its version, download and checksum.
   MISE_LOCKED: "1"
 
+# Each job that runs this workspace's tests runs nextest's `ci` profile (.config/nextest.toml), as
+# CI's do, but the mutants', which run its `mutants` profile.
 jobs:
   # An advisory published since the last change reaches no pull request: every lockfile is checked
   # each night.
@@ -78,10 +80,10 @@ jobs:
         timeout-minutes: 15
         run: ./.github/sandbox.sh
       # A test that needs the sandbox fails where none can be made, rather than skip.
-      - run: just test
+      - run: just test --profile ci
         env:
           NURT_REQUIRE_SANDBOX: "1"
-      - run: just certify
+      - run: just certify --profile ci
         env:
           NURT_REQUIRE_SANDBOX: "1"
 
@@ -119,7 +121,7 @@ jobs:
       - name: Make a sandbox available
         timeout-minutes: 15
         run: ./.github/sandbox.sh
-      - run: just faults 20
+      - run: just faults 20 --profile ci
 
   # An hour of one pipeline following a growing log into an append table and a merge table, at
   # the default major: what grows with each commit, as the destination's connections do, shows
@@ -148,7 +150,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: just soak-build
         timeout-minutes: 20
-      - run: just --no-deps soak 3600
+      - run: just --no-deps soak 3600 --profile ci
         timeout-minutes: 70
 
   # Each target for twenty minutes, from the seeds in fuzz/seeds: a run keeps no corpus and uploads
@@ -228,7 +230,7 @@ jobs:
   # and read the run's jobs, and it runs nothing of the repository's: the runner image's GitHub
   # CLI. `needs` lists every job of the workflow.
   report:
-    needs: [advisories, test, faults, fuzz, mutants]
+    needs: [advisories, test, faults, soak, fuzz, mutants]
     if: ${{ !cancelled() && github.event_name == 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

@@ -23,6 +23,10 @@ env:
   # mise installs a tool only as mise.lock holds it: its version, download and checksum.
   MISE_LOCKED: "1"
 
+# Each job that runs this workspace's tests runs nextest's `ci` profile (.config/nextest.toml),
+# which lets a failure leave the rest of the run to finish and ends a hung test: `--profile ci`
+# where the recipe hands its arguments to nextest, NEXTEST_PROFILE where cargo-llvm-cov reads
+# `--profile` as its own. The examples are a workspace of their own, without that file.
 jobs:
   lint:
     strategy:
@@ -98,8 +102,7 @@ jobs:
   # oldest and newest supported on a pull request, and in the sandbox nurt ships; the tests fail
   # where either cannot be had. macOS runs no test that needs a server: its runners have no
   # container runtime, so the integration tests return early there, and a defect that shows only
-  # on macOS, in code a server test reaches, is one no job here finds. Nextest's `ci` profile
-  # (.config/nextest.toml) lets a failure leave the rest of the run to finish and ends a hung test.
+  # on macOS, in code a server test reaches, is one no job here finds.
   test:
     strategy:
       fail-fast: false
@@ -155,7 +158,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: just bench-check
+      - run: just bench-check --profile ci
 
   # The destination certified against a Postgres in a container, at the majors the `test` job runs
   # on Linux, in its three placements: in process, and its binaries spawned in the sandbox nurt
@@ -191,10 +194,10 @@ jobs:
         timeout-minutes: 15
         run: ./.github/sandbox.sh
       # A test that needs the sandbox fails where none can be made, rather than skip.
-      - run: just certify
+      - run: just certify --profile ci
         env:
           NURT_REQUIRE_SANDBOX: "1"
-      - run: just shipped
+      - run: just shipped --profile ci
 
   # The line and branch coverage of the code that ships, the integration tests among those that
   # run, against a Postgres in a container at the default major and in the sandbox nurt ships, so

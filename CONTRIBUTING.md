@@ -44,10 +44,15 @@ at that commit, and applies here as it does there. This file holds what is this 
 - `just bench` refuses to start where the one-minute load average is above 1.0, so that a
   measured round starts on a quiet machine; `NURT_BENCH_LOAD_LIMIT` raises the limit for one that
   never quiets, and the record names it.
-- `just mutants-diff` runs each mutant's tests under nextest and without the fault tests
-  (`faults::`), whose 200,000-row loads would make each run long. `just test`, CI and nightly
-  run them; the paths they load keep their own tests, `commit::faults::` and `writer::faults::`.
-  It reads the branch's changes against `base` and any file under `crates/` not yet added.
+- Nextest's profiles are in `.config/nextest.toml`: `default` by hand, `ci` in every CI and
+  nightly job that runs this workspace's tests, and `mutants` for each mutant's. Each ends a hung
+  test, and its `server` group runs at most 24 tests at once, which the one server's 500
+  connections hold.
+- `just mutants-diff` runs each mutant's tests under nextest's `mutants` profile, which leaves
+  the fault tests (`faults::`) out, whose 200,000-row loads would make each run long. `just test`,
+  CI and nightly run them; the paths they load keep their own tests, `commit::faults::` and
+  `writer::faults::`. It reads the branch's changes against `base` and any file under `crates/`
+  not yet added.
 - The engine is pinned to one commit, named once in `Cargo.toml` for this repository's
   workspaces, the fuzzing crate's through its path dependency. The examples are a workspace of
   their own, as a user's project is, and name the engine themselves in `examples/rust/Cargo.toml`.
