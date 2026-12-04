@@ -21,8 +21,11 @@ impl Postgres {
     /// for one, and where none can run.
     ///
     /// Only the tables are on the tmpfs: the server's catalogs and its write-ahead log are on the
-    /// container's own disk, so a full tmpfs fails what writes a table and nothing else.
-    /// [`off_tmpfs`](Self::off_tmpfs) moves a database's tables off it. A
+    /// container's own disk, so a full tmpfs fails what writes a table, and nothing else. A read
+    /// is such a write where it prunes a page and marks it in the table's visibility map, as a
+    /// server of major 19 does: read a table once it is [off the tmpfs](Self::off_tmpfs).
+    /// The server's autovacuum is off, so what a load takes of the tmpfs does not hang on when a
+    /// vacuum runs: a table keeps the space of the rows it deleted. A
     /// [`restart`](Self::restart) loses what the tmpfs held.
     ///
     /// # Panics

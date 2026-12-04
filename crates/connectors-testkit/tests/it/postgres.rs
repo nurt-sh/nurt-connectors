@@ -222,11 +222,18 @@ async fn restart_keeps_the_data() {
 
 #[tokio::test]
 async fn a_database_on_a_tmpfs_fills_it_until_its_tables_move_off() {
-    // Eight MiB, and rows of a kilobyte each, a few thousand more than fit.
+    // Eight MiB, and sixteen thousand rows of a kilobyte each, about twice what fits.
     let Some(postgres) = Postgres::on_tmpfs(8 << 20).await else {
         return;
     };
     let database = postgres.database().await;
+    let admin = database.admin().await;
+    let autovacuum: String = admin
+        .query_one("SHOW autovacuum", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(autovacuum, "off");
     let client = connect_plain(&database).await;
     client
         .batch_execute("CREATE TABLE filled (filler text)")
@@ -234,7 +241,6 @@ async fn a_database_on_a_tmpfs_fills_it_until_its_tables_move_off() {
         .unwrap();
     let tablespace = "SELECT t.spcname FROM pg_class c JOIN pg_tablespace t \
                       ON t.oid = c.reltablespace WHERE c.relname = 'filled'";
-    let admin = database.admin().await;
     let on: String = admin.query_one(tablespace, &[]).await.unwrap().get(0);
     assert_eq!(on, "nurt_tmpfs");
     let filling = "INSERT INTO filled SELECT repeat('x', 1000) FROM generate_series(1, 16000)";

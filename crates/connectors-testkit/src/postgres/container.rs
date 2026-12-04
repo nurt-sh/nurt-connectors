@@ -299,7 +299,10 @@ async fn run_container(
     let script = match tmpfs {
         Some(bytes) => {
             command.args(["--tmpfs", &format!("{TMPFS_MOUNT}:size={bytes}")]);
-            format!("install -d -m 700 -o postgres -g postgres {TMPFS_DIRECTORY} && {START_SCRIPT}")
+            format!(
+                "install -d -m 700 -o postgres -g postgres {TMPFS_DIRECTORY} \
+                 && {START_SCRIPT} -c autovacuum=off"
+            )
         }
         None => START_SCRIPT.to_owned(),
     };
