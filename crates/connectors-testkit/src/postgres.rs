@@ -1,4 +1,5 @@
-//! A Postgres server tests share: a container the testkit starts, or one it is told of.
+//! A Postgres server tests share, a container the testkit starts or one it is told of, and one a
+//! test starts for itself alone.
 
 use std::{
     collections::hash_map::RandomState,
@@ -37,7 +38,7 @@ const REQUIRE_VARIABLE: &str = "NURT_REQUIRE_POSTGRES";
 /// test that follows.
 static SHARED: OnceCell<Result<Postgres, Failure>> = OnceCell::const_new();
 
-/// A running Postgres server tests share.
+/// A running Postgres server: the one tests share, or one of a test's own.
 ///
 /// The server speaks TLS and plain connections on one port. Its certificate is for the name
 /// `localhost` alone, so a client dialing `127.0.0.1` with verification on is refused.
@@ -143,15 +144,36 @@ impl Postgres {
     pub async fn shared() -> Option<&'static Self> {
         match SHARED.get_or_init(open).await {
             Ok(postgres) => Some(postgres),
-            Err(Failure::Unavailable(reason)) => {
-                assert!(
-                    env::var(REQUIRE_VARIABLE).as_deref() != Ok("1"),
-                    "{REQUIRE_VARIABLE}=1 and no Postgres can run: {reason}"
-                );
-                say(&format!("skipped, no Postgres can run: {reason}"));
+            Err(failure) => {
+                missing(failure);
                 None
             }
-            Err(Failure::Broken(reason)) => panic!("{reason}"),
+        }
+    }
+
+    /// A server of the caller's own, which the testkit starts whatever `NURT_TEST_POSTGRES_URL`
+    /// says, so a test may [`restart`](Self::restart) it without disturbing another's; `None`
+    /// where none can run.
+    ///
+    /// Its container is removed by [`remove`](Self::remove), or when the process that started it
+    /// ends.
+    ///
+    /// # Panics
+    ///
+    /// Where `NURT_REQUIRE_POSTGRES=1` and no server can run, and where a server that should
+    /// start does not.
+    pub async fn dedicated() -> Option<Self> {
+        let started = async {
+            let runtime = find_runtime().await?;
+            let (target, container) = start(runtime).await.map_err(Failure::Broken)?;
+            prepared(target, Some(container)).await
+        };
+        match started.await {
+            Ok(postgres) => Some(postgres),
+            Err(failure) => {
+                missing(&failure);
+                None
+            }
         }
     }
 
@@ -342,6 +364,22 @@ async fn setup(client: &Client, statement: &str) {
         .unwrap_or_else(|error| panic!("setting up a test database failed: {error}"));
 }
 
+/// Says why a test has no server and returns, where none can run and none is required; panics
+/// where one is required, or should have run.
+fn missing(failure: &Failure) {
+    match failure {
+        Failure::Unavailable(reason) => {
+            assert!(
+                env::var(REQUIRE_VARIABLE).as_deref() != Ok("1"),
+                "{REQUIRE_VARIABLE}=1 and no Postgres can run: {reason}"
+            );
+            say(&format!("skipped, no Postgres can run: {reason}"));
+        }
+        Failure::Broken(reason) => panic!("{reason}"),
+    }
+}
+
+/// The server `NURT_TEST_POSTGRES_URL` names, or else one the testkit starts.
 async fn open() -> Result<Postgres, Failure> {
     let (target, container) = if let Ok(url) = env::var(URL_VARIABLE) {
         (
@@ -353,6 +391,12 @@ async fn open() -> Result<Postgres, Failure> {
         let (target, container) = start(runtime).await.map_err(Failure::Broken)?;
         (target, Some(container))
     };
+    prepared(target, container).await
+}
+
+/// The server `target` reaches, which `container` holds where the testkit started it, once its
+/// major version is read and the roles of [`Login`] are made.
+async fn prepared(target: Target, container: Option<Container>) -> Result<Postgres, Failure> {
     let broken = |what: &'static str, source: tokio_postgres::Error| {
         Failure::Broken(SetupError::Server { what, source })
     };

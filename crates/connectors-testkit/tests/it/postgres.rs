@@ -198,12 +198,10 @@ async fn terminate_ends_other_connections() {
 
 #[tokio::test]
 async fn restart_keeps_the_data() {
-    let Some(postgres) = Postgres::shared().await else {
+    let Some(postgres) = Postgres::dedicated().await else {
         return;
     };
-    if !postgres.restartable() {
-        return;
-    }
+    assert!(postgres.restartable());
     let database = postgres.database().await;
     database
         .admin()
@@ -219,6 +217,7 @@ async fn restart_keeps_the_data() {
         .await
         .unwrap();
     assert_eq!(row.get::<_, i32>(0), 1);
+    postgres.remove().await;
 }
 
 #[tokio::test]
