@@ -5,8 +5,10 @@ refuses. A source's Arrow types reach the destination as the engine's logical ty
 as the engine's documents and errors name them. A column type is named as Postgres's
 `format_type` prints it, which is how `\d` shows it.
 
-The two tables below are the code's: a test, `the_type_table_in_the_guide_is_the_code_s`, renders
-them from the connector's type table, `types.rs`, and fails where this page differs.
+A test, `the_type_table_in_the_guide_is_the_code_s`, fails where this page differs from the code:
+it renders the type table from the connector's type table, `types.rs`, and checks the table of
+refused values against the text it keeps of each refusal, with the code the connector refuses it
+with.
 
 ## The type table
 
@@ -84,7 +86,8 @@ refuses every value its column cannot hold as the value itself:
 |---|---|
 | Text holding a NUL, or JSON escaping one as `\u0000` | `Data`, `text_unstorable` |
 | A date before 4714-11-24 BC or after 5874897-12-31, or a timestamp before 4714-11-24 BC | `Data`, `value_out_of_range` |
-| A time of day past `24:00:00` | `Data`, `value_out_of_range` |
+| A timestamp in seconds or milliseconds after 294247-01-10 04:00:54.775807, past the microseconds a 64-bit integer counts | `Data`, `value_out_of_range` |
+| A time of day before `00:00:00` or past `24:00:00` | `Data`, `value_out_of_range` |
 | A decimal of more digits than its column holds | `Data`, `value_out_of_range` |
 | A JSON number past the range of `numeric`, in a `jsonb` column | `Data`, `value_out_of_range` |
 | A row of more than 1,000,000,000 bytes of text and bytes | `Data`, `value_out_of_range` |

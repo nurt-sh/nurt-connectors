@@ -166,7 +166,8 @@ fn rendered_types() -> String {
     table
 }
 
-/// The refusals of values as the guide shows them: what is refused, then its kind and code.
+/// The refusals of values as the guide shows them: what is refused, as this test keeps it, then
+/// its kind and its code, as the code names it.
 fn rendered_refusals() -> String {
     let refusals = [
         (
@@ -178,7 +179,15 @@ fn rendered_refusals() -> String {
              4714-11-24 BC",
             VALUE_OUT_OF_RANGE,
         ),
-        ("A time of day past `24:00:00`", VALUE_OUT_OF_RANGE),
+        (
+            "A timestamp in seconds or milliseconds after 294247-01-10 04:00:54.775807, past \
+             the microseconds a 64-bit integer counts",
+            VALUE_OUT_OF_RANGE,
+        ),
+        (
+            "A time of day before `00:00:00` or past `24:00:00`",
+            VALUE_OUT_OF_RANGE,
+        ),
         (
             "A decimal of more digits than its column holds",
             VALUE_OUT_OF_RANGE,
@@ -221,7 +230,8 @@ fn shown(text: &str, header: &str) -> String {
     table
 }
 
-/// The guide's tables are the ones this crate's type table and codes render.
+/// The guide's type table is rendered from this crate's type table, and its table of refused
+/// values is the text [`rendered_refusals`] keeps, with the codes this crate refuses with.
 ///
 /// A row of a type the destination stores is rendered from the type table itself. The others,
 /// which the engine lowers, are rendered by [`lands`] with a copy of the engine's lowering rule
