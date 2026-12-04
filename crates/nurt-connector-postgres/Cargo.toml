@@ -21,6 +21,7 @@ arrow-array.workspace = true # the batch a table writer is given
 arrow-buffer.workspace = true # a wide decimal's 256-bit values, and a column's buffers of values
 arrow-schema.workspace = true # a batch's column types and fields
 bytes.workspace = true # a blob's bytes, and the buffer a value is encoded into
+futures-util.workspace = true # the sink a COPY's data is sent into, and the tests' reads out of one
 nurt-connector = { workspace = true, features = [
   "sqlgen",
 ] } # `Secret` and `ConnectorError`, and the SQL planner whose dialect this crate writes
@@ -44,7 +45,6 @@ url.workspace = true # parses a connection string
 
 [dev-dependencies]
 connectors-testkit = { path = "../connectors-testkit" } # a real server for the tests that dial
-futures-util.workspace = true # sends into a COPY and reads out of one
 nurt-connector = { workspace = true, features = [
   "strategy",
 ] } # draws the logical types the type table is tested over

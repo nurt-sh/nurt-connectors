@@ -1,0 +1,372 @@
+//! A Postgres session's table writer, which stages a table's batches by binary `COPY`, each flush
+//! one transaction on a connection of the destination's pool.
+
+#[cfg(test)]
+mod tests;
+
+use std::pin::{Pin, pin};
+use std::sync::Arc;
+
+use arrow_array::RecordBatch;
+use bytes::{BufMut as _, Bytes, BytesMut};
+use futures_util::{Sink, SinkExt as _};
+use nurt_connector::prelude::*;
+use nurt_connector::sqlgen::{self, BulkStage, Column, SqlDialect as _, SqlPlanner, SqlValue};
+use nurt_connector::{COLUMN_MISSING, Epoch, PipelineId, SegmentId};
+use tokio_postgres::Transaction;
+
+use super::super::database::{columns, run, run_all};
+use super::super::dialect::Postgres;
+use super::owners::{changed, derived, distinct, owned};
+use super::{Written, begin};
+use crate::connect::{Pool, failed};
+use crate::types::{self, COPY_HEADER, COPY_TRAILER, Native, TYPE_UNSTORABLE, encode, storable};
+
+/// The most bytes one message of `COPY` data carries; a flush holds about one beyond its batches.
+const CHUNK: usize = 1 << 20;
+
+/// The fields every staged row starts with: pipeline, epoch, segment and generation.
+const LEADING_FIELDS: u16 = 4;
+
+/// Readies `table`, which its pipeline created, for a table writer of `pipeline`'s session: readies
+/// a change stream's tables, checks that it holds its merge key, creates the generation table it
+/// fills where that is missing, and indexes what a commit finds rows in, which a commit never does
+/// itself: the staging by who staged its rows while the table appends, and by key where it merges.
+///
+/// It changes the schema, so the caller holds the schema's lock.
+pub(super) async fn ready(
+    tx: &Transaction<'_>,
+    planner: &SqlPlanner<Postgres>,
+    pipeline: &PipelineId,
+    epoch: Epoch,
+    table: &TableRef,
+) -> Result<()> {
+    let table_owner = changed(tx, planner, pipeline, epoch, &table.name).await?;
+    derived(tx, planner, table).await?;
+    let dialect = planner.dialect();
+    let target = columns(tx, dialect, &planner.target(table)).await?;
+    let staging = columns(tx, dialect, &planner.staging_table(&table.name)).await?;
+    let tombstones = columns(tx, dialect, &planner.tombstone_table(&table.name)).await?;
+    run_all(
+        tx,
+        &planner.change_tables(&table_owner, table, [&target, &staging, &tombstones])?,
+    )
+    .await?;
+    let base = columns(tx, dialect, &table.name).await?;
+    if !base.is_empty() {
+        planner.merges(table, &base)?;
+    }
+    if table.generation.is_some() && target.is_empty() {
+        distinct(tx, planner, table).await?;
+        run_all(tx, &planner.generation(&table_owner, table, &base)?).await?;
+    }
+    let mut indexes = vec![planner.staged_index(&table_owner, table)?];
+    indexes.extend(planner.key_indexes(&table_owner, table)?);
+    indexes.extend(planner.root_index(&table_owner, table)?);
+    run_all(tx, &indexes).await
+}
+
+/// Stages a table's batches: buffers them, and copies them to its staging table on flush.
+///
+/// A flush keeps its batches until its transaction commits, so a flush that failed stages them
+/// again when it is retried. Where no answer to the commit came, whether they were staged is
+/// unknown, and every later flush fails.
+#[derive(Debug)]
+pub struct PostgresWriter {
+    pool: Pool,
+    planner: Arc<SqlPlanner<Postgres>>,
+    pipeline: PipelineId,
+    epoch: Epoch,
+    table: TableRef,
+    buffered: Vec<(SegmentId, RecordBatch)>,
+    written: Written,
+    /// Whether a commit went unanswered.
+    unanswered: bool,
+}
+
+impl PostgresWriter {
+    /// A table writer of `table` for `pipeline`'s session at `epoch`, which notes in `written`
+    /// what it stages on connections of `pool`.
+    pub(super) fn new(
+        pool: Pool,
+        planner: Arc<SqlPlanner<Postgres>>,
+        pipeline: PipelineId,
+        epoch: Epoch,
+        table: TableRef,
+        written: Written,
+    ) -> Self {
+        Self {
+            pool,
+            planner,
+            pipeline,
+            epoch,
+            table,
+            buffered: Vec::new(),
+            written,
+            unanswered: false,
+        }
+    }
+}
+
+impl TableWriter for PostgresWriter {
+    async fn write(&mut self, segment: SegmentId, batch: RecordBatch) -> Result<()> {
+        self.buffered.push((segment, batch));
+        Ok(())
+    }
+
+    async fn flush(&mut self) -> Result<WriteStats> {
+        if self.unanswered {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::Transient,
+                format!(
+                    "table {}: an earlier flush had no answer to its commit, so whether it \
+                     staged its rows is unknown",
+                    self.table.name
+                ),
+            ));
+        }
+        if self.buffered.is_empty() {
+            return Ok(WriteStats::default());
+        }
+        // A connection that fails is dropped, not released, which ends it.
+        let mut client = self.pool.get().await?;
+        let tx = begin(&mut client).await?;
+        let stats = stage(&tx, self).await?;
+        self.unanswered = true;
+        tx.commit()
+            .await
+            .map_err(failed("committing staged rows"))?;
+        // What the commit staged leaves the buffer before anything else awaits, so a flush
+        // cancelled from here on stages none of it again.
+        self.unanswered = false;
+        for (segment, batch) in self.buffered.drain(..) {
+            let fields = batch.schema_ref().fields().iter();
+            let names = fields.map(|field| field.name().clone());
+            self.written.note(&self.table, segment, names);
+        }
+        client.release().await;
+        Ok(stats)
+    }
+}
+
+/// One buffered batch, as its staging table takes it.
+struct Prepared {
+    segment: SegmentId,
+    /// The batch as [`sqlgen::staged_batch`] returns it.
+    batch: RecordBatch,
+    bulk: BulkStage,
+    /// The type each column is staged as.
+    staged: Vec<Native>,
+    /// The staging columns' values, as the fields every row starts with.
+    leading: Bytes,
+}
+
+/// Stages `writer`'s batches in `tx`: refuses them all, before anything is sent, where one is
+/// refused, then copies each run of batches of the same columns in one `COPY`, and records each
+/// batch's segment.
+async fn stage(tx: &Transaction<'_>, writer: &PostgresWriter) -> Result<WriteStats> {
+    let PostgresWriter {
+        planner,
+        pipeline,
+        epoch,
+        table,
+        ..
+    } = writer;
+    let dialect = planner.dialect();
+    // The table may have been dropped and claimed by another pipeline since the table writer
+    // opened.
+    let staging_owner = owned(tx, planner, pipeline, &table.name).await?;
+    let target = columns(tx, dialect, &planner.target(table)).await?;
+    let staging = columns(tx, dialect, &planner.staging_table(&table.name)).await?;
+    let mut prepared = Vec::with_capacity(writer.buffered.len());
+    for (segment, batch) in &writer.buffered {
+        let batch = sqlgen::staged_batch(batch, table, &target)?;
+        let schema = batch.schema();
+        let fields = schema.fields().iter();
+        let names: Vec<&str> = fields.map(|field| field.name().as_str()).collect();
+        let bulk = planner.stage_bulk(&staging_owner, table, *epoch, *segment, &names)?;
+        let [stored, staged] = natives(table, [&target, &staging], &names)?;
+        storable(&batch, &stored)?;
+        let leading = leading(&bulk.leading)?;
+        prepared.push(Prepared {
+            segment: *segment,
+            batch,
+            bulk,
+            staged,
+            leading,
+        });
+    }
+    let copying = failed("staging rows by COPY");
+    let mut sizes = Vec::with_capacity(prepared.len());
+    for run in prepared.chunk_by(|one, next| one.bulk.columns == next.bulk.columns) {
+        let sink = tx
+            .copy_in(&copy_statement(*dialect, &run[0].bulk))
+            .await
+            .map_err(&copying)?;
+        let mut sink = pin!(sink);
+        sizes.extend(send(sink.as_mut(), run, &copying).await?);
+        sink.finish().await.map_err(&copying)?;
+    }
+    let mut stats = WriteStats::default();
+    for (staged, bytes) in prepared.iter().zip(sizes) {
+        let rows = count(staged.batch.num_rows());
+        let record =
+            planner.record_segment(&staging_owner, table, *epoch, staged.segment, [rows, bytes])?;
+        run(tx, &record).await?;
+        stats.rows += rows;
+        stats.bytes += bytes;
+    }
+    Ok(stats)
+}
+
+/// The types the columns `names` are stored as, in the table, and staged as, in its staging
+/// table, which `target` and `staging` list: a change stream's flags, which only its staging
+/// table holds, are stored as they are staged.
+///
+/// A column the table lacks is a `Data` error coded `column_missing`, and one declared as a type
+/// the destination does not write is coded `type_unstorable`.
+fn natives(
+    table: &TableRef,
+    [target, staging]: [&[Column]; 2],
+    names: &[&str],
+) -> Result<[Vec<Native>; 2]> {
+    let changes = table.merge.as_ref().and_then(|key| key.changes.as_ref());
+    let flag = |name: &str| {
+        changes.is_some_and(|changes| {
+            *changes.op == *name || changes.unchanged.as_deref() == Some(name)
+        })
+    };
+    let missing = |name: &str| {
+        ConnectorError::data(format!(
+            "table {}: a batch holds column {name}, which the table lacks",
+            table.name
+        ))
+        .with_code(COLUMN_MISSING)
+    };
+    let (mut stored, mut staged) = (Vec::new(), Vec::new());
+    for &name in names {
+        let in_target = target.iter().find(|column| column.name == name);
+        if in_target.is_none() && !flag(name) {
+            return Err(missing(name));
+        }
+        let Some(in_staging) = staging.iter().find(|column| column.name == name) else {
+            return Err(missing(name));
+        };
+        let staged_as = native(table, in_staging)?;
+        staged.push(staged_as);
+        stored.push(in_target.map_or(Ok(staged_as), |column| native(table, column))?);
+    }
+    Ok([stored, staged])
+}
+
+/// The type `column` of `table` is declared as, where the destination writes it.
+fn native(table: &TableRef, column: &Column) -> Result<Native> {
+    types::declared(&column.declared).ok_or_else(|| {
+        ConnectorError::data(format!(
+            "table {}: column {} is declared {}, which the destination does not write",
+            table.name, column.name, column.declared
+        ))
+        .with_code(TYPE_UNSTORABLE)
+    })
+}
+
+/// `leading`, the staging columns' values, as the binary `COPY` fields of the staging table's
+/// columns: text for the pipeline, then 64-bit integers, a null for no generation.
+fn leading(leading: &[SqlValue; 4]) -> Result<Bytes> {
+    let mut fields = BytesMut::new();
+    for value in leading {
+        match value {
+            SqlValue::Null => fields.put_i32(-1),
+            SqlValue::Integer(integer) => {
+                fields.put_i32(8);
+                fields.put_i64(*integer);
+            }
+            SqlValue::Text(text) => {
+                let length = i32::try_from(text.len()).map_err(|_| {
+                    ConnectorError::internal("a staging column's text is longer than a field")
+                })?;
+                fields.put_i32(length);
+                fields.put_slice(text.as_bytes());
+            }
+            SqlValue::Blob(_) => {
+                return Err(ConnectorError::internal(
+                    "a staging column's value is bytes, which no staging column holds",
+                ));
+            }
+        }
+    }
+    Ok(fields.freeze())
+}
+
+/// The `COPY` that reads the binary rows of `bulk`'s columns into its staging table.
+fn copy_statement(dialect: Postgres, bulk: &BulkStage) -> String {
+    let columns: Vec<String> = bulk
+        .columns
+        .iter()
+        .map(|name| dialect.quote(name))
+        .collect();
+    format!(
+        "COPY {} ({}) FROM STDIN (FORMAT binary)",
+        dialect.quote(&bulk.table),
+        columns.join(", ")
+    )
+}
+
+/// Sends `run`'s rows into `sink` as binary `COPY` data, header and trailer included, in messages
+/// of [`CHUNK`] bytes but for the last; returns the bytes of each batch's rows.
+///
+/// Each batch is encoded a slice of rows at a time, each slice about what the chunk being built
+/// has room for, so about one chunk is held at once.
+async fn send<S: Sink<Bytes>>(
+    mut sink: Pin<&mut S>,
+    run: &[Prepared],
+    lost: impl Fn(S::Error) -> ConnectorError,
+) -> Result<Vec<u64>> {
+    let mut data = BytesMut::with_capacity(CHUNK);
+    data.put_slice(COPY_HEADER);
+    let mut sizes = Vec::with_capacity(run.len());
+    for prepared in run {
+        let (batch, mut size) = (&prepared.batch, 0);
+        let (mut row, mut slice) = (0, 1);
+        loop {
+            let rows = slice.min(batch.num_rows() - row);
+            if rows == 0 {
+                break;
+            }
+            let before = data.len();
+            encode(
+                &batch.slice(row, rows),
+                &prepared.staged,
+                &prepared.leading,
+                LEADING_FIELDS,
+                &mut data,
+            )?;
+            let encoded = data.len() - before;
+            size += encoded;
+            row += rows;
+            while data.len() >= CHUNK {
+                let chunk = data.split_to(CHUNK).freeze();
+                sink.as_mut().send(chunk).await.map_err(&lost)?;
+            }
+            slice = rows_within(CHUNK - data.len(), rows, encoded);
+        }
+        sizes.push(count(size));
+    }
+    data.put_slice(COPY_TRAILER);
+    while !data.is_empty() {
+        let chunk = data.split_to(data.len().min(CHUNK)).freeze();
+        sink.as_mut().send(chunk).await.map_err(&lost)?;
+    }
+    Ok(sizes)
+}
+
+/// How many rows the next slice encodes to fill about `room` bytes, where `rows` rows encoded to
+/// `encoded` bytes: at least one.
+fn rows_within(room: usize, rows: usize, encoded: usize) -> usize {
+    (room.saturating_mul(rows) / encoded.max(1)).max(1)
+}
+
+/// `value` as a count.
+fn count(value: usize) -> u64 {
+    u64::try_from(value).expect("a count of rows or bytes fits 64 bits")
+}

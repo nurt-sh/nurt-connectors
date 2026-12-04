@@ -969,6 +969,7 @@ dependencies = [
  "arrow-buffer",
  "arrow-schema",
  "bytes",
+ "futures-util",
  "nurt-connector",
  "parking_lot",
  "percent-encoding",

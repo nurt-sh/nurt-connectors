@@ -7,11 +7,11 @@
 mod owners;
 #[cfg(test)]
 mod tests;
+mod writer;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use arrow_array::RecordBatch;
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{self, SqlPlanner, SqlValue, Statement};
 use nurt_connector::{
@@ -24,6 +24,7 @@ use super::database::{columns, integer, query, run, run_all, text};
 use super::dialect::Postgres;
 use crate::connect::{PERMISSION_DENIED, Pool, SCHEMA_MISSING, failed};
 use owners::{catalog, changed, created, discard, distinct};
+pub use writer::PostgresWriter;
 
 /// A [`PostgresDestination`](super::PostgresDestination) session, on a connection of its own.
 ///
@@ -32,35 +33,12 @@ use owners::{catalog, changed, created, discard, distinct};
 #[derive(Debug)]
 pub struct PostgresSession {
     client: Client,
-    #[expect(
-        dead_code,
-        reason = "the table writers take their staging connections from it, in the change that follows"
-    )]
     staging: Pool,
     planner: Arc<SqlPlanner<Postgres>>,
     schema: String,
     pipeline: PipelineId,
     epoch: Epoch,
-    #[expect(
-        dead_code,
-        reason = "the table writers note what they staged in it, in the change that follows"
-    )]
     written: Written,
-}
-
-/// Stages one table's rows. It is supplied with the staging of rows; until then a write is
-/// refused.
-#[derive(Debug)]
-pub struct PostgresWriter;
-
-impl TableWriter for PostgresWriter {
-    async fn write(&mut self, _segment: SegmentId, _batch: RecordBatch) -> Result<()> {
-        Err(not_yet("staging rows is supplied by task 11"))
-    }
-
-    async fn flush(&mut self) -> Result<WriteStats> {
-        Err(not_yet("staging rows is supplied by task 11"))
-    }
 }
 
 fn not_yet(message: &str) -> ConnectorError {
@@ -73,13 +51,6 @@ fn not_yet(message: &str) -> ConnectorError {
 /// A commit publishes only what its own session staged, and the catalog records no columns of
 /// it.
 #[derive(Clone, Debug, Default)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the table writers and the commit use it, in the changes that follow"
-    )
-)]
 pub(super) struct Written(Arc<Mutex<BTreeMap<SegmentId, Columns>>>);
 
 /// The columns rows of each table, and of each generation of it, were staged with.
@@ -87,10 +58,7 @@ pub(super) type Columns = BTreeMap<(String, Option<GenerationId>), BTreeSet<Stri
 
 #[cfg_attr(
     not(test),
-    expect(
-        dead_code,
-        reason = "the table writers and the commit use it, in the changes that follow"
-    )
+    expect(dead_code, reason = "the commit uses it, in the change that follows")
 )]
 impl Written {
     /// Notes that rows of `table` were staged in `segment` with `columns`.
@@ -344,8 +312,21 @@ impl Session for PostgresSession {
             .map_err(failed("committing a schema change"))
     }
 
-    async fn writer(&mut self, _table: &TableRef) -> Result<PostgresWriter> {
-        Err(not_yet("table writers are supplied by task 11"))
+    async fn writer(&mut self, table: &TableRef) -> Result<PostgresWriter> {
+        let tx = begin(&mut self.client).await?;
+        serialize(&tx, &self.schema).await?;
+        writer::ready(&tx, &self.planner, &self.pipeline, self.epoch, table).await?;
+        tx.commit()
+            .await
+            .map_err(failed("readying a table writer"))?;
+        Ok(PostgresWriter::new(
+            self.staging.clone(),
+            Arc::clone(&self.planner),
+            self.pipeline.clone(),
+            self.epoch,
+            table.clone(),
+            self.written.clone(),
+        ))
     }
 
     async fn discard_staged(&mut self) -> Result<()> {

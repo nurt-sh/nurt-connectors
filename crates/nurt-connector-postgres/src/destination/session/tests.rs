@@ -4,7 +4,6 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use arrow_array::{RecordBatch, StructArray};
 use bytes::Bytes;
 use connectors_testkit::{Database, Postgres as Server};
 use nurt_connector::prelude::*;
@@ -16,7 +15,7 @@ use nurt_connector::{
 use serde_json::json;
 use tokio::time;
 
-use super::{PostgresWriter, Written, quoted};
+use super::{Written, quoted};
 use crate::connect::server_tests;
 use crate::destination::database::run_all;
 use crate::destination::dialect::Postgres;
@@ -223,19 +222,6 @@ async fn a_discard_releases_a_table_whose_staging_is_gone() {
         .await
         .expect("an open");
     assert!(released.owned.is_empty(), "{:?}", released.owned);
-}
-
-#[tokio::test]
-async fn a_writer_refuses_until_it_is_supplied() {
-    let mut writer = PostgresWriter;
-    let batch = RecordBatch::from(&StructArray::new_empty_fields(0, None));
-    let error = writer
-        .write(SegmentId(1), batch)
-        .await
-        .expect_err("a write is refused");
-    assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-    let error = writer.flush().await.expect_err("a flush is refused");
-    assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
 }
 
 #[tokio::test]

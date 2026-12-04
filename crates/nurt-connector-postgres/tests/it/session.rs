@@ -760,17 +760,13 @@ async fn tables_are_created_in_the_configured_schema() {
 }
 
 #[tokio::test]
-async fn a_writer_and_a_commit_are_not_yet_supported() {
+async fn a_commit_is_not_yet_supported() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
     let database = postgres.database().await;
     let destination = connected(&database).await;
     let mut session = opened(&*destination, "unsupported").await;
-    let Err(error) = session.session.writer(&table("t")).await else {
-        panic!("a writer is not supplied yet");
-    };
-    assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
     let key = CommitKey {
         epoch: session.epoch,
         seq: 1,

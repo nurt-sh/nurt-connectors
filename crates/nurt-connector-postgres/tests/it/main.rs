@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod session;
+mod writer;
 
 use std::fs;
 

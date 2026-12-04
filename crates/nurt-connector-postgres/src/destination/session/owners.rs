@@ -89,7 +89,7 @@ pub(super) async fn created<'t>(
 
 /// Refuses `table` where the database takes the name of a table derived from it for a table
 /// named otherwise.
-async fn derived(
+pub(super) async fn derived(
     tx: &Transaction<'_>,
     planner: &SqlPlanner<Postgres>,
     table: &TableRef,

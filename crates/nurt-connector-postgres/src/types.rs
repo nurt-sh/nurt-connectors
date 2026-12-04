@@ -16,13 +16,6 @@
     )
 )]
 mod decode;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the table writer stages rows through it, in the changes that follow"
-    )
-)]
 mod encode;
 mod numeric;
 #[cfg(test)]
@@ -44,43 +37,15 @@ use serde::Deserialize;
     )
 )]
 pub(crate) use decode::Decoder;
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "the table writer stages rows through these, in the changes that follow"
-    )
-)]
-pub(crate) use encode::{encode, storable};
+pub(crate) use encode::{TYPE_UNSTORABLE, encode, storable};
 pub(crate) use numeric::{numeric_from_sql, numeric_to_sql};
 
-#[cfg_attr(
-    not(any(test, feature = "fuzzing")),
-    expect(
-        dead_code,
-        reason = "the table writer and the read-back use it, in the changes that follow"
-    )
-)]
 /// What binary `COPY` data starts with: its signature, no flags and no header extension.
 pub(crate) const COPY_HEADER: &[u8] = b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0";
 
-#[cfg_attr(
-    not(any(test, feature = "fuzzing")),
-    expect(
-        dead_code,
-        reason = "the table writer and the read-back use it, in the changes that follow"
-    )
-)]
 /// What binary `COPY` data ends with: a field count of -1.
 pub(crate) const COPY_TRAILER: &[u8] = &[0xff, 0xff];
 
-#[cfg_attr(
-    not(any(test, feature = "fuzzing")),
-    expect(
-        dead_code,
-        reason = "the table writer and the read-back use it, in the changes that follow"
-    )
-)]
 /// The version byte a `jsonb` value's binary form starts with.
 const JSONB_VERSION: u8 = 1;
 
