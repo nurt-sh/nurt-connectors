@@ -7,6 +7,10 @@
 //! and the condition's name, with the identifiers of the schema objects the server names in
 //! fields of their own. The `DETAIL`, `HINT` and `WHERE` fields are never kept, and no driver
 //! error is attached as a cause, since its `Debug` holds them.
+//!
+//! A server's refusal of a login is worded with the role or the database the connection logs in
+//! as, parts of a connection string, whatever its class: it is described by its `SQLSTATE` and
+//! condition alone ([`Failure::Refused`]).
 
 use std::{error::Error as _, io};
 
@@ -59,7 +63,7 @@ const TEXT_CLASSES: [&str; 11] = [
 
 /// The names of the conditions most often met, by `SQLSTATE`; a class's own name stands for the
 /// others.
-const CONDITIONS: [(&str, &str); 14] = [
+const CONDITIONS: [(&str, &str); 18] = [
     ("22001", "string_data_right_truncation"),
     ("22003", "numeric_value_out_of_range"),
     ("22007", "invalid_datetime_format"),
@@ -72,19 +76,33 @@ const CONDITIONS: [(&str, &str); 14] = [
     ("28P01", "invalid_password"),
     ("3D000", "invalid_catalog_name"),
     ("3F000", "invalid_schema_name"),
+    (INSUFFICIENT_PRIVILEGE, "insufficient_privilege"),
+    ("53300", "too_many_connections"),
+    ("55000", "object_not_in_prerequisite_state"),
+    ("57P03", "cannot_connect_now"),
     ("P0001", "raise_exception"),
     ("XX000", "internal_error"),
 ];
 
 /// The names of the classes.
-const CLASSES: [(&str, &str); 6] = [
+const CLASSES: [(&str, &str); 12] = [
+    ("08", "connection_exception"),
+    ("0A", "feature_not_supported"),
     ("22", "data_exception"),
     ("28", "invalid_authorization_specification"),
     ("3D", "invalid_catalog_name"),
     ("3F", "invalid_schema_name"),
+    ("42", "syntax_error_or_access_rule_violation"),
+    ("53", "insufficient_resources"),
+    ("55", "object_not_in_prerequisite_state"),
+    ("57", "operator_intervention"),
     ("P0", "plpgsql_error"),
     ("XX", "internal_error"),
 ];
+
+/// The `SQLSTATE` of a privilege the role lacks: at a login, `CONNECT` on the database, which
+/// every login needs.
+const INSUFFICIENT_PRIVILEGE: &str = "42501";
 
 /// The schema objects a server names in fields of their own, which hold identifiers and no value.
 #[derive(Clone, Copy, Debug, Default)]
@@ -105,6 +123,10 @@ pub(super) enum Failure<'a> {
         message: &'a str,
         objects: Objects<'a>,
     },
+    /// The server refused a login with an error of this `SQLSTATE`: its words name the role or
+    /// the database the connection logs in as (`too many connections for role "…"`, `permission
+    /// denied for database "…"`), which are parts of a connection string, and are never read.
+    Refused(&'a str),
     /// The connection ended, or could not be used: an I/O error, or the driver's report that it
     /// is closed.
     ///
@@ -168,7 +190,7 @@ fn kind_and_code(sqlstate: &str) -> (ConnectorErrorKind, Option<&'static str>) {
         ("53300", _) => (Transient, Some(TOO_MANY_CONNECTIONS)),
         ("57014", _) => (Transient, Some(STATEMENT_TIMEOUT)),
         (_, "28") => (Auth, Some(LOGIN_FAILED)),
-        ("42501", _) => (Config, Some(PERMISSION_DENIED)),
+        (INSUFFICIENT_PRIVILEGE, _) => (Config, Some(PERMISSION_DENIED)),
         ("3D000", _) => (Config, Some(DATABASE_MISSING)),
         ("3F000", _) => (Config, Some(SCHEMA_MISSING)),
         (_, "22" | "23") => (Data, Some(VALUE_REFUSED)),
@@ -214,6 +236,19 @@ pub(super) fn classify(what: &str, failure: Failure<'_>) -> ConnectorError {
                     condition(sqlstate),
                     named_objects(objects)
                 )
+            };
+            (kind, code, text)
+        }
+        Failure::Refused(sqlstate) => {
+            let (kind, code) = kind_and_code(sqlstate);
+            let said = format!("{what}: {sqlstate} {}", condition(sqlstate));
+            let text = if sqlstate == INSUFFICIENT_PRIVILEGE {
+                format!(
+                    "{said}: the role the connection logs in as lacks CONNECT on the database: \
+                     GRANT CONNECT ON DATABASE to it"
+                )
+            } else {
+                said
             };
             (kind, code, text)
         }

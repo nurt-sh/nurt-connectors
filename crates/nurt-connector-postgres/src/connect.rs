@@ -260,9 +260,13 @@ fn refused(error: tokio_postgres::Error, watch: &Watch) -> ConnectorError {
         )
         .with_code(errors::TLS_UNAVAILABLE);
     }
+    // The server refused the login, in words that name the role or the database.
+    if let Some(db) = error.as_db_error() {
+        return classify("connecting", Failure::Refused(db.code().code()));
+    }
     // The driver refused the login itself, which it does where the server asked for a password
     // the configuration lacks, or proved it does not know the password given: the login failed.
-    if error.as_db_error().is_none() && !errors::lost(&error) && watch.asked_for_password() {
+    if !errors::lost(&error) && watch.asked_for_password() {
         return ConnectorError::new(
             ConnectorErrorKind::Auth,
             "connecting: the login did not complete",

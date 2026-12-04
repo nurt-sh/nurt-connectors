@@ -129,6 +129,57 @@ fn the_text_of_any_other_class_is_not() {
     }
 }
 
+/// A server words its refusal of a login with the role or the database the connection logs in
+/// as, which are parts of a connection string: only the condition is told, and the grant a role
+/// lacks to connect.
+#[test]
+fn a_refused_login_is_told_by_its_condition_alone() {
+    for (sqlstate, kind, code, said) in [
+        (
+            "53300",
+            Transient,
+            Some("too_many_connections"),
+            "53300 too_many_connections",
+        ),
+        (
+            "55000",
+            Internal,
+            None,
+            "55000 object_not_in_prerequisite_state",
+        ),
+        (
+            "57P03",
+            Transient,
+            Some("connection_lost"),
+            "57P03 cannot_connect_now",
+        ),
+        (
+            "08P01",
+            Transient,
+            Some("connection_lost"),
+            "08P01 connection_exception",
+        ),
+        (
+            "28P01",
+            Auth,
+            Some("login_failed"),
+            "28P01 invalid_password",
+        ),
+        (
+            "42501",
+            Config,
+            Some("permission_denied"),
+            "42501 insufficient_privilege: the role the connection logs in as lacks CONNECT on \
+             the database: GRANT CONNECT ON DATABASE to it",
+        ),
+    ] {
+        let error = classify("connecting", Failure::Refused(sqlstate));
+        assert_eq!(error.to_string(), format!("connecting: {said}"));
+        assert_eq!(error.kind(), kind, "{sqlstate}");
+        assert_eq!(error.code(), code, "{sqlstate}");
+    }
+}
+
 #[test]
 fn the_objects_a_server_names_are_kept_and_nothing_else() {
     let error = classify(
