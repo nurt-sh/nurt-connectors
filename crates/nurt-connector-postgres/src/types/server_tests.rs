@@ -1,6 +1,7 @@
 //! Binary `COPY` against a server, the testkit's, which these skip where none can run: what is
 //! encoded is what Postgres stores, and what Postgres writes back decodes to what was sent.
 
+use std::cell::Cell;
 use std::mem;
 use std::pin::pin;
 use std::sync::Arc;
@@ -264,6 +265,10 @@ fn numerics() -> BoxedStrategy<(Native, Shape)> {
         .boxed()
 }
 
+/// The code `storable` refuses a value with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Code(&'static str);
+
 /// What the server shows a value as.
 #[derive(Debug)]
 enum Expected {
@@ -301,7 +306,7 @@ impl Expected {
 /// is not stored.
 ///
 /// Worked out from the calendar and the value, not from the encoder.
-fn expected(native: Native, shape: &Shape, value: &Scalar) -> Result<Expected, &'static str> {
+fn expected(native: Native, shape: &Shape, value: &Scalar) -> Result<Expected, Code> {
     Ok(match (value, native, &shape.logical) {
         (Scalar::Null, ..) => Expected::Null,
         (Scalar::Bool(value), ..) => Expected::Text(value.to_string()),
@@ -312,10 +317,10 @@ fn expected(native: Native, shape: &Shape, value: &Scalar) -> Result<Expected, &
         (Scalar::Decimal(digits), Native::Numeric { scale, .. }, LogicalType::Decimal(held)) => {
             Expected::Text(numeric_text(digits, held.scale(), scale))
         }
-        (Scalar::Utf8(text), ..) if text.contains('\0') => return Err(TEXT_UNSTORABLE),
+        (Scalar::Utf8(text), ..) if text.contains('\0') => return Err(Code(TEXT_UNSTORABLE)),
         (Scalar::Utf8(text), ..) => Expected::Text(text.clone()),
         (Scalar::Json(json), Native::Jsonb, _) if escapes_nul(json) => {
-            return Err(TEXT_UNSTORABLE);
+            return Err(Code(TEXT_UNSTORABLE));
         }
         (Scalar::Json(json), Native::Jsonb, _) => Expected::Json(canon::json(json)),
         (Scalar::Json(json), ..) => Expected::Text(json.to_string()),
@@ -324,14 +329,14 @@ fn expected(native: Native, shape: &Shape, value: &Scalar) -> Result<Expected, &
         (Scalar::Date(days), ..) => {
             let (first, last) = (first_day(), civil_days(5_874_897, 12, 31));
             if !(i64::from(first)..=i64::from(last)).contains(days) {
-                return Err(VALUE_OUT_OF_RANGE);
+                return Err(Code(VALUE_OUT_OF_RANGE));
             }
             Expected::Text(day(i32::try_from(*days).expect("a day of the calendar")))
         }
         (Scalar::Temporal(value), _, LogicalType::Time(unit)) => {
             let micros = micros(*value, *unit)?;
             if !(0..=DAY).contains(&micros) {
-                return Err(VALUE_OUT_OF_RANGE);
+                return Err(Code(VALUE_OUT_OF_RANGE));
             }
             Expected::Text(time_of_day(micros))
         }
@@ -340,7 +345,7 @@ fn expected(native: Native, shape: &Shape, value: &Scalar) -> Result<Expected, &
             let first = i128::from(first_day()) * DAY;
             let end = i128::from(civil_days(294_277, 1, 1)) * DAY;
             if micros < first || micros >= end || i64::try_from(micros).is_err() {
-                return Err(VALUE_OUT_OF_RANGE);
+                return Err(Code(VALUE_OUT_OF_RANGE));
             }
             let days = i64::try_from(micros.div_euclid(DAY)).expect("a day of the calendar");
             let (year, month, day) = civil(days);
@@ -366,12 +371,12 @@ fn escapes_nul(json: &Value) -> bool {
 }
 
 /// `value`, in `unit`, in microseconds; refused where it is finer.
-fn micros(value: i64, unit: TimeUnit) -> Result<i128, &'static str> {
+fn micros(value: i64, unit: TimeUnit) -> Result<i128, Code> {
     let nanos = i128::from(value) * canon::nanos(unit);
     if nanos % 1_000 == 0 {
         Ok(nanos / 1_000)
     } else {
-        Err(VALUE_UNREPRESENTABLE)
+        Err(Code(VALUE_UNREPRESENTABLE))
     }
 }
 
@@ -501,7 +506,13 @@ fn own(native: Native, shape: &Shape, values: &[Scalar]) -> (Shape, Vec<Scalar>)
     (leaf(logical, Encoding::Plain), owned)
 }
 
-/// Runs `check` on [`CASES`] cases of each column type, with one client on `runtime`.
+thread_local! {
+    /// How many cases of the property running on this thread were sent to the server.
+    static SENT: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Runs `check` on [`CASES`] cases of each column type, with one client on `runtime`, each of
+/// which sends the server a batch.
 fn each_type<F>(check: F)
 where
     F: Fn(&Runtime, &Client, Native, &Shape, &[Scalar]) -> Result<(), TestCaseError> + Copy,
@@ -511,6 +522,7 @@ where
         return;
     };
     for native in NATIVES {
+        SENT.set(0);
         let config = Config {
             cases: CASES,
             failure_persistence: None,
@@ -521,27 +533,28 @@ where
                 check(&runtime, &client, native, &shape, &values)
             })
             .unwrap_or_else(|failure| panic!("{native}: {failure}"));
+        assert_eq!(SENT.get(), CASES, "{native}: cases sent to the server");
     }
 }
 
-/// Whether `storable` refuses `batch`, of `native` values `expectations` say of, as they say;
-/// none where it stores them.
+/// Checks that `storable` refuses `batch`, of `native` values `expectations` say of, as they say:
+/// with the code and row of the first value they refuse, or not at all.
 fn refusal(
     batch: &RecordBatch,
     native: Native,
-    expectations: &[Result<Expected, &'static str>],
-) -> Result<Option<()>, TestCaseError> {
+    expectations: &[Result<Expected, Code>],
+) -> Result<(), TestCaseError> {
     let first = expectations
         .iter()
         .enumerate()
         .find_map(|(row, expected)| expected.as_ref().err().map(|code| (row, *code)));
     match (storable(batch, &[Native::BigInt, native]), first) {
-        (Ok(()), None) => Ok(None),
+        (Ok(()), None) => Ok(()),
         (Err(error), Some((row, code))) => {
-            prop_assert_eq!(error.code(), Some(code), "{}", error);
+            prop_assert_eq!(error.code(), Some(code.0), "{}", error);
             let named = format!("column \"v\", row {row}:");
             prop_assert!(error.to_string().contains(&named), "{}", error);
-            Ok(Some(()))
+            Ok(())
         }
         (verdict, first) => Err(TestCaseError::fail(format!(
             "storable answered {verdict:?} where the first refusal is {first:?}"
@@ -556,6 +569,7 @@ fn stored(
     native: Native,
     batch: &RecordBatch,
 ) -> Result<(), TestCaseError> {
+    SENT.set(SENT.get() + 1);
     runtime
         .block_on(async {
             table(client, native).await?;
@@ -565,38 +579,37 @@ fn stored(
         .map_err(|error| TestCaseError::fail(format!("COPY of {native}: {error}")))
 }
 
-/// What `storable` and the server make of `values`, of `shape`, in a column of `native`: none
-/// where `storable` refuses them as expected, else what they are expected to show as, once stored.
+/// Checks that `storable` refuses `values`, of `shape`, in a column of `native`, exactly where they
+/// are expected to be refused, then sends the server those it stores: all of them, or the rest
+/// where some are refused. Answers what was sent, and what each is expected to show as.
 fn sent(
     runtime: &Runtime,
     client: &Client,
     native: Native,
     shape: &Shape,
     values: &[Scalar],
-) -> Result<Option<Vec<Expected>>, TestCaseError> {
-    let batch = drawn_batch(shape, values);
+) -> Result<(Vec<Scalar>, Vec<Expected>), TestCaseError> {
     let expectations: Vec<_> = values
         .iter()
         .map(|value| expected(native, shape, value))
         .collect();
-    if refusal(&batch, native, &expectations)?.is_some() {
-        return Ok(None);
-    }
+    refusal(&drawn_batch(shape, values), native, &expectations)?;
+    let (kept, shown): (Vec<Scalar>, Vec<Expected>) = values
+        .iter()
+        .zip(expectations)
+        .filter_map(|(value, expected)| Some((value.clone(), expected.ok()?)))
+        .unzip();
+    let batch = drawn_batch(shape, &kept);
+    prop_assert!(storable(&batch, &[Native::BigInt, native]).is_ok());
     stored(runtime, client, native, &batch)?;
-    Ok(Some(
-        expectations
-            .into_iter()
-            .map(|expected| expected.expect("a stored value"))
-            .collect(),
-    ))
+    Ok((kept, shown))
 }
 
 #[test]
 fn postgres_reads_what_is_encoded() {
-    each_type(|runtime, client, native, shape, values| {
-        let Some(expectations) = sent(runtime, client, native, shape, values)? else {
-            return Ok(());
-        };
+    each_type(|runtime, client, native, shape, drawn| {
+        let (values, expectations) = sent(runtime, client, native, shape, drawn)?;
+        let values = values.as_slice();
         let shown = runtime.block_on(texts(client));
         prop_assert_eq!(shown.len(), values.len());
         for ((shown, expected), value) in shown.iter().zip(&expectations).zip(values) {
@@ -616,10 +629,9 @@ fn postgres_reads_what_is_encoded() {
 
 #[test]
 fn what_is_decoded_is_what_was_encoded() {
-    each_type(|runtime, client, native, shape, values| {
-        let Some(expectations) = sent(runtime, client, native, shape, values)? else {
-            return Ok(());
-        };
+    each_type(|runtime, client, native, shape, drawn| {
+        let (values, expectations) = sent(runtime, client, native, shape, drawn)?;
+        let values = values.as_slice();
         let (own_shape, owned) = own(native, shape, values);
         let read_back = drawn_batch(&own_shape, &owned);
         let read = runtime.block_on(copy_out(
