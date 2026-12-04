@@ -1,35 +1,66 @@
-//! A commit and the schema's lock: one that drops or swaps tables takes it before the fence row,
-//! so it and a schema change run one after the other, and one that does neither waits for none;
-//! a table it dropped or swapped is indexed again by its next table writer.
+//! A commit and the locks it takes: its pipeline's first, so it and another session of the
+//! pipeline run one after the other; then the schema's where it drops or swaps tables, so it and
+//! a schema change do too; then its fence row.
+//!
+//! A commit that drops and swaps nothing waits for no other pipeline's. A table it dropped or
+//! swapped is indexed again by its next table writer.
 
 use std::time::Duration;
 
 use connectors_testkit::{Database, Postgres};
-use nurt_connector::{CommitMeta, ConnectorError, GenerationId, LogicalType, Receipt, TableRef};
+use nurt_connector::{
+    CommitMeta, ConnectorError, GenerationId, LogicalType, OpenContext, PipelineId, Receipt,
+    TableRef,
+};
 use serde_json::json;
 use tokio::task::JoinHandle;
 use tokio::time;
 use tokio_postgres::Client;
 
 use super::{
-    Committing, NAMED, PIPELINE, SEQUENCED, config, create, keyed, named, open, put, rows,
-    sequenced, table,
+    Committing, NAMED, PIPELINE, SEQUENCED, config, connected, create, keyed, named, open, put,
+    rows, sequenced, table,
 };
 
 /// The longest a test waits for the server to reach a state it sets up.
 const PATIENCE: Duration = Duration::from_secs(60);
 
-/// Takes the lock of schema `public` on a connection of its own, which holds it until [`end`].
-async fn hold_the_schema(database: &Database) -> Client {
+/// The text the lock of schema `public` is taken on.
+const SCHEMA_LOCK: &str = "sh.nurt.postgres/public";
+
+/// The text the lock of `pipeline`'s sessions in schema `public` is taken on.
+fn pipeline_lock(pipeline: &str) -> String {
+    format!("sh.nurt.postgres:pipeline/{pipeline}/public")
+}
+
+/// Takes the advisory lock of `text` on a connection of its own, which holds it until [`end`].
+async fn hold(database: &Database, text: &str) -> Client {
     let holder = database.admin().await;
+    holder.batch_execute("BEGIN").await.expect("a transaction");
     holder
-        .batch_execute(
-            "BEGIN; SELECT pg_catalog.pg_advisory_xact_lock(\
-             pg_catalog.hashtextextended('sh.nurt.postgres/public', 0))",
+        .execute(
+            "SELECT pg_catalog.pg_advisory_xact_lock(\
+             pg_catalog.hashtextextended($1::pg_catalog.text, 0))",
+            &[&text],
         )
         .await
         .expect("the lock is held");
     holder
+}
+
+/// Whether the advisory lock of `text` can be taken now, by a statement that does not wait.
+async fn lock_is_free(database: &Database, text: &str) -> bool {
+    database
+        .admin()
+        .await
+        .query_one(
+            "SELECT pg_catalog.pg_try_advisory_xact_lock(\
+             pg_catalog.hashtextextended($1::pg_catalog.text, 0))",
+            &[&text],
+        )
+        .await
+        .expect("the lock is tried")
+        .get(0)
 }
 
 /// Ends the transaction `holder` holds its locks in.
@@ -95,7 +126,7 @@ async fn fence_is_free(database: &Database) -> bool {
 /// Checks that `meta` waits for the schema's lock with its pipeline's fence row free, then lands.
 async fn waits_for_the_schema_first(committing: Committing, meta: CommitMeta) -> Committing {
     let database = committing.database.clone();
-    let holder = hold_the_schema(&database).await;
+    let holder = hold(&database, SCHEMA_LOCK).await;
     let task = committing_in_turn(committing, meta);
     waiting(&database, 1).await;
     assert!(
@@ -142,6 +173,108 @@ async fn a_commit_that_swaps_a_generation_takes_the_schemas_lock_before_its_fenc
 }
 
 #[tokio::test]
+async fn a_commit_takes_its_pipelines_lock_before_the_schemas_and_its_fence() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut committing = Committing::new(postgres).await;
+    committing.create(&table("t"), &NAMED).await;
+    let mut meta = committing.meta(&[]);
+    meta.drop_tables = vec!["t".into()];
+    let database = committing.database.clone();
+    let holder = hold(&database, &pipeline_lock(PIPELINE)).await;
+    let task = committing_in_turn(committing, meta);
+    waiting(&database, 1).await;
+    assert!(
+        lock_is_free(&database, SCHEMA_LOCK).await,
+        "the commit took the schema's lock before its pipeline's"
+    );
+    assert!(
+        fence_is_free(&database).await,
+        "the commit locked its fence row before its pipeline's lock"
+    );
+    end(&holder).await;
+    let (committing, committed) = ended(task).await;
+    committed.expect("the commit lands");
+    assert!(!committing.exists("t").await);
+}
+
+#[tokio::test]
+async fn a_plain_commit_and_a_newer_open_of_its_pipeline_run_one_after_the_other() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut committing = Committing::new(postgres).await;
+    let t = table("t");
+    committing.create(&t, &NAMED).await;
+    committing.stage(&t, 1, named(&[1, 2])).await;
+    let database = committing.database.clone();
+    let destination = connected(config(&database)).await;
+    // The commit stops inside its publish, at the delete of the rows it published, before it
+    // forgets their segments, behind this lock of the rows.
+    let holder = database.admin().await;
+    holder
+        .batch_execute("BEGIN; SELECT 1 FROM \"_nurt_staging__t\" FOR UPDATE")
+        .await
+        .expect("the rows are locked");
+    let meta = committing.meta(&[1]);
+    let task = committing_in_turn(committing, meta);
+    waiting(&database, 1).await;
+    let opening = tokio::spawn(async move {
+        let pipeline = PipelineId::parse(PIPELINE).expect("a pipeline id");
+        let opened = destination.open(&OpenContext { pipeline }).await;
+        (destination, opened)
+    });
+    waiting(&database, 2).await;
+    end(&holder).await;
+    let (committing, committed) = ended(task).await;
+    let receipt = committed.expect("the commit lands");
+    let (_destination, opened) = ended(opening).await;
+    let opened = opened.expect("the newer session opens");
+    assert_eq!(opened.landed, Some(receipt));
+    assert!(opened.epoch > committing.opened.epoch);
+    assert_eq!(committing.table("t", "id", "id").await, ["(1)", "(2)"]);
+}
+
+#[tokio::test]
+async fn commits_of_two_pipelines_in_one_schema_run_at_once() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let mut held = Committing::with(database.clone(), config(&database)).await;
+    let t = table("t");
+    held.create(&t, &NAMED).await;
+    held.stage(&t, 1, named(&[1])).await;
+    // The other pipeline's statements wait at most a second for a lock.
+    let mut configured = config(&database);
+    configured["timeouts"] = json!({ "lock": "1s" });
+    let mut other = Committing::of("other", database.clone(), configured).await;
+    let u = table("u");
+    other.create(&u, &NAMED).await;
+    other.stage(&u, 1, named(&[2])).await;
+    let holder = database.admin().await;
+    holder
+        .batch_execute("BEGIN; SELECT 1 FROM \"_nurt_staging__t\" FOR UPDATE")
+        .await
+        .expect("the rows are locked");
+    let meta = held.meta(&[1]);
+    let task = committing_in_turn(held, meta);
+    waiting(&database, 1).await;
+    let mut meta = other.meta(&[1]);
+    meta.state_delta = vec![put("cursor", "1")];
+    other
+        .commit(&meta)
+        .await
+        .expect("a commit waits for no commit of another pipeline");
+    end(&holder).await;
+    let (held, committed) = ended(task).await;
+    committed.expect("the held commit lands");
+    assert_eq!(held.table("t", "id", "id").await, ["(1)"]);
+    assert_eq!(other.table("u", "id", "id").await, ["(2)"]);
+}
+
+#[tokio::test]
 async fn a_commit_that_drops_and_swaps_nothing_waits_for_no_schema_change() {
     let Some(postgres) = Postgres::shared().await else {
         return;
@@ -153,7 +286,7 @@ async fn a_commit_that_drops_and_swaps_nothing_waits_for_no_schema_change() {
     let t = table("t");
     committing.create(&t, &NAMED).await;
     committing.stage(&t, 1, named(&[1])).await;
-    let holder = hold_the_schema(&committing.database).await;
+    let holder = hold(&committing.database, SCHEMA_LOCK).await;
     let mut meta = committing.meta(&[1]);
     meta.state_delta = vec![put("cursor", "1")];
     committing

@@ -22,14 +22,15 @@ use serde_json::Value;
 
 use super::config;
 
-/// The pipeline the tests commit for.
+/// The pipeline the tests commit for, unless they name another.
 const PIPELINE: &str = "committing";
 
-/// A destination of `database`, with a session of [`PIPELINE`] that commits what its table
-/// writers staged, one commit after another.
+/// A destination of `database`, with a session of a pipeline, [`PIPELINE`] unless a test names
+/// another, that commits what its table writers staged, one commit after another.
 struct Committing {
     database: Database,
     destination: Box<dyn Destination>,
+    pipeline: &'static str,
     opened: OpenedSession,
     /// The key of the commit that landed last, which the next one expects.
     landed: Option<CommitKey>,
@@ -44,15 +45,18 @@ impl Committing {
 
     /// A destination of `database` reached as `configured` says.
     async fn with(database: Database, configured: Value) -> Self {
-        let destination = destination_factory::<PostgresDestination>()
-            .connect(configured, ConnectContext::new())
-            .await
-            .expect("a destination");
-        let opened = open(&*destination, PIPELINE).await;
+        Self::of(PIPELINE, database, configured).await
+    }
+
+    /// A destination of `database` reached as `configured` says, with a session of `pipeline`.
+    async fn of(pipeline: &'static str, database: Database, configured: Value) -> Self {
+        let destination = connected(configured).await;
+        let opened = open(&*destination, pipeline).await;
         let landed = opened.landed.as_ref().map(|receipt| receipt.key);
         Self {
             database,
             destination,
+            pipeline,
             opened,
             landed,
         }
@@ -61,7 +65,7 @@ impl Committing {
     /// A new session of the pipeline, which fences this one; its open discards what older
     /// sessions staged.
     async fn reopen(&self) -> OpenedSession {
-        open(&*self.destination, PIPELINE).await
+        open(&*self.destination, self.pipeline).await
     }
 
     /// Creates `table` with `columns`, every one nullable.
@@ -139,6 +143,14 @@ impl Committing {
             .await;
         !found.is_empty()
     }
+}
+
+/// A destination reached as `configured` says.
+async fn connected(configured: Value) -> Box<dyn Destination> {
+    destination_factory::<PostgresDestination>()
+        .connect(configured, ConnectContext::new())
+        .await
+        .expect("a destination")
 }
 
 async fn open(destination: &dyn Destination, pipeline: &str) -> OpenedSession {

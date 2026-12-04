@@ -244,14 +244,48 @@ async fn a_destination_and_a_session_name_nothing_of_the_connection() {
     }
 }
 
+/// The text the lock of schema `public` is taken on.
+const SCHEMA_LOCK: &str = "sh.nurt.postgres/public";
+
+/// The text the lock of `pipeline`'s sessions in schema `public` is taken on.
+fn pipeline_lock(pipeline: &str) -> String {
+    format!("sh.nurt.postgres:pipeline/{pipeline}/public")
+}
+
 /// Runs `operation` while another connection holds the lock of schema `public`: it must be seen
 /// waiting for the lock, and finishes once the lock is released.
 async fn waits_for_the_schema<T>(database: &Database, operation: impl Future<Output = T>) -> T {
+    waits_behind(database, SCHEMA_LOCK, None, operation).await
+}
+
+/// Runs `operation` while another connection holds the lock of `pipeline`'s sessions in schema
+/// `public`: it must be seen waiting for the lock with the schema's lock free, and finishes once
+/// the lock is released.
+async fn waits_for_the_pipeline<T>(
+    database: &Database,
+    pipeline: &str,
+    operation: impl Future<Output = T>,
+) -> T {
+    let held = pipeline_lock(pipeline);
+    waits_behind(database, &held, Some(SCHEMA_LOCK), operation).await
+}
+
+/// Runs `operation` while another connection holds the advisory lock of `held`: it must be seen
+/// waiting for a lock, where the advisory lock of `free` can be taken meanwhile, and finishes once
+/// `held` is released.
+async fn waits_behind<T>(
+    database: &Database,
+    held: &str,
+    free: Option<&str>,
+    operation: impl Future<Output = T>,
+) -> T {
     let holder = database.admin().await;
+    holder.batch_execute("BEGIN").await.expect("a transaction");
     holder
-        .batch_execute(
-            "BEGIN; SELECT pg_catalog.pg_advisory_xact_lock(\
-             pg_catalog.hashtextextended('sh.nurt.postgres/public', 0))",
+        .execute(
+            "SELECT pg_catalog.pg_advisory_xact_lock(\
+             pg_catalog.hashtextextended($1::pg_catalog.text, 0))",
+            &[&held],
         )
         .await
         .expect("the lock is held");
@@ -278,10 +312,17 @@ async fn waits_for_the_schema<T>(database: &Database, operation: impl Future<Out
     tokio::pin!(operation, waiting);
     tokio::select! {
         biased;
-        _ = &mut operation => panic!("the operation ran past a lock held on its schema"),
+        _ = &mut operation => panic!("the operation ran past the lock of {held:?}"),
         seen = time::timeout(Duration::from_secs(60), &mut waiting) => {
-            seen.expect("the operation waits for the schema's lock");
+            seen.expect("the operation waits for the lock");
         }
+    }
+    if let Some(free) = free {
+        let taken = is_free(&watcher, free).await;
+        assert!(
+            taken,
+            "the operation took the lock of {free:?} before {held:?}"
+        );
     }
     holder
         .batch_execute("COMMIT")
@@ -290,6 +331,19 @@ async fn waits_for_the_schema<T>(database: &Database, operation: impl Future<Out
     time::timeout(Duration::from_secs(60), operation)
         .await
         .expect("the operation finishes once the lock is released")
+}
+
+/// Whether the advisory lock of `text` can be taken now, by a statement that does not wait.
+async fn is_free(client: &tokio_postgres::Client, text: &str) -> bool {
+    client
+        .query_one(
+            "SELECT pg_catalog.pg_try_advisory_xact_lock(\
+             pg_catalog.hashtextextended($1::pg_catalog.text, 0))",
+            &[&text],
+        )
+        .await
+        .expect("the lock is tried")
+        .get(0)
 }
 
 fn creates(name: &str) -> TableChange {
@@ -352,6 +406,75 @@ async fn a_discard_waits_for_the_schemas_lock() {
         .await
         .expect("an open");
     waits_for_the_schema(&database, opened.session.discard_staged())
+        .await
+        .expect("the discard runs");
+}
+
+#[tokio::test]
+async fn an_open_waits_for_its_pipelines_lock_first() {
+    let Some(server) = Server::shared().await else {
+        return;
+    };
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    destination.open(&context("first")).await.expect("an open");
+    waits_for_the_pipeline(&database, "first", destination.open(&context("first")))
+        .await
+        .expect("the open succeeds");
+}
+
+#[tokio::test]
+async fn a_schema_change_waits_for_its_pipelines_lock_first() {
+    let Some(server) = Server::shared().await else {
+        return;
+    };
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    let mut opened = destination
+        .open(&context("changing"))
+        .await
+        .expect("an open");
+    let created = creates("t");
+    let change = opened.session.apply_schema(&created);
+    waits_for_the_pipeline(&database, "changing", change)
+        .await
+        .expect("the change applies");
+}
+
+#[tokio::test]
+async fn a_table_writer_waits_for_its_pipelines_lock_first() {
+    let Some(server) = Server::shared().await else {
+        return;
+    };
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    let mut opened = destination
+        .open(&context("writing"))
+        .await
+        .expect("an open");
+    opened
+        .session
+        .apply_schema(&creates("t"))
+        .await
+        .expect("the change applies");
+    let table = table("t", None);
+    waits_for_the_pipeline(&database, "writing", opened.session.writer(&table))
+        .await
+        .expect("a table writer");
+}
+
+#[tokio::test]
+async fn a_discard_waits_for_its_pipelines_lock_first() {
+    let Some(server) = Server::shared().await else {
+        return;
+    };
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    let mut opened = destination
+        .open(&context("discarding"))
+        .await
+        .expect("an open");
+    waits_for_the_pipeline(&database, "discarding", opened.session.discard_staged())
         .await
         .expect("the discard runs");
 }

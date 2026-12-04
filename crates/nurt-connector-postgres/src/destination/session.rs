@@ -2,8 +2,8 @@
 //! discards and commits that run on it, each one transaction at `READ COMMITTED`.
 //!
 //! The fence row's `FOR UPDATE` orders two sessions: a transaction that reads it waits for the
-//! one that holds it, then sees what that one committed. A transaction that takes the schema's
-//! lock takes it before the fence row's, so two never wait for each other.
+//! one that holds it, then sees what that one committed. Each transaction takes its locks in the
+//! order `serialize_pipeline` documents, so no two wait for each other.
 
 mod commit;
 mod owners;
@@ -119,21 +119,49 @@ pub(super) async fn begin(client: &mut Client) -> Result<Transaction<'_>> {
         .map_err(failed("starting a transaction"))
 }
 
+/// Takes the lock of `pipeline`'s sessions in `schema`, which the transaction's end releases, so
+/// two sessions of one pipeline run their transactions one after the other.
+///
+/// Every transaction takes its locks in one order, so no two wait for each other: this lock
+/// first; then the schema's ([`serialize`]), where the transaction changes a table's or the
+/// catalog's schema; then the pipeline's fence row; then tables. `open`, `apply_schema`,
+/// `writer`, `discard_staged` and every commit take this lock, and a commit takes the schema's
+/// only where it drops a table or swaps a generation in. `check`, which serves no pipeline, takes
+/// the schema's alone; a flush takes neither, since it changes no schema and reads no fence row.
+pub(super) async fn serialize_pipeline(
+    tx: &Transaction<'_>,
+    schema: &str,
+    pipeline: &PipelineId,
+) -> Result<()> {
+    advisory(tx, format!("{PIPELINE_LOCK_NAMESPACE}{pipeline}/{schema}")).await
+}
+
 /// Takes the lock every transaction that changes a table's or the catalog's schema in `schema`
-/// takes first, which the transaction's end releases: two such transactions run one after the
-/// other, so neither meets a table or a type the other is creating.
+/// takes before the fence row and the tables, which the transaction's end releases: two such
+/// transactions run one after the other, so neither meets a table or a type the other is
+/// creating.
 pub(super) async fn serialize(tx: &Transaction<'_>, schema: &str) -> Result<()> {
+    advisory(tx, format!("{LOCK_NAMESPACE}{schema}")).await
+}
+
+/// Takes the transaction's advisory lock of the text `key`, which is bound, never written into
+/// the statement.
+async fn advisory(tx: &Transaction<'_>, key: String) -> Result<()> {
     let lock = Statement {
         sql: "SELECT pg_catalog.pg_advisory_xact_lock(\
               pg_catalog.hashtextextended($1::pg_catalog.text, 0))"
             .to_owned(),
-        params: vec![SqlValue::Text(format!("{LOCK_NAMESPACE}{schema}"))],
+        params: vec![SqlValue::Text(key)],
     };
     run(tx, &lock).await.map(drop)
 }
 
 /// What the text a schema's lock is taken on starts with, so it is no other program's lock.
 const LOCK_NAMESPACE: &str = "sh.nurt.postgres/";
+
+/// What the text a pipeline's lock is taken on starts with: no schema's lock text starts so, and
+/// a pipeline id holds no `/`, so each text names one pipeline and one schema.
+const PIPELINE_LOCK_NAMESPACE: &str = "sh.nurt.postgres:pipeline/";
 
 /// Takes the schema's lock, then refuses a `schema` that is missing, or that the role may not use
 /// or create in, and a database that takes the name of a catalog table for another table; then
@@ -210,6 +238,7 @@ impl PostgresSession {
         pipeline: PipelineId,
     ) -> Result<Opened<Self>> {
         let tx = begin(&mut client).await?;
+        serialize_pipeline(&tx, schema, &pipeline).await?;
         prepared(&tx, &planner, schema).await?;
         run_all(&tx, &planner.open(&pipeline)).await?;
         let fence = fence(&tx, &planner, &pipeline).await?;
@@ -260,6 +289,7 @@ impl Session for PostgresSession {
     async fn apply_schema(&mut self, change: &TableChange) -> Result<()> {
         let planner = &*self.planner;
         let tx = begin(&mut self.client).await?;
+        serialize_pipeline(&tx, &self.schema, &self.pipeline).await?;
         serialize(&tx, &self.schema).await?;
         let table = change.table();
         let owned = if matches!(change, TableChange::Create { .. }) {
@@ -286,6 +316,7 @@ impl Session for PostgresSession {
 
     async fn writer(&mut self, table: &TableRef) -> Result<PostgresWriter> {
         let tx = begin(&mut self.client).await?;
+        serialize_pipeline(&tx, &self.schema, &self.pipeline).await?;
         serialize(&tx, &self.schema).await?;
         let table_owner =
             writer::ready(&tx, &self.planner, &self.pipeline, self.epoch, table).await?;
@@ -313,6 +344,7 @@ impl Session for PostgresSession {
 
     async fn discard_staged(&mut self) -> Result<()> {
         let tx = begin(&mut self.client).await?;
+        serialize_pipeline(&tx, &self.schema, &self.pipeline).await?;
         serialize(&tx, &self.schema).await?;
         discard(&tx, &self.planner, &self.pipeline, self.epoch).await?;
         tx.commit().await.map_err(failed("discarding staging"))
@@ -325,8 +357,9 @@ impl Session for PostgresSession {
         tx.batch_execute("SET LOCAL synchronous_commit TO on")
             .await
             .map_err(failed("making a commit durable"))?;
+        serialize_pipeline(&tx, &self.schema, pipeline).await?;
         // A commit that drops or swaps tables changes the schema, so it takes the schema's lock
-        // first, as every change of the schema does.
+        // too, as every change of the schema does.
         if !meta.drop_tables.is_empty() || !meta.finish_generations.is_empty() {
             serialize(&tx, &self.schema).await?;
         }
