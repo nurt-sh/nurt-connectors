@@ -163,13 +163,13 @@ would pass Postgres's 63 bytes is written as `_nurt_fit_` and a hash of the whol
 The destination indexes a staging table by who staged its rows, `_nurt_staged__…`, while a
 table appends, and a keyed table and its staging by the key, `_nurt_key__…`. A commit drops what
 it published from staging, and a newer session of the pipeline drops what an older one staged
-and never committed. A commit that staged rows into a table that merges, or a change stream's,
+and never committed. A commit that staged rows into a table that merges
 first runs `ANALYZE` on the staging tables it publishes from, inside its transaction, so Postgres
 plans the publish from the rows the commit staged, not from statistics taken before they were
-there. A table that only appends is not analyzed. The cost is small beside the load, but
-`ANALYZE` conflicts with a running `VACUUM` of the same staging table, so a commit
-may wait behind one, up to `timeouts.lock`, and then fails as `lock_timeout`, which the engine
-retries.
+there. A table that does not merge is not analyzed. The cost is small beside the load, but
+`ANALYZE` conflicts with a manual `VACUUM` of the same staging table (autovacuum yields to the
+lock request), so a commit may wait behind one, up to `timeouts.lock`, and then fails as
+`lock_timeout`, which the engine retries.
 
 ### Columns it adds
 
