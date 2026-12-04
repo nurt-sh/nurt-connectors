@@ -288,6 +288,17 @@ async fn a_server_that_cannot_be_reached_is_a_lost_connection() {
     );
 }
 
+/// A backend whose client is gone ends at its next check, and with it the locks it holds, where
+/// it would otherwise run its statement to the end.
+#[test]
+fn a_session_has_its_client_checked_while_a_statement_runs() {
+    let settings = super::settings(&purpose(), &crate::Timeouts::default());
+    assert!(
+        settings.contains("SET client_connection_check_interval TO 5000;"),
+        "{settings}"
+    );
+}
+
 #[test]
 fn only_a_utf8_server_is_used() {
     super::utf8("UTF8").expect("UTF-8");

@@ -63,9 +63,11 @@ A pipeline's `open` starts the same way, so `check` and `open` refuse alike.
 
 Each connection sets its `search_path` to the configured schema alone, so a bare name reaches
 nothing else, its `application_name` to `nurt-postgres-destination`, and the configured
-timeouts. A destination holds a connection for each open session, for schema changes and commits,
-and at most `writers` more, shared by its sessions' table writers to stage rows. The server's
-`max_connections` must leave room for them.
+timeouts. It also sets `client_connection_check_interval` to 5 seconds, so a statement whose
+destination was killed ends, and frees its locks, rather than running to its end. A destination
+holds a connection for each open session, for schema changes and commits, and at most `writers`
+more, shared by its sessions' table writers to stage rows. The server's `max_connections` must
+leave room for them.
 
 ## Configuration
 

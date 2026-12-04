@@ -68,6 +68,10 @@ async fn a_session_is_set_as_its_purpose_says() {
     assert_eq!(show(&reading, "DateStyle").await, "ISO, MDY");
     assert_eq!(show(&reading, "IntervalStyle").await, "iso_8601");
     assert_eq!(show(&reading, "extra_float_digits").await, "3");
+    assert_eq!(
+        show(&reading, "client_connection_check_interval").await,
+        "5s"
+    );
     let writing = dialer.dial(&purpose(false)).await.expect("a connection");
     assert_eq!(show(&writing, "default_transaction_read_only").await, "off");
     // A schema's name is quoted: a name with a quote or a comma is one schema.

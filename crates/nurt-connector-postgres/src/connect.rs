@@ -288,6 +288,11 @@ fn utf8(encoding: &str) -> Result<()> {
     .with_code(errors::SERVER_ENCODING_UNSUPPORTED))
 }
 
+/// How often the server checks, while a statement runs, that the session's client is still there:
+/// a backend whose client was killed ends at the next check, and the locks it holds with it,
+/// where it would otherwise run its statement to the end, holding the pipeline's lock.
+const CLIENT_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+
 /// The statements that set a session as `purpose` says, sent in one batch.
 fn settings(purpose: &Purpose, timeouts: &Timeouts) -> String {
     let milliseconds = |duration: Duration| {
@@ -302,6 +307,7 @@ fn settings(purpose: &Purpose, timeouts: &Timeouts) -> String {
          SET statement_timeout TO {statement}; \
          SET lock_timeout TO {lock}; \
          SET idle_in_transaction_session_timeout TO {idle}; \
+         SET client_connection_check_interval TO {client_check}; \
          SET default_transaction_read_only TO {read_only}; \
          SET standard_conforming_strings TO on; \
          SET client_encoding TO 'UTF8'; \
@@ -314,6 +320,7 @@ fn settings(purpose: &Purpose, timeouts: &Timeouts) -> String {
         statement = milliseconds(timeouts.statement),
         lock = milliseconds(timeouts.lock),
         idle = milliseconds(timeouts.idle_in_transaction),
+        client_check = milliseconds(CLIENT_CHECK_INTERVAL),
     )
 }
 
