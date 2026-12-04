@@ -221,6 +221,12 @@ fn shown(text: &str, header: &str) -> String {
     table
 }
 
+/// The guide's tables are the ones this crate's type table and codes render.
+///
+/// A row of a type the destination stores is rendered from the type table itself. The others,
+/// which the engine lowers, are rendered by [`lands`] with a copy of the engine's lowering rule
+/// over the destination's capabilities, since the engine offers the rule on no public surface: a
+/// change of this crate's capabilities fails the test, but a change of the engine's rule does not.
 #[test]
 fn the_type_table_in_the_guide_is_the_code_s() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(GUIDE);
