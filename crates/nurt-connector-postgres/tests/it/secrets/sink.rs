@@ -1,6 +1,11 @@
-//! What the process traces and logs while a boundary is crossed: every `tracing` event and span,
-//! with each field it records, at every level, and every `log` record, the driver's among them,
-//! each looked through for the values the scan watches as it is said.
+//! What the process traces and logs from the scan's start to its end: every `tracing` event and
+//! span, with each field it records, at every level, and every `log` record, the driver's among
+//! them, each looked through for the values the scan watches as it is said.
+//!
+//! It listens without a pause, so a record said once a boundary's call has returned, as a host
+//! logs what a spawned connector wrote before it exited, is heard with the next boundary, or at
+//! the end. The test's own statements, which plant the values, carry [`OWN`], and their records
+//! are not heard.
 //!
 //! A record is looked through as it is said, not kept: a process that runs every test at once
 //! traces far more than the scan's own boundaries, and none of it needs keeping.
@@ -9,12 +14,17 @@ use std::fmt::{self, Write as _};
 use std::mem;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use parking_lot::Mutex;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::subscriber::Interest;
 use tracing::{Event, Metadata, Subscriber};
+
+/// What starts each statement of the test's own: the driver logs a statement's text, and a
+/// record that holds this is not the connector's or the engine's.
+pub(super) const OWN: &str = "/* the secret scan's own statement */";
 
 /// A value the scan watches for, by its name, in each form it could be said in.
 #[derive(Debug)]
@@ -36,7 +46,7 @@ pub(super) struct Heard {
 
 /// What hears the process, once it is installed.
 struct Sink {
-    /// Whether a boundary is being crossed: what is said otherwise is the test's own.
+    /// Whether the scan has begun and not ended: what is said otherwise is another test's.
     listening: AtomicBool,
     watched: OnceLock<Vec<Watched>>,
     heard: Mutex<Heard>,
@@ -55,13 +65,16 @@ static SINK: Sink = Sink {
 };
 
 impl Sink {
-    /// Looks through what `said` writes, where a boundary is being crossed.
+    /// Looks through what `said` writes, while the scan runs.
     fn hear(&self, said: impl FnOnce(&mut String)) {
         if !self.listening.load(Ordering::Acquire) {
             return;
         }
         let mut text = String::new();
         said(&mut text);
+        if text.contains(OWN) {
+            return;
+        }
         let watched = self.watched.get().map_or(&[][..], Vec::as_slice);
         let found: Vec<(String, String)> = watched
             .iter()
@@ -163,8 +176,8 @@ impl log::Log for Logged {
 
 static LOGGED: Logged = Logged;
 
-/// Makes the sink the process's `tracing` subscriber and `log` logger, watching for `watched`:
-/// once a process, as a process has one of each.
+/// Makes the sink the process's `tracing` subscriber and `log` logger, watching for `watched`,
+/// and starts it listening: once a process, as a process has one of each.
 ///
 /// # Panics
 ///
@@ -178,20 +191,36 @@ pub(super) fn install(watched: Vec<Watched>) {
         .expect("no other tracing subscriber is the process's");
     log::set_logger(&LOGGED).expect("no other logger is the process's");
     log::set_max_level(log::LevelFilter::Trace);
+    SINK.listening.store(true, Ordering::Release);
 }
 
-/// `work`, and what the process traced and logged while it ran.
-///
-/// A record said once `work` has ended, by a task it left behind, is heard with the next work,
-/// or not at all.
+/// `work`, and what the process traced and logged since the last work ended, as it ran among it.
 ///
 /// `work` waits on the heap: a pipeline's build and run are futures of many kilobytes.
 pub(super) fn hearing<F: Future>(work: F) -> impl Future<Output = (F::Output, Heard)> {
     let work = Box::pin(work);
     async move {
-        SINK.listening.store(true, Ordering::Release);
         let done = work.await;
-        SINK.listening.store(false, Ordering::Release);
         (done, mem::take(&mut *SINK.heard.lock()))
     }
+}
+
+/// Waits, ten seconds at most, until the watched value `name` has been heard since the last work
+/// ended, in a record that holds `within`; whether it was.
+pub(super) async fn heard(name: &str, within: &str) -> bool {
+    for _ in 0..1_000 {
+        let found = (SINK.heard.lock().found.iter())
+            .any(|(found, record)| found == name && record.contains(within));
+        if found {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+/// Stops listening, and what was heard since the last work ended.
+pub(super) fn finish() -> Heard {
+    SINK.listening.store(false, Ordering::Release);
+    mem::take(&mut *SINK.heard.lock())
 }

@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{JoinHandle, JoinSet};
 
+use super::sink::OWN;
+
 /// What a URL leaves unescaped in a password beside letters and digits, as the engine's scan
 /// writes a value percent-encoded.
 const ESCAPED: &AsciiSet = &NON_ALPHANUMERIC
@@ -157,7 +159,6 @@ impl Planted {
     /// Makes the role the `dsn` logs in as, able to load into the database and with a password
     /// other than the planted one, and a schema it may use and not create in.
     async fn made(&self, database: &Database) {
-        let admin = database.admin().await;
         let (user, name, locked) = (&self.user, &database.name, self.locked);
         let statements = [
             format!("CREATE ROLE \"{user}\" LOGIN PASSWORD 'not the planted one'"),
@@ -167,26 +168,18 @@ impl Planted {
             format!("GRANT USAGE ON SCHEMA \"{locked}\" TO \"{user}\""),
         ];
         for statement in statements {
-            admin
-                .batch_execute(&statement)
-                .await
-                .unwrap_or_else(|error| panic!("setting the role up failed: {error}"));
+            own(database, &statement).await;
         }
     }
 
     /// Sets the role's password to the planted one, its connections limited to `limit`, none
-    /// where `-1`; the test's own statements, which no boundary hears.
+    /// where `-1`.
     pub(super) async fn role(&self, database: &Database, limit: i32) {
         let password = self.secrets["password"].replace('\'', "''");
         let user = &self.user;
-        database
-            .admin()
-            .await
-            .batch_execute(&format!(
-                "ALTER ROLE \"{user}\" PASSWORD '{password}' CONNECTION LIMIT {limit}"
-            ))
-            .await
-            .unwrap_or_else(|error| panic!("altering the role failed: {error}"));
+        let statement =
+            format!("ALTER ROLE \"{user}\" PASSWORD '{password}' CONNECTION LIMIT {limit}");
+        own(database, &statement).await;
     }
 
     /// Grants the role `CONNECT` on the database where `granted`, and revokes it elsewhere.
@@ -197,12 +190,7 @@ impl Planted {
         } else {
             format!("REVOKE CONNECT ON DATABASE \"{name}\" FROM \"{user}\"")
         };
-        database
-            .admin()
-            .await
-            .batch_execute(&statement)
-            .await
-            .unwrap_or_else(|error| panic!("granting the role CONNECT failed: {error}"));
+        own(database, &statement).await;
     }
 
     /// The secret `name`, as `plant` puts it into a configuration.
@@ -277,6 +265,17 @@ impl Planted {
         }
         values
     }
+}
+
+/// Runs `statement`, one of the test's own, as the database's superuser, marked so that the sink
+/// does not hear the driver log it: it holds what it plants.
+async fn own(database: &Database, statement: &str) {
+    database
+        .admin()
+        .await
+        .batch_execute(&format!("{OWN} {statement}"))
+        .await
+        .unwrap_or_else(|error| panic!("the scan's own statement failed: {error}"));
 }
 
 /// Resolves `${secret:<name>}` to the planted secret of that name.

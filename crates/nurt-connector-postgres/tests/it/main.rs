@@ -9,6 +9,8 @@ mod commit;
 mod faults;
 mod loads;
 mod placements;
+// The secret scan spawns a binary that panics, built with `panicking` alone.
+#[cfg(feature = "panicking")]
 mod secrets;
 mod session;
 mod shipped;

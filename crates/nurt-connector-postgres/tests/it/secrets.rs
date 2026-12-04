@@ -8,15 +8,18 @@
 //! is what was said. What is read at each boundary: the error, as `Display` and `Debug` down its
 //! causes and as its report in JSON; a run's report in JSON and its events, a line of JSON each;
 //! a certification's report, plain and in JSON; and everything the process traces at every level
-//! and logs, the driver's log among it, as the boundary is crossed, the shipped binary's standard
-//! error with it, which its host logs.
+//! and logs, the driver's log among it, from the scan's start to its end, which holds what a host
+//! logs of a spawned connector's standard error: a binary of the tests' own, which panics once
+//! its session is open, is spawned so that its panic, written there, is heard and read.
 
 mod panicking;
 mod planted;
 mod sink;
 
+use std::env;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use connectors_testkit::{Cut, Database, Postgres, Proxy};
 use nurt::{
@@ -41,6 +44,17 @@ const ID: &str = "sh.nurt.postgres";
 
 /// The shipped binary, as the test build builds it.
 const SHIPPED: &str = env!("CARGO_BIN_EXE_nurt-connector-postgres");
+
+/// The binary that panics once its session is open, built with the `panicking` feature alone.
+const PANICKING: &str = env!("CARGO_BIN_EXE_nurt-connector-postgres-panicking");
+
+/// What starts the panicking binary's panic, as the binary writes it: text found nowhere else,
+/// which the scan must hear its host log, so it is seen to read a connector's standard error.
+const SPAWNED_PANIC: &str = "canary-spawned-panic-said-4c8e";
+
+/// How long the drain of a spawned connector's standard error is given, once the connector has
+/// ended, to read the pipe's end and log what was left in it.
+const DRAINED: Duration = Duration::from_millis(200);
 
 /// A schema of text found nowhere else, which the connector names on purpose where it is
 /// missing: the scan must find it where it is said, so it is seen to look there.
@@ -112,16 +126,46 @@ fn in_process(planted: &Planted) -> Host {
         .secret_store(planted.vault())
 }
 
-/// A directory holding the shipped binary alone, under the name a host finds it by.
-fn found() -> TempDir {
+/// A directory holding the binary `built` alone, under the name a host finds it by, `name`: no
+/// process but those the scan spawns runs from it.
+fn found(built: &str, name: &str) -> TempDir {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let copy = directory.path().join("nurt-connector-postgres");
-    std::fs::copy(SHIPPED, copy).expect("the binary is copied");
+    std::fs::copy(built, directory.path().join(name)).expect("the binary is copied");
     directory
 }
 
-/// A host running the generator in process and spawning the shipped binary from `found`,
-/// trusted, resolving references from the planted store.
+/// Whether a process runs a binary from one of `directories`.
+fn running_from(directories: &[&Path]) -> bool {
+    let processes = std::fs::read_dir("/proc").expect("the system lists its processes");
+    processes.flatten().any(|process| {
+        let binary = std::fs::read_link(process.path().join("exe"));
+        binary.is_ok_and(|binary| directories.iter().any(|dir| binary.starts_with(dir)))
+    })
+}
+
+/// What was heard once every connector the scan spawned from `directories` has ended and its
+/// standard error was drained: what a connector writes as it exits is heard there.
+async fn after_every_boundary(directories: &[&Path]) -> Said {
+    for _ in 0..1_000 {
+        if !running_from(directories) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        !running_from(directories),
+        "a spawned connector outlives the scan"
+    );
+    tokio::time::sleep(DRAINED).await;
+    Said {
+        boundary: "after every boundary, every spawned connector ended".to_owned(),
+        texts: Vec::new(),
+        heard: sink::finish(),
+    }
+}
+
+/// A host running the generator in process and spawning a binary from `found`, trusted,
+/// resolving references from the planted store.
 fn spawning(planted: &Planted, found: &Path) -> Host {
     Host::new()
         .source::<GeneratorSource>()
@@ -403,24 +447,27 @@ async fn limited(planted: &Planted, host: &Host) -> Vec<Said> {
     said
 }
 
-/// A certification of the shipped binary, spawned trusted, whose every clause fails as the role
-/// holds as many connections as it may: its report, plain and in JSON.
+/// A certification of the shipped binary at `shipped`, spawned trusted, whose every clause fails
+/// as the role holds as many connections as it may: its report, plain and in JSON.
 ///
 /// A certification sends its configuration as it is given, resolving no reference: the values
 /// are written out.
-async fn certified(planted: &Planted) -> Said {
+async fn certified(planted: &Planted, shipped: &Path) -> Said {
     let id = ConnectorId::parse(ID).expect("a connector id");
-    let target = Target::trusted_binary(id, SHIPPED);
+    let target = Target::trusted_binary(id, shipped);
     let config = planted.by_dsn("dsn", Plant::WrittenOut);
     let certifying = nurt_certify::certify_destination(&target, config, &Unprobed);
     let (report, heard) = sink::hearing(within(certifying)).await;
     assert_eq!(report.verdict(), Verdict::Failed, "{report}");
     let held = target.held(Role::Destination);
+    let plain = nurt_certify::plain(&report, &held);
+    // Failed by the connector, at the server: not refused before it was reached.
+    assert!(plain.contains("too_many_connections"), "{plain}");
     let json = nurt_certify::json(&report, &held).to_string();
     Said {
         boundary: "a certification report, spawned, WrittenOut".to_owned(),
         texts: vec![
-            ("certification report", nurt_certify::plain(&report, &held)),
+            ("certification report", plain),
             ("certification report in JSON", json),
             ("certification report in Debug", format!("{report:?}")),
         ],
@@ -526,6 +573,38 @@ async fn spawned_load(planted: &Planted, host: &Host) -> Vec<Said> {
     said
 }
 
+/// A run of the panicking binary, spawned, configured by fields: its panic, which the binary's
+/// panic hook writes to its standard error, is heard as its host logs that, and its run's error
+/// says it.
+async fn spawned_panic(planted: &Planted, host: &Host) -> Vec<Said> {
+    let mut said = Vec::new();
+    for plant in PLANTS {
+        let builder = merging(panicking::ID, planted.by_fields(plant), 100)
+            .retry(Retry::new().max_attempts(1));
+        let running = async {
+            let ran = ran(host, builder, |_| {}).await;
+            (
+                ran,
+                sink::heard("the spawned panic", "a connector wrote output").await,
+            )
+        };
+        let (((outcome, told), written), heard) = sink::hearing(running).await;
+        let boundary = format!("a panic of the connector, spawned, {plant:?}");
+        assert_eq!(outcome.status(), RunStatus::Failed, "{boundary}");
+        assert!(written, "{boundary}: the scan hears no standard error");
+        let said_it = Said {
+            boundary,
+            texts: run_texts(&outcome, &told),
+            heard,
+        };
+        let error = said_it.at("error");
+        let boundary = &said_it.boundary;
+        assert!(error.contains(SPAWNED_PANIC), "{boundary}: {error}");
+        said.push(said_it);
+    }
+    said
+}
+
 /// What the sink watches for: each scanned value in every form the engine's scan looks for, and
 /// the texts said on purpose that show it hears.
 fn watched(values: &[Scanned]) -> Vec<Watched> {
@@ -540,6 +619,7 @@ fn watched(values: &[Scanned]) -> Vec<Watched> {
         ("the schema", SCHEMA),
         ("the panic", panicking::SAID),
         ("the pipeline", PIPELINE),
+        ("the spawned panic", SPAWNED_PANIC),
     ] {
         let forms = vec![marker.to_owned()];
         watched.push(Watched {
@@ -587,6 +667,12 @@ async fn no_secret_leaves_the_connector() {
     let planted = match Planted::new(&database, &proxy).await {
         Ok(planted) => planted,
         Err(unbound) => {
+            // As a server that cannot run fails the test where one is required.
+            let required = env::var("NURT_REQUIRE_POSTGRES").is_ok_and(|required| required == "1");
+            assert!(
+                !required,
+                "NURT_REQUIRE_POSTGRES=1, and the scan cannot plant its host: {unbound}"
+            );
             eprintln!(
                 "skipped, the scan plants a host of the loopback other than 127.0.0.1, which \
                  cannot be listened on here: {unbound}"
@@ -596,12 +682,19 @@ async fn no_secret_leaves_the_connector() {
     };
     let values = planted.values();
     sink::install(watched(&values));
-    let found = found();
+    let shipped = found(SHIPPED, "nurt-connector-postgres");
+    let panicking = found(PANICKING, "nurt-connector-postgres-panicking");
     let hosts = [
         ("in process", in_process(&planted)),
-        ("spawned", spawning(&planted, found.path())),
+        ("spawned", spawning(&planted, shipped.path())),
     ];
-    let said = boundaries(&planted, &database, &proxy, &hosts).await;
+    let shipped_binary = shipped.path().join("nurt-connector-postgres");
+    let mut said = boundaries(&planted, &database, &proxy, &hosts, &shipped_binary).await;
+    said.extend(spawned_panic(&planted, &spawning(&planted, panicking.path())).await);
+    let directories = [shipped.path(), panicking.path()]
+        .map(|directory| std::fs::canonicalize(directory).expect("a directory of the scan's"));
+    let directories: Vec<&Path> = directories.iter().map(PathBuf::as_path).collect();
+    said.push(after_every_boundary(&directories).await);
     let leaked = leaked(&said, &values);
     assert!(
         leaked.is_empty(),
@@ -611,12 +704,14 @@ async fn no_secret_leaves_the_connector() {
     );
 }
 
-/// Every boundary, the role set up for each as it needs.
+/// Every boundary but the panicking binary's, the role set up for each as it needs; the shipped
+/// binary certified at `shipped`.
 async fn boundaries(
     planted: &Planted,
     database: &Database,
     proxy: &Proxy,
     hosts: &[(&str, Host)],
+    shipped: &Path,
 ) -> Vec<Said> {
     let (in_process, spawned) = (&hosts[0].1, &hosts[1].1);
     let mut said = refused(planted, hosts).await;
@@ -628,7 +723,7 @@ async fn boundaries(
     planted.connect(database, true).await;
     planted.role(database, 0).await;
     said.extend(limited(planted, in_process).await);
-    said.push(certified(planted).await);
+    said.push(certified(planted, shipped).await);
     planted.role(database, -1).await;
     said.extend(cut(planted, proxy, in_process).await);
     said.extend(panicked(planted, in_process).await);
