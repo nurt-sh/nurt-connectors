@@ -140,6 +140,30 @@ async fn a_server_message_that_quotes_a_value_is_not_kept() {
     assert!(error.to_string().contains("no_such_table"), "{error}");
 }
 
+/// A write the server takes in no transaction, as a standby takes none until it is promoted, is
+/// tried again.
+#[tokio::test]
+async fn a_write_a_server_does_not_take_is_tried_again() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let client = dial(&configuration(&database, "localhost", &trusting(&database)))
+        .await
+        .expect("a connection");
+    let error = client
+        .batch_execute("BEGIN READ ONLY; CREATE TABLE t (id int)")
+        .await
+        .map_err(crate::connect::errors::failed("creating"))
+        .expect_err("a write in a read-only transaction");
+    assert_eq!(error.kind(), ConnectorErrorKind::Transient);
+    assert_eq!(error.code(), Some("server_read_only"));
+    assert!(
+        error.to_string().starts_with("creating: 25006: "),
+        "{error}"
+    );
+}
+
 #[tokio::test]
 async fn a_database_that_is_not_there_is_named_by_no_message() {
     let Some(postgres) = Postgres::shared().await else {

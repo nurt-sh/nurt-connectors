@@ -45,6 +45,10 @@ pub(crate) const DATABASE_MISSING: &str = "database_missing";
 pub(crate) const SCHEMA_MISSING: &str = "schema_missing";
 /// The code of a value the server refused, or a constraint it broke.
 pub(crate) const VALUE_REFUSED: &str = "value_refused";
+/// The code of a server that takes no write, as a standby does until it is promoted.
+pub(crate) const SERVER_READ_ONLY: &str = "server_read_only";
+/// The code of a table that a view or another object depends on, which the statement would drop.
+pub(crate) const TABLE_HAS_DEPENDENTS: &str = "table_has_dependents";
 /// The code of a server certificate that does not verify.
 pub(crate) const TLS_UNTRUSTED: &str = "tls_untrusted";
 /// The code of a server that offers no TLS where the configuration requires it.
@@ -55,15 +59,15 @@ pub(crate) const TLS_HANDSHAKE_FAILED: &str = "tls_handshake_failed";
 
 /// The classes of `SQLSTATE` whose message text is kept: connection and feature conditions, the
 /// violations of constraints (their values are in `DETAIL`, which is dropped), transaction
-/// states and aborts, syntax and access rule violations, resource limits and operator
-/// interventions, and system errors.
-const TEXT_CLASSES: [&str; 11] = [
-    "08", "0A", "23", "25", "40", "42", "53", "54", "55", "57", "58",
+/// states, the objects that depend on another, aborts, syntax and access rule violations,
+/// resource limits and operator interventions, and system errors.
+const TEXT_CLASSES: [&str; 12] = [
+    "08", "0A", "23", "25", "2B", "40", "42", "53", "54", "55", "57", "58",
 ];
 
 /// The names of the conditions most often met, by `SQLSTATE`; a class's own name stands for the
 /// others.
-const CONDITIONS: [(&str, &str); 18] = [
+const CONDITIONS: [(&str, &str); 21] = [
     ("22001", "string_data_right_truncation"),
     ("22003", "numeric_value_out_of_range"),
     ("22007", "invalid_datetime_format"),
@@ -72,12 +76,15 @@ const CONDITIONS: [(&str, &str); 18] = [
     ("22021", "character_not_in_repertoire"),
     ("22P02", "invalid_text_representation"),
     ("22P05", "untranslatable_character"),
+    ("25006", "read_only_sql_transaction"),
     ("28000", "invalid_authorization_specification"),
     ("28P01", "invalid_password"),
+    ("2BP01", "dependent_objects_still_exist"),
     ("3D000", "invalid_catalog_name"),
     ("3F000", "invalid_schema_name"),
     (INSUFFICIENT_PRIVILEGE, "insufficient_privilege"),
     ("53300", "too_many_connections"),
+    ("54000", "program_limit_exceeded"),
     ("55000", "object_not_in_prerequisite_state"),
     ("57P03", "cannot_connect_now"),
     ("P0001", "raise_exception"),
@@ -189,11 +196,15 @@ fn kind_and_code(sqlstate: &str) -> (ConnectorErrorKind, Option<&'static str>) {
         ("53100", _) => (Transient, Some(DISK_FULL)),
         ("53300", _) => (Transient, Some(TOO_MANY_CONNECTIONS)),
         ("57014", _) => (Transient, Some(STATEMENT_TIMEOUT)),
+        ("25006", _) => (Transient, Some(SERVER_READ_ONLY)),
         (_, "28") => (Auth, Some(LOGIN_FAILED)),
         (INSUFFICIENT_PRIVILEGE, _) => (Config, Some(PERMISSION_DENIED)),
         ("3D000", _) => (Config, Some(DATABASE_MISSING)),
         ("3F000", _) => (Config, Some(SCHEMA_MISSING)),
-        (_, "22" | "23") => (Data, Some(VALUE_REFUSED)),
+        ("2BP01", _) => (Config, Some(TABLE_HAS_DEPENDENTS)),
+        // A value past a limit of Postgres's own, such as a key longer than an index's row;
+        // the rest of class 54 is what statements and schemas shape, not values.
+        ("54000", _) | (_, "22" | "23") => (Data, Some(VALUE_REFUSED)),
         _ => (Internal, None),
     }
 }

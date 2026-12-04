@@ -226,10 +226,16 @@ names no part of a connection either.
 
 | Kind | Codes | What the engine does |
 |---|---|---|
-| `Transient` | `connection_lost`, `serialization_failed`, `deadlock`, `lock_timeout`, `statement_timeout`, `disk_full`, `too_many_connections` | Retries the run in a new attempt, while its retry policy allows |
+| `Transient` | `connection_lost`, `serialization_failed`, `deadlock`, `lock_timeout`, `statement_timeout`, `disk_full`, `too_many_connections`, `server_read_only` | Retries the run in a new attempt, while its retry policy allows |
 | `Auth` | `login_failed`, `login_method_refused` | Ends the run |
-| `Config` | `permission_denied`, `database_missing`, `schema_missing`, `server_encoding_unsupported`, `tls_untrusted`, `tls_unavailable`, `tls_handshake_failed`, `table_name_clash`, the configuration's codes above | Ends the run |
+| `Config` | `permission_denied`, `database_missing`, `schema_missing`, `server_encoding_unsupported`, `tls_untrusted`, `tls_unavailable`, `tls_handshake_failed`, `table_name_clash`, `table_has_dependents`, the configuration's codes above | Ends the run |
 | `Data` | `value_refused`, `column_missing`, and the refused values' codes on the [types](types.md) page | Ends the run |
+
+A destination pointed at a standby, or at a primary that a failover made one, fails `check` and
+every write as `server_read_only`, which the engine retries: a standby that is promoted, or a host
+name that moves to the new primary, ends it within the retry policy. A value past a limit of
+Postgres's own, such as a merge key longer than the 2,704 bytes a row of an index holds, is
+`value_refused`, in Postgres's words, which name the index and not the value.
 
 A lost connection fails every later call of its session, and the engine's next attempt opens a
 new one. A commit whose answer was lost is decided by the next session's open, which reads the

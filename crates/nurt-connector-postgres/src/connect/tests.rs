@@ -40,6 +40,20 @@ fn the_sqlstate_map() {
         ("22P02", Data, Some("value_refused")),
         ("23505", Data, Some("value_refused")),
         ("23502", Data, Some("value_refused")),
+        // A value past a limit of Postgres's own, as a key past an index's row size: the state
+        // alone, since the rest of its class is what statements and schemas shape.
+        ("54000", Data, Some("value_refused")),
+        ("54001", Internal, None),
+        ("54011", Internal, None),
+        ("54023", Internal, None),
+        // A server that takes no write, as a standby does until it is promoted.
+        ("25006", Transient, Some("server_read_only")),
+        ("25P02", Internal, None),
+        ("25001", Internal, None),
+        // A table a view or another object of the reader's depends on, which a swap or a drop
+        // would take from under it.
+        ("2BP01", Config, Some("table_has_dependents")),
+        ("2B000", Internal, None),
         ("42P01", Internal, None),
         ("40002", Internal, None),
         ("57P04", Internal, None),
@@ -90,8 +104,8 @@ fn a_message_starts_with_what_was_done() {
 #[test]
 fn the_text_of_a_class_that_names_no_value_is_kept() {
     for sqlstate in [
-        "08006", "0A000", "23505", "25P02", "40001", "42P01", "53100", "54000", "55P03", "57014",
-        "58030",
+        "08006", "0A000", "23505", "25P02", "2BP01", "40001", "42P01", "53100", "54000", "55P03",
+        "57014", "58030",
     ] {
         let error = classify("running", server(sqlstate, "the server's own text"));
         assert_eq!(
@@ -177,6 +191,23 @@ fn a_refused_login_is_told_by_its_condition_alone() {
         assert_eq!(error.to_string(), format!("connecting: {said}"));
         assert_eq!(error.kind(), kind, "{sqlstate}");
         assert_eq!(error.code(), code, "{sqlstate}");
+    }
+}
+
+/// The conditions of a value past a limit, a server that takes no write and a table others
+/// depend on are named where their text is not kept.
+#[test]
+fn a_limit_a_standby_and_a_dependent_are_named() {
+    for (sqlstate, condition) in [
+        ("25006", "read_only_sql_transaction"),
+        ("2BP01", "dependent_objects_still_exist"),
+        ("54000", "program_limit_exceeded"),
+    ] {
+        let error = classify("connecting", Failure::Refused(sqlstate));
+        assert_eq!(
+            error.to_string(),
+            format!("connecting: {sqlstate} {condition}")
+        );
     }
 }
 
