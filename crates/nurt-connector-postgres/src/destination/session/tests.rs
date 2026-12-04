@@ -565,3 +565,67 @@ async fn a_discard_waits_for_its_pipelines_lock_first() {
         .await
         .expect("the discard runs");
 }
+
+#[tokio::test]
+async fn a_widen_of_a_column_a_view_reads_is_a_schema_conflict() {
+    let Some(server) = Server::shared().await else {
+        return;
+    };
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    let mut opened = destination
+        .open(&context("widening"))
+        .await
+        .expect("an open");
+    let t = table("t", None);
+    let narrow = TableChange::Create {
+        table: t.clone(),
+        schema: TableSchema::new(vec![Field::new("id", LogicalType::Int32, true)])
+            .expect("a schema"),
+    };
+    opened
+        .session
+        .apply_schema(&narrow)
+        .await
+        .expect("the table is created");
+    let admin = database.admin().await;
+    admin
+        .batch_execute("CREATE VIEW v AS SELECT id FROM t")
+        .await
+        .expect("the view is created");
+    let widen = TableChange::Widen {
+        table: t.clone(),
+        column: "id".into(),
+        from: LogicalType::Int32,
+        to: LogicalType::Int64,
+    };
+    let error = opened
+        .session
+        .apply_schema(&widen)
+        .await
+        .expect_err("a view reads the column");
+    assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
+    assert_eq!(error.code(), Some("schema_conflict"), "{error}");
+    let message = error.to_string();
+    assert!(message.contains("table t: column id"), "{message}");
+    let declared: String = admin
+        .query_one(
+            "SELECT pg_catalog.format_type(atttypid, atttypmod) FROM pg_catalog.pg_attribute \
+             WHERE attrelid = 't'::regclass AND attname = 'id'",
+            &[],
+        )
+        .await
+        .expect("the column's type")
+        .get(0);
+    assert_eq!(declared, "integer", "the column is left as it was");
+    // The session goes on, as the engine goes on with the column as it is.
+    let added = TableChange::AddColumn {
+        table: t,
+        field: Field::new("wider", LogicalType::Int64, true),
+    };
+    opened
+        .session
+        .apply_schema(&added)
+        .await
+        .expect("the session changes the table again");
+}

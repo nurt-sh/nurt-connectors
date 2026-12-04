@@ -16,6 +16,7 @@ use bytes::{BufMut as _, BytesMut};
 use nurt_connector::sqlgen::{Column, SqlDialect as _, SqlValue, Statement};
 use nurt_connector::{ConnectorError, Result};
 use tokio_postgres::Transaction;
+use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{FromSql, IsNull, ToSql, Type, to_sql_checked};
 
 use super::dialect::Postgres;
@@ -24,14 +25,38 @@ use crate::types;
 
 /// Runs `statement`; returns the number of rows it changed.
 pub(super) async fn run(tx: &Transaction<'_>, statement: &Statement) -> Result<u64> {
+    executed(tx, statement)
+        .await?
+        .map_err(failed("running a statement"))
+}
+
+/// Runs `statement` as [`run`] does, where the server's refusal of it with `sqlstate` is what
+/// `answer` makes of the error [`run`] returns.
+pub(super) async fn answered(
+    tx: &Transaction<'_>,
+    statement: &Statement,
+    sqlstate: &SqlState,
+    answer: impl FnOnce(ConnectorError) -> ConnectorError,
+) -> Result<u64> {
+    executed(tx, statement).await?.map_err(|error| {
+        let refused = error.code() == Some(sqlstate);
+        let failed = failed("running a statement")(error);
+        if refused { answer(failed) } else { failed }
+    })
+}
+
+/// What running `statement` returned, once it is prepared and its values bound: an error of
+/// either is the connector's already.
+async fn executed(
+    tx: &Transaction<'_>,
+    statement: &Statement,
+) -> Result<Result<u64, tokio_postgres::Error>> {
     let prepared = tx
         .prepare(&statement.sql)
         .await
         .map_err(failed("preparing a statement"))?;
     let bound = bind(&prepared, &statement.params)?;
-    tx.execute(&prepared, &refs(&bound))
-        .await
-        .map_err(failed("running a statement"))
+    Ok(tx.execute(&prepared, &refs(&bound)).await)
 }
 
 /// Runs every statement of `statements`, in order.

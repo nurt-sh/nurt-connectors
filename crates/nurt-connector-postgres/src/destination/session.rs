@@ -18,12 +18,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{self, SqlPlanner, SqlValue, Statement};
 use nurt_connector::{
-    Epoch, GenerationId, MergeKey, PipelineId, SegmentId, SegmentSet, StateRecord,
+    Epoch, GenerationId, MergeKey, PipelineId, SCHEMA_CONFLICT, SegmentId, SegmentSet, StateRecord,
 };
 use parking_lot::Mutex;
+use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
-use super::database::{columns, integer, query, run, run_all, text};
+use super::database::{answered, columns, integer, query, run, run_all, text};
 use super::dialect::Postgres;
 use crate::connect::{PERMISSION_DENIED, Pool, SCHEMA_MISSING, failed};
 use commit::{drop_tables, fence, finish, publish};
@@ -225,6 +226,28 @@ async fn granted(tx: &Transaction<'_>, schema: &str) -> Result<()> {
     Ok(())
 }
 
+/// Runs `plan`, the statements of `change`, in `tx`.
+///
+/// Postgres refuses to widen a column that a view, a rule, a trigger or a policy reads, as
+/// `feature_not_supported`: that refusal of a widen is a `Data` error coded `schema_conflict`,
+/// which the engine answers by leaving the column as it is.
+async fn applied(tx: &Transaction<'_>, change: &TableChange, plan: &[Statement]) -> Result<()> {
+    let TableChange::Widen { table, column, .. } = change else {
+        return run_all(tx, plan).await;
+    };
+    for statement in plan {
+        let conflict = |refused: ConnectorError| {
+            ConnectorError::data(format!(
+                "table {}: column {column} does not widen in place: {refused}",
+                table.name
+            ))
+            .with_code(SCHEMA_CONFLICT)
+        };
+        answered(tx, statement, &SqlState::FEATURE_NOT_SUPPORTED, conflict).await?;
+    }
+    Ok(())
+}
+
 /// `name` as one quoted identifier.
 fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
@@ -311,7 +334,7 @@ impl Session for PostgresSession {
         )
         .await?;
         let plan = planner.change(&owned, change, [&target, &staging, &tombstones])?;
-        run_all(&tx, &plan).await?;
+        applied(&tx, change, &plan).await?;
         tx.commit()
             .await
             .map_err(failed("committing a schema change"))
