@@ -6,7 +6,7 @@
 //! order `serialize_pipeline` documents, so no two wait for each other.
 
 mod commit;
-mod owners;
+pub(super) mod owners;
 #[cfg(test)]
 mod tests;
 mod writer;

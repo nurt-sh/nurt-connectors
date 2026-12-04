@@ -421,10 +421,13 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 name = "connectors-testkit"
 version = "0.0.0"
 dependencies = [
+ "arrow-array",
  "futures-util",
+ "nurt-connector",
  "parking_lot",
  "rcgen",
  "rustls",
+ "serde_json",
  "tokio",
  "tokio-postgres",
  "tokio-postgres-rustls",
@@ -1240,6 +1243,7 @@ source = "git+https://github.com/nurt-sh/nurt?rev=d1ef9c1ca49b44a108d3faf10b47a4
 dependencies = [
  "arrow-array",
  "arrow-buffer",
+ "arrow-cast",
  "arrow-schema",
  "base64 0.22.1",
  "bytes",
@@ -1248,6 +1252,7 @@ dependencies = [
  "nurt-wire",
  "parking_lot",
  "proptest",
+ "regex-syntax",
  "schemars",
  "serde",
  "serde_json",
@@ -1257,6 +1262,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
+ "unicase",
  "zeroize",
 ]
 
@@ -2419,6 +2425,12 @@ name = "unarray"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
+
+[[package]]
+name = "unicase"
+version = "2.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
 
 [[package]]
 name = "unicode-bidi"

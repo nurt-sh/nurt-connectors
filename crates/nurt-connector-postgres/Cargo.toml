@@ -15,6 +15,9 @@ workspace = true
 # What the fuzz targets in `fuzz/` reach: the COPY decoder and the configuration's resolution,
 # through `fuzzing`. A build without it holds none of that.
 fuzzing = []
+# The destination reading back what it published, which certification compares with what was
+# committed. The shipped binary leaves it out.
+certify = ["nurt-connector/certify"]
 
 [dependencies]
 arrow-array.workspace = true # the batch a table writer is given
@@ -47,7 +50,8 @@ url.workspace = true # parses a connection string
 connectors-testkit = { path = "../connectors-testkit" } # a real server for the tests that dial
 nurt-connector = { workspace = true, features = [
   "strategy",
-] } # draws the logical types the type table is tested over
+  "testing",
+] } # draws the logical types the type table is tested over, and certifies the destination
 nurt-testkit.workspace = true # drawn batches of every type and encoding, and what their values mean
 proptest.workspace = true # the type table's property test
 rcgen.workspace = true # a CA the server does not use, for the tests of an untrusted certificate

@@ -12,8 +12,13 @@ publish = false
 workspace = true
 
 [dependencies]
+arrow-array.workspace = true # the batches a probe reads back, which the engine's probe names
+nurt-connector = { workspace = true, features = [
+  "testing",
+] } # the probe certification reads a destination through, and the read-back it reads with
 parking_lot.workspace = true # the cut a proxy holds armed, a lock that is never held across an await
 rcgen.workspace = true # the test CA and server certificate
+serde_json.workspace = true # the configuration a probe's destination connects with
 tokio = { workspace = true, features = [
   "io-util",
   "macros",

@@ -8,7 +8,7 @@ mod tests;
 use std::sync::Arc;
 
 use arrow_array::RecordBatch;
-use arrow_schema::{DataType, Field, Schema, TimeUnit};
+use arrow_schema::{Field, Schema};
 use bytes::Bytes;
 use nurt_connector::ConnectorError;
 
@@ -24,35 +24,6 @@ impl Native {
     pub fn declared(text: &str) -> Option<Self> {
         types::declared(text).map(Self)
     }
-
-    /// The Arrow type a column of this type is read into.
-    fn data_type(self) -> DataType {
-        match self.0 {
-            types::Native::Boolean => DataType::Boolean,
-            types::Native::SmallInt => DataType::Int16,
-            types::Native::Integer => DataType::Int32,
-            types::Native::BigInt => DataType::Int64,
-            types::Native::Real => DataType::Float32,
-            types::Native::Double => DataType::Float64,
-            types::Native::Numeric { precision, scale } => {
-                let scale = i8::try_from(scale).expect("a numeric's scale is at most 76");
-                if precision <= 38 {
-                    DataType::Decimal128(precision, scale)
-                } else {
-                    DataType::Decimal256(precision, scale)
-                }
-            }
-            types::Native::Text | types::Native::Json | types::Native::Jsonb => DataType::Utf8,
-            types::Native::Bytea => DataType::Binary,
-            types::Native::Uuid => DataType::FixedSizeBinary(16),
-            types::Native::Date => DataType::Date32,
-            types::Native::Time => DataType::Time64(TimeUnit::Microsecond),
-            types::Native::Timestamp => DataType::Timestamp(TimeUnit::Microsecond, None),
-            types::Native::TimestampTz => {
-                DataType::Timestamp(TimeUnit::Microsecond, Some(Arc::from("UTC")))
-            }
-        }
-    }
 }
 
 /// The decoder of binary `COPY` data into batches of columns of the types it is made with.
@@ -65,7 +36,7 @@ impl Decoder {
         let fields: Vec<Field> = columns
             .iter()
             .enumerate()
-            .map(|(index, column)| Field::new(format!("c{index}"), column.data_type(), true))
+            .map(|(index, column)| Field::new(format!("c{index}"), column.0.data_type(), true))
             .collect();
         let natives = columns.iter().map(|column| column.0).collect();
         Self(types::Decoder::new(

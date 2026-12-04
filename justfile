@@ -123,6 +123,15 @@ test *args:
     cargo nextest run --workspace --all-features --no-tests pass {{ args }}
     cargo test --workspace --all-features --doc
 
+# Certify the Postgres destination in process, every clause read back through its own read-back,
+# against one Postgres server for the whole run as `test` has it: NURT_POSTGRES_VERSION picks its
+# major. Extra arguments go to nextest
+certify *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source scripts/postgres-server.sh
+    cargo nextest run -p nurt-connector-postgres --features certify --test it -E 'test(/^certify::/)' {{ args }}
+
 # Measure line and branch coverage of the code that ships, with the integration tests among those
 # that run, the tests, the benches, the fixtures they build on and the testkit (test infrastructure,
 # which the shared server leaves its start-up unrun in) left out, print both totals and
@@ -166,7 +175,7 @@ mutants-diff base="main" jobs="4":
     exit "$failed"
 
 # Everything the pull-request workflow runs
-ci: lint pins test coverage
+ci: lint pins test certify coverage
 
 # Everything to run before pushing: the checks, pins and tests the pull-request workflow runs, and
 # mutation testing of the change, which CI does not repeat

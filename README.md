@@ -22,6 +22,7 @@ Install the tools with `mise install --locked`, then:
 | `just lint` | rustfmt, clippy, typos, taplo, cargo-deny, `STYLE.md` against the engine's, and `committed` over the branch |
 | `just pins` | that each action in the workflows is pinned to the commit of the version beside it |
 | `just test` | unit, integration and doc tests |
+| `just certify` | the engine's certification of the Postgres destination, in process |
 | `just coverage` | line and branch coverage, held to the engine's limits |
 | `just mutants-diff` | mutation testing of the change |
 | `just ready` | before a push: lint, pins, test and mutants-diff |

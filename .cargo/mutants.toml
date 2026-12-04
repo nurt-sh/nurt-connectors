@@ -3,3 +3,6 @@
 # never reached, and a mutant that has `Postgres::shared` find no server makes every test that
 # needs one return early and pass: there is no behaviour the tests could hold it to.
 exclude_globs = ["crates/connectors-testkit/**"]
+# Every feature, as `just test` builds: code behind one, as the read-back behind `certify`, is
+# mutated whatever the build, and a mutant in code the build left out would pass every test.
+all_features = true

@@ -10,6 +10,7 @@ use arrow_array::builder::{
     Int64Builder, StringBuilder, Time64MicrosecondBuilder, TimestampMicrosecondBuilder,
 };
 use arrow_buffer::i256;
+use arrow_schema::{DataType, TimeUnit};
 use postgres_protocol::types as binary;
 
 use crate::types::numeric::numeric_from_sql;
@@ -54,6 +55,35 @@ pub(super) enum Builder {
 pub(super) enum Decimals {
     Narrow(Decimal128Builder),
     Wide(Decimal256Builder),
+}
+
+impl Native {
+    /// The Arrow type a column of this type is read into, as [`Builder::new`] builds it.
+    pub(crate) fn data_type(self) -> DataType {
+        match self {
+            Self::Boolean => DataType::Boolean,
+            Self::SmallInt => DataType::Int16,
+            Self::Integer => DataType::Int32,
+            Self::BigInt => DataType::Int64,
+            Self::Real => DataType::Float32,
+            Self::Double => DataType::Float64,
+            Self::Numeric { precision, scale } => {
+                let scale = i8::try_from(scale).expect("a numeric's scale is at most 76");
+                if precision <= NARROW_PRECISION {
+                    DataType::Decimal128(precision, scale)
+                } else {
+                    DataType::Decimal256(precision, scale)
+                }
+            }
+            Self::Text | Self::Json | Self::Jsonb => DataType::Utf8,
+            Self::Bytea => DataType::Binary,
+            Self::Uuid => DataType::FixedSizeBinary(16),
+            Self::Date => DataType::Date32,
+            Self::Time => DataType::Time64(TimeUnit::Microsecond),
+            Self::Timestamp => DataType::Timestamp(TimeUnit::Microsecond, None),
+            Self::TimestampTz => DataType::Timestamp(TimeUnit::Microsecond, Some(Arc::from("UTC"))),
+        }
+    }
 }
 
 impl Builder {

@@ -21,6 +21,31 @@ pub(super) async fn standing<'t>(
     check.answered(tx, &owner, &resolved)
 }
 
+/// The name of the table `name` as its rows are read back in `tx`: a table a pipeline owns; none
+/// where there is no such table, or no catalog, as in a schema no pipeline opened.
+///
+/// The owner is asked only of a catalog that is there: a query of a missing table would end the
+/// transaction, and a read creates nothing.
+#[cfg(feature = "certify")]
+pub(in crate::destination) async fn published(
+    tx: &Transaction<'_>,
+    planner: &SqlPlanner<Postgres>,
+    name: &str,
+) -> Result<Option<String>> {
+    let check = planner.check(name)?;
+    let resolved = query(tx, check.resolved()).await?;
+    let mut cataloged = true;
+    for table in planner.catalog() {
+        cataloged &= !columns(tx, planner.dialect(), table).await?.is_empty();
+    }
+    let owner = if cataloged {
+        query(tx, check.owner()).await?
+    } else {
+        Vec::new()
+    };
+    check.answered(tx, &owner, &resolved)?.published()
+}
+
 /// The table `name` as `pipeline`'s session may change it: refused under a name the destination
 /// keeps, without an owner record, or as `table_owned` where another pipeline owns it.
 pub(super) async fn owned<'t>(

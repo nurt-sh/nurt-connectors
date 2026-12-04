@@ -13,6 +13,7 @@ use nurt_connector::{ConnectorErrorKind, LogicalType};
 use proptest::prelude::*;
 
 use super::Decoder;
+use super::builder::Builder;
 use crate::types::{COPY_HEADER, COPY_TRAILER, numeric_to_sql};
 use crate::types::{Native, encode};
 
@@ -702,6 +703,19 @@ fn a_numeric_reads_into_the_decimal_of_its_precision() {
         wide.expect("a decimal").data_type(),
         &DataType::Decimal256(39, 0)
     );
+}
+
+#[test]
+fn each_type_names_the_arrow_type_its_column_is_read_into() {
+    for (field, native) in every_field().iter().zip(EVERY_COLUMN) {
+        assert_eq!(&native.data_type(), field.data_type(), "{native}");
+    }
+    let mut natives = EVERY_COLUMN.to_vec();
+    natives.extend([numeric(38, 38), numeric(39, 0), numeric(76, 76)]);
+    for native in natives {
+        let built = Builder::new(native).finish();
+        assert_eq!(&native.data_type(), built.data_type(), "{native}");
+    }
 }
 
 /// One row of one field of `raw`, as binary COPY data.

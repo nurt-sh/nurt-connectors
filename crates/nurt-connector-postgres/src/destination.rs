@@ -2,6 +2,8 @@
 
 mod database;
 mod dialect;
+#[cfg(feature = "certify")]
+mod read_back;
 #[cfg(test)]
 mod server_tests;
 mod session;
@@ -115,6 +117,20 @@ impl DestinationConnector for PostgresDestination {
             Arc::clone(&self.planner),
             &self.schema,
             context.pipeline.clone(),
+        )
+        .await
+    }
+}
+
+#[cfg(feature = "certify")]
+impl ReadBack for PostgresDestination {
+    async fn published(&self, table: &TableRef, rows: PublishedRows) -> Result<()> {
+        read_back::published(
+            &self.dialer,
+            &self.planner,
+            &self.schema,
+            &table.name,
+            &rows,
         )
         .await
     }

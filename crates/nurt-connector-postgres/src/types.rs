@@ -9,10 +9,10 @@
 //! tuples Postgres writes back into batches.
 
 #[cfg_attr(
-    not(test),
+    not(any(test, feature = "certify", feature = "fuzzing")),
     expect(
         dead_code,
-        reason = "the read-back reads tables through it, in the changes that follow"
+        reason = "only the read-back, behind `certify`, and the fuzz targets read tables yet"
     )
 )]
 mod decode;
@@ -30,10 +30,10 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 #[cfg_attr(
-    not(any(test, feature = "fuzzing")),
+    not(any(test, feature = "certify", feature = "fuzzing")),
     expect(
         unused_imports,
-        reason = "the read-back reads tables through it, in the changes that follow"
+        reason = "only the read-back, behind `certify`, and the fuzz targets read tables yet"
     )
 )]
 pub(crate) use decode::Decoder;

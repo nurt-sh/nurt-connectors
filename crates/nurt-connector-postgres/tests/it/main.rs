@@ -3,6 +3,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "certify")]
+mod certify;
 mod commit;
 mod session;
 mod writer;
