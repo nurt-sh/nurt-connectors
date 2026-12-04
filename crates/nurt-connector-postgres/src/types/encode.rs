@@ -86,9 +86,9 @@ const JSONB_POWER: i64 = 131_071;
 ///
 /// Postgres forms a row whole, before it moves long values out of line, in one allocation of at
 /// most 1 GiB less a byte, and moves no value out of line near 1 GiB; past either it fails with
-/// an internal error (SQLSTATE `XX000`). It stores a row of 1,000,000,000 bytes, compressible or
-/// not, and the rest of a row, of fixed widths, numerics of at most 50 bytes and headers, takes
-/// far less than what lies between.
+/// an internal error, `XX000`. It stores a row of `1_000_000_000` bytes, compressible or not, and
+/// the rest of a row, of fixed widths, numerics of at most 50 bytes and headers, takes far less
+/// than what lies between.
 const MAX_ROW: usize = 1_000_000_000;
 
 /// Checks that the destination can store every value of `batch`'s columns as `columns` declares

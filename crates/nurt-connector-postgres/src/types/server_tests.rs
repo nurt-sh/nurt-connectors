@@ -579,9 +579,11 @@ fn stored(
         .map_err(|error| TestCaseError::fail(format!("COPY of {native}: {error}")))
 }
 
-/// Checks that `storable` refuses `values`, of `shape`, in a column of `native`, exactly where they
-/// are expected to be refused, then sends the server those it stores: all of them, or the rest
-/// where some are refused. Answers what was sent, and what each is expected to show as.
+/// What was sent of `values`, of `shape`, in a column of `native`, and what each is expected to
+/// show as.
+///
+/// `storable` is checked to refuse them exactly where they are expected to be refused; the server
+/// is sent those it stores, all of them or the rest where some are refused.
 fn sent(
     runtime: &Runtime,
     client: &Client,
