@@ -19,6 +19,16 @@ fuzzing = []
 # committed. The shipped binary leaves it out.
 certify = ["nurt-connector/certify"]
 
+# What a host spawns or reaches: the connector, served, and nothing else.
+[[bin]]
+name = "nurt-connector-postgres"
+
+# The same, its destination reading back what it published, for certification over the wire. A
+# build that does not ask for `certify` does not build it.
+[[bin]]
+name = "nurt-connector-postgres-certify"
+required-features = ["certify"]
+
 [dependencies]
 arrow-array.workspace = true # the batch a table writer is given
 arrow-buffer.workspace = true # a wide decimal's 256-bit values, and a column's buffers of values
@@ -26,8 +36,9 @@ arrow-schema.workspace = true # a batch's column types and fields
 bytes.workspace = true # a blob's bytes, and the buffer a value is encoded into
 futures-util.workspace = true # the sink a COPY's data is sent into, and the tests' reads out of one
 nurt-connector = { workspace = true, features = [
+  "serve",
   "sqlgen",
-] } # `Secret` and `ConnectorError`, and the SQL planner whose dialect this crate writes
+] } # `Secret` and `ConnectorError`, the SQL planner whose dialect this crate writes, and `Served`, which the binaries serve the connector through
 parking_lot.workspace = true # the pool's idle list
 percent-encoding.workspace = true # a connection string's escaped user, password and database
 postgres-protocol.workspace = true # the binary forms of the types binary COPY carries
@@ -52,6 +63,7 @@ nurt-connector = { workspace = true, features = [
   "strategy",
   "testing",
 ] } # draws the logical types the type table is tested over, and certifies the destination
+nurt-certify.workspace = true # certifies the binaries spawned and listening, reading back through them
 nurt-testkit.workspace = true # drawn batches of every type and encoding, and what their values mean
 proptest.workspace = true # the type table's property test
 rcgen.workspace = true # a CA the server does not use, for the tests of an untrusted certificate

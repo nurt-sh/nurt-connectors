@@ -1,5 +1,5 @@
-//! The connector's tests that go through its public surface, as the engine does, against a real
-//! server.
+//! The connector's tests that go through its public surface, its binaries among it, as the engine
+//! does, against a real server.
 
 #![forbid(unsafe_code)]
 
@@ -7,6 +7,10 @@
 mod certify;
 mod commit;
 mod session;
+mod shipped;
+// The certify binary, which certification over the wire reaches, is built with `certify` alone.
+#[cfg(feature = "certify")]
+mod wire;
 mod writer;
 
 use std::fs;

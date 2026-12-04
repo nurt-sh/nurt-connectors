@@ -123,8 +123,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: just test
 
-  # The destination certified in process against a Postgres in a container, at the majors the
-  # `test` job runs on Linux; the certification fails where the server cannot start.
+  # The destination certified against a Postgres in a container, at the majors the `test` job runs
+  # on Linux: in process, and its binary listening over mutual TLS; spawned, it skips, as this job
+  # sets up no sandbox on the runner. The certification fails where the server cannot start.
   certify:
     strategy:
       fail-fast: false

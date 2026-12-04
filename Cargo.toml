@@ -104,6 +104,11 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# A spawned connector's digest hashes its binary, which a debug build makes tens of megabytes;
+# optimised, the tests that spawn connectors hash it in a fraction of a second, not seconds.
+[profile.dev.package.sha2]
+opt-level = 3
+
 # Mutation testing: each mutant rebuilds and relinks the test binaries, which debug info only
 # slows, and incremental builds keep each job's rebuild to the crate the mutant is in.
 [profile.mutants]

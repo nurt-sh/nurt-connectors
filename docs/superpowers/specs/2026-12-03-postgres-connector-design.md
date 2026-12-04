@@ -615,7 +615,7 @@ difference is a finding, not something to tune away.
 
 | Role | Expected report |
 |---|---|
-| Destination | Every protocol and destination clause passes, with `K-DESTINATION`, from the certify binary. None is expected not to apply. |
+| Destination | Every protocol and destination clause passes, with `K-DESTINATION`, from the certify binary, but `P-CREDIT`, which does not apply: a destination grants credit, and spends none. No other is expected not to apply. |
 | Queried source | `S-CHECK`, `S-DISCOVER`, `S-PLAN`, `S-RESUME`, `S-PARTITION`, `S-STOP` and `K-SOURCE` pass. `S-BARRIER` and `S-ACK` do not apply. |
 | CDC source | The source clauses pass, `S-BARRIER` and `S-ACK` among them, against a slot of its own. `K-SOURCE` is unobserved, as ADR 0034 states for a source that cannot read again, so the verdict is `incomplete` by design and CI requires `--require partial` for this role alone. |
 

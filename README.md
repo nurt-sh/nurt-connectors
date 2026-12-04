@@ -22,13 +22,15 @@ Install the tools with `mise install --locked`, then:
 | `just lint` | rustfmt, clippy, typos, taplo, cargo-deny, `STYLE.md` against the engine's, and `committed` over the branch |
 | `just pins` | that each action in the workflows is pinned to the commit of the version beside it |
 | `just test` | unit, integration and doc tests |
-| `just certify` | the engine's certification of the Postgres destination, in process |
+| `just certify` | the engine's certification of the Postgres destination: in process, and its binary spawned and listening over mutual TLS |
 | `just coverage` | line and branch coverage, held to the engine's limits |
 | `just mutants-diff` | mutation testing of the change |
 | `just ready` | before a push: lint, pins, test and mutants-diff |
 | `just engine <args>` | one of the engine's `xtask` commands, run from the pinned commit |
 
 `just --list` shows every recipe. Integration tests that need a database start one in a container,
-so they need a container runtime.
+so they need a container runtime. On Linux, a binary certified spawned runs in the sandbox nurt
+ships, bubblewrap; where none can be made, that certification skips, unless
+`NURT_REQUIRE_SANDBOX=1` makes it fail.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and the definition of done.

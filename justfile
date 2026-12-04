@@ -132,14 +132,17 @@ test *args:
     cargo nextest run --workspace --all-features --no-tests pass {{ args }}
     cargo test --workspace --all-features --doc
 
-# Certify the Postgres destination in process, every clause read back through its own read-back,
-# against one Postgres server for the whole run as `test` has it: NURT_POSTGRES_VERSION picks its
-# major. Extra arguments go to nextest
+# Certify the Postgres destination in its three placements: in process, read back through its own
+# read-back; and its certify binary spawned for each connection, sandboxed where a sandbox can be
+# made (NURT_REQUIRE_SANDBOX=1 fails where none can), and listening over mutual TLS, read back
+# through the binary itself, beside the shipped binary spawned, which reads back nothing. Against
+# one Postgres server for the whole run as `test` has it: NURT_POSTGRES_VERSION picks its major.
+# Extra arguments go to nextest
 certify *args:
     #!/usr/bin/env bash
     set -euo pipefail
     source scripts/postgres-server.sh
-    cargo nextest run -p nurt-connector-postgres --features certify --test it -E 'test(/^certify::/)' {{ args }}
+    cargo nextest run -p nurt-connector-postgres --features certify --test it -E 'test(/^(certify|wire)::/)' {{ args }}
 
 # Measure line and branch coverage of the code that ships, with the integration tests among those
 # that run, the tests, the benches, the fixtures they build on and the testkit (test infrastructure,

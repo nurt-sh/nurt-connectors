@@ -1,15 +1,16 @@
-//! A real Postgres for the tests of this repository's connectors, and the probe their
-//! certification reads a destination through.
+//! A real Postgres for the tests of this repository's connectors, and their certification in each
+//! placement.
 //!
 //! [`Postgres::shared`] gives a test the server of its process: a container started from the
 //! container CLI, or the server `NURT_TEST_POSTGRES_URL` names. Each test takes a [`Database`] of
-//! its own from it, and may reach it through a [`Proxy`] that cuts its connections. A
-//! [`ReadingProbe`] reads back what a destination published, through its own read-back.
+//! its own from it, and may reach it through a [`Proxy`] that cuts its connections.
+//! [`certify`] reaches a connector to certify: a [`ReadingProbe`](certify::ReadingProbe) reads
+//! back what a destination published in process, [`certify::spawned`] spawns a connector's binary
+//! as a host does, and [`certify::listening`] starts one listening over mutual TLS.
 
 #![forbid(unsafe_code)]
 
-mod certify;
+pub mod certify;
 mod postgres;
 
-pub use certify::ReadingProbe;
 pub use postgres::{Cut, Database, Login, Postgres, Proxy, Refused};

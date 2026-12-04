@@ -16,6 +16,9 @@ arrow-array.workspace = true # the batches a probe reads back, which the engine'
 nurt-connector = { workspace = true, features = [
   "testing",
 ] } # the probe certification reads a destination through, and the read-back it reads with
+nurt-certify.workspace = true # the target certification reaches a connector's binary through, spawned or listening
+nurt-host.workspace = true # the sandbox a spawned binary runs in
+nurt-testkit.workspace = true # the CA and certificates a listening binary serves with, and the guard that ends it with the test
 parking_lot.workspace = true # the cut a proxy holds armed, a lock that is never held across an await
 rcgen.workspace = true # the test CA and server certificate
 serde_json.workspace = true # the configuration a probe's destination connects with
