@@ -54,9 +54,17 @@ one server. A test that restarts a server takes one of its own, `Postgres::dedic
 run's server is not.
 
 **Nothing outlives its run,** which the testkit sees to itself, as a library's reaper would. A
-container runs with `--rm` and a label naming the process that owns it. A watchdog removes it
-once that process ends, however it ends; each start sweeps away labelled containers whose owner
-is gone; and the binary removes its container when the recipe that started it ends or is killed.
+container runs with a label naming the process that owns it, and without `--rm`, so one whose
+server ends while it starts keeps what it wrote, which the start reports at once. A watchdog
+removes the container, its volume and its private directory, which holds its CA, its server's
+key and its `pg_hba.conf`, once that process ends, however it ends; each start sweeps away the
+labelled containers and volumes, and the private directories, whose owner is gone; and the binary
+removes its container when the recipe that started it ends or is killed.
+
+An owner is told by its process id, which the sweep looks up in its own pid namespace. The
+testkit assumes that the processes sharing a runtime's daemon share one pid namespace, as on a
+developer's machine or a CI runner: a job in another namespace sharing the daemon would find a
+live owner gone, and remove its server mid-run.
 
 **The testkit is test infrastructure.** Coverage and mutation testing leave it out, as the
 engine leaves out its simulation: run against one server, its own start-up and refusals are never
@@ -77,5 +85,5 @@ reached.
   container's owner, the sweep at each start, and the parsing of the CLI's output, where a
   library would hand back an API's types. Each command it runs is one an operator can type to
   see what it sees.
-- A container whose owner and watchdog are both killed outright is left running until the next
-  start of the testkit sweeps it away.
+- A container whose owner and watchdog are both killed outright is left running, its private
+  directory with it, until the next start of the testkit sweeps both away.

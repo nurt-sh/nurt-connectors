@@ -1,9 +1,14 @@
-//! What removes a container of the testkit, its named volume and its files once the process that
-//! started them is gone: a watchdog each start leaves running, and a sweep each start makes of
-//! what an earlier process left.
+//! What removes a container of the testkit, its named volume and its private directory once the
+//! process that started them is gone: a watchdog each start leaves running, and a sweep each start
+//! makes of what an earlier process left.
+//!
+//! An owner is told by its process id, looked up in this process's own pid namespace: the
+//! processes that share a runtime's daemon are taken to share one pid namespace (ADR 0003).
 
 use std::{
+    env,
     ffi::OsStr,
+    fs,
     os::unix::process::CommandExt as _,
     path::Path,
     process::{self, Stdio},
@@ -41,7 +46,7 @@ pub(super) fn watch(container: &Container, owner: u32) -> Result<(), SetupError>
 }
 
 /// Removes the containers of processes that are gone, which their own cleanup did not, then their
-/// named volumes, which no container then holds.
+/// named volumes, which no container then holds, then their private directories.
 pub(super) async fn sweep(runtime: &OsStr) {
     let filter = format!("label={LABEL}");
     let containers = run(
@@ -74,9 +79,28 @@ pub(super) async fn sweep(runtime: &OsStr) {
             run(runtime, &["volume", "rm", "--force", name]).await.ok();
         }
     }
+    sweep_directories(&env::temp_dir()).await;
 }
 
-/// Whether `name`, a container's or a volume's of the testkit, was left by a process that is gone.
+/// Removes the private directories in `root` of processes that are gone, each holding a CA, a
+/// server's key and its `pg_hba.conf`, which their watchdog would have removed had it lived.
+///
+/// Only a directory goes, never what a link of its name leads to.
+pub(super) async fn sweep_directories(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        let name = entry.file_name();
+        if directory && left(&name.to_string_lossy()).await {
+            fs::remove_dir_all(entry.path()).ok();
+        }
+    }
+}
+
+/// Whether `name`, a container's, a volume's or a private directory's of the testkit, was left by
+/// a process that is gone.
 async fn left(name: &str) -> bool {
     match owner_of(name) {
         Some(owner) => owner != process::id() && !is_alive(owner).await,
@@ -84,22 +108,24 @@ async fn left(name: &str) -> bool {
     }
 }
 
-/// The process a container's or a volume's name says started it.
+/// The process a container's, a volume's or a private directory's name says started it.
 pub(super) fn owner_of(name: &str) -> Option<u32> {
     let (owner, _) = name.strip_prefix(NAME_PREFIX)?.split_once('-')?;
     owner.parse().ok()
 }
 
-/// Whether the process is running.
+/// Whether the process is running, whoever's it is.
 ///
-/// Where that cannot be told, it is: a container is never removed on a guess.
+/// Where that cannot be told, it is: nothing is removed on a guess.
 pub(super) async fn is_alive(owner: u32) -> bool {
     if Path::new("/proc/self").exists() {
         return Path::new(&format!("/proc/{owner}")).exists();
     }
-    let status = Command::new("sh")
-        .args(["-c", "kill -0 \"$1\"", "sh", &owner.to_string()])
+    // `ps` lists another user's process, which `kill -0` is refused to signal.
+    let status = Command::new("ps")
+        .args(["-p", &owner.to_string()])
         .stdin(Stdio::null())
+        .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .status()

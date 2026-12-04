@@ -12,19 +12,18 @@ use std::{
     time::Duration,
 };
 
-use tokio::{
-    process::Command,
-    time::{self, Instant},
-};
+use tokio::{process::Command, time};
 
 use self::cleanup::{sweep, watch};
+use self::ready::wait_ready;
 use super::{
-    Credentials, Failure, Target, URL_VARIABLE, connect,
+    Credentials, Failure, Target, URL_VARIABLE,
     error::{CommandError, SetupError},
     tls, token,
 };
 
 mod cleanup;
+mod ready;
 #[cfg(test)]
 mod tests;
 
@@ -275,6 +274,7 @@ pub(super) async fn start(
         image,
         owner,
         purpose,
+        settings: purpose.settings(),
         data: data_directory(major),
     };
     let started = match watch(&container, owner) {
@@ -312,6 +312,8 @@ struct Launching {
     image: String,
     owner: u32,
     purpose: Purpose,
+    /// The settings the server runs with beyond its image's defaults, its purpose's.
+    settings: &'static [&'static str],
     /// Where its image keeps the server's data.
     data: &'static str,
 }
@@ -376,10 +378,11 @@ async fn run_container(
     let label = format!("{LABEL}={}", launching.owner);
     let mut command = Command::new(&container.runtime);
     command
+        // Without `--rm`, so a container that ends while it starts keeps what it wrote until it
+        // is removed, as `remove`, the watchdog and the sweep remove it.
         .args([
             "run",
             "--detach",
-            "--rm",
             "--name",
             &container.name,
             "--label",
@@ -409,7 +412,7 @@ async fn run_container(
         Purpose::Test | Purpose::Bench => START_SCRIPT.to_owned(),
     };
     command.args(["--entrypoint", "sh", &launching.image, "-c", &script, "sh"]);
-    for setting in launching.purpose.settings() {
+    for setting in launching.settings {
         command.args(["-c", setting]);
     }
     command.env("POSTGRES_PASSWORD", password);
@@ -431,33 +434,6 @@ fn free_port() -> Result<u16, SetupError> {
         .and_then(|listener| listener.local_addr())
         .map(|address| address.port())
         .map_err(SetupError::FreePort)
-}
-
-/// Waits until the server answers on its port, which it does only after the image has set it up.
-async fn wait_ready(target: &Target, container: &Container) -> Result<(), SetupError> {
-    let deadline = Instant::now() + READY_LIMIT;
-    loop {
-        let attempt = time::timeout(ATTEMPT_LIMIT, connect(target, "postgres")).await;
-        let reason = match attempt {
-            Ok(Ok(_)) => return Ok(()),
-            Ok(Err(error)) => error.to_string(),
-            Err(_) => format!("no answer in {ATTEMPT_LIMIT:?}"),
-        };
-        if Instant::now() >= deadline {
-            let logs = run(
-                &container.runtime,
-                &["logs", "--tail", "30", &container.name],
-            )
-            .await
-            .unwrap_or_default();
-            return Err(SetupError::NotReady {
-                limit: READY_LIMIT,
-                last: reason,
-                logs,
-            });
-        }
-        time::sleep(Duration::from_millis(250)).await;
-    }
 }
 
 /// Runs the runtime with `arguments`; its standard output, or its standard error where it fails.

@@ -47,6 +47,16 @@ pub(crate) enum SetupError {
     /// The process that removes the container when this one ends could not start.
     #[error("starting the process that cleans up failed: {0}")]
     Watchdog(io::Error),
+    /// The server's container ended before the server answered.
+    #[error(
+        "the Postgres server's container ended with code {code} before the server answered \
+         (last: {last})\n{logs}"
+    )]
+    Exited {
+        code: i64,
+        last: String,
+        logs: String,
+    },
     /// The server did not answer within the time allowed.
     #[error("the Postgres server did not answer in {limit:?} (last: {last})\n{logs}")]
     NotReady {
