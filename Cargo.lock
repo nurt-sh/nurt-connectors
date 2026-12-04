@@ -1905,6 +1905,7 @@ dependencies = [
  "connectors-testkit",
  "criterion",
  "futures-util",
+ "log",
  "nurt",
  "nurt-certify",
  "nurt-connector",
@@ -1928,6 +1929,7 @@ dependencies = [
  "tokio-postgres",
  "tokio-postgres-rustls",
  "tokio-rustls",
+ "tracing",
  "url",
 ]
 

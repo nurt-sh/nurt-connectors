@@ -55,6 +55,10 @@ rusqlite = { version = "0.41.1", default-features = false, features = [
   "bundled",
 ] } # reads by SQL the tables the engine's SQLite destination keeps, in the differential test: its tombstones too, which its read-back refuses
 tempfile = "3.27.0" # the directories a test's SQLite databases, files and copied binaries live in, removed with it
+tracing = { version = "0.1.44", default-features = false, features = [
+  "std",
+] } # the subscriber the secret scan hears every span and event of the engine and the connector with
+log = "0.4.35" # the logger the secret scan hears the driver's log with
 
 # What the connector's benches are timed with, as the engine's are.
 criterion = { version = "0.8.2", default-features = false, features = [

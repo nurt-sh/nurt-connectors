@@ -82,9 +82,11 @@ nurt-connector-reference.workspace = true # the sources the pipelines load from,
 nurt-host.workspace = true # whether the sandbox a host spawns the binary in can be made here
 nurt-testkit.workspace = true # drawn batches of every type and encoding, what their values mean, and a listening binary's certificates
 proptest.workspace = true # the type table's and the differential test's properties
-rcgen.workspace = true # a CA the server does not use, for the tests of an untrusted certificate
+rcgen.workspace = true # a CA the server does not use, for the tests of an untrusted certificate, and the client key the secret scan plants
 rusqlite.workspace = true # reads the SQLite destination's tables by SQL, its tombstones among them
 tempfile.workspace = true # a test's SQLite databases and source files, and the directory a spawned binary is found in
+tracing.workspace = true # hears every span and event, for the secret scan
+log.workspace = true # hears the driver's log, for the secret scan
 serde_json.workspace = true # the configuration as JSON, and its schema
 tokio = { workspace = true, features = [
   "io-util",
