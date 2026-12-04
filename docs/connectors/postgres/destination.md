@@ -204,6 +204,43 @@ takes, and one of `sh.nurt.postgres:pipeline/<pipeline>/<schema>`, which every c
 a pipeline's sessions takes first. Each is the `hashtextextended` of its text, and shows in
 `pg_locks` as an advisory lock. A flush takes neither, so table writers stage at once.
 
+The schema's lock is held for the whole of what takes it. A widen of a column rewrites the table
+and its indexes, unless it only grows a `numeric`'s precision, under an exclusive lock that
+blocks the table's readers too; a discard deletes all that an earlier attempt staged. While
+either runs, every other pipeline of the schema waits for the lock to open a session, change a
+table, open a table writer, discard, or drop or swap a table, and so does `check`: each wait ends
+at `timeouts.lock` as `lock_timeout`, which the engine retries while its retry policy allows. A
+widen of a large table needs `timeouts.statement`, and the engine's `connector_wait`
+(`EngineConfig::connector_wait`, 30 minutes by default), raised past how long it takes, or it is
+cancelled and tried again from its start. Give a pipeline with large tables a schema of its own.
+
+## Readers
+
+The destination's role owns the tables it creates, so another role reads them only by a grant.
+Grant it as the role creates them, by the role's default privileges in the schema, which its
+owner or a superuser sets:
+
+```sql
+ALTER DEFAULT PRIVILEGES FOR ROLE nurt_loader IN SCHEMA loads GRANT SELECT ON TABLES TO analyst;
+```
+
+This grants the destination's own tables too, staging and catalog, which hold nothing a reader
+needs.
+
+- **A replace load makes a new table.** Each load of a `replace` stream fills a new generation
+  table, and the commit that ends it drops the table and renames the generation to it. A grant,
+  an index, a trigger or a row security policy made by hand on the table goes with it; the
+  default privileges above are applied to each generation as it is created, so they carry over.
+- **A view blocks a drop.** Postgres does not drop a table a view or another object depends on,
+  so a replace's swap, and the drop of a table whose stream is reset or removed, fail as a
+  `Config` error coded `table_has_dependents`, and the run ends. Drop such a view before the load
+  and create it again after it, or have it read a table that appends or merges.
+- **A view does not block a widen.** Postgres does not change the type of a column a view or a
+  rule reads, or a trigger's or a policy's definition names: the destination answers such a
+  widen as a `Data` error coded `schema_conflict`, and the engine keeps the column as it is and
+  routes the values it cannot hold to a variant column, as it does any widen the destination
+  cannot make ([types](types.md#widening-a-column)).
+
 ## What each write mode makes
 
 A stream's write mode decides what a commit does with what was staged. Each commit is one

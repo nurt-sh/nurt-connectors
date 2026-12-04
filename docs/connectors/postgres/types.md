@@ -77,6 +77,17 @@ A column already wider than a batch's values is left as it is: a `bigint` column
 values, and a `numeric(12,4)` one takes `decimal(10, 2)` values. A column is never narrowed or
 rounded. Any other change of a column's type goes as the stream's schema policy says.
 
+- **A widen rewrites the table.** Every widen but one that only grows a `numeric`'s precision
+  rewrites the table and its indexes, under an exclusive lock that blocks its readers too, and
+  holds the schema's lock while it runs: other pipelines of the schema cannot open sessions or
+  table writers meanwhile, and fail at `timeouts.lock`. A widen of a large table needs
+  `timeouts.statement`, and the engine's `connector_wait`, raised past how long it takes. Give a
+  pipeline with large tables a schema of its own ([locks](destination.md#locks)).
+- **A column a view reads does not widen.** Postgres does not change the type of a column a
+  view or a rule reads, or a trigger's or a policy's definition names: the destination answers
+  the widen as a `Data` error coded `schema_conflict`, and the engine keeps the column as it is
+  and routes the values it cannot hold to a variant column ([readers](destination.md#readers)).
+
 ## Refused values
 
 A flush stages all of its batch or none of it. Before a byte of a batch is sent, the destination
