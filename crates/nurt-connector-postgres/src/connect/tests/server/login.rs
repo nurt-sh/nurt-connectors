@@ -7,6 +7,25 @@ use serde_json::json;
 use super::{configuration, dial, trusting};
 use crate::ConnectionConfig;
 
+/// A login that must bind to the TLS channel logs in, which it does only with
+/// `SCRAM-SHA-256-PLUS` and the channel's binding passed up through the stream that watches the
+/// login.
+#[tokio::test]
+async fn a_login_bound_to_the_tls_channel_logs_in() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let verified = trusting(&database);
+    for tls in [verified, json!({ "mode": "require" })] {
+        let mut config = configuration(&database, "localhost", &tls);
+        config.login.channel_binding = crate::ChannelBinding::Require;
+        let client = dial(&config).await.expect("a login bound to the channel");
+        let row = client.query_one("SELECT 1", &[]).await.expect("an answer");
+        assert_eq!(row.get::<_, i32>(0), 1, "{tls}");
+    }
+}
+
 #[tokio::test]
 async fn a_wrong_password_is_an_auth_error_that_does_not_quote_it() {
     let Some(postgres) = Postgres::shared().await else {

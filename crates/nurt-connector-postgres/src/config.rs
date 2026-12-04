@@ -186,6 +186,15 @@ impl ConnectionConfig {
             ));
         }
         self.tls.validate()?;
+        if self.tls.mode == TlsMode::Disable
+            && self.login.channel_binding == ChannelBinding::Require
+        {
+            return Err(refusal(
+                CONNECTION_AMBIGUOUS,
+                "login.channel_binding require binds the login to a TLS channel, and tls.mode \
+                 disable makes none",
+            ));
+        }
         if let Some(dsn) = &self.dsn {
             return parse_dsn(dsn.expose(), self.tls.mode);
         }

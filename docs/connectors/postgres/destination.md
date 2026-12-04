@@ -128,7 +128,7 @@ A configuration is refused when the destination is configured, before any connec
 | Code | Where |
 |---|---|
 | `connection_missing` | Neither `dsn` nor `host` is given; or neither names a user, which is refused at the first connection, before it is made |
-| `connection_ambiguous` | Both `dsn` and a field of the connection; a `dsn` whose `sslmode` is weaker than `tls.mode`; `tls.ca` with `tls.mode` `require`, which uses no root; TLS material with `tls.mode` `disable` |
+| `connection_ambiguous` | Both `dsn` and a field of the connection; a `dsn` whose `sslmode` is weaker than `tls.mode`; `tls.ca` with `tls.mode` `require`, which uses no root; TLS material, or `login.channel_binding` `require`, with `tls.mode` `disable` |
 | `dsn_invalid` | A `dsn` that is not such a URL, or holds a parameter other than one `sslmode` |
 | `plaintext_refused` | `tls.mode` `disable` without `allow_plaintext` |
 | `tls_ca_missing` | `tls.mode` `verify-ca` without `tls.ca` |

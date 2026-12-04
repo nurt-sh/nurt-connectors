@@ -620,6 +620,37 @@ fn verify_ca_needs_a_ca_of_its_own() {
         .expect("verify-full checks the name against the system's roots");
 }
 
+/// A login bound to the TLS channel needs one: under `disable`, `require` would fail every login.
+#[test]
+fn a_required_channel_binding_needs_tls() {
+    let plain = |binding: &str| {
+        json!({
+            "host": "h", "allow_plaintext": true, "tls": {"mode": "disable"},
+            "login": {"channel_binding": binding},
+        })
+    };
+    refused(plain("require"), CONNECTION_AMBIGUOUS, &[]);
+    let error = config(plain("require"))
+        .resolved()
+        .expect_err("a binding with no channel");
+    assert!(
+        error.to_string().contains("login.channel_binding"),
+        "{error}"
+    );
+    for binding in ["prefer", "disable"] {
+        config(plain(binding))
+            .resolved()
+            .expect("a binding that does not need a channel");
+    }
+    for mode in ["verify-full", "require"] {
+        config(json!({
+            "host": "h", "tls": {"mode": mode}, "login": {"channel_binding": "require"},
+        }))
+        .resolved()
+        .expect("a binding over TLS");
+    }
+}
+
 #[test]
 fn require_without_a_ca_is_taken() {
     config(json!({"host": "h", "tls": {"mode": "require"}}))
