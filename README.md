@@ -33,6 +33,8 @@ Install the tools with `mise install --locked`, then:
 so they need a container runtime. On Linux, a binary certified spawned runs in the sandbox nurt
 ships, bubblewrap; where none can be made, that certification skips, unless
 `NURT_REQUIRE_SANDBOX=1` makes it fail. The check of the shipped binary builds a release, so it
-runs only where `NURT_CHECK_SHIPPED=1` asks, as `just shipped` does: `just test` skips it.
+runs only where `NURT_CHECK_SHIPPED=1` asks, as `just shipped` does: `just test` skips it. The test
+that fills a disk starts a server of its own, whose tables sit on a small tmpfs, so it runs only
+where `NURT_TEST_POSTGRES_TMPFS=1` asks: `just test` skips it too.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and the definition of done.

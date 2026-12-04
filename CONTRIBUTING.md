@@ -19,6 +19,11 @@ applies here as it does there. This file holds what is this repository's own.
 - Run `just ready` before pushing: lint, pins, tests and mutation testing of your change, which CI does
   not repeat. CI runs `just lint`, `just pins`, `just test`, `just certify`, `just shipped` and
   `just coverage`.
+- Variables steer the tests that need more than a build. `NURT_REQUIRE_POSTGRES=1` and
+  `NURT_REQUIRE_SANDBOX=1` make a test fail, not skip, where no database or sandbox can be had.
+  `NURT_CHECK_SHIPPED=1` runs the check of the shipped binary, which builds a release.
+  `NURT_TEST_POSTGRES_TMPFS=1` runs the test that fills a disk, on a server of its own whose
+  tables sit on a small tmpfs.
 - The engine is pinned to one commit, named once in `Cargo.toml`. A change of the pin moves
   `STYLE.md` with it, in the same commit: `just style-check` fails while they differ.
 

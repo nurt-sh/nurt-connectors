@@ -123,8 +123,9 @@ fuzz target seconds="60":
     cargo +{{ nightly }} fuzz run {{ target }} --target "$(rustc -vV | sed -n 's/host: //p')" "${corpora[@]}" -- "${options[@]}"
 
 # Run the test suite against one Postgres server for the whole run: the testkit's binary starts
-# one where NURT_TEST_POSTGRES_URL names none. Extra arguments go to nextest; a crate with no tests
-# yet passes
+# one where NURT_TEST_POSTGRES_URL names none. The test that fills a disk starts a server of its own
+# on a small tmpfs, and runs only where NURT_TEST_POSTGRES_TMPFS=1 asks. Extra arguments go to
+# nextest; a crate with no tests yet passes
 test *args:
     #!/usr/bin/env bash
     set -euo pipefail

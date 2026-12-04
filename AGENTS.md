@@ -13,4 +13,5 @@ vocabulary and the definition of done, which `just lint` enforces in part.
   start, unless `NURT_REQUIRE_POSTGRES=1` makes it fail. A test that spawns a binary in the
   sandbox skips where none can be made, unless `NURT_REQUIRE_SANDBOX=1` makes it fail. The check
   of the shipped binary builds a release, and runs only where `NURT_CHECK_SHIPPED=1` asks, as
-  `just shipped` does.
+  `just shipped` does. The test that fills a disk starts a server of its own, whose tables sit on
+  a small tmpfs, and runs only where `NURT_TEST_POSTGRES_TMPFS=1` asks.
