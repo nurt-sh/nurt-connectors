@@ -163,9 +163,13 @@ would pass Postgres's 63 bytes is written as `_nurt_fit_` and a hash of the whol
 The destination indexes a staging table by who staged its rows, `_nurt_staged__…`, while a
 table appends, and a keyed table and its staging by the key, `_nurt_key__…`. A commit drops what
 it published from staging, and a newer session of the pipeline drops what an older one staged
-and never committed. A commit that merges first runs `ANALYZE` on the staging tables it publishes
-from, so Postgres plans the merge from the rows the commit staged, not from statistics taken
-before they were there.
+and never committed. A commit that staged rows into a table that merges, or a change stream's,
+first runs `ANALYZE` on the staging tables it publishes from, inside its transaction, so Postgres
+plans the publish from the rows the commit staged, not from statistics taken before they were
+there. A table that only appends is not analyzed. The cost is small beside the load, but
+`ANALYZE` conflicts with a running `VACUUM` of the same staging table, so a commit
+may wait behind one, up to `timeouts.lock`, and then fails as `lock_timeout`, which the engine
+retries.
 
 ### Columns it adds
 
@@ -211,6 +215,12 @@ An error's kind tells the engine what to do, and its code tells an operator what
 Postgres's own message is kept only where its class names schema objects and conditions; any
 other is described by its `SQLSTATE` and the name of its condition, since Postgres's text may
 quote a value. No error holds a secret or any part of a connection string.
+
+A server words its refusal of a login with the role or the database the connection logs in as,
+which are parts of a connection string, so a refused login is never told in the server's words:
+only its `SQLSTATE` and the name of its condition, such as `28P01 invalid_password`, and, for a
+role that lacks `CONNECT` on the database, the grant to make. The configuration's own debug output
+names no part of a connection either.
 
 | Kind | Codes | What the engine does |
 |---|---|---|
