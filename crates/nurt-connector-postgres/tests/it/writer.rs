@@ -147,6 +147,22 @@ impl Loading {
     fn epoch(&self) -> u64 {
         self.opened.epoch.0
     }
+
+    /// Whether the index a commit finds the staged rows of `table` by exists.
+    async fn staged_index(&self, table: &str) -> bool {
+        let found: i64 = self
+            .database
+            .admin()
+            .await
+            .query_one(
+                "SELECT count(*) FROM pg_class WHERE relkind = 'i' AND relname = $1",
+                &[&format!("_nurt_staged___nurt_staging__{table}")],
+            )
+            .await
+            .expect("the catalog answers")
+            .get(0);
+        found == 1
+    }
 }
 
 fn table(name: &str) -> TableRef {
@@ -540,6 +556,93 @@ async fn a_table_another_pipeline_owns_has_no_writer() {
     };
     assert_eq!(error.kind(), ConnectorErrorKind::Config);
     assert_eq!(error.code(), Some("table_owned"));
+}
+
+#[tokio::test]
+async fn a_second_writer_of_a_table_waits_for_no_flush() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut loading = Loading::new(postgres, |config| {
+        config["timeouts"] = json!({ "lock": "1s" });
+    })
+    .await;
+    let t = table("t");
+    loading
+        .create(
+            &t,
+            &[("id", LogicalType::Int64), ("name", LogicalType::Utf8)],
+        )
+        .await;
+    let mut first = loading.writer(&t).await;
+    first.write(SegmentId(1), named(&[1])).await.unwrap();
+    // A flush of `t` in flight, as another writer's would be: its `COPY` holds this lock.
+    let admin = loading.database.admin().await;
+    admin
+        .batch_execute("BEGIN; LOCK TABLE \"_nurt_staging__t\" IN ROW EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let mut second = loading
+        .opened
+        .session
+        .writer(&t)
+        .await
+        .expect("a second table writer, which waits for no flush");
+    admin.batch_execute("COMMIT").await.unwrap();
+    second.write(SegmentId(2), named(&[2])).await.unwrap();
+    first.flush().await.expect("the flush stages");
+    second.flush().await.expect("the flush stages");
+    assert_eq!(loading.staged_count("t").await, 2);
+}
+
+#[tokio::test]
+async fn a_schema_change_readies_its_table_again() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut loading = Loading::new(postgres, |_| {}).await;
+    let (t, u) = (table("t"), table("u"));
+    for each in [&t, &u] {
+        loading.create(each, &[("id", LogicalType::Int64)]).await;
+        loading.writer(each).await;
+        assert!(loading.staged_index(&each.name).await, "readied");
+    }
+    loading
+        .database
+        .admin()
+        .await
+        .batch_execute(
+            "DROP INDEX \"_nurt_staged___nurt_staging__t\", \"_nurt_staged___nurt_staging__u\"",
+        )
+        .await
+        .expect("the indexes are dropped");
+    loading.writer(&t).await;
+    assert!(
+        !loading.staged_index("t").await,
+        "a readied table is not readied again"
+    );
+    let add = TableChange::AddColumn {
+        table: t.clone(),
+        field: Field::new("name", LogicalType::Utf8, true),
+    };
+    loading.opened.session.apply_schema(&add).await.unwrap();
+    let mut writer = loading.writer(&t).await;
+    assert!(
+        loading.staged_index("t").await,
+        "a changed table is readied again"
+    );
+    loading.writer(&u).await;
+    assert!(
+        !loading.staged_index("u").await,
+        "an unchanged table stays readied"
+    );
+    writer.write(SegmentId(1), named(&[1])).await.unwrap();
+    writer.flush().await.expect("the flush stages");
+    let epoch = loading.epoch();
+    assert_eq!(
+        loading.staged("t", "id, name", "id").await,
+        [format!("(loading,{epoch},1,,1,n1)")]
+    );
 }
 
 #[tokio::test]

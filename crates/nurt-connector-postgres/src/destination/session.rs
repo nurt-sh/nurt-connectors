@@ -9,13 +9,14 @@ mod owners;
 mod tests;
 mod writer;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{self, SqlPlanner, SqlValue, Statement};
 use nurt_connector::{
-    ConnectorErrorKind, Epoch, Fence, GenerationId, PipelineId, SegmentId, SegmentSet, StateRecord,
+    ConnectorErrorKind, Epoch, Fence, GenerationId, MergeKey, PipelineId, SegmentId, SegmentSet,
+    StateRecord,
 };
 use parking_lot::Mutex;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
@@ -39,7 +40,18 @@ pub struct PostgresSession {
     pipeline: PipelineId,
     epoch: Epoch,
     written: Written,
+    /// The tables a table writer was readied for, which a later one of the same table is not,
+    /// until a schema change of the table.
+    ///
+    /// Readying is idempotent, so once a session is enough, and readying again would wait: in
+    /// Postgres, `CREATE INDEX IF NOT EXISTS` takes a `SHARE` lock on the staging table, which
+    /// waits for every flush of it in flight. Like the connection, it is changed only under the
+    /// session's `&mut`, so two table writers of one table opened at once ready it once.
+    readied: HashSet<Readied>,
 }
+
+/// What readying a table reads of it: its name, the generation it fills and how it merges.
+type Readied = (Arc<str>, Option<GenerationId>, Option<MergeKey>);
 
 fn not_yet(message: &str) -> ConnectorError {
     ConnectorError::new(ConnectorErrorKind::Unsupported, message)
@@ -273,6 +285,7 @@ impl PostgresSession {
                 pipeline,
                 epoch: fence.epoch,
                 written: Written::default(),
+                readied: HashSet::new(),
             },
             epoch: fence.epoch,
             landed: fence.landed,
@@ -286,6 +299,8 @@ impl Session for PostgresSession {
     type Writer = PostgresWriter;
 
     async fn apply_schema(&mut self, change: &TableChange) -> Result<()> {
+        let changed_name = &change.table().name;
+        self.readied.retain(|(name, ..)| name != changed_name);
         let planner = &*self.planner;
         let tx = begin(&mut self.client).await?;
         serialize(&tx, &self.schema).await?;
@@ -313,12 +328,20 @@ impl Session for PostgresSession {
     }
 
     async fn writer(&mut self, table: &TableRef) -> Result<PostgresWriter> {
-        let tx = begin(&mut self.client).await?;
-        serialize(&tx, &self.schema).await?;
-        writer::ready(&tx, &self.planner, &self.pipeline, self.epoch, table).await?;
-        tx.commit()
-            .await
-            .map_err(failed("readying a table writer"))?;
+        let readied = (
+            Arc::clone(&table.name),
+            table.generation,
+            table.merge.clone(),
+        );
+        if !self.readied.contains(&readied) {
+            let tx = begin(&mut self.client).await?;
+            serialize(&tx, &self.schema).await?;
+            writer::ready(&tx, &self.planner, &self.pipeline, self.epoch, table).await?;
+            tx.commit()
+                .await
+                .map_err(failed("readying a table writer"))?;
+            self.readied.insert(readied);
+        }
         Ok(PostgresWriter::new(
             self.staging.clone(),
             Arc::clone(&self.planner),
