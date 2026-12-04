@@ -60,9 +60,9 @@ the flushes of those before. A commit that drops a table, or swaps a generation 
 the session forget it. The rest of readying a table creates only what is missing, so on a table
 already readied it waits on no flush.
 
-**A commit is one transaction on the session's connection,** with `synchronous_commit` on: the
-pipeline's lock, the schema's where it drops or swaps, the fence row, then publishing, the
-pipeline's state and its receipt. The receipt is returned only once Postgres answers the
+**A commit is one transaction on the session's connection,** with `synchronous_commit` at least
+`on`: the pipeline's lock, the schema's where it drops or swaps, the fence row, then publishing,
+the pipeline's state and its receipt. The receipt is returned only once Postgres answers the
 `COMMIT`.
 
 ## Consequences
