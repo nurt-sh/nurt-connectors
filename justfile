@@ -29,8 +29,9 @@ fmt:
 # Run every static check CI runs, apart from the pins' (`pins`), which CI runs in a job of its own
 lint: checks commits
 
-# Fail when a workspace's lockfile, the fuzzing crate's and the examples' included, is behind its manifests. It runs
-# before any other cargo command, since each would bring the lockfile up to date instead
+# Fail when a workspace's lockfile, the fuzzing crate's and the examples' included, is behind its
+# manifests. It runs before any other cargo command, since each would bring the lockfile up to
+# date instead
 locked:
     cargo metadata --locked --format-version 1 > /dev/null
     cargo metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
@@ -38,7 +39,7 @@ locked:
 
 # Every static check that needs no credential: these build and run the workspace's and its
 # dependencies' code
-checks: locked style-check
+checks: locked style-check compose-check
     cargo fmt --all --check
     taplo fmt --check
     typos
@@ -48,6 +49,8 @@ checks: locked style-check
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
     RUSTFLAGS="-D warnings" cargo hack check --workspace --each-feature --no-dev-deps
     actionlint
+    shellcheck .github/sandbox.sh
+    shellcheck --shell=bash scripts/postgres-server.sh
 
 # Check that each action is pinned to the commit of the version beside it; GITHUB_TOKEN, where
 # set, keeps the lookups within GitHub's rate limit. CI runs this in a job of its own, the only
@@ -97,12 +100,36 @@ engine-checkout:
 engine *args: engine-checkout
     cargo run --quiet --manifest-path target/engine/xtask/Cargo.toml -- {{ args }}
 
-# Fail when STYLE.md differs from the engine's at the pinned commit
+# Fail when STYLE.md differs from the engine's at the pinned commit, or when a document names
+# the engine at another commit: a `nurt-sh/nurt/blob/<commit>` link or an examples manifest's
+# `rev`. The lockfiles follow their manifests (`locked`), and the plans under docs/superpowers
+# record the commit each was written at
 style-check: engine-checkout
     #!/usr/bin/env bash
     set -euo pipefail
     cmp --quiet STYLE.md target/engine/STYLE.md || {
         echo "STYLE.md differs from the engine's at the pinned commit: copy target/engine/STYLE.md over it, in the commit that moves the pin" >&2
+        exit 1
+    }
+    rev=$(git -C target/engine rev-parse HEAD)
+    stale=$(git ls-files -z -- . ':!:*.lock' ':!:docs/superpowers' | xargs -0 grep -InoE 'nurt-sh/nurt/blob/[0-9a-f]{7,40}|nurt-sh/nurt", rev = "[0-9a-f]{7,40}"' | grep -vF "$rev" || true)
+    [[ -z $stale ]] || {
+        echo "these name the engine at a commit other than the pin, $rev: move them with it" >&2
+        echo "$stale" >&2
+        exit 1
+    }
+
+# Fail when the image the example's compose.yaml names is not the testkit's for the same major,
+# by digest: the example runs on the server the tests do
+compose-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    compose=examples/rust/postgres-load/compose.yaml
+    read -r major digest < <(sed -n 's|^ *image: docker.io/library/postgres:\([0-9]*\)@\(sha256:[0-9a-f]*\) *$|\1 \2|p' "$compose")
+    [[ -n ${digest:-} ]] || { echo "$compose names no Postgres image by major and digest" >&2; exit 1; }
+    held=$(awk -v major="$major" '$0 ~ "^ *" major ",$" { getline; gsub(/[" ,]/, ""); print; exit }' crates/connectors-testkit/src/postgres/container.rs)
+    [[ $held == "$digest" ]] || {
+        echo "$compose names postgres:$major at $digest, and the testkit names ${held:-no digest} for it" >&2
         exit 1
     }
 
@@ -134,10 +161,11 @@ fuzz target seconds="60":
 # Run the test suite against one Postgres server for the whole run: the testkit's binary starts
 # one where NURT_TEST_POSTGRES_URL names none. The test that fills a disk starts a server of its own
 # on a small tmpfs, and runs only where NURT_TEST_POSTGRES_TMPFS=1 asks. NURT_POSTGRES_VERSION
-# picks the server's major (nightly runs 15 to 19). Where each variable is set: CI sets NURT_REQUIRE_POSTGRES and
-# NURT_POSTGRES_VERSION; nightly adds NURT_REQUIRE_SANDBOX, and NURT_TEST_POSTGRES_TMPFS in its
-# fault job (`faults`) and at 19; by hand none is set, and a test that cannot run skips. Extra arguments go to
-# nextest; a crate with no tests yet passes
+# picks the server's major (nightly runs 15 to 19). Where each variable is set: CI's Linux jobs set
+# NURT_REQUIRE_POSTGRES, NURT_REQUIRE_SANDBOX where they make a sandbox, and NURT_POSTGRES_VERSION;
+# nightly adds NURT_TEST_POSTGRES_TMPFS in its fault job (`faults`) and at 19; by hand none is set,
+# and a test that cannot run skips. Extra arguments go to nextest, for example `--profile ci`, which
+# CI runs; a crate with no tests yet passes
 test *args:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -234,12 +262,14 @@ bench-package name:
 
 # Measure a bench as every recorded figure is measured: built as a release builds, on the CPUs
 # `cores` lists, every CPU this process may use by default, saved as criterion's baseline named
-# after the commit, with the commit, the machine, its load and its governors. Its Postgres server is the
-# bench's own, the testkit's bench server, of the major NURT_POSTGRES_VERSION names, 18 where it
-# names none, whose settings the bench prints; it runs on the CPUs `server` lists, by default every
-# online CPU outside `cores`. The server's work is in its own container, which `perf stat` and
-# `strace` of the bench's process would not count, so neither runs. Linux only, which can hold a
-# process to chosen CPUs; the record is in `target/bench`
+# after the commit, with the commit, the machine, its load and its governors. Its Postgres server
+# is the bench's own, the testkit's bench server, of the major NURT_POSTGRES_VERSION names, 18
+# where it names none, whose settings the bench prints; it runs on the CPUs `server` lists, by
+# default every online CPU outside `cores`. The server's work is in its own container, which `perf
+# stat` and `strace` of the bench's process would not count, so neither runs. A round starts only
+# where the one-minute load average is 1.0 or less, and the recipe refuses where it is above; a
+# machine that never quiets sets NURT_BENCH_LOAD_LIMIT to the load it accepts, and the record
+# names that. Linux only, which can hold a process to chosen CPUs; the record is in `target/bench`
 bench $name $cores="" $filter="" $server="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -250,6 +280,12 @@ bench $name $cores="" $filter="" $server="":
     list='^[0-9]{1,4}(-[0-9]{1,4})?(,[0-9]{1,4}(-[0-9]{1,4})?)*$'
     [[ $cores =~ $list ]] || { echo "cores must be a CPU list such as 0-3" >&2; exit 2; }
     [[ -z $server || $server =~ $list ]] || { echo "server must be a CPU list such as 4-11" >&2; exit 2; }
+    load=$(cut -d' ' -f1 /proc/loadavg)
+    limit=${NURT_BENCH_LOAD_LIMIT:-1.0}
+    [[ $(awk -v now="$load" -v most="$limit" 'BEGIN { print (now <= most) ? "quiet" : "loaded" }') == quiet ]] || {
+        echo "the one-minute load average is $load, above $limit: wait for the machine to quiet, or set NURT_BENCH_LOAD_LIMIT to the load you accept, which the record names" >&2
+        exit 3
+    }
     mkdir -p target/bench
     changed=$(git status --porcelain --untracked-files=no)
     commit=$(git rev-parse --short=12 HEAD)${changed:+-changed}
@@ -272,7 +308,7 @@ bench $name $cores="" $filter="" $server="":
             policy=/sys/devices/system/cpu/cpu$cpu/cpufreq
             echo "governor $(cat "$policy/scaling_governor" 2>/dev/null || echo unknown), energy preference $(cat "$policy/energy_performance_preference" 2>/dev/null || echo unknown)"
         done | sort | uniq -c | sed 's/^ *\([0-9]*\) /CPUs: \1, /'
-        echo "load before: $(cut -d' ' -f1-3 /proc/loadavg)"
+        echo "load before: $(cut -d' ' -f1-3 /proc/loadavg)${NURT_BENCH_LOAD_LIMIT:+, the limit raised to $NURT_BENCH_LOAD_LIMIT by NURT_BENCH_LOAD_LIMIT}"
     } | tee "$record"
     taskset -c "$cores" "$exe" --bench --noplot --save-baseline "$commit" ${filter:+"$filter"} | tee -a "$record"
     echo "load after: $(cut -d' ' -f1-3 /proc/loadavg)" | tee -a "$record"
@@ -280,36 +316,36 @@ bench $name $cores="" $filter="" $server="":
 # Measure line and branch coverage of the code that ships, with the integration tests among those
 # that run, the tests, the benches, the fixtures they build on and the testkit (test infrastructure,
 # which the shared server leaves its start-up unrun in) left out, print both totals and
-# apply the engine's gate. Each floor is the total CI's run of this recipe printed, rounded down
-# to a whole percent. Where no crate has a line a test ran, llvm-cov has no data to export and
-# fails; the gate counts a metric with nothing to cover as fully covered, so the recipe says there
-# is nothing to measure and stops there
-coverage:
+# apply the engine's gate. The floors are the spec's, 97 for lines and 94 for branches, which the
+# totals measured when they were set cleared (97.82 and 98.90): a floor is a limit to hold, not
+# the last total. A run in which no code of the workspace ran fails, as llvm-cov has no data
+coverage *args:
     #!/usr/bin/env bash
     set -euo pipefail
     source scripts/postgres-server.sh
     rustup toolchain install {{ nightly }} --profile minimal --component llvm-tools-preview
     mkdir -p target
     rm -f target/coverage.json
-    if ! cargo +{{ nightly }} llvm-cov nextest --failure-mode all --branch --workspace --all-features --no-tests pass --json --summary-only --output-path target/coverage.json --ignore-filename-regex '/tests?(\.rs|/)|/bench|/fixtures(\.rs|/)|/generated/|/crates/connectors-testkit/' 2>&1 | tee target/coverage.log; then
-        grep -q 'no coverage data found' target/coverage.log || exit 1
-        echo "coverage: no code of this workspace ran in a test, so there is nothing to measure and the gate has nothing to apply" >&2
-        exit 0
-    fi
+    cargo +{{ nightly }} llvm-cov nextest --failure-mode all --branch --workspace --all-features --no-tests pass --json --summary-only --output-path target/coverage.json --ignore-filename-regex '/tests?(\.rs|/)|/bench|/fixtures(\.rs|/)|/generated/|/crates/connectors-testkit/' {{ args }}
     just engine coverage-gate target/coverage.json --lines 97 --branches 94
 
-# Mutation testing over this branch's changes, including uncommitted ones, against `base`, in
-# `jobs` parallel builds, with one Postgres server (the testkit's binary starts it) shared by every
-# mutant's tests; incremental builds are what make rebuilding per mutant cheap. Each
-# changed crate's mutants run its own tests, under nextest as `test` runs them, each test in a
-# process of its own, and without the fault tests (`faults::`), whose 200,000-row loads would
-# make each mutant's run long: the paths they load keep their own tests, `commit::faults::` and
-# `writer::faults::`, which run. `test` and CI run the fault tests, and nightly repeats them
+# Mutation testing over this branch's changes against `base`, uncommitted ones and files not yet
+# added under `crates/` among them, in `jobs` parallel builds, with one Postgres server (the
+# testkit's binary starts it) shared by every mutant's tests; incremental builds are what make
+# rebuilding per mutant cheap. Each changed crate's mutants run its own tests, under nextest as
+# `test` runs them, each test in a process of its own, and without the fault tests (`faults::`),
+# whose 200,000-row loads would make each mutant's run long: the paths they load keep their own
+# tests, `commit::faults::` and `writer::faults::`, which run. `test` and CI run the fault tests,
+# and nightly repeats them
 mutants-diff base="main" jobs="4":
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p target/mutants
     git diff --src-prefix=a/ --dst-prefix=b/ "$(git merge-base {{ base }} HEAD)" > target/mutants.diff
+    # A file not yet added is no part of that diff; each one's whole text is one more addition
+    git ls-files --others --exclude-standard -z crates/ | while IFS= read -r -d '' file; do
+        git diff --no-index --src-prefix=a/ --dst-prefix=b/ /dev/null "$file" >> target/mutants.diff || true
+    done
     {{ mutant_test_limit }}
     source scripts/postgres-server.sh
     failed=0
@@ -322,9 +358,21 @@ mutants-diff base="main" jobs="4":
     done
     exit "$failed"
 
+# Mutation testing of a crate, whole, against the tests of its own package, as `mutants-diff`
+# runs a change's: the nightly pass runs each shard of it, for example `just mutants
+# nurt-connector-postgres --shard 1/8`. Extra arguments go to cargo-mutants
+mutants crate *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ -d "crates/{{ crate }}" ]] || { echo "{{ crate }} is not a crate of this workspace" >&2; exit 2; }
+    {{ mutant_test_limit }}
+    source scripts/postgres-server.sh
+    CARGO_INCREMENTAL=1 cargo mutants --package "{{ crate }}" --output "target/mutants/{{ crate }}" {{ args }} \
+        -- --no-tests pass -E 'not test(/^faults::/)'
+
 # Everything the pull-request workflow runs
 ci: lint pins test bench-check certify shipped examples coverage
 
-# Everything to run before pushing: the checks, pins, tests and examples the pull-request workflow
-# runs, and mutation testing of the change, which CI does not repeat
-ready base="main": lint pins test examples (mutants-diff base)
+# Everything to run before pushing: all that the pull-request workflow runs, and mutation testing
+# of the change, which CI does not repeat
+ready base="main": ci (mutants-diff base)
