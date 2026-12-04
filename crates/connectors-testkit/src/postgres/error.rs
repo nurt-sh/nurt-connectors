@@ -10,6 +10,13 @@ pub(crate) enum SetupError {
     /// The version asked for has no image.
     #[error("{}={major} has no image pinned; the majors are {}", VERSION_VARIABLE, majors(.known))]
     NoImage { major: u32, known: Vec<u32> },
+    /// The server the testkit started is not of the major whose image it started: the digest the
+    /// table of images holds for that major is another major's image.
+    #[error(
+        "the testkit started the image pinned for Postgres {asked}, and the server is Postgres \
+         {served}: the digest pinned for {asked} is another major's"
+    )]
+    WrongMajor { asked: u32, served: u32 },
     /// The version variable holds something that is no major version.
     #[error("{} is {text:?}, which is not a major version", VERSION_VARIABLE)]
     NotAMajor { text: String },

@@ -216,7 +216,9 @@ fn image(major: u32) -> Result<String, SetupError> {
     Ok(format!("docker.io/library/postgres:{major}@{digest}"))
 }
 
-fn requested_major() -> Result<u32, SetupError> {
+/// The major `NURT_POSTGRES_VERSION` names, 18 where it names none: the major of the image a
+/// container is started from, which its server must be.
+pub(super) fn requested_major() -> Result<u32, SetupError> {
     match env::var(VERSION_VARIABLE) {
         Ok(text) => text
             .trim()

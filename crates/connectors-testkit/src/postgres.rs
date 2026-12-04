@@ -15,7 +15,7 @@ use tokio::sync::OnceCell;
 use tokio_postgres::{Client, Config, NoTls, config::Host};
 
 pub(crate) use self::container::Purpose;
-use self::container::{Container, find_runtime, start};
+use self::container::{Container, find_runtime, requested_major, start};
 use self::error::SetupError;
 pub use self::{
     error::Refused,
@@ -436,7 +436,11 @@ pub(crate) async fn started(purpose: Purpose) -> Result<Postgres, Failure> {
 }
 
 /// The server `target` reaches, which `container` holds where the testkit started it, once its
-/// major version is read and the roles of [`Login`] are made.
+/// major version is read, and found to be the major asked for where the testkit started it, and
+/// the roles of [`Login`] are made.
+///
+/// A container whose server is of another major is removed: the table of images names the wrong
+/// image for the major asked for.
 async fn prepared(target: Target, container: Option<Container>) -> Result<Postgres, Failure> {
     let broken = |what: &'static str, source: tokio_postgres::Error| {
         Failure::Broken(SetupError::Server { what, source })
@@ -453,6 +457,12 @@ async fn prepared(target: Target, container: Option<Container>) -> Result<Postgr
         .map_err(|error| broken("reading the server's version", error))?;
     let major: i32 = row.get(0);
     let major = u32::try_from(major).expect("a server version is positive");
+    if let Some(container) = &container
+        && let Err(refused) = requested_major().and_then(|asked| as_asked(asked, major))
+    {
+        container.remove().await;
+        return Err(Failure::Broken(refused));
+    }
     // The roles whose members log in the ways of `Login`; a server not started by the testkit
     // has no `pg_hba.conf` lines for them, which only a test of `database_with` would find.
     for group in [container::MD5_GROUP, container::PASSWORD_GROUP] {
@@ -470,6 +480,15 @@ async fn prepared(target: Target, container: Option<Container>) -> Result<Postgr
         container,
         on_tmpfs: false,
     })
+}
+
+/// Refuses a server of the major `served` where the testkit asked for `asked`.
+fn as_asked(asked: u32, served: u32) -> Result<(), SetupError> {
+    if asked == served {
+        Ok(())
+    } else {
+        Err(SetupError::WrongMajor { asked, served })
+    }
 }
 
 /// The server `NURT_TEST_POSTGRES_URL` names.

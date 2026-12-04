@@ -1,6 +1,14 @@
 use std::ffi::OsString;
 
-use super::attached;
+use super::{as_asked, attached};
+
+#[test]
+fn a_server_of_another_major_than_asked_is_refused_naming_both() {
+    as_asked(18, 18).expect("the major asked for");
+    let error = as_asked(19, 18).unwrap_err().to_string();
+    assert!(error.contains("for Postgres 19"), "{error}");
+    assert!(error.contains("is Postgres 18"), "{error}");
+}
 
 #[test]
 fn a_url_without_its_ca_is_refused_and_says_so() {

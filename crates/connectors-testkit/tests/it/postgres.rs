@@ -50,22 +50,38 @@ fn certificates(pem: &[u8]) -> Vec<rustls::pki_types::CertificateDer<'static>> {
         .collect()
 }
 
-#[tokio::test]
-async fn the_server_is_the_version_asked_for() {
-    let Some(postgres) = Postgres::shared().await else {
-        return;
-    };
-    let database = postgres.database().await;
-    let admin = database.admin().await;
+/// The major the server `postgres` says it is, asked over SQL.
+async fn served(postgres: &Postgres) -> u32 {
+    let admin = postgres.database().await.admin().await;
     let row = admin
         .query_one(
             "SELECT current_setting('server_version_num')::int / 10000",
             &[],
         )
         .await
-        .unwrap();
-    let major: i32 = row.get(0);
-    assert_eq!(u32::try_from(major).unwrap(), postgres.major());
+        .expect("the server says its version");
+    u32::try_from(row.get::<_, i32>(0)).expect("a server version is positive")
+}
+
+#[tokio::test]
+async fn the_server_is_the_version_asked_for() {
+    let named: Option<u32> = std::env::var("NURT_POSTGRES_VERSION")
+        .ok()
+        .map(|major| major.trim().parse().expect("a major version"));
+    // A server the testkit starts is of the major the variable names, 18 where it names none.
+    let Some(dedicated) = Postgres::dedicated().await else {
+        return;
+    };
+    let started = (dedicated.major(), served(&dedicated).await);
+    dedicated.remove().await;
+    let asked = named.unwrap_or(18);
+    assert_eq!(started, (asked, asked), "the server started, as it says");
+    // The run's shared server, which each CI job starts as the variable says, is that major too.
+    if let Some(named) = named {
+        let shared = Postgres::shared().await.expect("a server, as one started");
+        let shared = (shared.major(), served(shared).await);
+        assert_eq!(shared, (named, named), "the shared server, as it says");
+    }
 }
 
 #[tokio::test]
