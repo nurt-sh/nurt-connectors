@@ -4,6 +4,8 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
+use arrow_array::{ArrayRef, Int64Array, RecordBatch};
+use arrow_schema::{DataType, Field as ArrowField, Schema};
 use bytes::Bytes;
 use connectors_testkit::{Database, Postgres as Server};
 use nurt_connector::prelude::*;
@@ -15,7 +17,7 @@ use nurt_connector::{
 use serde_json::json;
 use tokio::time;
 
-use super::{Written, quoted};
+use super::{PostgresSession, Written, quoted};
 use crate::connect::server_tests;
 use crate::destination::database::run_all;
 use crate::destination::dialect::Postgres;
@@ -222,6 +224,71 @@ async fn a_discard_releases_a_table_whose_staging_is_gone() {
         .await
         .expect("an open");
     assert!(released.owned.is_empty(), "{:?}", released.owned);
+}
+
+/// The number the query `sql` counts in `database`.
+async fn count(database: &Database, sql: &str) -> i64 {
+    database
+        .admin()
+        .await
+        .query_one(sql, &[])
+        .await
+        .expect("the count")
+        .get(0)
+}
+
+/// Stages a row of each of `ids` in `segment` of the table `t`, through a table writer of
+/// `session`'s.
+async fn stage(session: &mut PostgresSession, segment: u64, ids: &[i64]) {
+    let schema = Schema::new(vec![ArrowField::new("id", DataType::Int64, true)]);
+    let column: ArrayRef = Arc::new(Int64Array::from(ids.to_vec()));
+    let batch = RecordBatch::try_new(Arc::new(schema), vec![column]).expect("a batch");
+    let mut writer = session
+        .writer(&table("t", None))
+        .await
+        .expect("a table writer");
+    writer
+        .write(SegmentId(segment), batch)
+        .await
+        .expect("the batch is taken");
+    writer.flush().await.expect("the rows are staged");
+}
+
+#[tokio::test]
+async fn a_discard_removes_what_older_sessions_staged_and_keeps_their_table() {
+    let Some(server) = Server::shared().await else {
+        return;
+    };
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    let mut older = destination
+        .open(&context("discarding"))
+        .await
+        .expect("an open");
+    older
+        .session
+        .apply_schema(&creates("t"))
+        .await
+        .expect("the change applies");
+    stage(&mut older.session, 1, &[1, 2]).await;
+    let mut newer = destination
+        .open(&context("discarding"))
+        .await
+        .expect("an open");
+    // Staged before the discard, which keeps what a session as new as its own staged.
+    stage(&mut newer.session, 2, &[3]).await;
+    newer.session.discard_staged().await.expect("the discard");
+    let staged = "SELECT count(*) FROM \"_nurt_staging__t\" WHERE id < 3";
+    assert_eq!(count(&database, staged).await, 0);
+    let kept = "SELECT count(*) FROM \"_nurt_staging__t\" WHERE id = 3";
+    assert_eq!(count(&database, kept).await, 1);
+    let recorded = "SELECT count(*) FROM _nurt_segments";
+    assert_eq!(count(&database, recorded).await, 1);
+    let after = destination
+        .open(&context("discarding"))
+        .await
+        .expect("an open");
+    assert_eq!(after.owned, [Arc::<str>::from("t")]);
 }
 
 #[tokio::test]

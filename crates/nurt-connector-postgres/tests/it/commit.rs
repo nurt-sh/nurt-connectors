@@ -478,6 +478,59 @@ async fn a_dropped_column_fails_the_commit() {
 }
 
 #[tokio::test]
+async fn a_commit_whose_table_was_removed_outside_the_pipeline_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut committing = Committing::new(postgres).await;
+    let t = table("t");
+    committing.create(&t, &NAMED).await;
+    committing.stage(&t, 1, named(&[1, 2])).await;
+    // The table and its owner record, gone by hand; its staged rows and their segment are left.
+    execute(
+        &committing.database,
+        "DROP TABLE t; DELETE FROM _nurt_owners WHERE name = 't'",
+    )
+    .await;
+    let error = refused(committing.commit(&committing.meta(&[1])).await);
+    assert_eq!(error.kind(), ConnectorErrorKind::Config);
+    assert_eq!(error.code(), Some("table_unowned"));
+    assert!(!committing.exists("t").await);
+    assert_eq!(committing.staged("t").await, 2);
+    assert_eq!(committing.recorded().await, ["(1,t)"]);
+    assert_eq!(committing.reopen().await.landed, None);
+}
+
+#[tokio::test]
+async fn a_commit_without_its_pipelines_fence_row_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut committing = Committing::new(postgres).await;
+    let t = table("t");
+    committing.create(&t, &NAMED).await;
+    committing.stage(&t, 1, named(&[1])).await;
+    let fence = format!("DELETE FROM _nurt_epochs WHERE pipeline = '{PIPELINE}'");
+    execute(&committing.database, &fence).await;
+    let mut meta = committing.meta(&[1]);
+    meta.state_delta = vec![put("cursor", "unfenced")];
+    let error = refused(committing.commit(&meta).await);
+    assert_eq!(error.kind(), ConnectorErrorKind::Internal);
+    assert_eq!(
+        error.to_string(),
+        format!("pipeline {PIPELINE} has no fence row")
+    );
+    assert!(committing.table("t", "id", "id").await.is_empty());
+    assert_eq!(committing.staged("t").await, 1);
+    assert!(
+        committing
+            .rows("SELECT key FROM _nurt_state")
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn a_replace_generation_swaps_in_with_the_commit() {
     let Some(postgres) = Postgres::shared().await else {
         return;

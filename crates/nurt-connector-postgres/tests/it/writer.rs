@@ -652,6 +652,27 @@ async fn a_table_another_pipeline_owns_has_no_writer() {
 }
 
 #[tokio::test]
+async fn a_table_no_pipeline_created_has_no_writer() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut loading = Loading::new(postgres, |_| {}).await;
+    let Err(error) = loading.opened.session.writer(&table("never")).await else {
+        panic!("no pipeline created the table");
+    };
+    assert_eq!(error.kind(), ConnectorErrorKind::Config);
+    assert_eq!(error.code(), Some("table_unowned"));
+    for relation in ["never", "_nurt_staging__never"] {
+        let found = loading
+            .rows(&format!(
+                "SELECT relname::text FROM pg_class WHERE relname = '{relation}'"
+            ))
+            .await;
+        assert!(found.is_empty(), "{relation} was created");
+    }
+}
+
+#[tokio::test]
 async fn a_reserved_column_is_refused() {
     let Some(postgres) = Postgres::shared().await else {
         return;

@@ -170,6 +170,25 @@ fn a_column_reads_as_the_value_it_holds() {
 }
 
 #[test]
+fn an_integer_of_another_width_than_its_type_is_not_read() {
+    for (ty, raw) in [
+        (Type::INT2, &[1][..]),
+        (Type::INT4, &[0, 1]),
+        (Type::INT8, &[0, 0, 0, 1]),
+    ] {
+        assert_eq!(
+            read(&ty, raw),
+            Err(format!(
+                "a value of {} bytes where {} were expected",
+                raw.len(),
+                raw.len() * 2
+            )),
+            "{ty}"
+        );
+    }
+}
+
+#[test]
 fn a_numeric_reads_only_as_the_integer_it_is() {
     let numeric = |ndigits: i16, weight: i16, sign: u16, scale: u16, digits: &[i16]| {
         let mut raw = Vec::new();
@@ -213,6 +232,11 @@ fn a_type_outside_the_list_is_not_read() {
         Type::UUID,
     ] {
         assert!(!Read::accepts(&ty), "{ty}");
+        // The driver asks `accepts` first; asked to read one all the same, it refuses.
+        assert_eq!(
+            read(&ty, &[0; 8]),
+            Err(format!("a column of type {ty} is not read"))
+        );
     }
     for ty in [
         Type::INT2,
