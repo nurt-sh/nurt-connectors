@@ -23,9 +23,13 @@ vocabulary and the definition of done, which `just lint` enforces in part.
   tests only where `NURT_CHECK_BENCHES=1` asks, as `just bench-check` does. The test that fills a
   disk starts a server of its own, whose tables sit on a small tmpfs, and runs only where
   `NURT_TEST_POSTGRES_TMPFS=1` asks. `NURT_POSTGRES_VERSION` picks the server's major. Each
-  server the testkit starts has a memory limit, swap included, so a runaway statement is killed
-  in its container: 4 GiB, 6 GiB for a bench's, and the size of its tmpfs on top for a server on
-  one; `NURT_TEST_POSTGRES_MEMORY`, such as `8g`, stands in for the 4 or 6 GiB of each.
+  server the testkit starts has a memory limit of 6 GiB, swap included, so a runaway statement is
+  killed in its container, with the size of its tmpfs on top for a server on one;
+  `NURT_TEST_POSTGRES_MEMORY`, such as `8g`, stands in for the 6 GiB. A backend killed at the
+  limit while its server runs on shows as a lost connection, of every session of the server at
+  once; the testkit names the limit only where a server ends, or does not answer, as it starts.
+  `docker inspect`'s `State.OOMKilled`, or the `oom_kill` count in the `memory.events` of the
+  container's cgroup, says whether a process was killed.
   `NURT_SOAK_SECONDS` is how long `just soak` loads, a minute where it is unset; the suite leaves
   the soak out, and nightly runs it for an hour. CI sets `NURT_REQUIRE_POSTGRES` (on Linux),
   `NURT_POSTGRES_VERSION` (in each job that starts a server), `NURT_REQUIRE_SANDBOX` (for `test`

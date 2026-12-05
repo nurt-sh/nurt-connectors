@@ -37,6 +37,12 @@ pub(super) const VERSION_VARIABLE: &str = "NURT_POSTGRES_VERSION";
 /// is not set.
 const SERVER_CORES_VARIABLE: &str = "NURT_BENCH_SERVER_CORES";
 /// The memory limit of every server's container, such as `8g`, in place of its purpose's own.
+///
+/// A backend the kernel kills at the limit while its server runs on shows as a lost connection,
+/// and the server ends every other session with it as it recovers; the testkit names the limit
+/// only where a container ends, or its server does not answer, as it starts. `docker inspect`'s
+/// `State.OOMKilled` says a process of a container was killed (Podman's only of the container's
+/// own), as does the `oom_kill` count in the `memory.events` of the container's cgroup.
 pub(super) const MEMORY_VARIABLE: &str = "NURT_TEST_POSTGRES_MEMORY";
 
 const DEFAULT_MAJOR: u32 = 18;

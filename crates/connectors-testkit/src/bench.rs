@@ -23,6 +23,8 @@ impl Postgres {
     ///
     /// Its major is what `NURT_POSTGRES_VERSION` names, 18 where it names none; where
     /// `NURT_BENCH_SERVER_CORES` lists CPUs, such as `4-15`, its container runs on those alone.
+    /// Its container's memory limit, swap included, is 6 GiB, or what `NURT_TEST_POSTGRES_MEMORY`
+    /// names.
     /// [`remove`](Self::remove) removes its container and then its volume; both are removed when
     /// the process that started it ends, whether or not that is called.
     ///

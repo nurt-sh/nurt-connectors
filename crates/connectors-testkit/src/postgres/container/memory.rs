@@ -6,10 +6,17 @@ use std::env::{self, VarError};
 use super::{MEMORY_VARIABLE, Purpose};
 use crate::postgres::error::SetupError;
 
-/// Bytes: the memory limit of a server's container where `NURT_TEST_POSTGRES_MEMORY` is not set,
-/// 4 GiB, and a bench server's, 6 GiB, which holds its 1 GB of shared buffers and loads a million
-/// rows.
-const TEST_MEMORY: u64 = 4 << 30;
+/// Bytes: the memory limit of a test's or a certificates' server's container where
+/// `NURT_TEST_POSTGRES_MEMORY` is not set, 6 GiB.
+///
+/// It rests on an estimate, not a measurement: the server of a run holds up to 480 backends,
+/// twenty-four tests at once with some twenty each, at 3 to 8 MB each, 1.5 to 4 GB, beside its
+/// 128 MB of shared buffers and the page cache of each test's database. The room above that is
+/// there because a backend killed at the limit ends every session of the server with it.
+const TEST_MEMORY: u64 = 6 << 30;
+/// Bytes: the memory limit of a bench server's container where `NURT_TEST_POSTGRES_MEMORY` is not
+/// set, 6 GiB: the 1 GB of shared buffers of the bench's settings, `shared_buffers=1GB` in
+/// `crate::bench::SETTINGS`, and a load of a million rows beside them.
 const BENCH_MEMORY: u64 = 6 << 30;
 
 impl Purpose {

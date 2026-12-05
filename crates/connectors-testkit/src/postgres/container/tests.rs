@@ -6,26 +6,31 @@ use std::time::Instant;
 use super::arguments::run_arguments;
 use super::cleanup::{is_alive, owner_of, sweep_directories, watch};
 use super::memory::memory_size;
-use super::ready::{Ending, ending};
+use super::ready::{State, state};
 use super::{
-    Container, IMAGES, Launching, NAME_PREFIX, PG_HBA, Purpose, READY_LIMIT, data_directory,
-    find_runtime, image, is_port_clash, launch, private_directory, requested_major, run_within,
+    Container, IMAGES, Launching, NAME_PREFIX, PG_HBA, Purpose, READY_LIMIT, TMPFS_DIRECTORY,
+    data_directory, find_runtime, image, is_port_clash, launch, private_directory, requested_major,
+    run_within,
 };
 use crate::postgres::{missing, tls, token};
 
 const GIB: u64 = 1 << 30;
 const MIB: u64 = 1 << 20;
 
-/// The arguments a container for `purpose` is run with, its memory limit `asked` where that is
-/// given; nothing is started.
-fn arguments(purpose: Purpose, asked: Option<u64>) -> Vec<String> {
-    let container = Container {
+/// A container for `purpose`, as `start` names it; nothing is started.
+fn container(purpose: Purpose) -> Container {
+    Container {
         runtime: "docker".into(),
         name: format!("{NAME_PREFIX}1-0123456789abcdef"),
         directory: PathBuf::from("/nonexistent"),
         volume: (purpose == Purpose::Bench).then(|| "a-volume".to_owned()),
-    };
-    let launching = Launching {
+    }
+}
+
+/// What a container for `purpose` is started from, its memory limit `asked` where that is given,
+/// on every CPU.
+fn launching(purpose: Purpose, asked: Option<u64>) -> Launching {
+    Launching {
         image: image(18).unwrap(),
         owner: 1,
         purpose,
@@ -33,25 +38,39 @@ fn arguments(purpose: Purpose, asked: Option<u64>) -> Vec<String> {
         data: data_directory(18),
         memory: purpose.memory(asked).unwrap(),
         cores: None,
-    };
-    run_arguments(&container, &launching, 5432)
+    }
 }
 
-/// The value of `flag` in `arguments`, which must name it once, among the runtime's options, before
-/// the image and the command that follow `--entrypoint`.
-fn option<'a>(arguments: &'a [String], flag: &str) -> &'a str {
-    let at: Vec<usize> = (0..arguments.len())
-        .filter(|&index| arguments[index] == flag)
-        .collect();
+/// The arguments a container for `purpose` is run with, its memory limit `asked` where that is
+/// given; nothing is started.
+fn arguments(purpose: Purpose, asked: Option<u64>) -> Vec<String> {
+    run_arguments(&container(purpose), &launching(purpose, asked), 5432)
+}
+
+/// The values of each `flag` in `arguments` among the runtime's options, before the image and the
+/// command that follow `--entrypoint`, which none may name.
+fn options(arguments: &[String], flag: &str) -> Vec<String> {
     let entrypoint = arguments
         .iter()
         .position(|argument| argument == "--entrypoint")
         .expect("the run names an entrypoint");
+    let (runtime, command) = arguments.split_at(entrypoint);
     assert!(
-        at.len() == 1 && at[0] < entrypoint,
-        "{flag} once, before --entrypoint: {arguments:?}"
+        !command.iter().any(|argument| argument == flag),
+        "{flag} after --entrypoint: {arguments:?}"
     );
-    &arguments[at[0] + 1]
+    let at = runtime
+        .iter()
+        .enumerate()
+        .filter(|(_, argument)| *argument == flag);
+    at.map(|(index, _)| runtime[index + 1].clone()).collect()
+}
+
+/// The value of `flag` in `arguments`, which must name it once, among the runtime's options.
+fn option(arguments: &[String], flag: &str) -> String {
+    let values = options(arguments, flag);
+    assert_eq!(values.len(), 1, "{flag} once: {arguments:?}");
+    values[0].clone()
 }
 
 /// The memory limit of a container run with `arguments`, in bytes, which must be its memory and
@@ -77,7 +96,7 @@ fn each_purpose_runs_with_its_memory_limit_and_no_swap() {
     .into_iter()
     .map(|purpose| memory_limit(&arguments(purpose, None)))
     .collect();
-    assert_eq!(limits, [4 * GIB, 4 * GIB, 6 * GIB, 4 * GIB + 40 * MIB]);
+    assert_eq!(limits, [6 * GIB, 6 * GIB, 6 * GIB, 6 * GIB + 40 * MIB]);
 }
 
 #[test]
@@ -144,23 +163,81 @@ fn a_memory_size_of_any_other_form_is_refused_naming_the_variable() {
 }
 
 #[test]
-fn a_container_killed_at_its_memory_limit_is_told_from_one_that_exited() {
+fn a_process_killed_at_the_memory_limit_is_told_whether_or_not_its_container_ended() {
+    let read: Vec<Option<State>> = [
+        "false 137 true 4294967296",
+        "false 1 false 4294967296",
+        // Docker's word on a running container a backend of was killed in, which the server
+        // outlives.
+        "true 0 true 4294967296",
+        "true 0 false 4294967296",
+        "maybe 0 false 4294967296",
+        "false",
+    ]
+    .into_iter()
+    .map(state)
+    .collect();
+    let told = |exited, killed_at| Some(State { exited, killed_at });
     assert_eq!(
-        ending("false 137 true 4294967296"),
-        Some(Ending::KilledForMemory {
-            code: 137,
-            limit: 4 * GIB
-        })
+        read,
+        [
+            told(Some(137), Some(4 * GIB)),
+            told(Some(1), None),
+            told(None, Some(4 * GIB)),
+            told(None, None),
+            None,
+            None,
+        ]
     );
+}
+
+#[test]
+fn a_bench_server_runs_on_the_cpus_it_is_given_and_on_every_one_where_none_are() {
+    let mut given = launching(Purpose::Bench, None);
+    given.cores = Some("4-15".to_owned());
+    let on_given = run_arguments(&container(Purpose::Bench), &given, 5432);
+    assert_eq!(options(&on_given, "--cpuset-cpus"), ["4-15"]);
     assert_eq!(
-        ending("false 1 false 4294967296"),
-        Some(Ending::Exited { code: 1 })
+        options(&arguments(Purpose::Bench, None), "--cpuset-cpus"),
+        [] as [String; 0]
     );
-    // A container still running is not ended, though a process of it was killed: the server
-    // restarts what it lost.
-    assert_eq!(ending("true 0 true 4294967296"), None);
-    assert_eq!(ending("true 0 false 4294967296"), None);
-    assert_eq!(ending("false"), None);
+}
+
+#[test]
+fn only_a_tmpfs_server_mounts_a_tmpfs_and_only_a_bench_server_keeps_a_volume() {
+    let mounts: Vec<(Vec<String>, Vec<String>, bool)> = [
+        Purpose::Test,
+        Purpose::Certificates,
+        Purpose::Bench,
+        Purpose::Tmpfs { bytes: 8 * MIB },
+    ]
+    .into_iter()
+    .map(|purpose| {
+        let given = arguments(purpose, None);
+        let makes_tablespace = given.iter().any(|argument| {
+            argument.starts_with(&format!(
+                "install -d -m 700 -o postgres -g postgres {TMPFS_DIRECTORY} && "
+            ))
+        });
+        (
+            options(&given, "--tmpfs"),
+            options(&given, "--volume"),
+            makes_tablespace,
+        )
+    })
+    .collect();
+    let files = "/nonexistent:/testkit:ro,z".to_owned();
+    let data = "a-volume:/var/lib/postgresql".to_owned();
+    let tmpfs = "/nurt-tmpfs:size=8388608".to_owned();
+    assert_eq!(
+        mounts,
+        [
+            (vec![], vec![files.clone()], false),
+            (vec![], vec![files.clone()], false),
+            (vec![], vec![files.clone(), data], false),
+            (vec![tmpfs], vec![files], true),
+        ]
+    );
 }
 
 #[tokio::test]

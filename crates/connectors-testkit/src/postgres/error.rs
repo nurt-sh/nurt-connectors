@@ -95,6 +95,19 @@ pub(crate) enum SetupError {
         last: String,
         logs: String,
     },
+    /// The server did not answer within the time allowed, and the runtime says a process of its
+    /// container was killed at the container's memory limit.
+    #[error(
+        "the Postgres server did not answer in {limit:?}, a process of its container killed at the \
+         container's memory limit of {memory} bytes, which {} sets (last: {last})\n{logs}",
+        MEMORY_VARIABLE
+    )]
+    NotReadyKilledForMemory {
+        limit: Duration,
+        memory: u64,
+        last: String,
+        logs: String,
+    },
     /// A server is named by its URL, but no CA is.
     #[error(
         "{} names a server, and {} must name the PEM file of the CA that signed its certificate; \

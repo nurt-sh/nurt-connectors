@@ -12,6 +12,9 @@ use crate::postgres::{Target, connect, error::SetupError};
 
 /// Waits until the server answers on its port, which it does only after the image has set it up;
 /// fails at once, with what the container wrote, where the container ends first.
+///
+/// Where a process of the container was killed at its memory limit, as the runtime says, the
+/// failure names the limit: Docker says so of any process, Podman only of the container's own.
 pub(super) async fn wait_ready(target: &Target, container: &Container) -> Result<(), SetupError> {
     let deadline = Instant::now() + READY_LIMIT;
     loop {
@@ -21,61 +24,70 @@ pub(super) async fn wait_ready(target: &Target, container: &Container) -> Result
             Ok(Err(error)) => error.to_string(),
             Err(_) => format!("no answer in {ATTEMPT_LIMIT:?}"),
         };
-        if let Some(ending) = ended(container).await {
+        let state = inspect(container).await;
+        if let Some(State {
+            exited: Some(code),
+            killed_at,
+        }) = state
+        {
             let logs = logs(container).await;
-            return Err(match ending {
-                Ending::Exited { code } => SetupError::Exited {
+            return Err(match killed_at {
+                None => SetupError::Exited {
                     code,
                     last: reason,
                     logs,
                 },
-                Ending::KilledForMemory { code, limit } => SetupError::KilledForMemory {
+                Some(memory) => SetupError::KilledForMemory {
                     code,
-                    limit,
+                    limit: memory,
                     last: reason,
                     logs,
                 },
             });
         }
         if Instant::now() >= deadline {
-            return Err(SetupError::NotReady {
-                limit: READY_LIMIT,
-                last: reason,
-                logs: logs(container).await,
+            let logs = logs(container).await;
+            return Err(match state.and_then(|state| state.killed_at) {
+                None => SetupError::NotReady {
+                    limit: READY_LIMIT,
+                    last: reason,
+                    logs,
+                },
+                Some(memory) => SetupError::NotReadyKilledForMemory {
+                    limit: READY_LIMIT,
+                    memory,
+                    last: reason,
+                    logs,
+                },
             });
         }
         time::sleep(Duration::from_millis(250)).await;
     }
 }
 
-/// How a container that has ended did.
+/// What the runtime says of a container's state.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Ending {
-    /// It exited with `code`.
-    Exited { code: i64 },
-    /// It exited with `code`, and the runtime says a process of it was killed at its memory limit
-    /// of `limit` bytes.
-    KilledForMemory { code: i64, limit: u64 },
+pub(super) struct State {
+    /// The code it exited with, where it has ended; none while it runs.
+    pub(super) exited: Option<i64>,
+    /// Its memory limit, in bytes, where the runtime says a process of it was killed at it.
+    pub(super) killed_at: Option<u64>,
 }
 
-/// How the container ended, where it has ended; none where it runs, or where the runtime cannot
-/// say, as of a container already removed.
-async fn ended(container: &Container) -> Option<Ending> {
+/// The container's state; none where the runtime cannot say, as of a container already removed.
+async fn inspect(container: &Container) -> Option<State> {
     let format = "{{.State.Running}} {{.State.ExitCode}} {{.State.OOMKilled}} \
                   {{.HostConfig.Memory}}";
     let arguments = ["inspect", "--format", format, &container.name];
-    let state = run(&container.runtime, &arguments).await.ok()?;
-    ending(&state)
+    let printed = run(&container.runtime, &arguments).await.ok()?;
+    state(&printed)
 }
 
-/// How a container ended, from what `inspect` prints of its state: whether it runs, its exit code,
-/// whether a process of it was killed for its memory, and its memory limit; none where it runs.
-///
-/// Docker says a process was killed for its memory as soon as one was, Podman only once the
-/// container has ended of it.
-pub(super) fn ending(state: &str) -> Option<Ending> {
-    let mut fields = state.split(' ');
-    let (Some("false"), Some(code), Some(killed), Some(limit), None) = (
+/// A container's state, from what `inspect` prints of it: whether it runs, its exit code, whether
+/// a process of it was killed for its memory, and its memory limit.
+pub(super) fn state(printed: &str) -> Option<State> {
+    let mut fields = printed.split(' ');
+    let (Some(running), Some(code), Some(killed), Some(limit), None) = (
         fields.next(),
         fields.next(),
         fields.next(),
@@ -84,11 +96,16 @@ pub(super) fn ending(state: &str) -> Option<Ending> {
     ) else {
         return None;
     };
-    let code = code.parse().ok()?;
-    Some(match (killed, limit.parse()) {
-        ("true", Ok(limit)) => Ending::KilledForMemory { code, limit },
-        _ => Ending::Exited { code },
-    })
+    let exited = match running {
+        "true" => None,
+        "false" => Some(code.parse().ok()?),
+        _ => return None,
+    };
+    let killed_at = match killed {
+        "true" => limit.parse().ok(),
+        _ => None,
+    };
+    Some(State { exited, killed_at })
 }
 
 /// The last lines the container's processes wrote, empty where the runtime cannot say.
