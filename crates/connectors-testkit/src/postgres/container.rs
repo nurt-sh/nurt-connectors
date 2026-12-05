@@ -25,6 +25,7 @@ use super::{
 };
 
 mod arguments;
+mod cgroup;
 mod cleanup;
 mod memory;
 mod ready;

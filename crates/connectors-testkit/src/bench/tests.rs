@@ -1,3 +1,4 @@
+use super::memory::value;
 use crate::Postgres;
 
 /// What `SHOW` prints of each of the bench settings.
@@ -122,4 +123,18 @@ async fn a_copy_holds_what_its_template_holds_and_its_role_reaches_it() {
         .await
         .unwrap();
     assert_eq!(row.get::<_, i64>(0), 0, "a discarded copy is gone");
+}
+
+#[test]
+fn a_cgroup_file_is_read_by_its_keys() {
+    let stat = "anon 4096\nanon_thp 0\nfile 77\nshmem 1024\nshmem_thp 0\n";
+    assert_eq!(value(stat, "anon").unwrap(), 4096);
+    assert_eq!(value(stat, "shmem").unwrap(), 1024);
+    let events = "low 0\nhigh 0\nmax 12\noom 1\noom_kill 1\noom_group_kill 0\n";
+    assert_eq!(value(events, "max").unwrap(), 12);
+    assert_eq!(value(events, "oom_kill").unwrap(), 1);
+    let missing = value(stat, "kernel").unwrap_err().to_string();
+    assert!(missing.contains("kernel"), "{missing}");
+    let garbled = value("anon many\n", "anon").unwrap_err().to_string();
+    assert!(garbled.contains("many"), "{garbled}");
 }

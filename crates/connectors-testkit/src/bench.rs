@@ -4,11 +4,14 @@
 //! data on a named volume on the host's disk, which is removed with it. Each run of a bench takes
 //! a database of its own, [`Postgres::copy`] of one that holds what the run starts from, and
 //! [`Postgres::discard`]s it once its checks are done; [`Postgres::checkpoint`] leaves the server
-//! nothing to write back before a run starts.
+//! nothing to write back before a run starts. [`Postgres::memory`] reads what the server's
+//! container holds of memory while a run loads, and whether its limit killed a process.
 
+mod memory;
 #[cfg(test)]
 mod tests;
 
+pub use self::memory::{Memory, MemoryEvents};
 use crate::postgres::{Purpose, missing, setup, started, token};
 use crate::{Database, Postgres};
 
@@ -77,6 +80,14 @@ impl Postgres {
         let maintenance = self.superuser_client("postgres").await;
         let drop = format!("DROP DATABASE IF EXISTS \"{}\" WITH (FORCE)", database.name);
         setup(&maintenance, &drop).await;
+    }
+
+    /// The memory of the server's container, read from its cgroup on this host: the container the
+    /// testkit started for this server, or the testkit's container that publishes the port
+    /// `NURT_TEST_POSTGRES_URL` reaches it on; `None` where the server is in no such container,
+    /// as a server of the user's own is not, or the host keeps no cgroup that limits its memory.
+    pub async fn memory(&self) -> Option<Memory> {
+        self.cgroup().await.map(Memory::new)
     }
 
     /// Writes every page that changed to disk, as a checkpoint does, so a run that starts next

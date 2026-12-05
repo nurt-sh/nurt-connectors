@@ -1,9 +1,10 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::time::Instant;
 
 use super::arguments::run_arguments;
+use super::cgroup::published;
 use super::cleanup::{is_alive, owner_of, sweep_directories, watch};
 use super::memory::memory_size;
 use super::ready::{State, state};
@@ -12,6 +13,7 @@ use super::{
     data_directory, find_runtime, image, is_port_clash, launch, private_directory, requested_major,
     run_within,
 };
+use crate::Postgres;
 use crate::postgres::{missing, tls, token};
 
 const GIB: u64 = 1 << 30;
@@ -370,4 +372,37 @@ async fn a_command_that_does_not_end_is_reported() {
     .unwrap_err()
     .to_string();
     assert!(error.contains("no end"), "{error}");
+}
+
+#[tokio::test]
+async fn a_server_s_memory_is_read_from_its_container_s_cgroup_found_either_way() {
+    let Some(postgres) = Postgres::dedicated().await else {
+        return;
+    };
+    // Only a Linux host with cgroup v2 keeps the files a container's memory is read from.
+    if !Path::new("/sys/fs/cgroup/cgroup.controllers").is_file() {
+        postgres.remove().await;
+        return;
+    }
+    let memory = postgres
+        .memory()
+        .await
+        .expect("the testkit's container has a cgroup that limits its memory");
+    let limit = memory
+        .limit()
+        .unwrap()
+        .expect("the testkit limits each server's memory");
+    let held = memory.held().unwrap();
+    assert!(
+        0 < held && held < limit,
+        "the server holds some memory, within its limit: {held} of {limit}"
+    );
+    assert_eq!(memory.events().unwrap().killed, 0, "nothing was killed");
+    let database = postgres.database().await;
+    assert_eq!(
+        published(database.port).await,
+        postgres.cgroup().await,
+        "the container that publishes the server's port is its own"
+    );
+    postgres.remove().await;
 }
