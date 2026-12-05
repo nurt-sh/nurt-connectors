@@ -3,7 +3,8 @@
 //!
 //! [`Postgres::shared`] gives a test the server of its process: a container started from the
 //! container CLI, or the server `NURT_TEST_POSTGRES_URL` names. Each test takes a [`Database`] of
-//! its own from it, and may reach it through a [`Proxy`] that cuts its connections. A test that
+//! its own from it, and may reach it through a [`Proxy`] that cuts, holds or delays its
+//! connections and counts what their clients ask. A test that
 //! restarts its server starts one of its own, [`Postgres::dedicated`], one that fills a disk
 //! starts one whose databases keep their tables on a small tmpfs, [`Postgres::on_tmpfs`], and one
 //! that logs in by a client's certificate starts one that asks for it,
@@ -22,5 +23,5 @@ pub mod certify;
 mod postgres;
 
 pub use postgres::{
-    Armed, ClientCertificate, Cut, Database, Held, Login, Postgres, Proxy, Refused,
+    Armed, ClientCertificate, Counts, Cut, Database, Held, Login, Postgres, Proxy, Refused,
 };

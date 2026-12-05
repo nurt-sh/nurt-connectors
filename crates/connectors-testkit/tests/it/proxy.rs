@@ -1,9 +1,10 @@
-//! The proxy: what it forwards, and where it cuts a connection or holds its bytes back.
+//! The proxy: what it forwards, where it cuts a connection or holds its bytes back, how it delays
+//! them, and what it counts.
 
 use std::pin::pin;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use connectors_testkit::{Cut, Database, Held, Postgres, Proxy};
+use connectors_testkit::{Counts, Cut, Database, Held, Postgres, Proxy};
 use futures_util::SinkExt as _;
 use rustls::{ClientConfig, RootCertStore};
 use tokio::task::JoinHandle;
@@ -459,4 +460,182 @@ async fn a_client_that_asks_for_tls_is_declined() {
         requiring.connect(tls()).await.is_err(),
         "a client that requires TLS connected through the proxy"
     );
+}
+
+/// What the clients of `proxy` asked while `asking` ran, beside what it returned.
+async fn asked<T>(proxy: &Proxy, asking: impl Future<Output = T>) -> (T, Counts) {
+    let before = proxy.counts();
+    let answer = asking.await;
+    (answer, proxy.counts().since(before))
+}
+
+/// The counts of `trips` round trips, `statements` statements run and `parses` prepared.
+const fn counts(trips: u64, statements: u64, parses: u64) -> Counts {
+    Counts {
+        trips,
+        statements,
+        parses,
+    }
+}
+
+#[tokio::test]
+async fn a_proxy_counts_the_trips_statements_and_parses_a_client_asks() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let (_database, proxy, client) = proxied(postgres).await;
+    let (simple, counted) = asked(&proxy, client.simple_query("SELECT 1")).await;
+    assert_eq!(answered(&simple.expect("an answer")), ["1"]);
+    assert_eq!(counted, counts(1, 1, 0), "a simple query");
+    // A statement prepared once and run twice: a trip to prepare it, then one a run.
+    let (prepared, counted) = asked(&proxy, client.prepare("SELECT $1::integer")).await;
+    let prepared = prepared.expect("the statement is prepared");
+    assert_eq!(counted, counts(1, 0, 1), "a preparation");
+    for value in [7_i32, 8] {
+        let (row, counted) = asked(&proxy, client.query_one(&prepared, &[&value])).await;
+        assert_eq!(row.expect("a row").get::<_, i32>(0), value);
+        assert_eq!(counted, counts(1, 1, 0), "a run of a prepared statement");
+    }
+    // Dropped, it is closed with a sync whose answer the client does not await, which counts for
+    // nothing.
+    drop(prepared);
+    let (simple, counted) = asked(&proxy, client.simple_query("SELECT 2")).await;
+    assert_eq!(answered(&simple.expect("an answer")), ["2"]);
+    assert_eq!(counted, counts(1, 1, 0), "a close and a simple query");
+    // A statement of text is prepared, then run: two trips.
+    let (row, counted) = asked(&proxy, client.query_one("SELECT 3", &[])).await;
+    assert_eq!(row.expect("a row").get::<_, i32>(0), 3);
+    assert_eq!(counted, counts(2, 1, 1), "a statement of text");
+    // A `COPY` of text is prepared, started, then sent its data and ended: three trips.
+    let (copied, counted) = asked(&proxy, copy(&client, b"1\n2\n")).await;
+    assert_eq!(copied.expect("the COPY lands"), 2);
+    assert_eq!(counted, counts(3, 1, 1), "a COPY");
+}
+
+#[tokio::test]
+async fn statements_sent_at_once_are_one_trip() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let (_database, proxy, client) = proxied(postgres).await;
+    let prepared = client
+        .prepare("SELECT $1::integer")
+        .await
+        .expect("the statement is prepared");
+    // Each request is queued as its future is first polled, which the join does for all three
+    // before the client's connection, on this test's one thread, writes any of them.
+    let sent = async {
+        tokio::join!(
+            client.simple_query("SELECT 1"),
+            client.query_one(&prepared, &[&2_i32]),
+            client.simple_query("SELECT 3"),
+        )
+    };
+    let ((one, two, three), counted) = asked(&proxy, sent).await;
+    assert_eq!(answered(&one.expect("an answer")), ["1"]);
+    assert_eq!(two.expect("a row").get::<_, i32>(0), 2);
+    assert_eq!(answered(&three.expect("an answer")), ["3"]);
+    assert_eq!(counted, counts(1, 3, 0));
+    // A trip ends once every answer is returned: the next statement is a trip of its own.
+    let (simple, counted) = asked(&proxy, client.simple_query("SELECT 4")).await;
+    assert_eq!(answered(&simple.expect("an answer")), ["4"]);
+    assert_eq!(counted, counts(1, 1, 0));
+}
+
+#[tokio::test]
+async fn a_delayed_proxy_holds_each_trip_back_for_its_delay_each_way() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let proxy = Proxy::before(&database).await;
+    // Long beside a local trip, so only a lower bound is asserted of a delayed trip, and one of
+    // an undelayed trip is far past what a loaded machine takes.
+    let delay = Duration::from_secs(1);
+    proxy.delay(delay);
+    let client = connect(&proxy.database()).await;
+    let started = Instant::now();
+    let answer = client.simple_query("SELECT 1").await;
+    assert_eq!(answered(&answer.expect("an answer")), ["1"]);
+    let took = started.elapsed();
+    assert!(
+        took >= 2 * delay,
+        "a trip took {took:?}, under twice the delay"
+    );
+    // Messages that arrive together are held together: three statements sent at once are one
+    // trip, which the delay holds back.
+    let started = Instant::now();
+    let sent = async {
+        tokio::join!(
+            client.simple_query("SELECT 1"),
+            client.simple_query("SELECT 2"),
+            client.simple_query("SELECT 3"),
+        )
+    };
+    let ((one, two, three), counted) = asked(&proxy, sent).await;
+    let took = started.elapsed();
+    for (answer, expected) in [(one, "1"), (two, "2"), (three, "3")] {
+        assert_eq!(answered(&answer.expect("an answer")), [expected]);
+    }
+    assert_eq!(counted, counts(1, 3, 0));
+    assert!(
+        took >= 2 * delay,
+        "a trip took {took:?}, under twice the delay"
+    );
+    // A connection made once the delay is taken away is not delayed; one made before still is.
+    proxy.delay(Duration::ZERO);
+    let undelayed = connect(&proxy.database()).await;
+    let started = Instant::now();
+    let answer = undelayed.simple_query("SELECT 1").await;
+    assert_eq!(answered(&answer.expect("an answer")), ["1"]);
+    let took = started.elapsed();
+    assert!(
+        took < delay,
+        "a connection made without a delay took {took:?}"
+    );
+    let started = Instant::now();
+    let answer = client.simple_query("SELECT 1").await;
+    assert_eq!(answered(&answer.expect("an answer")), ["1"]);
+    let took = started.elapsed();
+    assert!(
+        took >= 2 * delay,
+        "a delayed connection's trip took {took:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_delayed_proxy_still_cuts_and_holds() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let proxy = Proxy::before(&database).await;
+    proxy.delay(Duration::from_millis(20));
+    let client = connect(&proxy.database()).await;
+    client
+        .batch_execute("CREATE TABLE t (n integer)")
+        .await
+        .expect("the table is made");
+    let held = proxy.hold_copy();
+    let copying = tokio::spawn(async move {
+        let copied = copy(&client, b"1\n").await;
+        (client, copied)
+    });
+    holding(&held).await;
+    waiting_inside_a_copy(&database, "0 s").await;
+    held.release();
+    let (client, copied) = time::timeout(PATIENCE, copying)
+        .await
+        .expect("the COPY is answered once released")
+        .expect("the task ends");
+    assert_eq!(copied.expect("the held COPY lands"), 1);
+    client
+        .batch_execute("BEGIN; INSERT INTO t VALUES (2)")
+        .await
+        .expect("the row is inserted");
+    let armed = proxy.cut_when(Cut::Before("COMMIT"));
+    cut(client.batch_execute("COMMIT").await);
+    assert!(armed.fired());
+    gone(&database).await;
+    assert_eq!(rows(&database).await, 1);
 }

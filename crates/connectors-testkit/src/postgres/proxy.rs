@@ -1,10 +1,14 @@
-//! A TCP proxy in front of a [`Database`], which cuts its connections or holds their bytes back
-//! where a test says.
+//! A TCP proxy in front of a [`Database`], which cuts its connections, holds their bytes back or
+//! delays them where a test says, and counts what their clients ask.
 //!
 //! It reads the protocol's messages in the clear, so it declines a client's request for TLS or
 //! for GSS encryption, as a server that offers neither does: the client goes on in the clear, or
 //! gives up. It is a test fixture, not a way a connector reaches a server.
 
+mod delay;
+mod trips;
+
+use std::future;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -18,6 +22,9 @@ use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time;
 
+use self::delay::delayed;
+pub use self::trips::Counts;
+use self::trips::{Tally, Trip};
 use super::Database;
 
 /// The address the proxy listens on.
@@ -125,6 +132,10 @@ struct Shared {
     /// How many times every open connection was cut.
     cuts: watch::Sender<u64>,
     stalled: watch::Sender<bool>,
+    /// How long each message is held, each way, on a connection made from now on.
+    delay: Mutex<Duration>,
+    /// What every connection asked.
+    tally: Tally,
 }
 
 impl Shared {
@@ -160,6 +171,8 @@ impl Proxy {
             copy: Mutex::new(None),
             cuts: watch::Sender::new(0),
             stalled: watch::Sender::new(false),
+            delay: Mutex::new(Duration::ZERO),
+            tally: Tally::default(),
         });
         let upstream = (database.host.clone(), database.port);
         let accepting = tokio::spawn(accept(listener, upstream, Arc::clone(&shared)));
@@ -213,6 +226,20 @@ impl Proxy {
         });
         *self.shared.copy.lock() = Some(Arc::clone(&hold));
         Held(hold)
+    }
+
+    /// Holds each message of a connection made from now on for `delay`, each way, from the moment
+    /// it arrives: messages that arrive together, as statements sent at once do, are held
+    /// together, so a round trip takes twice `delay` more, however many messages it carries.
+    ///
+    /// Cuts, holds and stalls fall on messages as the delay lets them go.
+    pub fn delay(&self, delay: Duration) {
+        *self.shared.delay.lock() = delay;
+    }
+
+    /// What the clients of every connection made through the proxy asked, so far.
+    pub fn counts(&self) -> Counts {
+        self.shared.tally.counts()
     }
 }
 
@@ -274,6 +301,8 @@ struct Link {
     /// What the cut that falls on an answer tells once it fires, set where its query is taken,
     /// before the query is forwarded.
     fired: Mutex<Option<Arc<AtomicBool>>>,
+    /// The round trip the client is in, which its two directions share.
+    trip: Mutex<Trip>,
 }
 
 impl Link {
@@ -329,10 +358,41 @@ impl Asks {
     }
 }
 
-/// Forwards the client's startup message, then each message both ways, until one direction ends.
+/// Forwards the client's startup message, then each message both ways, until one direction ends;
+/// each message once the proxy's delay has passed since it arrived, where it has one.
 async fn forward_both(client: TcpStream, server: TcpStream, shared: &Shared) -> io::Result<()> {
-    let (client_read, mut client_write) = client.into_split();
-    let (server_read, mut server_write) = server.into_split();
+    let (client_read, client_write) = client.into_split();
+    let (server_read, server_write) = server.into_split();
+    let writes = [client_write, server_write];
+    let delay = *shared.delay.lock();
+    if delay.is_zero() {
+        return forward_messages([client_read, server_read], writes, shared).await;
+    }
+    let (client_due, client_pipe) = tokio::io::duplex(delay::CHUNK);
+    let (server_due, server_pipe) = tokio::io::duplex(delay::CHUNK);
+    // Each direction ends its pipe once its socket ends and what it read is forwarded, which ends
+    // the messages, so the delays never end the connection themselves.
+    let delaying = async {
+        tokio::join!(
+            delayed(client_read, client_pipe, delay),
+            delayed(server_read, server_pipe, delay),
+        );
+        future::pending::<()>().await;
+    };
+    tokio::select! {
+        biased;
+        ended = forward_messages([client_due, server_due], writes, shared) => ended,
+        () = delaying => Ok(()),
+    }
+}
+
+/// Forwards the client's startup message, read from `client_read`, then each message both ways,
+/// until one direction ends.
+async fn forward_messages<R: AsyncRead + Unpin>(
+    [client_read, server_read]: [R; 2],
+    [mut client_write, mut server_write]: [OwnedWriteHalf; 2],
+    shared: &Shared,
+) -> io::Result<()> {
     let mut client_read = BufReader::new(client_read);
     let mut stalled = shared.stalled.subscribe();
     startup(
@@ -387,6 +447,7 @@ async fn frontend(
     };
     loop {
         read_message(&mut from, &mut message).await?;
+        link.trip.lock().sent(message[0], &shared.tally);
         let copies = asks.copies;
         asks.count(message[0], link);
         // The first data, end or failure of a copy the server began: it waits inside the `COPY`.
@@ -443,6 +504,10 @@ async fn backend(
         let held = link.held.load(Ordering::SeqCst) == answered + 1;
         if !held {
             forward(&mut to, &message, &mut stalled).await?;
+            // Once returned: the client may send its next statement from here on.
+            if matches!(message[0], b'Z' | b'G') {
+                link.trip.lock().answered();
+            }
         }
         if message[0] == b'Z' {
             answered += 1;
