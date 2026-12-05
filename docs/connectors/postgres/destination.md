@@ -299,7 +299,7 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
   the table: each staged row once more, as the commit that publishes it empties staging, in every
   write mode, an append's too, and each row of a table that a merge replaces or a history closes.
   Deleting a million rows of about 100 bytes logged about 62 MB more and took 0.2 to 0.3 s more
-  on Postgres 18 ([the engine's ADR 0028](https://github.com/nurt-sh/nurt/blob/deeff6e6db83c59045ddf1e73b23e79113619a43/docs/adr/0028-portable-sqlgen.md)). A key the destination added instead would cost
+  on Postgres 18 ([the engine's ADR 0028](https://github.com/nurt-sh/nurt/blob/3d41d961c38069e7d31e0c6f911f9f43dda3f923/docs/adr/0028-portable-sqlgen.md)). A key the destination added instead would cost
   every load at every `wal_level`.
 - **A database loaded before is given them at the next open.** A table the destination created
   before it gave each one an identity keeps the default, which is none for a table with no key,
