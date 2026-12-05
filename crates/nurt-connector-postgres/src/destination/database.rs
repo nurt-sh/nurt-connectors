@@ -20,6 +20,7 @@ mod values;
 
 use std::array;
 use std::error::Error;
+use std::sync::OnceLock;
 
 use bytes::Bytes;
 use nurt_connector::sqlgen::{Column, SqlDialect as _, SqlValue, Statement};
@@ -38,12 +39,33 @@ use values::{Bound, Read, bind, refs};
 pub(crate) struct Tx<'c> {
     transaction: Transaction<'c>,
     kept: &'c Statements,
+    /// The `SQLSTATE` the server refused the transaction's first refused statement with, which
+    /// ended the transaction.
+    refused: OnceLock<SqlState>,
 }
 
 impl<'c> Tx<'c> {
     /// `transaction`, on a connection that keeps `kept` prepared.
     pub(crate) const fn new(transaction: Transaction<'c>, kept: &'c Statements) -> Self {
-        Self { transaction, kept }
+        Self {
+            transaction,
+            kept,
+            refused: OnceLock::new(),
+        }
+    }
+
+    /// Whether the server refused the first statement of the transaction it refused with
+    /// `sqlstate`.
+    pub(crate) fn refused_with(&self, sqlstate: &SqlState) -> bool {
+        self.refused.get() == Some(sqlstate)
+    }
+
+    /// Notes the `SQLSTATE` of `error`, the server's refusal of a statement of the transaction,
+    /// where it is the first.
+    fn note(&self, error: &tokio_postgres::Error) {
+        if let Some(sqlstate) = error.code() {
+            self.refused.get_or_init(|| sqlstate.clone());
+        }
     }
 
     /// The transaction, to be committed or rolled back.
@@ -379,7 +401,7 @@ async fn bound<'s>(
 }
 
 /// The connector's error for `what` was being done of the server's refusal, `error`, to run the
-/// text `sql`, prepared as `preparing` says and `found` where it was.
+/// text `sql`, prepared as `preparing` says and `found` where it was, which `tx` notes.
 ///
 /// A statement kept prepared is no longer kept. One its connection had kept that was refused for
 /// what it was prepared against, as [`stale`] tells, is `statement_stale`, and every statement
@@ -393,6 +415,7 @@ fn refused(
     what: &'static str,
     error: tokio_postgres::Error,
 ) -> ConnectorError {
+    tx.note(&error);
     if preparing == Preparing::Kept {
         if found == Found::Kept && error.code().is_some_and(|code| stale(code.code())) {
             tx.kept.stale();

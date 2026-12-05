@@ -272,7 +272,10 @@ fn answer_of(
             "running a statement",
             refusal,
         ),
-        (Sent::Simple(_, what), _) => failed(what)(refusal),
+        (Sent::Simple(_, what), _) => {
+            tx.note(&refusal);
+            failed(what)(refusal)
+        }
         _ => unreachable!("a statement with values was found prepared"),
     };
     Err(match told {

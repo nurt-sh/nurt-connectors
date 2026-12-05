@@ -25,12 +25,12 @@ use parking_lot::Mutex;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, IsolationLevel};
 
-use super::database::{Flight, Tx, answered, columns, integer, query, run_all, run_kept, text};
+use super::database::{Tx, answered, columns, integer, query, run_all, run_kept, text};
 use super::dialect::Postgres;
 use crate::connect::{PERMISSION_DENIED, Pool, SCHEMA_MISSING, Statements, failed};
-use commit::{Applied, apply, fence, fence_of};
+use commit::{committed, fence};
 use owners::{catalog, changed, created, discard, distinct};
-use publications::{Unidentified, pending, replicable, unidentified};
+use publications::{Exposed, classified, exposed, pending, replicable};
 pub use writer::PostgresWriter;
 
 /// What the text a schema's lock is taken on starts with, so it is no other program's lock.
@@ -39,13 +39,6 @@ const LOCK_NAMESPACE: &str = "sh.nurt.postgres/";
 /// What the text a pipeline's lock is taken on starts with: no schema's lock text starts so, and
 /// a pipeline id holds no `/`, so each text names one pipeline and one schema.
 const PIPELINE_LOCK_NAMESPACE: &str = "sh.nurt.postgres:pipeline/";
-
-/// The statement that has a commit's transaction answered only once Postgres says it is durable,
-/// as `synchronous_commit` `on` has it, where the server's own setting waits for less; one that
-/// waits for more, until a standby applies the commit, is kept.
-const DURABLE: &str = "SELECT pg_catalog.set_config('synchronous_commit', 'on', true) \
-                       WHERE pg_catalog.current_setting('synchronous_commit') \
-                       IN ('off', 'local', 'remote_write')";
 
 /// A [`PostgresDestination`](super::PostgresDestination) session, on a connection of its own.
 ///
@@ -222,22 +215,22 @@ fn advisory(key: String) -> Statement {
 /// Takes the schema's lock, then refuses a `schema` that is missing, or that the role may not use
 /// or create in, and a database that takes the name of a catalog table for another table; then
 /// creates the catalog's tables where they are missing, and refuses a schema where a publication
-/// publishes deletes from a table of the destination's own whose replica identity a user took;
-/// returns the tables of the schema without an identity that a publication of deletes takes.
+/// takes what the destination changes in a table of its own whose replica identity a user took;
+/// returns the tables of the schema without an identity that such a publication takes.
 ///
 /// `check` and `open` both start here, so they refuse alike.
 pub(super) async fn prepared(
     tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     schema: &str,
-) -> Result<Vec<Unidentified>> {
+) -> Result<Vec<Exposed>> {
     serialize(tx, schema).await?;
     granted(tx, planner.dialect(), schema).await?;
     let standing = catalog(tx, planner).await?;
     run_all(tx, &planner.bootstrap(&standing)).await?;
-    let unidentified = unidentified(tx).await?;
-    replicable(*planner.dialect(), schema, &unidentified)?;
-    Ok(unidentified)
+    let exposed = exposed(tx).await?;
+    replicable(*planner.dialect(), schema, &exposed)?;
+    Ok(exposed)
 }
 
 /// Refuses `schema` where it is missing, or where the role lacks `USAGE` or `CREATE` on it, as a
@@ -327,8 +320,8 @@ impl PostgresSession {
         .await?;
         let tx = begin(&mut client, &kept).await?;
         serialize_pipeline(&tx, schema, &pipeline).await?;
-        let unidentified = prepared(&tx, &planner, schema).await?;
-        Box::pin(pending(&tx, &planner, &pipeline, &unidentified)).await?;
+        let exposed = prepared(&tx, &planner, schema).await?;
+        Box::pin(pending(&tx, &planner, &pipeline, &exposed)).await?;
         run_all(&tx, &planner.open(&pipeline)).await?;
         let fence = fence(&tx, &planner, &pipeline).await?;
         let state = query(&tx, &planner.state(&pipeline))
@@ -370,6 +363,26 @@ impl PostgresSession {
             state,
             owned,
         })
+    }
+}
+
+impl PostgresSession {
+    /// `failed`, the error a transaction of the session ended with, told as the refusal of a
+    /// table without a replica identity it is where `exposing` says the server refused a
+    /// statement of it with `55000`.
+    async fn told(&mut self, exposing: bool, failed: ConnectorError) -> ConnectorError {
+        if !exposing {
+            return failed;
+        }
+        let session = (self.schema.as_str(), &self.pipeline);
+        Box::pin(classified(
+            &mut self.client,
+            &self.kept,
+            &self.planner,
+            session,
+            failed,
+        ))
+        .await
     }
 }
 
@@ -441,9 +454,16 @@ impl Session for PostgresSession {
 
     async fn discard_staged(&mut self) -> Result<()> {
         let tx = begin(&mut self.client, &self.kept).await?;
-        serialize_pipeline(&tx, &self.schema, &self.pipeline).await?;
-        serialize(&tx, &self.schema).await?;
-        discard(&tx, &self.planner, &self.pipeline, self.epoch).await?;
+        let discarded = async {
+            serialize_pipeline(&tx, &self.schema, &self.pipeline).await?;
+            serialize(&tx, &self.schema).await?;
+            discard(&tx, &self.planner, &self.pipeline, self.epoch).await
+        };
+        if let Err(error) = discarded.await {
+            let exposing = tx.refused_with(&SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE);
+            drop(tx);
+            return Err(self.told(exposing, error).await);
+        }
         tx.commit().await.map_err(failed("discarding staging"))
     }
 
@@ -451,42 +471,19 @@ impl Session for PostgresSession {
         let (planner, pipeline, epoch) = (&*self.planner, &self.pipeline, self.epoch);
         let noted = self.written.of(&meta.segments);
         let tx = begin(&mut self.client, &self.kept).await?;
-        // A commit that drops or swaps tables changes the schema, so it takes the schema's lock
-        // too, as every change of the schema does.
-        let changes_schema = !meta.drop_tables.is_empty() || !meta.finish_generations.is_empty();
-        // The commit made durable, its locks taken, and its fence row and what it staged read, at
-        // once, in that order.
-        let mut opening = Flight::default();
-        opening.simple(DURABLE.to_owned(), "making a commit durable");
-        opening.run_kept(pipeline_lock(&self.schema, pipeline));
-        if changes_schema {
-            opening.run_kept(schema_lock(&self.schema));
-        }
-        let fenced = opening.query(planner.fence(pipeline));
-        // More segments than one statement names are refused as the commit publishes them.
-        let staged = planner.staged(pipeline, epoch, &meta.segments);
-        let staged_at = staged
-            .as_ref()
-            .ok()
-            .map(|staged| opening.query(staged.clone()));
-        let mut opened = opening.send(&tx).await?;
-        let decided = fence_of(pipeline, &opened.rows(fenced))?.decide(meta)?;
-        let (receipt, changed) = if let Some(landed) = decided {
-            (landed, None)
-        } else {
-            if meta.key.epoch != epoch {
-                return Err(ConnectorError::fenced(format!(
-                    "a session of epoch {epoch} cannot apply {}",
-                    meta.key
-                )));
+        let applied = committed(
+            &tx,
+            planner,
+            (&self.schema, pipeline, epoch),
+            (meta, &noted),
+        );
+        let (receipt, changed) = match applied.await {
+            Ok(applied) => applied,
+            Err(error) => {
+                let exposing = tx.refused_with(&SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE);
+                drop(tx);
+                return Err(self.told(exposing, error).await);
             }
-            let staged = match staged_at {
-                Some(place) => opened.rows(place),
-                None => query(&tx, &staged?).await?,
-            };
-            let Applied { receipt, changed } =
-                apply(&tx, planner, (pipeline, epoch), (meta, &noted), &staged).await?;
-            (receipt, Some(changed))
         };
         tx.commit().await.map_err(failed("committing"))?;
         // A commit answered as landed publishes nothing, so its segments' columns stay noted.

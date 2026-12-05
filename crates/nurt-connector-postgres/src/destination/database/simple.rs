@@ -15,10 +15,10 @@ pub(in crate::destination) async fn simple(
     sql: &str,
     what: &'static str,
 ) -> Result<()> {
-    tx.transaction
-        .batch_execute(sql)
-        .await
-        .map_err(failed(what))
+    tx.transaction.batch_execute(sql).await.map_err(|error| {
+        tx.note(&error);
+        failed(what)(error)
+    })
 }
 
 /// Every row `statement`, a query of no values, returns, sent on `client` as a simple query,

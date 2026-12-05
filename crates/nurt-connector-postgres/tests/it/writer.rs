@@ -714,6 +714,50 @@ async fn a_merged_table_a_publication_takes_without_an_identity_has_no_writer() 
 }
 
 #[tokio::test]
+async fn a_merged_table_made_again_as_partitioned_is_refused_for_good() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut loading = Loading::new(postgres, |_| {}).await;
+    let mut keyed = table("keyed");
+    keyed.merge = Some(MergeKey {
+        columns: vec!["id".into()],
+        seq: "seq".into(),
+        root: None,
+        changes: None,
+        history: None,
+    });
+    let columns = [("id", LogicalType::Int32), ("seq", LogicalType::Binary)];
+    loading.create(&keyed, &columns).await;
+    drop(loading.writer(&keyed).await);
+    // A user made it again, partitioned, with the default identity and no key, which no open
+    // gives an identity: only an ordinary table is given one.
+    loading
+        .database
+        .admin()
+        .await
+        .batch_execute(
+            "CREATE TABLE parted (LIKE keyed) PARTITION BY RANGE (id); \
+             DROP TABLE keyed; \
+             ALTER TABLE parted RENAME TO keyed; \
+             CREATE PUBLICATION named FOR TABLE keyed WITH (publish = 'delete')",
+        )
+        .await
+        .expect("the table is made again");
+    let Err(refused) = loading.opened.session.writer(&keyed).await else {
+        panic!("the table is published without an identity");
+    };
+    assert_eq!(
+        (refused.kind(), refused.code()),
+        (
+            ConnectorErrorKind::Config,
+            Some("publication_needs_identity")
+        ),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
 async fn a_table_no_pipeline_created_has_no_writer() {
     let Some(postgres) = Postgres::shared().await else {
         return;

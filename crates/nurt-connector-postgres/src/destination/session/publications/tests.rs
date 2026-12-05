@@ -1,10 +1,13 @@
-use super::{Unidentified, publishing, replicable, taken_away};
+use nurt_connector::ConnectorErrorKind;
+use nurt_connector::sqlgen::{SqlPlanner, SqlValue};
+
+use super::{Exposed, UPDATED, exposures, publishing, replicable, taken_from};
 use crate::destination::dialect::Postgres;
 
 /// The table `table`, taken by the publication `publication`, with the default identity where
 /// `pending` says, which an open gives it one in place of.
-fn taken(publication: &str, table: &str, pending: bool) -> Unidentified {
-    Unidentified {
+fn exposed(publication: &str, table: &str, pending: bool) -> Exposed {
+    Exposed {
         publication: publication.to_owned(),
         table: table.to_owned(),
         pending,
@@ -12,7 +15,7 @@ fn taken(publication: &str, table: &str, pending: bool) -> Unidentified {
 }
 
 #[test]
-fn a_refusal_names_each_publication_quoted_once() {
+fn a_refusal_names_each_publication_once() {
     let one = ["every".to_owned()];
     assert_eq!(publishing(&one), "the publication \"every\" publishes");
     let repeated = ["named".to_owned(), "named".to_owned()];
@@ -26,26 +29,29 @@ fn a_refusal_names_each_publication_quoted_once() {
 
 #[test]
 fn a_table_whose_identity_was_taken_is_told_the_statement_that_gives_it_one() {
-    let segments = taken("every", "_nurt_segments", false);
-    let named = taken("named", "_nurt_segments", false);
-    let staging = taken("every", "_nurt_staging__t", false);
-    let refusal = taken_away(Postgres::default(), "loads", &[&segments, &named, &staging])
-        .expect("a refusal");
-    assert!(
-        refusal.starts_with(
-            "the publications \"every\", \"named\" publish deletes from tables the destination \
-             keeps in the schema \"loads\""
-        ),
-        "{refusal}"
+    let taken = [
+        exposed("every", "_nurt_segments", false),
+        exposed("named", "_nurt_segments", false),
+        exposed("every", "_nurt_staging__t", false),
+    ];
+    let taken: Vec<&Exposed> = taken.iter().collect();
+    let refusal = taken_from(Postgres::default(), "loads", &taken);
+    assert_eq!(
+        (refusal.kind(), refusal.code()),
+        (
+            ConnectorErrorKind::Config,
+            Some("publication_needs_identity")
+        )
     );
-    assert!(
-        refusal.ends_with(
-            "give each one, as ALTER TABLE \"loads\".\"_nurt_segments\" REPLICA IDENTITY FULL; \
-             ALTER TABLE \"loads\".\"_nurt_staging__t\" REPLICA IDENTITY FULL does"
-        ),
-        "{refusal}"
-    );
-    assert_eq!(taken_away(Postgres::default(), "loads", &[]), None);
+    let refusal = refusal.to_string();
+    for named in [
+        "\"every\"",
+        "\"named\"",
+        "ALTER TABLE \"loads\".\"_nurt_segments\" REPLICA IDENTITY FULL",
+        "ALTER TABLE \"loads\".\"_nurt_staging__t\" REPLICA IDENTITY FULL",
+    ] {
+        assert_eq!(refusal.matches(named).count(), 1, "{named}: {refusal}");
+    }
 }
 
 #[test]
@@ -53,11 +59,34 @@ fn only_a_table_of_the_destination_s_own_whose_identity_was_taken_is_refused() {
     let dialect = Postgres::default();
     // One an open gives an identity, and a target, which its table writer checks.
     let passed = [
-        taken("every", "_nurt_staging__t", true),
-        taken("every", "t", false),
+        exposed("every", "_nurt_staging__t", true),
+        exposed("every", "t", false),
     ];
     assert!(replicable(dialect, "loads", &passed).is_ok());
-    let taken = [taken("every", "_nurt_staging__t", false)];
+    let taken = [exposed("every", "_nurt_staging__t", false)];
     let refused = replicable(dialect, "loads", &taken).expect_err("a refusal");
     assert_eq!(refused.code(), Some("publication_needs_identity"));
+}
+
+#[test]
+fn a_published_table_is_read_from_its_row() {
+    let row = |pending: i64| {
+        vec![
+            SqlValue::Text("every".to_owned()),
+            SqlValue::Text("t".to_owned()),
+            SqlValue::Integer(pending),
+        ]
+    };
+    let read = exposures(&[row(1), row(0)]).expect("the rows read");
+    let pending: Vec<bool> = read.iter().map(|table| table.pending).collect();
+    assert_eq!(pending, [true, false]);
+    assert!(exposures(&[vec![SqlValue::Null]]).is_err());
+}
+
+#[test]
+fn the_tables_the_destination_updates_are_catalog_tables() {
+    let planner = SqlPlanner::try_new(Postgres::default()).expect("a planner");
+    for table in UPDATED {
+        assert!(planner.catalog().contains(&table), "{table}");
+    }
 }

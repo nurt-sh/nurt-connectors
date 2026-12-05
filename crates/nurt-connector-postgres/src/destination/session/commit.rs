@@ -20,8 +20,8 @@ use super::super::database::{
     Flight, Tx, columns, integer, listed, query, run, run_all, run_kept, text,
 };
 use super::super::dialect::Postgres;
-use super::Columns;
 use super::owners::{owned, standing};
+use super::{Columns, pipeline_lock, schema_lock};
 
 /// `pipeline`'s fence row: its epoch and the receipt of its last commit that landed, read under
 /// the transaction's row lock.
@@ -34,7 +34,7 @@ pub(super) async fn fence(
 }
 
 /// `pipeline`'s fence row, as `rows`, what [`SqlPlanner::fence`] returned, hold it.
-pub(super) fn fence_of(pipeline: &PipelineId, rows: &[Vec<SqlValue>]) -> Result<Fence> {
+fn fence_of(pipeline: &PipelineId, rows: &[Vec<SqlValue>]) -> Result<Fence> {
     let Some(row) = rows.first() else {
         return Err(ConnectorError::internal(format!(
             "pipeline {pipeline} has no fence row"
@@ -66,11 +66,64 @@ pub(super) fn fence_of(pipeline: &PipelineId, rows: &[Vec<SqlValue>]) -> Result<
     Ok(Fence { epoch, landed })
 }
 
+/// The statement that has a commit's transaction answered only once Postgres says it is durable,
+/// as `synchronous_commit` `on` has it, where the server's own setting waits for less; one that
+/// waits for more, until a standby applies the commit, is kept.
+const DURABLE: &str = "SELECT pg_catalog.set_config('synchronous_commit', 'on', true) \
+                       WHERE pg_catalog.current_setting('synchronous_commit') \
+                       IN ('off', 'local', 'remote_write')";
+
+/// Decides `meta` in `tx` by the fence row of `pipeline`'s session at `epoch` in `schema`, and
+/// applies it where it did not land, with the columns `noted` holds: the receipt, and the tables
+/// it changed where it applied.
+pub(super) async fn committed(
+    tx: &Tx<'_>,
+    planner: &SqlPlanner<Postgres>,
+    (schema, pipeline, epoch): (&str, &PipelineId, Epoch),
+    (meta, noted): (&CommitMeta, &Columns),
+) -> Result<(Receipt, Option<Vec<String>>)> {
+    // A commit that drops or swaps tables changes the schema, so it takes the schema's lock too,
+    // as every change of the schema does.
+    let changes_schema = !meta.drop_tables.is_empty() || !meta.finish_generations.is_empty();
+    // The commit made durable, its locks taken, and its fence row and what it staged read, at
+    // once, in that order.
+    let mut opening = Flight::default();
+    opening.simple(DURABLE.to_owned(), "making a commit durable");
+    opening.run_kept(pipeline_lock(schema, pipeline));
+    if changes_schema {
+        opening.run_kept(schema_lock(schema));
+    }
+    let fenced = opening.query(planner.fence(pipeline));
+    // More segments than one statement names are refused as the commit publishes them.
+    let staged = planner.staged(pipeline, epoch, &meta.segments);
+    let staged_at = staged
+        .as_ref()
+        .ok()
+        .map(|staged| opening.query(staged.clone()));
+    let mut opened = opening.send(tx).await?;
+    if let Some(landed) = fence_of(pipeline, &opened.rows(fenced))?.decide(meta)? {
+        return Ok((landed, None));
+    }
+    if meta.key.epoch != epoch {
+        return Err(ConnectorError::fenced(format!(
+            "a session of epoch {epoch} cannot apply {}",
+            meta.key
+        )));
+    }
+    let staged = match staged_at {
+        Some(place) => opened.rows(place),
+        None => query(tx, &staged?).await?,
+    };
+    let Applied { receipt, changed } =
+        apply(tx, planner, (pipeline, epoch), (meta, noted), &staged).await?;
+    Ok((receipt, Some(changed)))
+}
+
 /// What applying a commit did.
-pub(super) struct Applied {
-    pub(super) receipt: Receipt,
+struct Applied {
+    receipt: Receipt,
     /// The names of the tables it swapped or dropped.
-    pub(super) changed: Vec<String>,
+    changed: Vec<String>,
 }
 
 /// Applies the commit `meta` in `tx`: publishes what this session staged in its segments, which
@@ -79,7 +132,7 @@ pub(super) struct Applied {
 ///
 /// Abandoned segments, swaps and drops each read what they change: where the commit has any, what
 /// comes before them is sent first, and what ends the commit after them.
-pub(super) async fn apply(
+async fn apply(
     tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     (pipeline, epoch): (&PipelineId, Epoch),

@@ -3,6 +3,7 @@
 mod faults;
 mod locks;
 mod merges;
+mod publications;
 mod refusals;
 mod stale;
 mod widths;

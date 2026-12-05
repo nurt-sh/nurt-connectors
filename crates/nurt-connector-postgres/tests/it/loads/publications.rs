@@ -232,6 +232,7 @@ async fn takes_every_load(postgres: &Postgres, publishing: &str) {
     assert_eq!(count(&database, "versioned").await, 600);
     assert_eq!(current_versions(&database).await, generated(6, 0..300));
     succeeded(replace(&host, &database, 200).await);
+    assert_eq!(count(&database, "replaced").await, 200);
     succeeded(replace(&host, &database, 0).await);
     assert_eq!(count(&database, "replaced").await, 0);
     let filled = json!([
@@ -338,41 +339,98 @@ async fn a_table_left_without_an_identity_under_a_publication_is_refused_until_i
     assert_eq!(count(&database, "events").await, 600);
 }
 
+/// The replica identity of the table `table` of `public`: `d` the default, `f` all its columns,
+/// `n` none, `i` an index.
+async fn identity(database: &Database, table: &str) -> String {
+    database
+        .admin()
+        .await
+        .query_one(
+            "SELECT relreplident::text FROM pg_class \
+             WHERE relnamespace = 'public'::regnamespace AND relname = $1",
+            &[&table],
+        )
+        .await
+        .expect("the table stands")
+        .get(0)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_child_table_left_without_an_identity_refuses_its_pipeline_until_it_has_one() {
+async fn a_target_left_without_an_identity_holds_back_no_load_that_lands() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
     let database = postgres.database().await;
     let host = host();
-    let filled = json!([{ "id": 1, "items": [{ "sku": "x" }] }]);
+    succeeded(append(&host, &database).await);
+    // The table has the identity of one a database made before holds, and a reader holds it as
+    // the next open would give it one, under a publication of its deletes, which an append never
+    // makes.
+    execute(
+        &database,
+        "ALTER TABLE events REPLICA IDENTITY DEFAULT; CREATE PUBLICATION every FOR ALL TABLES",
+    )
+    .await;
+    let reader = database.admin().await;
+    reader
+        .batch_execute("BEGIN; LOCK TABLE events IN ACCESS SHARE MODE")
+        .await
+        .expect("the lock is held");
+    succeeded(append(&host, &database).await);
+    assert_eq!(identity(&database, "events").await, "d");
+    reader
+        .batch_execute("COMMIT")
+        .await
+        .expect("the lock is released");
+    assert_eq!(count(&database, "events").await, 600);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_pipeline_s_table_left_without_an_identity_is_left_to_its_own_open() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let host = host();
+    succeeded(append(&host, &database).await);
+    succeeded(merge(&host, &database, 5).await);
+    // The merging pipeline's staging table has the identity of one a database made before holds.
+    execute(
+        &database,
+        "ALTER TABLE _nurt_staging__keyed REPLICA IDENTITY DEFAULT; \
+         CREATE PUBLICATION every FOR ALL TABLES",
+    )
+    .await;
+    succeeded(append(&host, &database).await);
+    assert_eq!(identity(&database, "_nurt_staging__keyed").await, "d");
+    succeeded(merge(&host, &database, 6).await);
+    assert_eq!(identity(&database, "_nurt_staging__keyed").await, "f");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_table_a_user_took_the_identity_of_is_refused_as_its_children_are_replaced() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let host = host();
+    let filled = json!([{ "id": 1, "items": [{ "sku": "x" }, { "sku": "y" }] }]);
     succeeded(merge_baskets(&host, &database, filled).await);
     // A target, which the open cannot tell is one whose children a commit deletes, and which
     // stages nothing in the next run, so no table writer of it opens.
     execute(
         &database,
-        "ALTER TABLE baskets__items REPLICA IDENTITY DEFAULT; \
+        "ALTER TABLE baskets__items REPLICA IDENTITY NOTHING; \
          CREATE PUBLICATION every FOR ALL TABLES",
     )
     .await;
-    let reader = database.admin().await;
-    reader
-        .batch_execute("BEGIN; LOCK TABLE baskets__items IN ACCESS SHARE MODE")
-        .await
-        .expect("the lock is held");
-    let destination = connected(&database).await;
-    let refused = open(&*destination, "baskets")
-        .await
-        .expect_err("the open is refused");
-    assert_eq!(refused.code(), Some(IDENTITY_PENDING), "{refused}");
-    assert!(refused.to_string().contains("baskets__items"), "{refused}");
-    reader
-        .batch_execute("COMMIT")
-        .await
-        .expect("the lock is released");
     let emptied = json!([{ "id": 1, "items": [] }]);
-    succeeded(merge_baskets(&host, &database, emptied).await);
-    assert_eq!(count(&database, "baskets__items").await, 0);
+    let named = [
+        "\"every\"",
+        "ALTER TABLE \"public\".\"baskets__items\" REPLICA IDENTITY FULL",
+    ];
+    refused(&merge_baskets(&host, &database, emptied).await, &named);
+    assert_eq!(count(&database, "baskets__items").await, 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
