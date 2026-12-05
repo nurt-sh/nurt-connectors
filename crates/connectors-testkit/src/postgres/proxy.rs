@@ -6,6 +6,7 @@
 //! gives up. It is a test fixture, not a way a connector reaches a server.
 
 mod delay;
+mod hold;
 mod trips;
 
 use std::future;
@@ -23,6 +24,8 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time;
 
 use self::delay::delayed;
+pub use self::hold::Held;
+use self::hold::Hold;
 pub use self::trips::Counts;
 use self::trips::{Tally, Trip};
 use super::Database;
@@ -80,47 +83,6 @@ impl Cut {
     }
 }
 
-/// A hold of a `COPY`'s data, armed by [`Proxy::hold_copy`]: it tells whether it holds a
-/// connection's data back, and lets the data go on.
-///
-/// A hold armed again in its place before any connection took it holds nothing.
-#[derive(Clone, Debug)]
-pub struct Held(Arc<Hold>);
-
-impl Held {
-    /// Whether a connection's `COPY` data is held back, or was until the hold was released: its
-    /// server began the `COPY` and waits inside it for the data.
-    pub fn held(&self) -> bool {
-        self.0.taken.load(Ordering::SeqCst)
-    }
-
-    /// Lets the held data, and what its client sent after it, go on to the server.
-    pub fn release(&self) {
-        self.0.released.send_replace(true);
-    }
-}
-
-/// What a hold of a `COPY`'s data and the connection that takes it share.
-#[derive(Debug)]
-struct Hold {
-    /// Whether a connection took the hold.
-    taken: AtomicBool,
-    /// Whether the hold was released.
-    released: watch::Sender<bool>,
-}
-
-impl Hold {
-    /// Waits until the hold is released.
-    async fn released(&self) {
-        // The sender lives as long as `self`, so the wait ends only once it is released.
-        self.released
-            .subscribe()
-            .wait_for(|released| *released)
-            .await
-            .ok();
-    }
-}
-
 /// What the proxy and each connection it forwards share.
 #[derive(Debug)]
 struct Shared {
@@ -129,6 +91,8 @@ struct Shared {
     armed: Mutex<Option<(Cut, Arc<AtomicBool>)>>,
     /// The hold the next `COPY` a server begins takes, on whichever connection it begins.
     copy: Mutex<Option<Arc<Hold>>>,
+    /// The hold the next Parse a client sends takes, on whichever connection sends it.
+    parse: Mutex<Option<Arc<Hold>>>,
     /// How many times every open connection was cut.
     cuts: watch::Sender<u64>,
     stalled: watch::Sender<bool>,
@@ -150,6 +114,11 @@ impl Shared {
     fn take_hold(&self) -> Option<Arc<Hold>> {
         self.copy.lock().take()
     }
+
+    /// The armed hold of the answers from a Parse on, taken.
+    fn take_answers(&self) -> Option<Arc<Hold>> {
+        self.parse.lock().take()
+    }
 }
 
 impl Proxy {
@@ -169,6 +138,7 @@ impl Proxy {
         let shared = Arc::new(Shared {
             armed: Mutex::new(None),
             copy: Mutex::new(None),
+            parse: Mutex::new(None),
             cuts: watch::Sender::new(0),
             stalled: watch::Sender::new(false),
             delay: Mutex::new(Duration::ZERO),
@@ -212,20 +182,6 @@ impl Proxy {
     /// does not look for it. [`hold_copy`](Self::hold_copy) holds a statement in flight alone.
     pub fn stall(&self, stalled: bool) {
         self.shared.stalled.send_replace(stalled);
-    }
-
-    /// Holds back the data of the next `COPY ... FROM STDIN` a server begins, and whatever its
-    /// client sends after it, until the hold is released; once, on that connection alone.
-    ///
-    /// The server has answered the `COPY` before its client sends data, so it waits inside the
-    /// statement while the data is held: every other connection, and a later `COPY`, goes on.
-    pub fn hold_copy(&self) -> Held {
-        let hold = Arc::new(Hold {
-            taken: AtomicBool::new(false),
-            released: watch::Sender::new(false),
-        });
-        *self.shared.copy.lock() = Some(Arc::clone(&hold));
-        Held(hold)
     }
 
     /// Holds each message of a connection made from now on for `delay`, each way, from the moment
@@ -303,6 +259,9 @@ struct Link {
     fired: Mutex<Option<Arc<AtomicBool>>>,
     /// The round trip the client is in, which its two directions share.
     trip: Mutex<Trip>,
+    /// The hold of the server's answers its client took with a Parse, which the server's next
+    /// message waits for.
+    answers: Mutex<Option<Arc<Hold>>>,
 }
 
 impl Link {
@@ -432,7 +391,8 @@ async fn startup(
 }
 
 /// Forwards the client's messages to the server, but where a query takes a cut that falls
-/// before it, and from the first data of a `COPY` that takes a hold until it is released.
+/// before it, and from the first data of a `COPY` that takes a hold until it is released; a Parse
+/// that takes a hold of the answers goes on, and hands the hold to the other direction.
 async fn frontend(
     mut from: impl AsyncRead + Unpin,
     mut to: OwnedWriteHalf,
@@ -457,8 +417,15 @@ async fn frontend(
             None
         };
         if let Some(hold) = hold {
-            hold.taken.store(true, Ordering::SeqCst);
+            hold.take();
             hold.released().await;
+        }
+        // The other direction learns of a hold of its answers before the server can answer.
+        if message[0] == b'P'
+            && let Some(hold) = shared.take_answers()
+        {
+            hold.take();
+            *link.answers.lock() = Some(hold);
         }
         let asked = asks.asked;
         let cut = if message[0] == b'Q' {
@@ -487,7 +454,8 @@ async fn frontend(
 }
 
 /// Forwards the server's messages to the client, but those of the answer a cut holds back, and
-/// ends once the answer a cut falls after has come.
+/// those from a hold of the answers on until it is released; ends once the answer a cut falls
+/// after has come.
 async fn backend(
     mut from: impl AsyncRead + Unpin,
     mut to: OwnedWriteHalf,
@@ -500,6 +468,10 @@ async fn backend(
         // Counted before the client can see it, and so before the client sends the copy's data.
         if message[0] == b'G' {
             link.copies.fetch_add(1, Ordering::SeqCst);
+        }
+        let answers = link.answers.lock().take();
+        if let Some(hold) = answers {
+            hold.released().await;
         }
         let held = link.held.load(Ordering::SeqCst) == answered + 1;
         if !held {

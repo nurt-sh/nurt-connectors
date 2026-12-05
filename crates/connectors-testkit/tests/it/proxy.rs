@@ -99,7 +99,7 @@ async fn copy(client: &Client, rows: &'static [u8]) -> Result<u64, Error> {
     sink.as_mut().finish().await
 }
 
-/// Waits until `held` holds a connection's `COPY` data.
+/// Waits until `held` holds a connection's messages.
 async fn holding(held: &Held) {
     let holding = async {
         while !held.held() {
@@ -108,7 +108,7 @@ async fn holding(held: &Held) {
     };
     time::timeout(PATIENCE, holding)
         .await
-        .expect("the proxy holds a COPY's data");
+        .expect("the proxy holds a connection's messages");
 }
 
 /// Waits until the server shows a `COPY` of a connection the proxy forwarded that waits for its
@@ -426,6 +426,75 @@ async fn a_hold_no_copy_took_holds_nothing() {
         .expect("the COPY is answered once released")
         .expect("the task ends");
     assert_eq!(copied.expect("the COPY lands"), 1);
+}
+
+/// The statement a test prepares while the proxy holds its answer.
+const HELD: &str = "SELECT 'held'::text";
+
+/// Waits until the server shows a connection the proxy forwarded idle after it ran `sql`: it
+/// answered all it was sent, whatever the proxy holds back.
+async fn idle_after(database: &Database, sql: &str) {
+    let admin = database.admin().await;
+    let idle = async {
+        loop {
+            let idle: i64 = admin
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity WHERE application_name = $1 \
+                     AND datname = current_database() AND state = 'idle' AND query = $2",
+                    &[&PROXIED, &sql],
+                )
+                .await
+                .expect("the activity is read")
+                .get(0);
+            if idle > 0 {
+                return;
+            }
+            time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    time::timeout(PATIENCE, idle)
+        .await
+        .expect("the server answers the statement");
+}
+
+#[tokio::test]
+async fn held_answers_to_a_parse_come_once_released_and_no_others_are_held() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let (database, proxy, client) = proxied(postgres).await;
+    let held = proxy.hold_answers_to_parse();
+    client
+        .batch_execute("SELECT 1")
+        .await
+        .expect("a simple query, which sends no Parse, is answered");
+    assert!(!held.held(), "a simple query took the hold");
+    let preparing = tokio::spawn(async move {
+        let prepared = client.prepare(HELD).await;
+        (client, prepared)
+    });
+    holding(&held).await;
+    // The server prepared the statement and waits for more, while its answer is held back.
+    idle_after(&database, HELD).await;
+    // Another connection is answered meanwhile, and a Parse on it is not held: the hold is taken
+    // once.
+    let other = connect(&proxy.database()).await;
+    other
+        .prepare("SELECT 2")
+        .await
+        .expect("another connection's statement is prepared");
+    assert!(!preparing.is_finished(), "the held Parse was answered");
+    held.release();
+    let (client, prepared) = time::timeout(PATIENCE, preparing)
+        .await
+        .expect("the Parse is answered once released")
+        .expect("the task ends");
+    prepared.expect("the held statement is prepared");
+    // A Parse after the release is not held either.
+    client
+        .prepare("SELECT 3")
+        .await
+        .expect("the next statement is prepared");
 }
 
 #[tokio::test]
