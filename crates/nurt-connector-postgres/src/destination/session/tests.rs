@@ -1,3 +1,4 @@
+mod cancel;
 pub(super) mod plans;
 
 use std::collections::BTreeSet;

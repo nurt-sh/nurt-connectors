@@ -69,6 +69,15 @@ impl<'c> Tx<'c> {
         self.transaction.copy_out(sql).await
     }
 
+    /// Prepares `sql` on the transaction's connection, noting while it is unanswered that a call
+    /// dropped meanwhile may leave the statement on the server.
+    async fn prepare(&self, sql: &str) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
+        self.kept.preparation_sent();
+        let prepared = self.transaction.prepare(sql).await;
+        self.kept.preparation_answered();
+        prepared
+    }
+
     /// The transaction itself, which a test reaches past the statements its connection keeps.
     #[cfg(test)]
     pub(crate) const fn transaction(&self) -> &Transaction<'c> {
@@ -272,7 +281,7 @@ async fn statement_for(
     {
         return Ok((kept, Found::Kept));
     }
-    let statement = tx.transaction.prepare(sql).await.map_err(failed(what))?;
+    let statement = tx.prepare(sql).await.map_err(failed(what))?;
     if preparing == Preparing::Kept {
         tx.kept.keep(sql, statement.clone());
     }

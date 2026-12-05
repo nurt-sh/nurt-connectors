@@ -137,7 +137,18 @@ impl Written {
 
 /// A transaction on `client` at `READ COMMITTED`, which a server's default does not decide,
 /// beside `kept`, the statements the connection keeps prepared.
+///
+/// A call dropped while it prepared a statement may have left the statement on the server, which
+/// nothing records: the connection then lets go of every statement it holds first, so none is
+/// left behind for good.
 pub(super) async fn begin<'c>(client: &'c mut Client, kept: &'c Statements) -> Result<Tx<'c>> {
+    if kept.unsettled() {
+        client
+            .batch_execute("DEALLOCATE ALL")
+            .await
+            .map_err(failed("letting go of prepared statements"))?;
+        kept.deallocated();
+    }
     let transaction = client
         .build_transaction()
         .isolation_level(IsolationLevel::ReadCommitted)

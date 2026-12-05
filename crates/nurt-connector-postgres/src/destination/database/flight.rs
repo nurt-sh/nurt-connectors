@@ -349,11 +349,10 @@ async fn prepared(tx: &Tx<'_>, sent: &[Sent]) -> Result<Vec<Option<Ready>>> {
             }),
         }
     }
-    let transaction = &tx.transaction;
     let preparations: Vec<Sending<'_, _>> = preparing
         .iter()
         .map(|preparation| -> Sending<'_, _> {
-            Box::pin(transaction.prepare(&preparation.binding.statement.sql))
+            Box::pin(tx.prepare(&preparation.binding.statement.sql))
         })
         .collect();
     let preparations = in_order(preparations).await;
@@ -420,7 +419,6 @@ async fn bound<'a>(
             return Err(refusal);
         }
         let again = tx
-            .transaction
             .prepare(&statement.sql)
             .await
             .map_err(failed(fits.what))?;

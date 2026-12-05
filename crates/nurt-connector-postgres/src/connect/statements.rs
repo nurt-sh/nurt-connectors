@@ -7,7 +7,7 @@ mod tests;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::{fmt, mem};
 
 #[cfg(test)]
@@ -39,6 +39,9 @@ impl Generation {
 pub(crate) struct Statements {
     generation: Generation,
     kept: Mutex<Kept>,
+    /// How many statements are being prepared on the connection: one whose call was dropped
+    /// before its answer is left on the server, where nothing keeps it or closes it.
+    preparing: AtomicUsize,
 }
 
 #[derive(Default)]
@@ -81,7 +84,33 @@ impl Statements {
                 generation: generation.now(),
                 ..Kept::default()
             }),
+            preparing: AtomicUsize::new(0),
         }
+    }
+
+    /// Notes that a statement is being prepared on the connection.
+    pub(crate) fn preparation_sent(&self) {
+        self.preparing.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Notes that a statement being prepared on the connection was answered.
+    pub(crate) fn preparation_answered(&self) {
+        self.preparing.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// Whether a call was dropped while a statement it prepared on the connection was unanswered,
+    /// which may have left the statement on the server, unrecorded.
+    pub(crate) fn unsettled(&self) -> bool {
+        self.preparing.load(Ordering::SeqCst) > 0
+    }
+
+    /// Lets go of every statement kept, once the server let go of every statement it held for
+    /// the connection, those a dropped call left there among them.
+    pub(crate) fn deallocated(&self) {
+        let closed = mem::take(&mut self.kept.lock().by_text);
+        self.preparing.store(0, Ordering::SeqCst);
+        // A close of a statement the server no longer holds is no error.
+        drop(closed);
     }
 
     /// The statement kept for the text `sql`, where there is one, which counts as a use.
