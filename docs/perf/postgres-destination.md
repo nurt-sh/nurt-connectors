@@ -16,7 +16,7 @@ tables, table writers or pipelines at once, beside as many binary `COPY`s at onc
   engine's fixtures make them and built through `nurt-testkit`, with the columns the engine adds
   to each row it hands a destination: `_nurt_load_epoch`, `_nurt_loaded_at`, and `_nurt_seq`
   where the table merges. Batches of 10 000 rows for the appends and 50 000 for the merge, each
-  batch a segment, as in the engine's [SQLite record](https://github.com/nurt-sh/nurt/blob/d1ef9c1ca49b44a108d3faf10b47a4538abb726e/docs/perf/sqlite.md).
+  batch a segment, as in the engine's [SQLite record](https://github.com/nurt-sh/nurt/blob/bbf19fcfa92a9e125fc8d7766afe386d56e2911d/docs/perf/sqlite.md).
 - **Cases.**
 
   | Case | What a run times | Baseline |
@@ -112,7 +112,7 @@ and range of the three rounds' shares.
 - The figures are the efficient cores' server's. An unmeasured run of `bare-copy/1000000` with
   the server's container on every CPU took 0.55 s, against 0.79–0.86 s here.
 - The engine's SQLite destination took 2.74 s, 2.73 s and 12.45 s for the two appends and the
-  merge ([its record](https://github.com/nurt-sh/nurt/blob/d1ef9c1ca49b44a108d3faf10b47a4538abb726e/docs/perf/sqlite.md)),
+  merge ([its record](https://github.com/nurt-sh/nurt/blob/bbf19fcfa92a9e125fc8d7766afe386d56e2911d/docs/perf/sqlite.md)),
   in the engine's process on the performance cores at energy preference `performance`, where this
   record's server ran apart on the efficient cores at `balance_performance`. That record holds no
   change stream: nothing of SQLite's stands beside `changes/1000`.
@@ -143,7 +143,7 @@ bench's is, by a `COPY` from a file the server reads, also outside the measured 
 | The server waiting on the bench's process between statements | about 0.1 s | the destination |
 
 - The staging design is the engine's, its
-  [ADR 0006](https://github.com/nurt-sh/nurt/blob/d1ef9c1ca49b44a108d3faf10b47a4538abb726e/docs/adr/0006-sql-and-file-connectors.md),
+  [ADR 0006](https://github.com/nurt-sh/nurt/blob/bbf19fcfa92a9e125fc8d7766afe386d56e2911d/docs/adr/0006-sql-and-file-connectors.md),
   which this destination stages by ([ADR 0005](../adr/0005-staging-by-binary-copy-through-stage-bulk.md)):
   a commit publishes what a table writer staged, in its own transaction, so every row is written
   twice and deleted once. Without the index and with nothing of the destination's own, the parts

@@ -4,7 +4,9 @@
 mod tests;
 
 use nurt_connector::LogicalType;
-use nurt_connector::sqlgen::{SqlDialect, SqlValue, Statement, Upserts, ValueAt};
+use nurt_connector::sqlgen::{
+    POSTGRESQL_MAX_COLUMNS, SqlDialect, SqlValue, Statement, Upserts, ValueAt,
+};
 
 use super::MAX_IDENTIFIER;
 use crate::JsonColumn;
@@ -130,6 +132,12 @@ impl SqlDialect for Postgres {
 
     fn max_params(&self) -> usize {
         MAX_PARAMS
+    }
+
+    fn max_columns(&self) -> usize {
+        // Postgres's limit of a select list's columns and of a row a select sorts, which a change
+        // stream's merge is planned within.
+        POSTGRESQL_MAX_COLUMNS
     }
 
     fn reserves_table(&self, name: &str) -> bool {
