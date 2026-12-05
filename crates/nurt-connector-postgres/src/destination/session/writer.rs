@@ -205,7 +205,7 @@ async fn locked<'t>(
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
     table: &TableRef,
-) -> Result<(Owned<'t>, [Vec<Column>; 2])> {
+) -> Result<Locked<'t>> {
     let name = Arc::clone(&table.name);
     let gone = move |_| {
         ConnectorError::config(format!(
@@ -229,10 +229,22 @@ async fn locked<'t>(
     let mut read = reading.send(tx).await?;
     let (owner, resolved) = (read.rows(owner), read.rows(resolved));
     let staging_owner = check.answered(tx, &owner, &resolved)?.owned(pipeline)?;
-    Ok((
-        staging_owner,
-        listed([&target, &staging], &read.rows(columns))?,
-    ))
+    let [target_columns, staging_columns] = listed([&target, &staging], &read.rows(columns))?;
+    Ok(Locked {
+        owned: staging_owner,
+        target: target_columns,
+        staging: staging_columns,
+    })
+}
+
+/// What a flush read once it took its staging table's lock.
+struct Locked<'t> {
+    /// The witness that the pipeline owns the table.
+    owned: Owned<'t>,
+    /// The table's columns.
+    target: Vec<Column>,
+    /// The columns of its staging table.
+    staging: Vec<Column>,
 }
 
 /// Stages `writer`'s batches in `tx`: refuses them all, before anything is sent, where one is
@@ -247,15 +259,15 @@ async fn stage(tx: &Tx<'_>, writer: &PostgresWriter) -> Result<WriteStats> {
         ..
     } = writer;
     let dialect = planner.dialect();
-    let (staging_owner, [target, staging]) = locked(tx, planner, pipeline, table).await?;
+    let read = locked(tx, planner, pipeline, table).await?;
     let mut prepared = Vec::with_capacity(writer.buffered.len());
     for (segment, batch) in &writer.buffered {
-        let batch = sqlgen::staged_batch(batch, table, &target)?;
+        let batch = sqlgen::staged_batch(batch, table, &read.target)?;
         let schema = batch.schema();
         let fields = schema.fields().iter();
         let names: Vec<&str> = fields.map(|field| field.name().as_str()).collect();
-        let bulk = planner.stage_bulk(&staging_owner, table, *epoch, *segment, &names)?;
-        let [stored, staged] = natives(table, [&target, &staging], &names)?;
+        let bulk = planner.stage_bulk(&read.owned, table, *epoch, *segment, &names)?;
+        let [stored, staged] = natives(table, [&read.target, &read.staging], &names)?;
         storable(&batch, &stored).map_err(|refusal| in_table(table, &refusal))?;
         let leading = leading(&bulk.leading)?;
         prepared.push(Prepared {
@@ -286,7 +298,7 @@ async fn stage(tx: &Tx<'_>, writer: &PostgresWriter) -> Result<WriteStats> {
             let rows = count(staged.batch.num_rows());
             let segment = staged.segment;
             let record =
-                planner.record_segment(&staging_owner, table, *epoch, segment, [rows, bytes])?;
+                planner.record_segment(&read.owned, table, *epoch, segment, [rows, bytes])?;
             recording.run_kept(record);
             stats.rows += rows;
             stats.bytes += bytes;

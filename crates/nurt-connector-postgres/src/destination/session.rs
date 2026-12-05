@@ -27,7 +27,7 @@ use tokio_postgres::{Client, IsolationLevel};
 use super::database::{Flight, Tx, answered, columns, integer, query, run_all, run_kept, text};
 use super::dialect::Postgres;
 use crate::connect::{PERMISSION_DENIED, Pool, SCHEMA_MISSING, Statements, failed};
-use commit::{apply, fence, fence_of};
+use commit::{Applied, apply, fence, fence_of};
 use owners::{catalog, changed, created, discard, distinct};
 use publications::replicable;
 pub use writer::PostgresWriter;
@@ -461,7 +461,7 @@ impl Session for PostgresSession {
                 Some(place) => opened.rows(place),
                 None => query(&tx, &staged?).await?,
             };
-            let (receipt, changed) =
+            let Applied { receipt, changed } =
                 apply(&tx, planner, (pipeline, epoch), (meta, &noted), &staged).await?;
             (receipt, Some(changed))
         };

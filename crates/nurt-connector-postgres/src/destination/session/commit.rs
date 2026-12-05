@@ -66,10 +66,16 @@ pub(super) fn fence_of(pipeline: &PipelineId, rows: &[Vec<SqlValue>]) -> Result<
     Ok(Fence { epoch, landed })
 }
 
+/// What applying a commit did.
+pub(super) struct Applied {
+    pub(super) receipt: Receipt,
+    /// The names of the tables it swapped or dropped.
+    pub(super) changed: Vec<String>,
+}
+
 /// Applies the commit `meta` in `tx`: publishes what this session staged in its segments, which
 /// `staged`, the rows of [`SqlPlanner::staged`], lists, with the columns `noted` holds, removes
-/// what it abandoned, swaps generations in, drops tables, writes its state and lands it; its
-/// receipt, and the names of the tables it swapped or dropped.
+/// what it abandoned, swaps generations in, drops tables, writes its state and lands it.
 ///
 /// Abandoned segments, swaps and drops each read what they change: where the commit has any, what
 /// comes before them is sent first, and what ends the commit after them.
@@ -79,7 +85,7 @@ pub(super) async fn apply(
     (pipeline, epoch): (&PipelineId, Epoch),
     (meta, noted): (&CommitMeta, &Columns),
     staged: &[Vec<SqlValue>],
-) -> Result<(Receipt, Vec<String>)> {
+) -> Result<Applied> {
     let published = publish(tx, planner, (pipeline, epoch), (meta, noted), staged);
     let Published {
         rows,
@@ -108,7 +114,7 @@ pub(super) async fn apply(
     };
     flight.run_kept(planner.land(pipeline, &receipt));
     flight.send(tx).await?;
-    Ok((receipt, changed))
+    Ok(Applied { receipt, changed })
 }
 
 /// What a commit publishes: the rows and bytes of its segments, and the statements that publish

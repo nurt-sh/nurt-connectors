@@ -100,6 +100,19 @@ enum Found {
     Prepared,
 }
 
+/// A statement on the server, prepared as a [`Preparing`] says, and where it came from.
+struct Prepared {
+    statement: tokio_postgres::Statement,
+    found: Found,
+}
+
+/// A statement prepared and checked as a [`Fits`] says, with the values it runs with bound.
+struct Fitted<'s> {
+    statement: tokio_postgres::Statement,
+    values: Vec<Bound<'s>>,
+    found: Found,
+}
+
 /// Runs `statement`, prepared for this use; returns the number of rows it changed.
 pub(super) async fn run(tx: &Tx<'_>, statement: &Statement) -> Result<u64> {
     ran(tx, statement, Preparing::ForOneUse).await
@@ -114,8 +127,12 @@ pub(super) async fn run_kept(tx: &Tx<'_>, statement: &Statement) -> Result<u64> 
 /// Runs `statement`, prepared as `preparing` says.
 async fn ran(tx: &Tx<'_>, statement: &Statement, preparing: Preparing) -> Result<u64> {
     let fits = ANY_ROWS;
-    let (prepared, bound, found) = bound(tx, statement, preparing, fits).await?;
-    let ran = tx.transaction.execute(&prepared, &refs(&bound)).await;
+    let Fitted {
+        statement: prepared,
+        values,
+        found,
+    } = bound(tx, statement, preparing, fits).await?;
+    let ran = tx.transaction.execute(&prepared, &refs(&values)).await;
     let what = "running a statement";
     ran.map_err(|error| refused(tx, &statement.sql, preparing, found, what, error))
 }
@@ -141,8 +158,12 @@ async fn answering(
     answer: impl FnOnce(ConnectorError) -> ConnectorError,
 ) -> Result<u64> {
     let fits = ANY_ROWS;
-    let (prepared, bound, found) = bound(tx, statement, preparing, fits).await?;
-    let ran = tx.transaction.execute(&prepared, &refs(&bound)).await;
+    let Fitted {
+        statement: prepared,
+        values,
+        found,
+    } = bound(tx, statement, preparing, fits).await?;
+    let ran = tx.transaction.execute(&prepared, &refs(&values)).await;
     ran.map_err(|error| {
         let answered = error.code() == Some(sqlstate);
         let failed = refused(
@@ -171,10 +192,14 @@ pub(super) async fn run_all(tx: &Tx<'_>, statements: &[Statement]) -> Result<()>
 /// catalog or a key.
 pub(super) async fn query(tx: &Tx<'_>, statement: &Statement) -> Result<Vec<Vec<SqlValue>>> {
     let fits = READABLE;
-    let (prepared, bound, found) = bound(tx, statement, Preparing::Kept, fits).await?;
+    let Fitted {
+        statement: prepared,
+        values,
+        found,
+    } = bound(tx, statement, Preparing::Kept, fits).await?;
     let rows = tx
         .transaction
-        .query(&prepared, &refs(&bound))
+        .query(&prepared, &refs(&values))
         .await
         .map_err(|error| {
             refused(
@@ -217,8 +242,8 @@ fn rows_of(rows: &[Row]) -> Result<Vec<Vec<SqlValue>>> {
 /// longer kept: what the server refuses of a `COPY`'s data is the data's.
 pub(super) async fn copy_in(tx: &Tx<'_>, sql: &str) -> Result<CopyInSink<Bytes>> {
     let copying = "staging rows by COPY";
-    let (prepared, _) = statement_for(tx, sql, Preparing::Kept, copying).await?;
-    tx.transaction.copy_in(&prepared).await.map_err(|error| {
+    let Prepared { statement, .. } = statement_for(tx, sql, Preparing::Kept, copying).await?;
+    tx.transaction.copy_in(&statement).await.map_err(|error| {
         tx.kept.forget(sql);
         failed(copying)(error)
     })
@@ -275,17 +300,23 @@ async fn statement_for(
     sql: &str,
     preparing: Preparing,
     what: &'static str,
-) -> Result<(tokio_postgres::Statement, Found)> {
+) -> Result<Prepared> {
     if preparing == Preparing::Kept
         && let Some(kept) = tx.kept.get(sql)
     {
-        return Ok((kept, Found::Kept));
+        return Ok(Prepared {
+            statement: kept,
+            found: Found::Kept,
+        });
     }
     let statement = tx.prepare(sql).await.map_err(failed(what))?;
     if preparing == Preparing::Kept {
         tx.kept.keep(sql, statement.clone());
     }
-    Ok((statement, Found::Prepared))
+    Ok(Prepared {
+        statement,
+        found: Found::Prepared,
+    })
 }
 
 /// `statement` prepared as `preparing` says, checked as `fits` checks it, and its values bound.
@@ -298,7 +329,7 @@ async fn bound<'s>(
     statement: &'s Statement,
     preparing: Preparing,
     fits: Fits,
-) -> Result<(tokio_postgres::Statement, Vec<Bound<'s>>, Found)> {
+) -> Result<Fitted<'s>> {
     let checked = |prepared: &tokio_postgres::Statement| {
         let bound = (fits.check)(prepared).and_then(|()| bind(prepared, &statement.params));
         #[cfg(test)]
@@ -308,9 +339,18 @@ async fn bound<'s>(
         bound
     };
     let what = fits.what;
-    let (prepared, found) = statement_for(tx, &statement.sql, preparing, what).await?;
+    let Prepared {
+        statement: prepared,
+        found,
+    } = statement_for(tx, &statement.sql, preparing, what).await?;
     let refusal = match checked(&prepared) {
-        Ok(bound) => return Ok((prepared, bound, found)),
+        Ok(values) => {
+            return Ok(Fitted {
+                statement: prepared,
+                values,
+                found,
+            });
+        }
         Err(refusal) => refusal,
     };
     if preparing == Preparing::Kept {
@@ -319,9 +359,16 @@ async fn bound<'s>(
     if found == Found::Prepared {
         return Err(refusal);
     }
-    let (prepared, found) = statement_for(tx, &statement.sql, preparing, what).await?;
+    let Prepared {
+        statement: prepared,
+        found,
+    } = statement_for(tx, &statement.sql, preparing, what).await?;
     match checked(&prepared) {
-        Ok(bound) => Ok((prepared, bound, found)),
+        Ok(values) => Ok(Fitted {
+            statement: prepared,
+            values,
+            found,
+        }),
         Err(refusal) => {
             tx.kept.forget(&statement.sql);
             Err(refusal)
