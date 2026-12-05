@@ -15,6 +15,7 @@ mod secrets;
 mod session;
 mod shipped;
 mod soak;
+mod trips;
 // The certify binary, which certification over the wire reaches, is built with `certify` alone.
 #[cfg(feature = "certify")]
 mod wire;
