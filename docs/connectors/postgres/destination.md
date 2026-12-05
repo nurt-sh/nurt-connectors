@@ -48,21 +48,24 @@ checks that `check` refuses the role before the last grant and passes after it.
 ### What `check` verifies
 
 `check` succeeds exactly where a run can write, but for a table a publication takes, which is
-checked as its table writer opens (below), and creates nothing. It dials the server as a session
-does, which checks TLS, the login and the database's encoding, then within one transaction it
-rolls back:
+checked as its pipeline opens and as its table writer opens (below), and creates nothing. It
+dials the server as a session does, which checks TLS, the login and the database's encoding, then
+within one transaction it rolls back:
 
 - the schema exists, or `schema_missing`;
 - the role holds `USAGE` and `CREATE` on it, or `permission_denied`, with the `GRANT` that is
   missing;
-- no publication publishes deletes from the destination's own tables, or
-  `publication_needs_identity` ([publications](#publications));
 - no table takes a name the destination keeps for its catalog, or `table_name_clash`;
-- the catalog's tables can be created.
+- the catalog's tables can be created;
+- no publication publishes deletes from a table of the destination's own whose replica identity
+  was taken from it, or `publication_needs_identity` ([publications](#publications)).
 
-A pipeline's `open` starts the same way, so `check` and `open` refuse alike. `check` knows no
-stream's write mode, so a table that merges into a publication is checked as its table writer
-opens ([publications](#publications)).
+A pipeline's `open` starts the same way, so `check` and `open` refuse alike. An open also gives
+the tables of its pipeline a database made before a replica identity, and refuses, as
+`identity_pending`, one it could not give one to while a publication of its deletes takes it,
+which `check`, making nothing, leaves to the open. `check` knows no stream's write mode, so a
+table that merges into a publication is checked as its table writer opens
+([publications](#publications)).
 
 ### Connections
 
@@ -284,68 +287,80 @@ to update one it publishes updates of, unless the table has a replica identity: 
 index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the server's
 `wal_level`.
 
-- **The destination's own tables have no key.** Its staging tables, its tombstones and
-  `_nurt_segments` have no replica identity, and every commit, every discard and every change
-  merge deletes from them. A publication that publishes deletes from them would fail every load:
-  one `FOR ALL TABLES`, one `FOR TABLES IN SCHEMA` of the destination's schema, or one that
-  names such a table. `check` and `open` refuse such a database as a `Config` error coded
-  `publication_needs_identity`, which names the publication, before anything is staged; one
-  that names a table of the destination's is told to drop it from the publication. A publication
-  of every table, or of the schema, is refused even where every table of the destination's has
-  an identity, until the engine gives each table it creates one. Postgres 19's `FOR ALL TABLES
-  EXCEPT` leaves out only the tables it names as it is made, so a staging table the destination
-  makes later is in it, and it is refused alike.
-- **Publish what is replicated by name.** Leave the destination's schema out of the publication,
-  and name each of its tables a replica needs:
+- **Every table the destination creates has `REPLICA IDENTITY FULL`.** None of them has a key:
+  no key fits a staging table, the tombstones or `_nurt_segments`, and a table that merges keeps
+  its key in an index that is not unique, so a table that appended may take a merge. Each is
+  given all its columns as its identity in the transaction that creates it: its staging tables,
+  tombstones and `_nurt_segments`, and the table of every write mode, child tables and a replaced
+  table's next generation among them. So a publication of every table, `FOR ALL TABLES`, or of
+  the destination's schema, `FOR TABLES IN SCHEMA`, takes every load.
+- **What it costs.** At `wal_level = replica`, nothing. At `logical`, Postgres logs the whole old
+  row of each row deleted from or updated in such a table, whether or not a publication takes
+  the table: each staged row once more, as the commit that publishes it empties staging, in every
+  write mode, an append's too, and each row of a table that a merge replaces or a history closes.
+  Deleting a million rows of about 100 bytes logged about 62 MB more and took 0.2 to 0.3 s more
+  on Postgres 18 ([the engine's ADR 0028](https://github.com/nurt-sh/nurt/blob/deeff6e6db83c59045ddf1e73b23e79113619a43/docs/adr/0028-portable-sqlgen.md)). A key the destination added instead would cost
+  every load at every `wal_level`.
+- **A database loaded before is given them at the next open.** A table the destination created
+  before it gave each one an identity keeps the default, which is none for a table with no key,
+  until a session of its pipeline opens. The open gives `FULL` to each table of its pipeline that
+  has the default identity and no primary key, and to `_nurt_segments`, in a transaction of its
+  own before the session's, and goes on without waiting for any: changing a table's identity
+  takes a lock that waits for every reader of the table, as a report's query is, and for every
+  flush, so a table another session holds is left to a later open. A table a user gave a key,
+  `NOTHING` or an index keeps it, and another pipeline's tables are left to its own open.
+- **What is still refused.** Where a publication of deletes takes a table of the destination's
+  that has no identity, the destination refuses before anything is staged or discarded:
+  - a table of the opening pipeline's that its open left to a later one: the open is refused as
+    `Transient`, coded `identity_pending`, which the engine retries, and the open that finds the
+    table free gives it its identity. `check` passes over it, since an open gives it one.
+  - a table of the destination's own whose identity was taken from it, `NOTHING`, an index that
+    is gone or not valid, or a key Postgres checks only as a transaction ends: `check` and every
+    open refuse it as `Config`, coded `publication_needs_identity`, with the statement that gives
+    it one, as `ALTER TABLE "loads"."_nurt_segments" REPLICA IDENTITY FULL`.
+  - a table that merges, where a publication publishes its deletes, or its updates where it
+    keeps history: its table writer is refused as it opens, `publication_needs_identity` with the
+    statement that gives it one where its identity was taken, `identity_pending` where an open
+    left it to a later one. An append changes no row it published, and history deletes none, so
+    neither is refused for what it never does.
+- **Publish what is replicated by name.** A publication of every table, or of the schema, takes
+  the destination's own tables too, and its subscribers receive them: every staged row, inserted
+  then deleted, the catalog's rows as each commit changes them, and each new staging table and
+  generation. Leave the destination's schema out of the publication, and name each of its tables
+  a replica needs:
 
   ```sql
   CREATE PUBLICATION replicas FOR TABLE loads.orders, loads.customers;
   ```
 
-  Tables of other schemas may be published by schema, `FOR TABLES IN SCHEMA app`. A publication
-  that publishes no deletes, such as `WITH (publish = 'insert')`, is accepted too, but sends its
-  subscribers every staged row (below).
-- **A table that merges needs an identity of its own.** A commit of a `merge` stream, or of a
-  change stream merged by key, deletes the rows it replaces; a commit of a nested stream's merge
-  deletes, from each child table, the children of the roots it replaces; and a commit of a
-  `history` stream updates the versions it closes. The destination indexes a table's key without
-  making it unique, so the table it creates has no replica identity. Where a publication
-  publishes the deletes of such a table, or the updates of one that keeps history, the table
-  writer is refused as it opens, `publication_needs_identity`, with the statement that gives the
-  table an identity. Give it one, then load again:
-
-  ```sql
-  ALTER TABLE loads.orders REPLICA IDENTITY FULL;
-  ```
-
-  For a table that merges by a key that holds no null, a unique index on the key, its columns
-  `NOT NULL`, serves too, as `REPLICA IDENTITY USING INDEX`; a table that keeps history needs
-  `FULL`, since its versions share a key. A table must exist to be named in a publication, and
-  the destination creates it at its stream's first load: load once, give it its identity, then
-  add it to the publication. An append changes no row it published, and needs no identity.
+  Tables of other schemas may be published by schema, `FOR TABLES IN SCHEMA app`. A table must
+  exist to be named in a publication, and the destination creates it at its stream's first load:
+  load once, then add it to the publication.
 - **A replaced table cannot be followed by a publication.** Each load of a `replace` stream
   fills a new table, outside any publication, then drops the table and renames the new one to
   it. Postgres sends no change of schema, so the rows of the load never reach a subscriber, and
   the renamed table is in no publication that named the old one. Replicate a table that appends
   or merges.
 - **Staging rows reach subscribers.** Staging tables are ordinary tables, logged as every table
-  is. Under a publication that takes them, such as `FOR ALL TABLES WITH (publish = 'insert')`,
-  each staged row is sent to the publication's subscribers as an insert into its staging table,
-  beside the insert of the row its commit publishes, and the delete that empties staging is not.
-  On Postgres 18, a thousand rows staged and published were sent as a thousand inserts into
-  each, and a Postgres subscriber that lacked the staging table stopped applying the
-  subscription, `logical replication target relation "public._nurt_staging__events" does not
-  exist`. The destination creates a staging table at each stream's first load, so leave its
-  schema out of the publication.
-- **What still fails untyped.** Three deletes are not checked, and fail as an `Internal` error,
-  `55000`, where a publication of deletes takes their table without an identity, until the
-  engine gives each table it creates one:
-  - every commit under a publication made while a run loads; the next `check` refuses it with
-    its code;
-  - a commit's delete of the children its roots replaced, from a child table that staged
-    nothing in the run, so that no table writer of it opened;
-  - the delete that empties a replaced table where its load staged nothing, in a table a
-    publication names.
+  is. Under a publication that takes them, each staged row is sent to the publication's
+  subscribers as an insert into its staging table, beside the insert of the row its commit
+  publishes, and, where the publication publishes deletes, the delete that empties staging, the
+  whole row. On Postgres 18, under `FOR ALL TABLES WITH (publish = 'insert')`, a thousand rows
+  staged and published were sent as a thousand inserts into each, and a Postgres subscriber that
+  lacked the staging table stopped applying the subscription,
+  `logical replication target relation "public._nurt_staging__events" does not exist`. The
+  destination creates a staging table at each stream's first load, so leave its schema out of the
+  publication.
+- **What still fails untyped.** These deletes are not checked, and fail as an `Internal` error,
+  `55000`, where a publication of deletes takes their table without an identity:
+  - those of a table an open left to a later one, under a publication made after that open, until
+    the next open gives the table one or refuses as `identity_pending`;
+  - those of a table whose identity was taken from it after the check that covers it, while a
+    run loads;
+  - a commit's delete of the children its roots replaced, from a child table whose identity was
+    taken from it and that staged nothing in the run, so that no table writer of it opened, and
+    the delete that empties a replaced table whose identity was taken from it, where its load
+    staged nothing.
 
 ## What each write mode makes
 
@@ -398,7 +413,7 @@ certificate and presents none, or one for another name, is refused as `login_fai
 
 | Kind | Codes | What the engine does |
 |---|---|---|
-| `Transient` | `connection_lost`, `serialization_failed`, `deadlock`, `lock_timeout`, `statement_timeout`, `transaction_aborted`, `statement_stale`, `disk_full`, `too_many_connections`, `server_read_only` | Retries the run in a new attempt, while its retry policy allows |
+| `Transient` | `connection_lost`, `serialization_failed`, `deadlock`, `lock_timeout`, `statement_timeout`, `transaction_aborted`, `statement_stale`, `disk_full`, `too_many_connections`, `server_read_only`, `identity_pending` | Retries the run in a new attempt, while its retry policy allows |
 | `Auth` | `login_failed`, `login_method_refused` | Ends the run |
 | `Config` | `permission_denied`, `database_missing`, `schema_missing`, `server_encoding_unsupported`, `tls_untrusted`, `tls_unavailable`, `tls_handshake_failed`, `table_name_clash`, `table_has_dependents`, `search_path_overridden`, `publication_needs_identity`, the configuration's codes above | Ends the run |
 | `Data` | `value_refused`, `column_missing`, `limit_exceeded`, and the refused values' codes on the [types](types.md) page | Ends the run |
