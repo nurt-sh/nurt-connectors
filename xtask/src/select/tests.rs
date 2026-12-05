@@ -1,0 +1,149 @@
+use super::{Part, arguments, coverage, select};
+use crate::testing::{names, repository};
+
+fn chosen(part: Part, words: &[&str]) -> (Vec<String>, Vec<String>, usize) {
+    let selection = select(&repository(), part, &names(words)).unwrap();
+    (selection.names, selection.servers, selection.named)
+}
+
+#[test]
+fn the_leading_words_that_name_a_package_by_its_name_or_its_connector_s_select_it() {
+    let (packages, servers, named) = chosen(
+        Part::Test,
+        &[
+            "alpha",
+            "connectors-testkit",
+            "beta",
+            "--profile",
+            "ci",
+            "gamma",
+        ],
+    );
+    assert_eq!(
+        packages,
+        [
+            "nurt-connector-alpha",
+            "connectors-testkit",
+            "nurt-connector-beta"
+        ]
+    );
+    assert_eq!(servers, ["mysql", "postgres"]);
+    assert_eq!(named, 3, "the words from `--profile` on go to nextest");
+}
+
+#[test]
+fn no_package_named_selects_every_one_that_has_the_part() {
+    let (every, servers, named) = chosen(Part::Test, &["-E", "test(x)"]);
+    assert_eq!(every.len(), 5);
+    assert_eq!(servers, ["mysql", "postgres"]);
+    assert_eq!(named, 0);
+    assert_eq!(chosen(Part::Certify, &[]).0, ["nurt-connector-alpha"]);
+    assert_eq!(chosen(Part::Bench, &[]).0, ["nurt-connector-alpha"]);
+    assert_eq!(chosen(Part::Coverage, &[]).0, ["nurt-connector-alpha"]);
+    assert_eq!(
+        chosen(Part::Faults, &["20"]).0,
+        ["connectors-testkit", "nurt-connector-alpha"]
+    );
+}
+
+#[test]
+fn the_compile_checks_and_the_shipped_binary_start_no_server() {
+    assert!(chosen(Part::Compile, &[]).1.is_empty());
+    assert!(chosen(Part::Shipped, &["alpha"]).1.is_empty());
+}
+
+#[test]
+fn the_testkit_is_named_by_what_follows_connectors() {
+    let (packages, _, named) = chosen(Part::Test, &["testkit", "alpha"]);
+    assert_eq!(packages, ["connectors-testkit", "nurt-connector-alpha"]);
+    assert_eq!(named, 2);
+}
+
+#[test]
+fn a_package_named_without_the_part_is_refused() {
+    let refused = select(&repository(), Part::Certify, &names(&["beta"])).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("nurt-connector-beta has no certify"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn only_packages_with_a_library_run_doc_tests() {
+    let selection = select(&repository(), Part::Test, &names(&["xtask", "gamma"])).unwrap();
+    assert_eq!(selection.libraries, ["nurt-connector-gamma"]);
+    assert_eq!(
+        selection.lines(),
+        "xtask nurt-connector-gamma\nnurt-connector-gamma\n\n2\n"
+    );
+}
+
+#[test]
+fn the_examples_are_named_by_their_own_names_and_start_their_connector_s_server() {
+    let (examples, servers, named) = chosen(Part::Examples, &["alpha-load", "--no-capture"]);
+    assert_eq!(
+        (examples, servers, named),
+        (names(&["alpha-load"]), names(&["postgres"]), 1)
+    );
+    let (every, servers, _) = chosen(Part::Examples, &[]);
+    assert_eq!(
+        (every, servers),
+        (names(&["alpha-load", "gamma-copy"]), names(&["postgres"]))
+    );
+}
+
+#[test]
+fn a_package_s_declared_arguments_are_printed_one_a_line() {
+    let repository = repository();
+    assert_eq!(
+        arguments(&repository, Part::Faults, "alpha").unwrap(),
+        "--test\nit\n-E\ntest(/^faults::/)\n"
+    );
+    let undeclared = arguments(&repository, Part::Soak, "connectors-testkit").unwrap_err();
+    assert!(
+        undeclared.to_string().contains("declares no soak"),
+        "{undeclared}"
+    );
+    assert!(arguments(&repository, Part::Test, "alpha").is_err());
+}
+
+#[test]
+fn coverage_leaves_out_every_other_package_s_files() {
+    let repository = repository();
+    assert_eq!(
+        coverage(&repository, "nurt-connector-alpha").unwrap(),
+        "97 94 /crates/connectors-testkit/|/crates/nurt-connector-beta/|/crates/nurt-connector-gamma/|/xtask/\n"
+    );
+    assert!(coverage(&repository, "beta").is_err());
+}
+
+#[test]
+fn a_word_that_names_nothing_is_refused_with_every_name_a_recipe_takes() {
+    for (part, words) in [
+        (Part::Test, &["postgrs"][..]),
+        (Part::Test, &["alpha", "betta", "--profile", "ci"][..]),
+        (Part::Test, &["20"][..]),
+        (Part::Examples, &["alpha-loader"][..]),
+    ] {
+        let refused = select(&repository(), part, &names(words))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("of the repository: name one of"),
+            "{words:?}: {refused}"
+        );
+    }
+    let refused = select(&repository(), Part::Test, &names(&["postgrs"])).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("connectors-testkit (testkit), nurt-connector-alpha (alpha)"),
+        "{refused}"
+    );
+    // A flag, and the count of runs the faults and the soak take, go on to the recipe.
+    assert_eq!(chosen(Part::Test, &["alpha", "--", "a_test"]).2, 1);
+    assert_eq!(chosen(Part::Faults, &["alpha", "5"]).2, 1);
+    assert_eq!(chosen(Part::Soak, &["600"]).2, 0);
+}

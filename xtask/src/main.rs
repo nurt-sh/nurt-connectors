@@ -1,0 +1,107 @@
+//! The repository's automation: what a change reaches, the jobs CI runs for it, and what the
+//! recipes run over (ADR 0007).
+
+#![forbid(unsafe_code)]
+
+mod affected;
+mod changes;
+mod needs;
+mod plan;
+mod repository;
+mod select;
+
+#[cfg(test)]
+mod testing;
+
+use std::io::{self, Write as _};
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand};
+
+use crate::plan::{Event, Plan};
+use crate::repository::Repository;
+use crate::select::Part;
+
+/// The repository's automation.
+#[derive(Debug, Parser)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Print what a change reaches and the jobs a run needs for it.
+    Plan {
+        /// The revision the change is compared with, from the commit where the two meet; every
+        /// package where none is given, or where it cannot be read.
+        #[arg(long)]
+        base: Option<String>,
+        /// The revision of the change; the working tree, its files not yet added included, where
+        /// none is given.
+        #[arg(long, requires = "base")]
+        head: Option<String>,
+        /// The run the plan is for.
+        #[arg(long, value_enum, default_value = "pull-request")]
+        event: Event,
+        /// Print the lines a workflow step writes to `GITHUB_OUTPUT`, a matrix each, instead of
+        /// the plan as a person reads it.
+        #[arg(long)]
+        github: bool,
+    },
+    /// Print what a recipe runs over: the packages its leading words name, those with a
+    /// library, the servers their tests start, and how many words named them.
+    Select {
+        /// The part the recipe runs.
+        #[arg(value_enum)]
+        part: Part,
+        /// The recipe's arguments.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        words: Vec<String>,
+    },
+    /// Print the nextest arguments a package declares for a part, one a line.
+    Arguments {
+        #[arg(value_enum)]
+        part: Part,
+        package: String,
+    },
+    /// Print the coverage floors a package declares, and the pattern of the files its coverage
+    /// leaves out.
+    Coverage { package: String },
+}
+
+fn main() -> anyhow::Result<()> {
+    let root = workspace_root();
+    let repository = Repository::load(&root)?;
+    let printed = match Cli::parse().command {
+        Command::Plan {
+            base,
+            head,
+            event,
+            github,
+        } => {
+            let (affected, changes) =
+                changes::reached(&repository, &root, base.as_deref(), head.as_deref());
+            let plan = Plan::new(&repository, &affected, event)?;
+            if github {
+                plan.outputs()?
+            } else {
+                plan::render(&plan, &affected, event, &changes)
+            }
+        }
+        Command::Select { part, words } => select::select(&repository, part, &words)?.lines(),
+        Command::Arguments { part, package } => select::arguments(&repository, part, &package)?,
+        Command::Coverage { package } => select::coverage(&repository, &package)?,
+    };
+    io::stdout().write_all(printed.as_bytes())?;
+    Ok(())
+}
+
+/// The repository root, one level above this crate's manifest.
+fn workspace_root() -> PathBuf {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    manifest_dir
+        .parent()
+        .expect("xtask sits one level below the repository root")
+        .to_path_buf()
+}

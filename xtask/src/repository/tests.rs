@@ -1,0 +1,128 @@
+use std::fs;
+
+use super::{Repository, inputs};
+use crate::testing::repository;
+
+/// The repository this crate is in, as the plan reads it.
+fn this_one() -> Repository {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap();
+    Repository::load(root).unwrap()
+}
+
+#[test]
+fn every_package_of_the_workspace_declares_its_needs() {
+    let repository = this_one();
+    for name in ["connectors-testkit", "nurt-connector-postgres", "xtask"] {
+        assert!(repository.package(name).is_some(), "{name}: {repository:?}");
+    }
+    let postgres = repository.named("postgres").unwrap();
+    assert_eq!(postgres.dir, "crates/nurt-connector-postgres/");
+    assert_eq!(
+        postgres.uses,
+        ["connectors-testkit"],
+        "the testkit, as a dev-dependency"
+    );
+    assert!(postgres.benches && postgres.library);
+    assert!(!repository.package("xtask").unwrap().library);
+}
+
+#[test]
+fn the_examples_and_the_fuzz_targets_are_each_their_connector_s() {
+    let repository = this_one();
+    let example = repository.example("postgres-load").unwrap();
+    assert_eq!(example.dir, "examples/rust/postgres-load/");
+    assert_eq!(
+        example.uses,
+        ["connectors-testkit", "nurt-connector-postgres"]
+    );
+    assert_eq!(repository.server_of(example).unwrap().database, "postgres");
+    for target in &repository.fuzz_targets {
+        let owner = repository
+            .fuzzed_by(target)
+            .map(|package| package.name.as_str());
+        assert_eq!(owner, Some("nurt-connector-postgres"), "{target}");
+    }
+    assert!(repository.python.is_empty());
+}
+
+#[test]
+fn a_fuzz_target_declared_by_no_package_or_by_two_is_refused() {
+    let mut undeclared = repository();
+    undeclared.fuzz_targets.push("delta_decode".to_owned());
+    let refused = undeclared.check().unwrap_err().to_string();
+    assert!(
+        refused.contains("delta_decode is declared by 0 packages"),
+        "{refused}"
+    );
+    let mut twice = repository();
+    twice.packages[2].needs.fuzz.push("alpha_decode".to_owned());
+    assert!(
+        twice
+            .check()
+            .unwrap_err()
+            .to_string()
+            .contains("declared by 2 packages")
+    );
+    let mut missing = repository();
+    missing.packages[2]
+        .needs
+        .fuzz
+        .push("beta_config".to_owned());
+    assert!(
+        missing
+            .check()
+            .unwrap_err()
+            .to_string()
+            .contains("does not have")
+    );
+}
+
+#[test]
+fn an_example_whose_packages_start_two_databases_is_refused() {
+    let mut mixed = repository();
+    mixed.examples[0]
+        .uses
+        .push("nurt-connector-beta".to_owned());
+    let refused = mixed.check().unwrap_err().to_string();
+    assert!(refused.contains("start different databases"), "{refused}");
+}
+
+#[test]
+fn a_name_unfit_for_a_shell_is_refused() {
+    let mut named = repository();
+    named.examples[1].name = "gamma copy".to_owned();
+    assert!(named.check().is_err());
+}
+
+#[test]
+fn an_input_is_a_path_the_repository_has_a_directory_s_ending_in_a_slash() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("docs/connectors/alpha")).unwrap();
+    fs::write(root.join("docs/perf.md"), "Figures.\n").unwrap();
+    let declared: Vec<String> = [
+        "docs/connectors/alpha",
+        "docs/connectors/alpha/",
+        "docs/perf.md",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    assert_eq!(
+        inputs(root, "nurt-connector-alpha", &declared).unwrap(),
+        [
+            "docs/connectors/alpha/",
+            "docs/connectors/alpha/",
+            "docs/perf.md"
+        ]
+    );
+    let missing = ["docs/connectors/beta/".to_owned()];
+    let refused = inputs(root, "nurt-connector-alpha", &missing).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("which the repository does not have"),
+        "{refused}"
+    );
+}
