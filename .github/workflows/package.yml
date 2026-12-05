@@ -176,7 +176,9 @@ jobs:
   # the floor the package declares.
   coverage:
     if: inputs.coverage != '[]'
-    name: coverage
+    # A matrix job named by an expression keeps that name; a fixed name gets every matrix value
+    # appended to it
+    name: coverage (${{ matrix.platform }})
     strategy:
       matrix:
         include: ${{ fromJSON(inputs.coverage) }}
@@ -222,7 +224,7 @@ jobs:
   # bench that breaks fails the pull request.
   bench-check:
     if: inputs.bench != '[]'
-    name: bench-check
+    name: bench-check (${{ matrix.platform }})
     strategy:
       matrix:
         include: ${{ fromJSON(inputs.bench) }}
@@ -263,7 +265,7 @@ jobs:
   # a tmpfs run here, as `test` skips them below the newest major.
   faults:
     if: inputs.faults != '[]'
-    name: faults
+    name: faults (${{ matrix.platform }})
     strategy:
       matrix:
         include: ${{ fromJSON(inputs.faults) }}
@@ -308,7 +310,7 @@ jobs:
   # hour, its stop and its read of the tables.
   soak:
     if: inputs.soak != '[]'
-    name: soak
+    name: soak (${{ matrix.platform }})
     strategy:
       matrix:
         include: ${{ fromJSON(inputs.soak) }}
