@@ -19,12 +19,12 @@ repository = "https://github.com/nurt-sh/nurt-connectors"
 # which their build holds equal. A change of pin changes every line below, the examples' naming,
 # STYLE.md and the documents' `nurt-sh/nurt/blob/<commit>` links together, in one commit:
 # `just style-check` fails while any of them names another.
-nurt-connector = { git = "https://github.com/nurt-sh/nurt", rev = "bbf19fcfa92a9e125fc8d7766afe386d56e2911d" }           # the connector contract: the traits a connector implements, and `Served`, which serves it
-nurt = { git = "https://github.com/nurt-sh/nurt", rev = "bbf19fcfa92a9e125fc8d7766afe386d56e2911d" }                     # the facade, which tests run a pipeline through
-nurt-certify = { git = "https://github.com/nurt-sh/nurt", rev = "bbf19fcfa92a9e125fc8d7766afe386d56e2911d" }             # certification as a library, which each connector's certification tests run
-nurt-host = { git = "https://github.com/nurt-sh/nurt", rev = "bbf19fcfa92a9e125fc8d7766afe386d56e2911d" }                # the host that spawns a connector or reaches it over TLS, for tests
-nurt-connector-reference = { git = "https://github.com/nurt-sh/nurt", rev = "bbf19fcfa92a9e125fc8d7766afe386d56e2911d" } # the reference connectors, which tests pair with a connector under test
-nurt-testkit = { git = "https://github.com/nurt-sh/nurt", rev = "bbf19fcfa92a9e125fc8d7766afe386d56e2911d" }             # drawn data and the value model, for tests
+nurt-connector = { git = "https://github.com/nurt-sh/nurt", rev = "deeff6e6db83c59045ddf1e73b23e79113619a43" }           # the connector contract: the traits a connector implements, and `Served`, which serves it
+nurt = { git = "https://github.com/nurt-sh/nurt", rev = "deeff6e6db83c59045ddf1e73b23e79113619a43" }                     # the facade, which tests run a pipeline through
+nurt-certify = { git = "https://github.com/nurt-sh/nurt", rev = "deeff6e6db83c59045ddf1e73b23e79113619a43" }             # certification as a library, which each connector's certification tests run
+nurt-host = { git = "https://github.com/nurt-sh/nurt", rev = "deeff6e6db83c59045ddf1e73b23e79113619a43" }                # the host that spawns a connector or reaches it over TLS, for tests
+nurt-connector-reference = { git = "https://github.com/nurt-sh/nurt", rev = "deeff6e6db83c59045ddf1e73b23e79113619a43" } # the reference connectors, which tests pair with a connector under test
+nurt-testkit = { git = "https://github.com/nurt-sh/nurt", rev = "deeff6e6db83c59045ddf1e73b23e79113619a43" }             # drawn data and the value model, for tests
 
 # What the testkit, the connector's dialing and the tests that use them build on.
 tokio = { version = "1.53.3", default-features = false } # async runtime: the container CLI's child processes, the waits for a server, the connector's sockets, timeouts and pool, and the tests' tasks

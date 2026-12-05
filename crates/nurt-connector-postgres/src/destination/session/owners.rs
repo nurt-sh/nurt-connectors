@@ -124,12 +124,21 @@ pub(super) async fn derived(
     Ok(())
 }
 
-/// Refuses a database that takes the name of a catalog table for a table named otherwise.
-pub(super) async fn catalog(tx: &Tx<'_>, planner: &SqlPlanner<Postgres>) -> Result<()> {
+/// The catalog tables the database holds; a database that takes the name of a catalog table for a
+/// table named otherwise is refused.
+pub(super) async fn catalog(
+    tx: &Tx<'_>,
+    planner: &SqlPlanner<Postgres>,
+) -> Result<Vec<&'static str>> {
+    let mut standing = Vec::new();
     for name in planner.catalog() {
-        planner.exact(name, &query(tx, &planner.resolves(name)).await?)?;
+        let resolved = query(tx, &planner.resolves(name)).await?;
+        planner.exact(name, &resolved)?;
+        if !resolved.is_empty() {
+            standing.push(name);
+        }
     }
-    Ok(())
+    Ok(standing)
 }
 
 /// Removes what sessions of `pipeline` older than `epoch` staged in the tables it owns, and

@@ -64,10 +64,9 @@ async fn the_catalog_is_created() {
         return;
     };
     let planner = SqlPlanner::try_new(Postgres::default()).expect("a planner");
-    let bootstrap = planner.bootstrap();
-    run_all(&client, &bootstrap).await;
-    // Again, as every open of a pipeline runs it.
-    run_all(&client, &bootstrap).await;
+    run_all(&client, &planner.bootstrap(&[])).await;
+    // Again, as every open of a pipeline runs it, told the catalog stands.
+    run_all(&client, &planner.bootstrap(&planner.catalog())).await;
     let found = admin
         .query(
             "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = 'public' \

@@ -42,13 +42,17 @@ impl Session {
         let pipeline = PipelineId::parse(pipeline).expect("a pipeline id");
         let kept = Statements::default();
         let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
+        let mut standing = Vec::new();
         for name in planner.catalog() {
             let found = answers(&tx, &planner.resolves(name)).await;
             planner
                 .exact(name, &found)
                 .expect("the catalog's names are free");
+            if !found.is_empty() {
+                standing.push(name);
+            }
         }
-        execute(&tx, &planner.bootstrap()).await;
+        execute(&tx, &planner.bootstrap(&standing)).await;
         execute(&tx, &planner.open(&pipeline)).await;
         let fence = fence(&tx, &planner, &pipeline).await;
         tx.commit().await.expect("the open commits");
@@ -117,7 +121,9 @@ impl Session {
         }
         if table.generation.is_some() && target.is_empty() {
             distinct(&tx, planner, table).await;
-            let plan = planner.generation(&owner, table, &base).expect("a plan");
+            let plan = planner
+                .generation(&owner, table, [&target, &base])
+                .expect("a plan");
             execute(&tx, &plan).await;
         }
         let mut indexes = vec![planner.staged_index(&owner, table).expect("an index")];

@@ -232,8 +232,8 @@ pub(super) async fn prepared(
     serialize(tx, schema).await?;
     granted(tx, planner.dialect(), schema).await?;
     replicable(tx, planner.dialect(), schema).await?;
-    catalog(tx, planner).await?;
-    run_all(tx, &planner.bootstrap()).await
+    let standing = catalog(tx, planner).await?;
+    run_all(tx, &planner.bootstrap(&standing)).await
 }
 
 /// Refuses `schema` where it is missing, or where the role lacks `USAGE` or `CREATE` on it, as a

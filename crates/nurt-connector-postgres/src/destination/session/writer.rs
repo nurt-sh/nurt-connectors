@@ -68,7 +68,11 @@ pub(super) async fn ready<'t>(
     }
     if table.generation.is_some() && target.is_empty() {
         distinct(tx, planner, table).await?;
-        run_all(tx, &planner.generation(&table_owner, table, &base)?).await?;
+        run_all(
+            tx,
+            &planner.generation(&table_owner, table, [&target, &base])?,
+        )
+        .await?;
     }
     identified(tx, planner, schema, table).await?;
     Ok(table_owner)
