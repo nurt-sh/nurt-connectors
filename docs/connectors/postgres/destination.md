@@ -266,6 +266,16 @@ its deletes are hard, removing the row; soft, setting `_nurt_deleted_at`; or ign
 update that leaves columns unchanged changes only the others. The example
 [`postgres-load`](../../../examples/rust/postgres-load) loads a stream in each of the four modes.
 
+A merged change stream's table holds at most 829 columns where its deletes remove rows or are
+ignored, and 826 where they mark them, with a key of one column, the columns the destination adds
+counted. A commit reads the columns its updates left unchanged in one statement, whose select
+list holds about twice the table's columns, and Postgres takes at most 1,664 in one; reading them
+a column at a time instead would take a window of the statement for each, past the 64 the engine
+allows. A wider table is refused when its table writer opens, before any of its rows is staged,
+as a `Data` error coded `limit_exceeded` that names those windows, and keeps the rows it holds.
+Every other table, a change stream's history and its log among them, is held only to Postgres's
+own limit of columns ([limits](#limits)).
+
 ## Errors
 
 An error's kind tells the engine what to do, and its code tells an operator what happened.
@@ -289,7 +299,7 @@ certificate and presents none, or one for another name, is refused as `login_fai
 | `Transient` | `connection_lost`, `serialization_failed`, `deadlock`, `lock_timeout`, `statement_timeout`, `transaction_aborted`, `disk_full`, `too_many_connections`, `server_read_only` | Retries the run in a new attempt, while its retry policy allows |
 | `Auth` | `login_failed`, `login_method_refused` | Ends the run |
 | `Config` | `permission_denied`, `database_missing`, `schema_missing`, `server_encoding_unsupported`, `tls_untrusted`, `tls_unavailable`, `tls_handshake_failed`, `table_name_clash`, `table_has_dependents`, `search_path_overridden`, the configuration's codes above | Ends the run |
-| `Data` | `value_refused`, `column_missing`, and the refused values' codes on the [types](types.md) page | Ends the run |
+| `Data` | `value_refused`, `column_missing`, `limit_exceeded`, and the refused values' codes on the [types](types.md) page | Ends the run |
 
 A destination pointed at a standby, or at a primary that a failover made one, fails `check` and
 every write as `server_read_only`, which the engine retries: a standby that is promoted, or a host
@@ -319,6 +329,14 @@ pipeline's fence row: the engine counts the commit once whether it landed or not
   the [types](types.md) page has the refusals and their codes.
 - **Staging is logged.** Staging tables are ordinary tables, so a load writes its rows to
   Postgres's write-ahead log twice, staged and published.
+- **A table** has at most 1,600 columns in Postgres, and its staging adds four of its own, and
+  one more for a change stream's history, which stages each change's op. So a table of up to
+  1,596 columns, the ones the destination adds among them, or 1,595 for a change stream's
+  history, stages and publishes; a merged change stream is held to fewer, 829 or 826, as
+  [above](#what-each-write-mode-makes). A wider table fails where its staging is created or gains
+  columns, refused by Postgres as an `Internal` error with no code: `54011: tables can have at
+  most 1600 columns`. This is a known limit of the engine, which does not yet refuse such a table
+  before then, as it does a change stream's merge.
 - **A row** holds at most 1,000,000,000 bytes of text and bytes, short of Postgres's own limit of
   a row. A `jsonb` value counts by its text, and Postgres's form of it can be larger, so a row
   near the bound can still pass Postgres's limit, which it refuses as an internal error, `XX000`.
