@@ -1,5 +1,7 @@
 //! The helpers run against a server: the testkit's, which these skip where none can run.
 
+mod kept;
+
 use bytes::Bytes;
 use connectors_testkit::Postgres as Server;
 use nurt_connector::ConnectorErrorKind;
@@ -8,7 +10,9 @@ use tokio_postgres::Client;
 
 use super::super::{columns, columns_of, query, run, run_all};
 use crate::JsonColumn;
+use crate::connect::Statements;
 use crate::connect::tests::server as connect_server;
+use crate::destination::database::Tx;
 use crate::destination::dialect::Postgres;
 
 async fn client() -> Option<Client> {
@@ -37,7 +41,8 @@ async fn selected(
     ty: &str,
     value: &SqlValue,
 ) -> nurt_connector::Result<Vec<Vec<SqlValue>>> {
-    let tx = client.transaction().await.expect("a transaction");
+    let kept = Statements::default();
+    let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
     let sql = format!("SELECT $1::{ty}");
     query(&tx, &statement(&sql, vec![value.clone()])).await
 }
@@ -100,7 +105,8 @@ async fn a_value_binds_into_a_typed_column() {
     let Some(mut client) = client().await else {
         return;
     };
-    let tx = client.transaction().await.expect("a transaction");
+    let kept = Statements::default();
+    let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
     run(
         &tx,
         &statement(
@@ -155,7 +161,8 @@ async fn a_value_of_another_type_is_an_internal_error() {
         ("text", blob(b"x"), "blob"),
         ("timestamptz", secret.clone(), "text"),
     ] {
-        let tx = client.transaction().await.expect("a transaction");
+        let kept = Statements::default();
+        let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
         let sql = format!("SELECT $1::{ty}");
         let error = run(&tx, &statement(&sql, vec![value])).await.unwrap_err();
         let message = error.to_string();
@@ -171,7 +178,8 @@ async fn too_few_or_too_many_values_is_an_internal_error() {
     let Some(mut client) = client().await else {
         return;
     };
-    let tx = client.transaction().await.expect("a transaction");
+    let kept = Statements::default();
+    let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
     for params in [vec![], vec![SqlValue::Integer(1), SqlValue::Integer(2)]] {
         let error = run(&tx, &statement("SELECT $1::int4", params))
             .await
@@ -185,7 +193,8 @@ async fn an_integer_out_of_the_columns_range_is_refused() {
     let Some(mut client) = client().await else {
         return;
     };
-    let tx = client.transaction().await.expect("a transaction");
+    let kept = Statements::default();
+    let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
     run(
         &tx,
         &statement("CREATE TABLE small (a int2, b int4)", vec![]),
@@ -212,7 +221,8 @@ async fn rows_read_back_as_sql_values() {
     let Some(mut client) = client().await else {
         return;
     };
-    let tx = client.transaction().await.expect("a transaction");
+    let kept = Statements::default();
+    let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
     let rows = query(
         &tx,
         &statement(
@@ -275,7 +285,8 @@ async fn a_column_outside_the_list_is_not_read() {
         ("(99999999999999999999)::numeric", "numeric"),
         ("'NaN'::numeric", "numeric"),
     ] {
-        let tx = client.transaction().await.expect("a transaction");
+        let kept = Statements::default();
+        let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
         let error = query(&tx, &statement(&format!("SELECT {select}"), vec![]))
             .await
             .unwrap_err();
@@ -296,7 +307,8 @@ async fn statements_run_in_order_and_repeat() {
     let Some(mut client) = client().await else {
         return;
     };
-    let tx = client.transaction().await.expect("a transaction");
+    let kept = Statements::default();
+    let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
     let insert = |value| {
         statement(
             "INSERT INTO ordered VALUES ($1)",
@@ -338,7 +350,8 @@ async fn a_server_error_keeps_no_value() {
     let Some(mut client) = client().await else {
         return;
     };
-    let tx = client.transaction().await.expect("a transaction");
+    let kept = Statements::default();
+    let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
     run(
         &tx,
         &statement("CREATE TABLE unique_text (a text PRIMARY KEY)", vec![]),
@@ -359,7 +372,9 @@ async fn a_server_error_keeps_no_value() {
     assert!(!error.to_string().contains("secret-value"), "{error}");
     drop(tx);
 
-    let tx = client.transaction().await.expect("a transaction");
+    let kept = Statements::default();
+
+    let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
     let error = run(&tx, &statement("SELECT FROM FROM", vec![]))
         .await
         .unwrap_err();
@@ -378,7 +393,8 @@ async fn the_columns_of_a_table_are_listed_as_declared() {
         return;
     };
     let dialect = Postgres::new(JsonColumn::Jsonb);
-    let tx = client.transaction().await.expect("a transaction");
+    let kept = Statements::default();
+    let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
     assert!(columns(&tx, &dialect, "listed").await.unwrap().is_empty());
     run(
         &tx,
@@ -405,7 +421,8 @@ async fn the_columns_of_tables_read_at_once_are_each_tables_own() {
         return;
     };
     let dialect = Postgres::new(JsonColumn::Jsonb);
-    let tx = client.transaction().await.expect("a transaction");
+    let kept = Statements::default();
+    let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
     tx.batch_execute(
         "CREATE TABLE \"events\" (id int8, \"B c\" numeric(10, 2)); \
          CREATE TABLE \"_nurt_staging__events\" (_nurt_pipeline text, id int8); \

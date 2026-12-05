@@ -6,6 +6,7 @@
 mod errors;
 pub(crate) mod login;
 mod pool;
+mod statements;
 #[cfg(test)]
 pub(crate) mod tests;
 mod tls;
@@ -37,8 +38,9 @@ use crate::{
     ConnectionConfig, Timeouts,
     config::{CONNECTION_MISSING, Target},
 };
-pub(crate) use errors::{PERMISSION_DENIED, SCHEMA_MISSING, failed};
+pub(crate) use errors::{PERMISSION_DENIED, SCHEMA_MISSING, failed, failed_stale, stale};
 pub(crate) use pool::{Pool, commit};
+pub(crate) use statements::Statements;
 
 /// What a connection is for, which decides its session settings.
 #[derive(Clone, Debug)]

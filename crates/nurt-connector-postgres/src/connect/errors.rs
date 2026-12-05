@@ -34,6 +34,10 @@ pub(crate) const STATEMENT_TIMEOUT: &str = "statement_timeout";
 /// The code of a statement sent into a transaction an earlier error aborted, which a new
 /// transaction runs again.
 pub(crate) const TRANSACTION_ABORTED: &str = "transaction_aborted";
+/// The code of a statement its connection kept prepared that no longer fits what it was prepared
+/// against, as where a table of the destination's catalog was altered from outside: a new attempt
+/// prepares it again.
+pub(crate) const STATEMENT_STALE: &str = "statement_stale";
 /// The code of a login the server refused.
 pub(crate) const LOGIN_FAILED: &str = "login_failed";
 /// The code of a server that asked for a way of logging in the configuration does not allow.
@@ -75,7 +79,7 @@ const TEXT_CLASSES: [&str; 12] = [
 
 /// The names of the conditions most often met, by `SQLSTATE`; a class's own name stands for the
 /// others.
-const CONDITIONS: [(&str, &str); 21] = [
+const CONDITIONS: [(&str, &str); 22] = [
     ("22001", "string_data_right_truncation"),
     ("22003", "numeric_value_out_of_range"),
     ("22007", "invalid_datetime_format"),
@@ -85,6 +89,7 @@ const CONDITIONS: [(&str, &str); 21] = [
     ("22P02", "invalid_text_representation"),
     ("22P05", "untranslatable_character"),
     ("25006", "read_only_sql_transaction"),
+    ("26000", "invalid_sql_statement_name"),
     ("28000", "invalid_authorization_specification"),
     ("28P01", "invalid_password"),
     ("2BP01", "dependent_objects_still_exist"),
@@ -175,6 +180,37 @@ pub(crate) fn failed(what: &'static str) -> impl Fn(Error) -> ConnectorError {
         // type's to word.
         None => classify(what, Failure::Driver(&error.to_string())),
     }
+}
+
+/// Whether a statement its connection kept prepared, refused with `sqlstate`, was refused for
+/// what it was prepared against rather than for what it was asked: its rows' types are no longer
+/// those it was prepared with (`0A000`), it is gone (`26000`), or the types its values were bound
+/// as no longer fit the columns they go into, a data exception (class `22`) or `42804`, since a
+/// statement kept prepared binds only the connector's own values, which fit the types they were
+/// prepared for.
+pub(crate) fn stale(sqlstate: &str) -> bool {
+    matches!(sqlstate, "0A000" | "26000" | "42804") || class(sqlstate) == "22"
+}
+
+/// `error`, the refusal of a statement its connection kept prepared that [`stale`] says is no
+/// longer fit, as the connector's error for `what` was being done: `Transient`, coded
+/// `statement_stale`, its text as [`failed`] keeps it.
+pub(crate) fn failed_stale(what: &'static str) -> impl Fn(Error) -> ConnectorError {
+    move |error| stale_from(&failed(what)(error))
+}
+
+/// `failed`, a server's refusal of a statement its connection kept prepared, as a stale
+/// statement's error.
+pub(super) fn stale_from(failed: &ConnectorError) -> ConnectorError {
+    ConnectorError::new(
+        ConnectorErrorKind::Transient,
+        format!(
+            "{failed}: the statement was kept prepared on its connection, and no longer fits what \
+             it was prepared against, as where a table of the destination's catalog was altered; \
+             it is prepared again"
+        ),
+    )
+    .with_code(STATEMENT_STALE)
 }
 
 /// Whether `error` is the connection's: the driver's report that it is closed, or an I/O error.

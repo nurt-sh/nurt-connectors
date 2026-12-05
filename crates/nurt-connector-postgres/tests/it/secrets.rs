@@ -525,6 +525,62 @@ async fn cut(planted: &Planted, proxy: &Proxy, host: &Host) -> Vec<Said> {
     said
 }
 
+/// A run, in process, as each plant configures it, whose destination meets a statement it kept
+/// prepared that a change of its catalog left stale.
+///
+/// Once the run has created its table, the type of the owner record's pipeline is changed, which
+/// its connection's kept owner read returns; the run tries again, and lands.
+async fn staled(planted: &Planted, database: &Database, host: &Host) -> Vec<Said> {
+    let mut said = Vec::new();
+    // Each run creates a table of its own, and changes the type its kept read was prepared with.
+    let runs = PLANTS
+        .into_iter()
+        .zip([("staled_one", "varchar(200)"), ("staled_two", "text")]);
+    for (plant, (stream, declared)) in runs {
+        let destination = Side::new(Connector::new(ID)).config(planted.through_the_proxy(plant));
+        let builder =
+            Pipeline::builder(PIPELINE, generator(SEED, &[(stream, 100_000)]), destination)
+                .stream(Stream::new(stream).write(WriteMode::merge(["id"])))
+                .commit(Commit::new().rows(10_000));
+        let alter = format!("ALTER TABLE _nurt_owners ALTER COLUMN pipeline TYPE {declared}");
+        let mut altering = None;
+        let arming = |event: &Event| {
+            if altering.is_none() && matches!(event.kind, EventKind::SchemaChanged { .. }) {
+                let (database, alter) = (database.clone(), alter.clone());
+                altering = Some(tokio::spawn(async move {
+                    let admin = database.admin().await;
+                    admin.batch_execute(&alter).await
+                }));
+            }
+        };
+        let ((outcome, told), heard) = sink::hearing(ran(host, builder, arming)).await;
+        let boundary = format!("a run whose kept statement went stale, in process, {plant:?}");
+        let altered = altering.expect("the run created its table").await;
+        altered
+            .expect("the task ends")
+            .expect("the catalog's column is altered");
+        assert_eq!(outcome.status(), RunStatus::Succeeded, "{boundary}");
+        let stale = told.iter().any(|event| match &event.kind {
+            EventKind::Retrying { error, .. } => {
+                error.connector_code.as_deref() == Some("statement_stale")
+            }
+            _ => false,
+        });
+        let attempts = outcome.report.attempts.iter();
+        let failed_stale = attempts
+            .filter_map(|attempt| attempt.error.as_ref())
+            .any(|error| error.connector_code.as_deref() == Some("statement_stale"));
+        assert!(stale || failed_stale, "{boundary}: no statement went stale");
+        let texts = run_texts(&outcome, &told);
+        said.push(Said {
+            boundary,
+            texts,
+            heard,
+        });
+    }
+    said
+}
+
 /// A run whose destination, configured by fields, panics once its session is open, saying all it
 /// was configured with and all it holds.
 async fn panicked(planted: &Planted, host: &Host) -> Vec<Said> {
@@ -741,6 +797,7 @@ async fn boundaries(
     said.push(certified(planted, shipped).await);
     planted.role(database, -1).await;
     said.extend(cut(planted, proxy, in_process).await);
+    said.extend(staled(planted, database, in_process).await);
     said.extend(panicked(planted, in_process).await);
     said.extend(spawned_load(planted, spawned).await);
     said

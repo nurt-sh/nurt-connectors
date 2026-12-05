@@ -6,9 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use nurt_connector::sqlgen::{self, Column, Owned, SqlPlanner, SqlValue, Staged, Standing};
 use nurt_connector::sqlgen::{Statement, merge_key};
 use nurt_connector::{CommitMeta, Epoch, Fence, GenerationId, PipelineId, SegmentSet, TableRef};
-use tokio_postgres::Transaction;
 
-use crate::destination::database::{columns, integer, query, run, text};
+use crate::destination::database::{Tx, columns, integer, query, run, text};
 use crate::destination::dialect::Postgres;
 
 /// The columns a table's rows were staged with, by table and generation.
@@ -33,7 +32,7 @@ pub(super) fn shown(rows: &[Vec<SqlValue>]) -> Vec<String> {
 }
 
 /// Runs `statements`, naming the statement the database refuses.
-pub(super) async fn execute(tx: &Transaction<'_>, statements: &[Statement]) {
+pub(super) async fn execute(tx: &Tx<'_>, statements: &[Statement]) {
     for statement in statements {
         if let Err(error) = run(tx, statement).await {
             panic!("{error:?}\n{}", statement.sql);
@@ -42,7 +41,7 @@ pub(super) async fn execute(tx: &Transaction<'_>, statements: &[Statement]) {
 }
 
 /// The rows `statement` answers, naming it where the database refuses it.
-pub(super) async fn answers(tx: &Transaction<'_>, statement: &Statement) -> Vec<Vec<SqlValue>> {
+pub(super) async fn answers(tx: &Tx<'_>, statement: &Statement) -> Vec<Vec<SqlValue>> {
     match query(tx, statement).await {
         Ok(rows) => rows,
         Err(error) => panic!("{error:?}\n{}", statement.sql),
@@ -50,7 +49,7 @@ pub(super) async fn answers(tx: &Transaction<'_>, statement: &Statement) -> Vec<
 }
 
 pub(super) async fn described(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     name: &str,
 ) -> Vec<Column> {
@@ -61,7 +60,7 @@ pub(super) async fn described(
 
 /// How the table `name` stands in `tx`: who owns it and what the database takes its name for.
 pub(super) async fn standing<'t>(
-    tx: &'t Transaction<'_>,
+    tx: &'t Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     name: &str,
 ) -> Standing<'t> {
@@ -72,7 +71,7 @@ pub(super) async fn standing<'t>(
 }
 
 pub(super) async fn owned<'t>(
-    tx: &'t Transaction<'_>,
+    tx: &'t Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
     name: &str,
@@ -84,22 +83,14 @@ pub(super) async fn owned<'t>(
 }
 
 /// Refuses a database that takes the name of a table derived from `table` for another table.
-pub(super) async fn derived(
-    tx: &Transaction<'_>,
-    planner: &SqlPlanner<Postgres>,
-    table: &TableRef,
-) {
+pub(super) async fn derived(tx: &Tx<'_>, planner: &SqlPlanner<Postgres>, table: &TableRef) {
     for name in planner.derived(table) {
         let found = answers(tx, &planner.resolves(&name)).await;
         planner.exact(&name, &found).expect("a free name");
     }
 }
 
-pub(super) async fn distinct(
-    tx: &Transaction<'_>,
-    planner: &SqlPlanner<Postgres>,
-    table: &TableRef,
-) {
+pub(super) async fn distinct(tx: &Tx<'_>, planner: &SqlPlanner<Postgres>, table: &TableRef) {
     let owned: Vec<String> = answers(tx, &planner.owned_tables())
         .await
         .iter()
@@ -121,7 +112,7 @@ pub(super) async fn distinct(
 }
 
 pub(super) async fn fence(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
 ) -> Fence {
@@ -176,7 +167,7 @@ pub(super) fn staged_segment(row: &[SqlValue]) -> (Staged, u64) {
 
 /// Publishes what the session staged in `meta`'s segments; returns the rows and bytes.
 pub(super) async fn publish(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     (pipeline, epoch): (&PipelineId, Epoch),
     meta: &CommitMeta,
@@ -225,7 +216,7 @@ pub(super) async fn publish(
 
 /// Removes what the session staged in `abandoned`.
 pub(super) async fn abandon(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     (pipeline, epoch): (&PipelineId, Epoch),
     abandoned: &SegmentSet,
@@ -250,7 +241,7 @@ pub(super) async fn abandon(
 
 /// The generation tables of `name`, with their generations.
 pub(super) async fn generation_tables(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     name: &str,
 ) -> Vec<(String, GenerationId)> {
@@ -269,7 +260,7 @@ pub(super) async fn generation_tables(
 
 /// Swaps in each generation `meta` finishes.
 pub(super) async fn finish(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
     meta: &CommitMeta,
@@ -296,7 +287,7 @@ pub(super) async fn finish(
 
 /// Drops each table `meta` drops.
 pub(super) async fn drop_tables(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
     meta: &CommitMeta,

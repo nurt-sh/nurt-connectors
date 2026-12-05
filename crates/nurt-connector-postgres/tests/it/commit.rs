@@ -4,6 +4,7 @@ mod faults;
 mod locks;
 mod merges;
 mod refusals;
+mod stale;
 mod widths;
 
 use std::sync::Arc;

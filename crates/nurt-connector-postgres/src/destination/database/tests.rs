@@ -6,7 +6,8 @@ use nurt_connector::{ConnectorError, ConnectorErrorKind};
 use proptest::prelude::*;
 use tokio_postgres::types::{FromSql as _, IsNull, Type};
 
-use super::{Read, encode, integer, text};
+use super::values::{Read, encode};
+use super::{integer, text};
 
 fn encoded(value: &SqlValue, ty: &Type) -> (IsNull, Vec<u8>) {
     let mut out = BytesMut::new();

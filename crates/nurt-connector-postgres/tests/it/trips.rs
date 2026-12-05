@@ -12,12 +12,12 @@
 
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray};
+use arrow_array::{ArrayRef, BinaryArray, Int64Array, RecordBatch, StringArray};
 use connectors_testkit::{Counts, Postgres, Proxy};
 use nurt_connector::{
-    CommitKey, CommitMeta, ConnectContext, DestinationWriter, Field, LogicalType, OpenContext,
-    OpenedSession, PipelineId, SchemaVersion, SegmentId, SegmentSet, TableChange, TablePath,
-    TableRef, TableSchema, destination_factory,
+    CommitKey, CommitMeta, ConnectContext, DestinationWriter, Field, LogicalType, MergeKey,
+    OpenContext, OpenedSession, PipelineId, SchemaVersion, SegmentId, SegmentSet, TableChange,
+    TablePath, TableRef, TableSchema, destination_factory,
 };
 use nurt_connector_postgres::PostgresDestination;
 
@@ -29,23 +29,41 @@ const CYCLES: u64 = 3;
 /// The rows of each cycle's batch.
 const ROWS: i64 = 1_000;
 
-/// What a flush asks of its server: the pool's probe of the idle connection, `START`, the staging
-/// table's lock, its owner and name read, both column lists read at once, the `COPY` and the
+/// What a flush asks of its server.
+///
+/// It is the pool's probe of the idle connection, `START`, the staging table's lock, its owner and
+/// name read, both column lists read at once, the `COPY`, which is started and then ended, and the
 /// segment's record, then `COMMIT`, whose answer says the connection can go back to the pool.
+/// Every statement but `START`, `COMMIT` and the probe is kept prepared on its connection.
 const FLUSH: Counts = Counts {
-    trips: 16,
+    trips: 10,
     statements: 9,
-    parses: 6,
+    parses: 0,
 };
 
-/// What a commit asks of its server: `START`, the commit made durable, the pipeline's lock, the
-/// fence row and what was staged read, the table's owner and name read, both column lists read at
-/// once, the publish's two statements, the segments forgotten and the receipt landed, then
-/// `COMMIT`.
+/// What a commit asks of its server.
+///
+/// It is `START`, the commit made durable, the pipeline's lock, the fence row and what was staged
+/// read, the table's owner and name read, both column lists read at once, the publish's two
+/// statements, each prepared for this commit, the segments forgotten and the receipt landed, then
+/// `COMMIT`. Every statement but the publish's, `START`, `COMMIT` and the commit made durable is
+/// kept prepared on its connection.
 const COMMIT: Counts = Counts {
-    trips: 23,
+    trips: 15,
     statements: 13,
-    parses: 10,
+    parses: 2,
+};
+
+/// What a merging commit asks of its server.
+///
+/// It is an appending one's, but that the publish is three statements, deleting the rows the
+/// commit replaces, inserting each id's last row and deleting what was staged, after the table's
+/// owner and name and its staging's columns are read again and its staging analyzed. The
+/// publish's statements and `ANALYZE` are each prepared for this commit.
+const MERGING_COMMIT: Counts = Counts {
+    trips: 22,
+    statements: 18,
+    parses: 4,
 };
 
 /// A session of a destination reached through a proxy, with a table writer of one table, which
@@ -166,5 +184,58 @@ async fn a_flush_and_a_commit_take_their_round_trips() {
     for (cycle, [flush, commit]) in (1..).zip(&counted).skip(1) {
         assert_eq!(*flush, FLUSH, "cycle {cycle}'s flush");
         assert_eq!(*commit, COMMIT, "cycle {cycle}'s commit");
+    }
+}
+
+/// The table the merging cycles load, which keeps the last row of each id, by `seq`.
+fn keyed() -> TableRef {
+    TableRef {
+        merge: Some(MergeKey {
+            columns: vec!["id".into()],
+            seq: "seq".into(),
+            root: None,
+            changes: None,
+            history: None,
+        }),
+        ..events()
+    }
+}
+
+/// A batch of [`ROWS`] ids from `first`, each sequenced by `cycle` and with a name.
+fn sequenced(first: i64, cycle: u64) -> RecordBatch {
+    let ids: Vec<i64> = (first..first + ROWS).collect();
+    let mut seq = [0; 16];
+    seq[8..].copy_from_slice(&cycle.to_be_bytes());
+    let seqs: Vec<[u8; 16]> = ids.iter().map(|_| seq).collect();
+    let names: Vec<String> = ids.iter().map(|id| format!("n{id}")).collect();
+    let id: ArrayRef = Arc::new(Int64Array::from(ids));
+    let seq: ArrayRef = Arc::new(BinaryArray::from_iter_values(seqs));
+    let name: ArrayRef = Arc::new(StringArray::from(names));
+    RecordBatch::try_from_iter([("id", id), ("seq", seq), ("name", name)]).expect("a batch")
+}
+
+/// A merging commit's publish is planned with the statistics of what it staged, so each of its
+/// statements is prepared, and planned, for each commit, as the first commit's are.
+#[tokio::test]
+async fn a_merging_commit_prepares_its_publish_each_time() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let fields = vec![
+        Field::new("id", LogicalType::Int64, true),
+        Field::new("seq", LogicalType::Binary, true),
+        Field::new("name", LogicalType::Utf8, true),
+    ];
+    let mut cycling = Cycling::new(postgres, &keyed(), fields).await;
+    let mut counted = Vec::new();
+    for cycle in 1..=CYCLES {
+        // Half of each batch's ids are the last batch's, which the merge replaces.
+        let first = i64::try_from(cycle).expect("a cycle") * ROWS / 2;
+        counted.push(cycling.cycle(cycle, sequenced(first, cycle)).await);
+    }
+    println!("each merging cycle's flush and commit: {counted:?}");
+    for (cycle, [flush, commit]) in (1..).zip(&counted).skip(1) {
+        assert_eq!(*flush, FLUSH, "cycle {cycle}'s flush");
+        assert_eq!(*commit, MERGING_COMMIT, "cycle {cycle}'s commit");
     }
 }

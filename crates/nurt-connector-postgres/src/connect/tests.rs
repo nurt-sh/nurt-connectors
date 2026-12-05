@@ -69,6 +69,60 @@ fn the_sqlstate_map() {
     }
 }
 
+/// A statement its connection kept prepared, refused for what it was prepared against, is stale.
+///
+/// A new attempt prepares it again: a value of the connector's own refused by a type it was bound
+/// as, rows of types it was not prepared with, a statement that is gone. Every other refusal is
+/// what it would be of a statement prepared for its one use.
+#[test]
+fn a_kept_statement_refused_for_what_it_was_prepared_against_is_stale() {
+    use super::errors::{stale, stale_from};
+
+    for (sqlstate, is_stale) in [
+        ("0A000", true),
+        ("26000", true),
+        ("42804", true),
+        ("22003", true),
+        ("22P02", true),
+        ("22001", true),
+        ("22999", true),
+        ("25P02", false),
+        ("42P01", false),
+        ("42703", false),
+        ("23505", false),
+        ("40001", false),
+        ("55P03", false),
+        ("57014", false),
+        ("08006", false),
+        ("0B000", false),
+        ("XX000", false),
+    ] {
+        assert_eq!(stale(sqlstate), is_stale, "{sqlstate}");
+        if !is_stale {
+            continue;
+        }
+        // A data exception's words may quote a value, and are dropped as every such refusal's
+        // are; the other classes' words name objects and conditions.
+        let said = if sqlstate.starts_with("22") {
+            "out of range: \"nurt-secret-value\""
+        } else {
+            "the server's own text"
+        };
+        let refused = classify("running a statement", server(sqlstate, said));
+        let error = stale_from(&refused);
+        assert_eq!(error.kind(), Transient, "{sqlstate}");
+        assert_eq!(error.code(), Some("statement_stale"), "{sqlstate}");
+        assert!(
+            error.to_string().starts_with(&refused.to_string()),
+            "{error}"
+        );
+        assert!(
+            !format!("{error:?}").contains("nurt-secret-value"),
+            "{error:?}"
+        );
+    }
+}
+
 /// A failure that is not the server's is retried only where the connection is what failed.
 #[test]
 fn a_failure_that_is_not_the_servers_is_retried_only_where_the_connection_failed() {
@@ -122,6 +176,7 @@ fn the_text_of_any_other_class_is_not() {
         ("22P02", "invalid_text_representation"),
         ("22003", "numeric_value_out_of_range"),
         ("22999", "data_exception"),
+        ("26000", "invalid_sql_statement_name"),
         ("28P01", "invalid_password"),
         ("28000", "invalid_authorization_specification"),
         ("3D000", "invalid_catalog_name"),

@@ -52,6 +52,10 @@ const CONNECTION_LOST: &str = "connection_lost";
 /// The code of an error of a statement that ran longer than the session allows.
 const STATEMENT_TIMEOUT: &str = "statement_timeout";
 
+/// The code of an error of a statement kept prepared that no longer fits what it was prepared
+/// against.
+const STATEMENT_STALE: &str = "statement_stale";
+
 /// The statement timeout of the test that holds a `COPY` past it.
 ///
 /// The session's timeout covers every statement of the load, so it is set far above the longest
@@ -473,6 +477,45 @@ async fn the_server_stalls_past_the_statement_timeout() {
         "{:?}",
         failures(&outcome)
     );
+    assert_eq!(outcome.report.rows, ROWS, "each row is counted once");
+    converged(&database).await;
+}
+
+/// Every error the run met: each failed attempt's, and each a call was sent again in place after.
+fn met(outcome: &Outcome, told: &[Event]) -> Vec<(ErrorKind, bool, Option<String>)> {
+    let retried = told.iter().filter_map(|event| match &event.kind {
+        EventKind::Retrying { error, .. } => Some(failure(error)),
+        _ => None,
+    });
+    failures(outcome).into_iter().chain(retried).collect()
+}
+
+/// Alters the type of the owner record's pipeline in `database`'s catalog, as an operator might.
+async fn alter_the_catalog(database: &Database, ending: Ending) {
+    ending.before("the catalog was altered");
+    database
+        .admin()
+        .await
+        .batch_execute("ALTER TABLE _nurt_owners ALTER COLUMN pipeline TYPE varchar(200)")
+        .await
+        .expect("the catalog's column is altered");
+}
+
+/// An operator alters a column of the destination's catalog once the run has created its table.
+///
+/// It is the type of the owner record's pipeline, which the owner read the session's connection
+/// keeps prepared returns: that read is stale at its next run, which a new try prepares again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_catalog_is_altered_during_a_run() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let fault = |ending| alter_the_catalog(&database, ending);
+    let injected = Box::pin(faulted(&host(), merging(destination(&database)), fault)).await;
+    let outcome = succeeded(injected.outcome);
+    let met = met(&outcome, &injected.told);
+    assert!(met.contains(&transient(STATEMENT_STALE)), "{met:?}");
     assert_eq!(outcome.report.rows, ROWS, "each row is counted once");
     converged(&database).await;
 }

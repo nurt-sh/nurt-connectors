@@ -59,3 +59,22 @@ pub(crate) async fn connected(database: &Database) -> tokio_postgres::Client {
         .await
         .expect("a connection")
 }
+
+/// The configuration that reaches `database` in the clear, as a proxy before it reads it.
+pub(crate) fn plain(database: &Database) -> ConnectionConfig {
+    serde_json::from_value(json!({
+        "host": database.host,
+        "port": database.port,
+        "database": database.name,
+        "user": database.user,
+        "password": database.password,
+        "tls": { "mode": "disable" },
+        "allow_plaintext": true,
+    }))
+    .expect("a configuration")
+}
+
+/// A connection of the role `database` made for a destination, in the clear, as through a proxy.
+pub(crate) async fn connected_plainly(database: &Database) -> tokio_postgres::Client {
+    dial(&plain(database)).await.expect("a connection")
+}

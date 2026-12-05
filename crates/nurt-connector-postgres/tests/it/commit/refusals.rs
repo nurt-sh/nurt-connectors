@@ -1,6 +1,6 @@
 //! What Postgres refuses of a load that the connector does not check before it asks: a key past
-//! what an index holds, and a table that a reader's view depends on, each told by its kind and
-//! code.
+//! what an index holds, a table that a reader's view depends on, and a state record's key that
+//! holds what text cannot, each told by its kind and code.
 
 use std::sync::Arc;
 
@@ -8,7 +8,7 @@ use arrow_array::{BinaryArray, StringArray};
 use connectors_testkit::Postgres;
 use nurt_connector::{ConnectorErrorKind, GenerationId, LogicalType, SegmentId, TableRef};
 
-use super::{Committing, NAMED, batch, execute, keyed, named, seq, table};
+use super::{Committing, NAMED, batch, execute, keyed, named, put, seq, table};
 
 /// `length` characters of printable ASCII drawn from `seed`, which no compression shortens.
 fn incompressible(length: usize, mut seed: u64) -> String {
@@ -95,4 +95,29 @@ async fn a_view_on_a_replaced_table_stops_its_swap() {
         committing.rows("SELECT id::text FROM v ORDER BY id").await,
         ["1", "2"]
     );
+}
+
+/// A state record is the source's, so a key the server refuses is refused as data at once, on a
+/// session whose connection ran a commit's statements before as on one whose connection did not.
+#[tokio::test]
+async fn a_state_key_the_server_refuses_is_refused_as_data() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut committing = Committing::new(postgres).await;
+    let t = table("t");
+    committing.create(&t, &NAMED).await;
+    committing.stage(&t, 1, named(&[1])).await;
+    let mut meta = committing.meta(&[1]);
+    meta.state_delta = vec![put("cursor", "1")];
+    committing.commit(&meta).await.expect("the commit lands");
+    committing.stage(&t, 2, named(&[2])).await;
+    let mut meta = committing.meta(&[2]);
+    meta.state_delta = vec![put("a\u{0}b", "2")];
+    let error = committing
+        .commit(&meta)
+        .await
+        .expect_err("Postgres holds no NUL in text");
+    assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
+    assert_eq!(error.code(), Some("value_refused"), "{error}");
 }

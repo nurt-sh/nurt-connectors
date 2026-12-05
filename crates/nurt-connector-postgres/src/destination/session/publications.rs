@@ -29,9 +29,8 @@ mod tests;
 
 use nurt_connector::sqlgen::{SqlDialect as _, SqlPlanner, SqlValue, Statement, TABLE_PREFIX};
 use nurt_connector::{ConnectorError, Result, TableRef};
-use tokio_postgres::Transaction;
 
-use super::super::database::{query, text};
+use super::super::database::{Tx, query, text};
 use super::super::dialect::{CURRENT_SCHEMA, Postgres};
 
 /// The code of a publication whose deletes or updates Postgres refuses to make in a table without
@@ -53,11 +52,7 @@ const IDENTIFIED: &str = "(_nurt_c.relreplident = 'f' OR EXISTS (\
 /// in it: one of every table or of the schema, which takes each staging table as it is made, or
 /// one that names a table the destination keeps that has no replica identity, which is told to
 /// drop it; `dialect` quotes the names the refusal gives.
-pub(super) async fn replicable(
-    tx: &Transaction<'_>,
-    dialect: &Postgres,
-    schema: &str,
-) -> Result<()> {
+pub(super) async fn replicable(tx: &Tx<'_>, dialect: &Postgres, schema: &str) -> Result<()> {
     // Rows of a publication and the table of the destination's it names, or no table where it
     // publishes every table or the schema.
     let asked = Statement {
@@ -154,7 +149,7 @@ fn unreplicable(
 /// of a table that keeps history, which close its versions, and the deletes of any other, which
 /// remove the rows a merge replaces.
 pub(super) async fn identified(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     schema: &str,
     table: &TableRef,

@@ -22,7 +22,8 @@ use tokio::{
 };
 use tokio_postgres::{Client, Transaction};
 
-use super::{Dialer, Purpose};
+use super::statements::Generation;
+use super::{Dialer, Purpose, Statements};
 
 /// At most `size` connections of one purpose, dialed when first needed.
 #[derive(Clone, Debug)]
@@ -35,9 +36,13 @@ struct Shared {
     dialer: Dialer,
     purpose: Purpose,
     places: Arc<Semaphore>,
-    idle: Mutex<Vec<Client>>,
+    /// Each idle connection, with the statements it keeps prepared.
+    idle: Mutex<Vec<(Client, Statements)>>,
     /// How many connections the pool has handed out, which numbers each.
     handed: AtomicU64,
+    /// What every connection of the destination's keeps prepared was last made stale at, which
+    /// its pooled connections and its sessions' share.
+    generation: Generation,
 }
 
 impl Pool {
@@ -49,12 +54,19 @@ impl Pool {
                 places: Arc::new(Semaphore::new(usize::from(size.get()))),
                 idle: Mutex::new(Vec::new()),
                 handed: AtomicU64::new(0),
+                generation: Generation::default(),
             }),
         }
     }
 
+    /// The statements a new connection of the destination's keeps prepared, none yet, made stale
+    /// with every other connection's.
+    pub(crate) fn statements(&self) -> Statements {
+        Statements::of(&self.shared.generation)
+    }
+
     /// Waits for a place, then hands out an idle connection that answers within the connect
-    /// timeout, or dials.
+    /// timeout, with the statements it keeps prepared, or dials.
     ///
     /// An idle connection that does not answer is ended.
     pub(crate) async fn get(&self) -> Result<Pooled> {
@@ -66,18 +78,19 @@ impl Pool {
         loop {
             // The lock is released at the end of this statement, before any await.
             let idle = self.shared.idle.lock().pop();
-            let Some(client) = idle else { break };
+            let Some((client, kept)) = idle else { break };
             if let Ok(Ok(())) = time::timeout(timeout, client.batch_execute("SELECT 1")).await {
-                return Ok(self.pooled(client, place));
+                return Ok(self.pooled(client, kept, place));
             }
         }
         let client = self.shared.dialer.dial(&self.shared.purpose).await?;
-        Ok(self.pooled(client, place))
+        Ok(self.pooled(client, self.statements(), place))
     }
 
-    fn pooled(&self, client: Client, place: OwnedSemaphorePermit) -> Pooled {
+    fn pooled(&self, client: Client, kept: Statements, place: OwnedSemaphorePermit) -> Pooled {
         Pooled {
             client,
+            kept,
             handed: self.shared.handed.fetch_add(1, Ordering::Relaxed),
             shared: Arc::clone(&self.shared),
             _place: place,
@@ -87,7 +100,8 @@ impl Pool {
     /// Puts `client` among the idle connections, as a test's way to make one that is not alive.
     #[cfg(test)]
     pub(super) fn park(&self, client: Client) {
-        self.shared.idle.lock().push(client);
+        let kept = self.statements();
+        self.shared.idle.lock().push((client, kept));
     }
 }
 
@@ -97,6 +111,8 @@ impl Pool {
 #[derive(Debug)]
 pub(crate) struct Pooled {
     client: Client,
+    /// The statements the connection keeps prepared, which go and come back with it.
+    kept: Statements,
     /// Which hand-out of its pool this is, which a [`Committed`] of it names.
     handed: u64,
     shared: Arc<Shared>,
@@ -121,6 +137,7 @@ impl Pooled {
     pub(crate) fn release(self, committed: Committed) {
         let Self {
             client,
+            kept,
             handed,
             shared,
             _place,
@@ -130,7 +147,12 @@ impl Pooled {
             return;
         }
         // The place is released after the connection is in the list.
-        shared.idle.lock().push(client);
+        shared.idle.lock().push((client, kept));
+    }
+
+    /// The connection, and the statements it keeps prepared, each borrowed apart from the other.
+    pub(crate) fn split(&mut self) -> (&mut Client, &Statements) {
+        (&mut self.client, &self.kept)
     }
 }
 

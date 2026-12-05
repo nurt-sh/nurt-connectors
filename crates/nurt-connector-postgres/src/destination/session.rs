@@ -23,11 +23,11 @@ use nurt_connector::{
 };
 use parking_lot::Mutex;
 use tokio_postgres::error::SqlState;
-use tokio_postgres::{Client, IsolationLevel, Transaction};
+use tokio_postgres::{Client, IsolationLevel};
 
-use super::database::{answered, columns, integer, query, run, run_all, text};
+use super::database::{Tx, answered, columns, integer, query, run_all, run_kept, text};
 use super::dialect::Postgres;
-use crate::connect::{PERMISSION_DENIED, Pool, SCHEMA_MISSING, failed};
+use crate::connect::{PERMISSION_DENIED, Pool, SCHEMA_MISSING, Statements, failed};
 use commit::{drop_tables, fence, finish, publish};
 use owners::{catalog, changed, created, discard, distinct};
 use publications::replicable;
@@ -54,6 +54,8 @@ const DURABLE: &str = "SELECT pg_catalog.set_config('synchronous_commit', 'on', 
 #[derive(Debug)]
 pub struct PostgresSession {
     client: Client,
+    /// The statements the session's connection keeps prepared.
+    kept: Statements,
     staging: Pool,
     planner: Arc<SqlPlanner<Postgres>>,
     schema: String,
@@ -134,14 +136,16 @@ impl Written {
     }
 }
 
-/// A transaction on `client` at `READ COMMITTED`, which a server's default does not decide.
-pub(super) async fn begin(client: &mut Client) -> Result<Transaction<'_>> {
-    client
+/// A transaction on `client` at `READ COMMITTED`, which a server's default does not decide,
+/// beside `kept`, the statements the connection keeps prepared.
+pub(super) async fn begin<'c>(client: &'c mut Client, kept: &'c Statements) -> Result<Tx<'c>> {
+    let transaction = client
         .build_transaction()
         .isolation_level(IsolationLevel::ReadCommitted)
         .start()
         .await
-        .map_err(failed("starting a transaction"))
+        .map_err(failed("starting a transaction"))?;
+    Ok(Tx::new(transaction, kept))
 }
 
 /// Takes the lock of `pipeline`'s sessions in `schema`, which the transaction's end releases, so
@@ -157,7 +161,7 @@ pub(super) async fn begin(client: &mut Client) -> Result<Transaction<'_>> {
 /// serves no pipeline, takes the schema's alone; a flush takes neither, since it changes no
 /// schema and reads no fence row.
 pub(super) async fn serialize_pipeline(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     schema: &str,
     pipeline: &PipelineId,
 ) -> Result<()> {
@@ -168,20 +172,20 @@ pub(super) async fn serialize_pipeline(
 /// takes, after its pipeline's lock where it takes one, which the transaction's end releases: two
 /// such transactions run one after the other, so neither meets a table or a type the other is
 /// creating.
-pub(super) async fn serialize(tx: &Transaction<'_>, schema: &str) -> Result<()> {
+pub(super) async fn serialize(tx: &Tx<'_>, schema: &str) -> Result<()> {
     advisory(tx, format!("{LOCK_NAMESPACE}{schema}")).await
 }
 
 /// Takes the transaction's advisory lock of the text `key`, which is bound, never written into
 /// the statement.
-async fn advisory(tx: &Transaction<'_>, key: String) -> Result<()> {
+async fn advisory(tx: &Tx<'_>, key: String) -> Result<()> {
     let lock = Statement {
         sql: "SELECT pg_catalog.pg_advisory_xact_lock(\
               pg_catalog.hashtextextended($1::pg_catalog.text, 0))"
             .to_owned(),
         params: vec![SqlValue::Text(key)],
     };
-    run(tx, &lock).await.map(drop)
+    run_kept(tx, &lock).await.map(drop)
 }
 
 /// Takes the schema's lock, then refuses a `schema` that is missing, or that the role may not use
@@ -191,7 +195,7 @@ async fn advisory(tx: &Transaction<'_>, key: String) -> Result<()> {
 ///
 /// `check` and `open` both start here, so they refuse alike.
 pub(super) async fn prepared(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     schema: &str,
 ) -> Result<()> {
@@ -204,7 +208,7 @@ pub(super) async fn prepared(
 
 /// Refuses `schema` where it is missing, or where the role lacks `USAGE` or `CREATE` on it, as a
 /// `Config` error that names the schema and the grant, the schema quoted as `dialect` quotes it.
-async fn granted(tx: &Transaction<'_>, dialect: &Postgres, schema: &str) -> Result<()> {
+async fn granted(tx: &Tx<'_>, dialect: &Postgres, schema: &str) -> Result<()> {
     let privilege = |privilege: &str| {
         format!(
             "CASE WHEN pg_catalog.has_schema_privilege(current_user, _nurt_n.oid, '{privilege}') \
@@ -250,7 +254,7 @@ async fn granted(tx: &Transaction<'_>, dialect: &Postgres, schema: &str) -> Resu
 /// Postgres refuses to widen a column that a view, a rule, a trigger or a policy reads, as
 /// `feature_not_supported`: that refusal of a widen is a `Data` error coded `schema_conflict`,
 /// which the engine answers by leaving the column as it is.
-async fn applied(tx: &Transaction<'_>, change: &TableChange, plan: &[Statement]) -> Result<()> {
+async fn applied(tx: &Tx<'_>, change: &TableChange, plan: &[Statement]) -> Result<()> {
     let TableChange::Widen { table, column, .. } = change else {
         return run_all(tx, plan).await;
     };
@@ -277,7 +281,8 @@ impl PostgresSession {
         schema: &str,
         pipeline: PipelineId,
     ) -> Result<Opened<Self>> {
-        let tx = begin(&mut client).await?;
+        let kept = staging.statements();
+        let tx = begin(&mut client, &kept).await?;
         serialize_pipeline(&tx, schema, &pipeline).await?;
         prepared(&tx, &planner, schema).await?;
         run_all(&tx, &planner.open(&pipeline)).await?;
@@ -307,6 +312,7 @@ impl PostgresSession {
         Ok(Opened {
             session: Self {
                 client,
+                kept,
                 staging,
                 planner,
                 schema: schema.to_owned(),
@@ -328,7 +334,7 @@ impl Session for PostgresSession {
 
     async fn apply_schema(&mut self, change: &TableChange) -> Result<()> {
         let planner = &*self.planner;
-        let tx = begin(&mut self.client).await?;
+        let tx = begin(&mut self.client, &self.kept).await?;
         serialize_pipeline(&tx, &self.schema, &self.pipeline).await?;
         serialize(&tx, &self.schema).await?;
         let table = change.table();
@@ -355,7 +361,7 @@ impl Session for PostgresSession {
     }
 
     async fn writer(&mut self, table: &TableRef) -> Result<PostgresWriter> {
-        let tx = begin(&mut self.client).await?;
+        let tx = begin(&mut self.client, &self.kept).await?;
         serialize_pipeline(&tx, &self.schema, &self.pipeline).await?;
         serialize(&tx, &self.schema).await?;
         let table_owner = writer::ready(
@@ -390,7 +396,7 @@ impl Session for PostgresSession {
     }
 
     async fn discard_staged(&mut self) -> Result<()> {
-        let tx = begin(&mut self.client).await?;
+        let tx = begin(&mut self.client, &self.kept).await?;
         serialize_pipeline(&tx, &self.schema, &self.pipeline).await?;
         serialize(&tx, &self.schema).await?;
         discard(&tx, &self.planner, &self.pipeline, self.epoch).await?;
@@ -400,7 +406,7 @@ impl Session for PostgresSession {
     async fn commit(&mut self, meta: &CommitMeta) -> Result<Receipt> {
         let (planner, pipeline, epoch) = (&*self.planner, &self.pipeline, self.epoch);
         let noted = self.written.of(&meta.segments);
-        let tx = begin(&mut self.client).await?;
+        let tx = begin(&mut self.client, &self.kept).await?;
         tx.batch_execute(DURABLE)
             .await
             .map_err(failed("making a commit durable"))?;
@@ -423,6 +429,7 @@ impl Session for PostgresSession {
             let (rows, bytes) = publish(&tx, planner, (pipeline, epoch), meta, &noted).await?;
             let mut changed = finish(&tx, planner, pipeline, meta).await?;
             changed.extend(drop_tables(&tx, planner, pipeline, meta).await?);
+            // A state record is the source's, so each is prepared for this commit.
             run_all(&tx, &planner.state_changes(pipeline, &meta.state_delta)).await?;
             let committed_at = sqlgen::micros(SystemTime::now());
             let receipt = Receipt {
@@ -431,7 +438,7 @@ impl Session for PostgresSession {
                 rows,
                 bytes,
             };
-            run(&tx, &planner.land(pipeline, &receipt)).await?;
+            run_kept(&tx, &planner.land(pipeline, &receipt)).await?;
             (receipt, Some(changed))
         };
         tx.commit().await.map_err(failed("committing"))?;

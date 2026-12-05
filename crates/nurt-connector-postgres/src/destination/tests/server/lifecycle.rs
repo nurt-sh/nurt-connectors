@@ -9,6 +9,8 @@ use super::{
     fixtures::{KEYED, ORDERS, database, generation, key, table},
     session::Session,
 };
+use crate::connect::Statements;
+use crate::destination::database::Tx;
 
 const KEYED_NAMES: [&str; 3] = ["id", "name", "seq"];
 
@@ -177,7 +179,11 @@ async fn abandoned(session: &mut Session, orders: &nurt_connector::TableRef) {
 async fn released(database: &Database) {
     let mut session = Session::open(database, "mine").await;
     let staging = session.staging("orders");
-    let tx = session.client.transaction().await.expect("a transaction");
+    let kept = Statements::default();
+    let tx = Tx::new(
+        session.client.transaction().await.expect("a transaction"),
+        &kept,
+    );
     tx.batch_execute(&format!("DROP TABLE {staging}"))
         .await
         .expect("a drop");

@@ -17,8 +17,9 @@ use super::super::super::PostgresSession;
 use super::super::super::owners::owned;
 use super::super::super::tests::{context, destination};
 use super::super::{analyze, staged_segment};
+use crate::connect::Statements;
 use crate::connect::tests::server as connect_server;
-use crate::destination::database::{columns, query, text};
+use crate::destination::database::{Tx, columns, query, text};
 use crate::destination::dialect::Postgres;
 
 /// The rows the table holds before the merge: enough that, taking the staged rows for one, the
@@ -218,7 +219,8 @@ async fn explained(
     let planner = SqlPlanner::try_new(Postgres::default()).expect("a planner");
     let pipeline = PipelineId::parse(PIPELINE).expect("a pipeline id");
     let mut client = connect_server::connected(database).await;
-    let tx = client.transaction().await.expect("a transaction");
+    let kept = Statements::default();
+    let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
     let listed = planner
         .staged(&pipeline, opened.epoch, segments)
         .expect("a query");

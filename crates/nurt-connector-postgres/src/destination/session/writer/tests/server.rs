@@ -1,5 +1,7 @@
 //! A flush on a server: the order it takes its staging table's lock and reads its owner record in.
 
+mod warm;
+
 use std::sync::Arc;
 use std::time::Duration;
 

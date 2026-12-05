@@ -4,7 +4,6 @@
 use std::time::Duration;
 
 use connectors_testkit::{Counts, Postgres, Proxy};
-use serde_json::json;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::TcpListener,
@@ -13,7 +12,7 @@ use tokio::{
 };
 use tokio_postgres::SimpleQueryMessage;
 
-use super::{configuration, purpose, trusting};
+use super::{configuration, plain, purpose, trusting};
 use crate::connect::Dialer;
 use crate::connect::pool::{Pool, Pooled, commit};
 
@@ -173,19 +172,8 @@ async fn a_release_asks_nothing_of_its_connection() {
     };
     let database = postgres.database().await;
     let proxy = Proxy::before(&database).await;
-    let through = proxy.database();
-    let config = serde_json::from_value(json!({
-        "host": through.host,
-        "port": through.port,
-        "database": through.name,
-        "user": through.user,
-        "password": through.password,
-        "tls": { "mode": "disable" },
-        "allow_plaintext": true,
-    }))
-    .expect("a configuration");
     let pool = Pool::new(
-        Dialer::new(&config).expect("a dialer"),
+        Dialer::new(&plain(&proxy.database())).expect("a dialer"),
         purpose(false),
         1.try_into().expect("one"),
     );
@@ -353,4 +341,37 @@ async fn a_connection_released_with_the_commit_of_another_is_ended() {
         backend_pid(&next).await,
         "a connection was released on another's commit"
     );
+}
+
+/// The statements a connection keeps prepared go back to the pool with it and come out with it
+/// again, and end with it.
+#[tokio::test]
+async fn a_connection_keeps_its_statements_while_it_lives() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let dialer = Dialer::new(&configuration(&database, "localhost", &trusting(&database)))
+        .expect("a dialer");
+    let pool = Pool::new(dialer, purpose(false), 1.try_into().expect("one"));
+    let sql = "SELECT 1::int8";
+    let mut first = pool.get().await.expect("a connection");
+    let (client, kept) = first.split();
+    let statement = client
+        .prepare(sql)
+        .await
+        .expect("the statement is prepared");
+    kept.keep(sql, statement);
+    released(first).await;
+    let mut second = pool.get().await.expect("a connection");
+    let (client, kept) = second.split();
+    let statement = kept
+        .get(sql)
+        .expect("the statement came back with its connection");
+    let row = client.query_one(&statement, &[]).await.expect("a row");
+    assert_eq!(row.get::<_, i64>(0), 1);
+    // Dropped, the connection ends, and its statements with it: the next is dialed afresh.
+    drop((row, statement, second));
+    let mut third = pool.get().await.expect("a connection");
+    assert_eq!(third.split().1.count(), 0);
 }

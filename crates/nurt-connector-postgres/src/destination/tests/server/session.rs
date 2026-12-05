@@ -18,8 +18,9 @@ use super::steps::{
     Noted, answers, derived, described, distinct, drop_tables, execute, fence, finish, owned,
     publish, shown, standing,
 };
+use crate::connect::Statements;
 use crate::connect::tests::server as connect_server;
-use crate::destination::database::text;
+use crate::destination::database::{Tx, text};
 use crate::destination::dialect::Postgres;
 
 /// A session of one pipeline on one connection, driving the planner as the reference's does.
@@ -39,7 +40,8 @@ impl Session {
         let mut client = connect_server::connected(database).await;
         let planner = SqlPlanner::try_new(Postgres::default()).expect("a planner");
         let pipeline = PipelineId::parse(pipeline).expect("a pipeline id");
-        let tx = client.transaction().await.expect("a transaction");
+        let kept = Statements::default();
+        let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
         for name in planner.catalog() {
             let found = answers(&tx, &planner.resolves(name)).await;
             planner
@@ -68,7 +70,11 @@ impl Session {
             schema: schema(fields),
         };
         let planner = &self.planner;
-        let tx = self.client.transaction().await.expect("a transaction");
+        let kept = Statements::default();
+        let tx = Tx::new(
+            self.client.transaction().await.expect("a transaction"),
+            &kept,
+        );
         let created = standing(&tx, planner, &table.name)
             .await
             .created(&self.pipeline)
@@ -89,7 +95,11 @@ impl Session {
     /// indexes a commit finds rows by.
     pub(super) async fn ready(&mut self, table: &TableRef) {
         let planner = &self.planner;
-        let tx = self.client.transaction().await.expect("a transaction");
+        let kept = Statements::default();
+        let tx = Tx::new(
+            self.client.transaction().await.expect("a transaction"),
+            &kept,
+        );
         let owner = owned(&tx, planner, &self.pipeline, &table.name).await;
         derived(&tx, planner, table).await;
         let target = described(&tx, planner, &planner.target(table)).await;
@@ -126,7 +136,11 @@ impl Session {
         rows: Vec<Vec<Cell>>,
     ) {
         let planner = &self.planner;
-        let tx = self.client.transaction().await.expect("a transaction");
+        let kept = Statements::default();
+        let tx = Tx::new(
+            self.client.transaction().await.expect("a transaction"),
+            &kept,
+        );
         let owner = owned(&tx, planner, &self.pipeline, &table.name).await;
         let statement = planner
             .stage(&owner, table, self.epoch, SegmentId(segment), names)
@@ -142,12 +156,16 @@ impl Session {
                 };
                 execute(&tx, &[one]).await;
             } else {
-                let prepared = tx.prepare(&statement.sql).await.expect("a statement");
+                let prepared = tx
+                    .transaction()
+                    .prepare(&statement.sql)
+                    .await
+                    .expect("a statement");
                 let bound: Vec<&(dyn ToSql + Sync)> = cells
                     .iter()
                     .map(|cell| *cell as &(dyn ToSql + Sync))
                     .collect();
-                if let Err(error) = tx.execute(&prepared, &bound).await {
+                if let Err(error) = tx.transaction().execute(&prepared, &bound).await {
                     panic!("{error}\n{}", statement.sql);
                 }
             }
@@ -191,7 +209,11 @@ impl Session {
     /// The commit `meta`, in one transaction, as the reference's session makes it.
     pub(super) async fn commit(&mut self, meta: &CommitMeta) -> Receipt {
         let planner = &self.planner;
-        let tx = self.client.transaction().await.expect("a transaction");
+        let kept = Statements::default();
+        let tx = Tx::new(
+            self.client.transaction().await.expect("a transaction"),
+            &kept,
+        );
         let pipeline = &self.pipeline;
         if let Some(landed) = fence(&tx, planner, pipeline)
             .await
@@ -229,7 +251,11 @@ impl Session {
     pub(super) async fn discard(&mut self) {
         let planner = &self.planner;
         let pipeline = &self.pipeline;
-        let tx = self.client.transaction().await.expect("a transaction");
+        let kept = Statements::default();
+        let tx = Tx::new(
+            self.client.transaction().await.expect("a transaction"),
+            &kept,
+        );
         let mut staged = Vec::new();
         for row in answers(&tx, &planner.owned_by(pipeline)).await {
             let name = text(&row[0]).expect("a name");
@@ -247,7 +273,11 @@ impl Session {
 
     /// The rows `sql` answers, in a transaction that is not kept.
     pub(super) async fn select(&mut self, sql: &str) -> Vec<String> {
-        let tx = self.client.transaction().await.expect("a transaction");
+        let kept = Statements::default();
+        let tx = Tx::new(
+            self.client.transaction().await.expect("a transaction"),
+            &kept,
+        );
         let statement = Statement {
             sql: sql.to_owned(),
             params: Vec::new(),
@@ -257,7 +287,11 @@ impl Session {
 
     /// The columns of `name`, none where it is missing.
     pub(super) async fn columns_of(&mut self, name: &str) -> Vec<Column> {
-        let tx = self.client.transaction().await.expect("a transaction");
+        let kept = Statements::default();
+        let tx = Tx::new(
+            self.client.transaction().await.expect("a transaction"),
+            &kept,
+        );
         described(&tx, &self.planner, name).await
     }
 

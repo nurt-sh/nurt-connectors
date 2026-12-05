@@ -79,13 +79,28 @@ connection for each open session, for schema changes and commits, and at most `w
 shared by its sessions' table writers to stage rows. The server's `max_connections` must leave
 room for them.
 
+A connection keeps prepared, by their text, at most 256 of the statements whose text is the same
+from one use to the next, whose plan reads no statistics and whose values are the destination's
+own: the reads of the destination's catalog and of the server's, the locks, the `COPY` of a
+table's staging, and the writes of the catalog but the state records. Each is prepared at its
+first use on the connection and run by name after, which spares a round trip and its parsing
+each time; the server may plan one without its values from its sixth run on, under its
+`plan_cache_mode`, which plans these statements alike either way. A commit's publish, which the
+server plans with the statistics of what the commit staged, its state records, whose keys and
+values are the source's, and every change of a schema, are prepared for each use. A pooled
+connection keeps its statements while it is idle, and they end with it.
+
 Connect to the server directly, or through a pooler in session mode. A pooler in transaction
 mode, such as PgBouncer's `pool_mode = transaction` or a managed service's pooled endpoint, is not
 supported: it runs each transaction on whichever server connection is free, which neither the
-session's `search_path` nor its timeouts follow, so a bare name could reach another schema. Each
-connection checks that its bare names reach the configured schema once its settings are made,
-and is refused as `search_path_overridden` where they reach another; a cheap guard, which a
-pooler that happens to keep a session on one server connection passes.
+session's `search_path` nor its timeouts follow, so a bare name could reach another schema. Nor
+do the statements a connection keeps prepared, which outlive a transaction: one kept on a server
+connection could be run on another, where it is missing, or where another client's statement
+holds its name. PgBouncer's `max_prepared_statements` follows prepared statements across server
+connections, but not the rest of the session. Each connection checks that its bare names reach
+the configured schema once its settings are made, and is refused as `search_path_overridden`
+where they reach another; a cheap guard, which a pooler that happens to keep a session on one
+server connection passes.
 
 ## Configuration
 
@@ -372,7 +387,7 @@ certificate and presents none, or one for another name, is refused as `login_fai
 
 | Kind | Codes | What the engine does |
 |---|---|---|
-| `Transient` | `connection_lost`, `serialization_failed`, `deadlock`, `lock_timeout`, `statement_timeout`, `transaction_aborted`, `disk_full`, `too_many_connections`, `server_read_only` | Retries the run in a new attempt, while its retry policy allows |
+| `Transient` | `connection_lost`, `serialization_failed`, `deadlock`, `lock_timeout`, `statement_timeout`, `transaction_aborted`, `statement_stale`, `disk_full`, `too_many_connections`, `server_read_only` | Retries the run in a new attempt, while its retry policy allows |
 | `Auth` | `login_failed`, `login_method_refused` | Ends the run |
 | `Config` | `permission_denied`, `database_missing`, `schema_missing`, `server_encoding_unsupported`, `tls_untrusted`, `tls_unavailable`, `tls_handshake_failed`, `table_name_clash`, `table_has_dependents`, `search_path_overridden`, `publication_needs_identity`, the configuration's codes above | Ends the run |
 | `Data` | `value_refused`, `column_missing`, `limit_exceeded`, and the refused values' codes on the [types](types.md) page | Ends the run |
@@ -390,6 +405,16 @@ arrives, so this one comes only where the driver lost the earlier error, as toki
 lose a statement timeout that passes between the messages of a statement's preparation. A commit
 whose answer was lost is decided by the next session's open, which reads the
 pipeline's fence row: the engine counts the commit once whether it landed or not.
+
+A statement a connection keeps prepared (see [Connections](#connections)) that the server
+refuses for what it was prepared against is `statement_stale`, which the engine retries: its
+rows' types changed since, or the types its values were bound as no longer fit, as where an
+operator altered a column of the destination's catalog during a run. Such a statement binds
+only the destination's own values: names, epochs, segments, counts and the receipt, never a
+row's or a state record's, so a value the server refuses there is not the data's. The
+connection lets go of every statement it kept, every other connection of the destination lets
+go of its own before it next uses one, and the next try prepares each again: a value the new
+types refuse is then refused before it is sent.
 
 ## Limits
 

@@ -13,9 +13,10 @@ use nurt_connector::sqlgen::{
 use nurt_connector::{
     CommitMeta, ConnectorError, Epoch, Fence, GenerationId, PipelineId, Result, SegmentSet,
 };
-use tokio_postgres::Transaction;
 
-use super::super::database::{columns, columns_of, integer, query, run, run_all, text};
+use super::super::database::{
+    Tx, columns, columns_of, integer, query, run, run_all, run_kept, text,
+};
 use super::super::dialect::Postgres;
 use super::Columns;
 use super::owners::{owned, standing};
@@ -23,7 +24,7 @@ use super::owners::{owned, standing};
 /// `pipeline`'s fence row: its epoch and the receipt of its last commit that landed, read under
 /// the transaction's row lock.
 pub(super) async fn fence(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
 ) -> Result<Fence> {
@@ -63,7 +64,7 @@ pub(super) async fn fence(
 /// the child tables that follow a staged root included, its rows of each table with the columns
 /// `noted` holds for it; returns the rows and bytes published.
 pub(super) async fn publish(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     (pipeline, epoch): (&PipelineId, Epoch),
     meta: &CommitMeta,
@@ -102,7 +103,7 @@ pub(super) async fn publish(
         let plan = planner.publish(&table, &staged, tables, &names, epoch, &meta.segments)?;
         run_all(tx, &plan).await?;
     }
-    run(tx, &planner.forget(pipeline, epoch, &meta.segments)?).await?;
+    run_kept(tx, &planner.forget(pipeline, epoch, &meta.segments)?).await?;
     abandon(tx, planner, (pipeline, epoch), &meta.abandoned).await?;
     Ok((rows, bytes))
 }
@@ -119,7 +120,7 @@ pub(super) async fn publish(
 /// and that has columns, is analyzed: the publish that follows refuses the others, as a table
 /// another pipeline owns or one with nothing staged to publish.
 async fn analyze(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
     staged: &[Staged],
@@ -146,7 +147,7 @@ async fn analyze(
 /// Removes what this session staged in `abandoned`, segments the load abandoned, which nothing
 /// publishes.
 async fn abandon(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     (pipeline, epoch): (&PipelineId, Epoch),
     abandoned: &SegmentSet,
@@ -160,7 +161,7 @@ async fn abandon(
         let statement = planner.abandon(&table, &staged, (pipeline, epoch), abandoned)?;
         run(tx, &statement).await?;
     }
-    run(tx, &planner.forget(pipeline, epoch, abandoned)?).await?;
+    run_kept(tx, &planner.forget(pipeline, epoch, abandoned)?).await?;
     Ok(())
 }
 
@@ -194,7 +195,7 @@ fn staged_segment(row: &[SqlValue]) -> Result<(Staged, u64)> {
 /// A path the pipeline registered no table for names a table it never created, which has no
 /// generation to swap in.
 pub(super) async fn finish(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
     meta: &CommitMeta,
@@ -216,7 +217,7 @@ pub(super) async fn finish(
 ///
 /// One that no pipeline owns and that does not exist was dropped by an earlier try of the commit.
 pub(super) async fn drop_tables(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
     meta: &CommitMeta,
@@ -239,7 +240,7 @@ pub(super) async fn drop_tables(
 
 /// The generation tables of the table `name`, with their generations.
 async fn generation_tables(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     name: &str,
 ) -> Result<Vec<(String, GenerationId)>> {
@@ -258,7 +259,7 @@ async fn generation_tables(
 
 /// Swaps `generation` in as `table`.
 async fn swap(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     table: &Owned<'_>,
     generation: GenerationId,

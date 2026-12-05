@@ -1,3 +1,5 @@
+mod plans;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::future::Future;
@@ -18,8 +20,9 @@ use serde_json::{Value, json};
 use tokio::time;
 
 use super::{PostgresSession, Written};
+use crate::connect::Statements;
 use crate::connect::tests::server as connect_server;
-use crate::destination::database::run_all;
+use crate::destination::database::{Tx, run_all};
 use crate::destination::dialect::Postgres;
 use crate::destination::{PostgresDestination, PostgresDestinationConfig};
 
@@ -138,7 +141,8 @@ pub(super) fn context(pipeline: &str) -> OpenContext {
 /// Runs `statements` on a connection of its own, as another writer of the database would.
 async fn plant(database: &Database, statements: &[sqlgen::Statement]) {
     let mut client = connect_server::connected(database).await;
-    let tx = client.transaction().await.expect("a transaction");
+    let kept = Statements::default();
+    let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
     run_all(&tx, statements).await.expect("the statements run");
     tx.commit().await.expect("the plant commits");
 }
@@ -462,7 +466,7 @@ async fn a_check_waits_for_the_schemas_lock() {
     };
     let database = server.database().await;
     let destination = destination(&database).await;
-    waits_for_the_schema(&database, destination.check())
+    waits_for_the_schema(&database, Box::pin(destination.check()))
         .await
         .expect("the check passes");
 }

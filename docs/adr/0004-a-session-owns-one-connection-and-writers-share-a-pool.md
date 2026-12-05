@@ -36,7 +36,8 @@ done: a transaction left open on it would be committed by the next holder's `COM
 returns it to the pool only after a `COMMIT` its server answered, which takes the proof of that
 answer: the answer says the connection answers and is outside any transaction, whether the
 transaction committed or rolled back, so nothing more is asked of it. An idle connection is
-checked within the connect timeout before it is handed out again.
+checked within the connect timeout before it is handed out again. A connection's statements kept
+prepared, by their text, go back to the pool and come out again with it, and end with it.
 
 **Locks are taken in one order:** a pipeline's lock, then its schema's, then the fence row, then
 tables. The two locks are advisory locks held to the transaction's end, of

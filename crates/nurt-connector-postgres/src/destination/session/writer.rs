@@ -15,10 +15,9 @@ use nurt_connector::sqlgen::{
     self, BulkStage, Column, Owned, SqlDialect as _, SqlPlanner, SqlValue, Statement,
 };
 use nurt_connector::{COLUMN_MISSING, Epoch, PipelineId, SegmentId};
-use tokio_postgres::Transaction;
 use tokio_postgres::error::{Severity, SqlState};
 
-use super::super::database::{answered, columns, columns_of, run, run_all};
+use super::super::database::{Tx, answered_kept, columns, columns_of, copy_in, run_all, run_kept};
 use super::super::dialect::Postgres;
 use super::owners::{changed, derived, distinct, owned};
 use super::publications::identified;
@@ -45,7 +44,7 @@ const TABLE_UNOWNED: &str = "table_unowned";
 /// nothing and waits for no flush. It may change the schema, so the caller holds the schema's
 /// lock.
 pub(super) async fn ready<'t>(
-    tx: &'t Transaction<'_>,
+    tx: &'t Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     schema: &str,
     pipeline: &PipelineId,
@@ -82,7 +81,7 @@ pub(super) async fn ready<'t>(
 /// Its statements lock the staging table against every flush of it in flight, even where an
 /// index exists, so a session runs them once a table.
 pub(super) async fn index(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     table_owner: &Owned<'_>,
     table: &TableRef,
@@ -158,10 +157,11 @@ impl TableWriter for PostgresWriter {
         // A connection that fails is dropped, not released, which ends it.
         let mut client = self.pool.get().await?;
         let ticket = client.ticket();
-        let tx = begin(&mut client).await?;
+        let (connection, kept) = client.split();
+        let tx = begin(connection, kept).await?;
         let stats = stage(&tx, self).await?;
         self.unanswered = true;
-        let committed = match commit(tx, ticket).await {
+        let committed = match commit(tx.into_transaction(), ticket).await {
             Ok(committed) => committed,
             Err(error) => {
                 // A commit the server answered with an error rolled back.
@@ -200,7 +200,7 @@ struct Prepared {
 ///
 /// A staging table that is gone is refused as a table no pipeline owns.
 async fn locked<'t>(
-    tx: &'t Transaction<'_>,
+    tx: &'t Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
     table: &TableRef,
@@ -214,14 +214,14 @@ async fn locked<'t>(
         .with_code(TABLE_UNOWNED)
     };
     let lock = copy_lock(*planner.dialect(), &planner.staging_table(&table.name));
-    answered(tx, &lock, &SqlState::UNDEFINED_TABLE, gone).await?;
+    answered_kept(tx, &lock, &SqlState::UNDEFINED_TABLE, gone).await?;
     owned(tx, planner, pipeline, &table.name).await
 }
 
 /// Stages `writer`'s batches in `tx`: refuses them all, before anything is sent, where one is
 /// refused, then copies each run of batches of the same columns in one `COPY`, and records each
 /// batch's segment.
-async fn stage(tx: &Transaction<'_>, writer: &PostgresWriter) -> Result<WriteStats> {
+async fn stage(tx: &Tx<'_>, writer: &PostgresWriter) -> Result<WriteStats> {
     let PostgresWriter {
         planner,
         pipeline,
@@ -255,10 +255,7 @@ async fn stage(tx: &Transaction<'_>, writer: &PostgresWriter) -> Result<WriteSta
     let copying = failed("staging rows by COPY");
     let mut sizes = Vec::with_capacity(prepared.len());
     for run in prepared.chunk_by(|one, next| one.bulk.columns == next.bulk.columns) {
-        let sink = tx
-            .copy_in(&copy_statement(*dialect, &run[0].bulk))
-            .await
-            .map_err(&copying)?;
+        let sink = copy_in(tx, &copy_statement(*dialect, &run[0].bulk)).await?;
         let mut sink = pin!(sink);
         sizes.extend(send(sink.as_mut(), run, &copying).await?);
         sink.finish().await.map_err(&copying)?;
@@ -268,7 +265,7 @@ async fn stage(tx: &Transaction<'_>, writer: &PostgresWriter) -> Result<WriteSta
         let rows = count(staged.batch.num_rows());
         let record =
             planner.record_segment(&staging_owner, table, *epoch, staged.segment, [rows, bytes])?;
-        run(tx, &record).await?;
+        run_kept(tx, &record).await?;
         stats.rows += rows;
         stats.bytes += bytes;
     }

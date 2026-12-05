@@ -5,6 +5,8 @@ use nurt_connector::sqlgen::{SqlDialect as _, SqlValue};
 use nurt_connector::{StateChange, StateRecord};
 
 use super::{fixtures::database, session::Session, steps::answers};
+use crate::connect::Statements;
+use crate::destination::database::Tx;
 
 fn put(key: &str, value: &str) -> StateChange {
     StateChange::Put(StateRecord {
@@ -16,7 +18,11 @@ fn put(key: &str, value: &str) -> StateChange {
 /// The state records of the session's pipeline as `state` returns them, key and value as text.
 async fn state_of(session: &mut Session) -> Vec<(String, String)> {
     let statement = session.planner.state(&session.pipeline);
-    let tx = session.client.transaction().await.expect("a transaction");
+    let kept = Statements::default();
+    let tx = Tx::new(
+        session.client.transaction().await.expect("a transaction"),
+        &kept,
+    );
     let rows = answers(&tx, &statement).await;
     rows.iter()
         .map(|row| match &row[..] {
