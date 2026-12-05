@@ -358,6 +358,9 @@ fn unchecked(code: Option<&SqlState>) -> bool {
 }
 
 /// The statements that set a session as `purpose` says, sent in one batch.
+///
+/// JIT is off: it compiles a statement over a wide table into hundreds of functions, whose
+/// memory a backend can run out of, for statements that gain little from it.
 fn settings(purpose: &Purpose, timeouts: &Timeouts) -> String {
     let milliseconds = |duration: Duration| {
         duration
@@ -377,7 +380,8 @@ fn settings(purpose: &Purpose, timeouts: &Timeouts) -> String {
          SET TimeZone TO 'UTC'; \
          SET DateStyle TO 'ISO'; \
          SET IntervalStyle TO 'iso_8601'; \
-         SET extra_float_digits TO 3",
+         SET extra_float_digits TO 3; \
+         SET jit TO off",
         schema = quoted(&purpose.search_path),
         name = purpose.application_name.replace('\'', "''"),
         statement = milliseconds(timeouts.statement),

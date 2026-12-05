@@ -656,3 +656,38 @@ async fn a_commit_is_durable_whatever_the_servers_default() {
         assert_eq!(seen, [committed], "under a default of {default}");
     }
 }
+
+#[tokio::test]
+async fn staging_and_a_commit_run_without_jit_whatever_the_servers_default() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    execute(
+        &database,
+        &format!("ALTER DATABASE \"{}\" SET jit TO on", database.name),
+    )
+    .await;
+    let mut committing = Committing::with(database.clone(), config(&database)).await;
+    assert_eq!(committing.rows("SHOW jit").await, ["on"]);
+    let t = table("t");
+    committing.create(&t, &NAMED).await;
+    // What a table writer's `COPY` and the commit's transaction run under, as each row they
+    // write sees it.
+    execute(
+        &database,
+        "CREATE TABLE seen (written text, setting text); GRANT INSERT ON seen TO PUBLIC; \
+         CREATE FUNCTION seen() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         INSERT INTO seen VALUES (TG_TABLE_NAME, current_setting('jit')); RETURN NEW; END $$; \
+         CREATE TRIGGER seen BEFORE INSERT ON _nurt_staging__t \
+         FOR EACH ROW EXECUTE FUNCTION seen(); \
+         CREATE TRIGGER seen BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION seen()",
+    )
+    .await;
+    committing.stage(&t, 1, named(&[1])).await;
+    committing.publish(&[1]).await;
+    let seen = committing
+        .rows("SELECT row(written, setting)::text FROM seen ORDER BY written")
+        .await;
+    assert_eq!(seen, ["(_nurt_staging__t,off)", "(t,off)"]);
+}

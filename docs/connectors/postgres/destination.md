@@ -66,9 +66,13 @@ nothing else, its `application_name` to `nurt-postgres-destination`, and the con
 timeouts. It also sets `client_connection_check_interval` to 5 seconds, so a statement whose
 destination was killed ends, and frees its locks, rather than running to its end. A server whose
 platform cannot make that check, such as one on Windows, refuses the setting, and the connection
-goes on without it, saying so in a debug log line. A destination holds a connection for each
-open session, for schema changes and commits, and at most `writers` more, shared by its
-sessions' table writers to stage rows. The server's `max_connections` must leave room for them.
+goes on without it, saying so in a debug log line. Each connection turns `jit` off: Postgres's
+JIT compiles a statement over a wide table into hundreds of functions, which can take a backend
+past the memory its server has, and the destination's statements gain little from it. The
+server's own setting, which its other clients run with, is left as it is. A destination holds a
+connection for each open session, for schema changes and commits, and at most `writers` more,
+shared by its sessions' table writers to stage rows. The server's `max_connections` must leave
+room for them.
 
 Connect to the server directly, or through a pooler in session mode. A pooler in transaction
 mode, such as PgBouncer's `pool_mode = transaction` or a managed service's pooled endpoint, is not

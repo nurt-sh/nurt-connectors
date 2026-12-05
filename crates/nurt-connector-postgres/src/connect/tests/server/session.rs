@@ -68,6 +68,7 @@ async fn a_session_is_set_as_its_purpose_says() {
     assert_eq!(show(&reading, "DateStyle").await, "ISO, MDY");
     assert_eq!(show(&reading, "IntervalStyle").await, "iso_8601");
     assert_eq!(show(&reading, "extra_float_digits").await, "3");
+    assert_eq!(show(&reading, "jit").await, "off");
     assert_eq!(
         show(&reading, "client_connection_check_interval").await,
         "5s"
