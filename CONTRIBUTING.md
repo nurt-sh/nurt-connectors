@@ -50,7 +50,10 @@ at that commit, and applies here as it does there. This file holds what is this 
   a bench's server runs on, which `just bench` sets from its `server` argument.
 - `just bench` refuses to start where the one-minute load average is above 1.0, so that a
   measured round starts on a quiet machine; `NURT_BENCH_LOAD_LIMIT` raises the limit for one that
-  never quiets, and the record names it.
+  never quiets, and the record names it. `NURT_BENCH_DELAY_US` has each run of the destination's
+  bench reach its server through the testkit's proxy, which holds each message that many
+  microseconds each way, as a network's latency would, `0` for the proxy's own cost; the run
+  prints it, and the record names it.
 - Nextest's profiles are in `.config/nextest.toml`: `default` by hand, `ci` in every CI and
   nightly job that runs this workspace's tests, and `mutants` for each mutant's. Each ends a hung
   test, and its `server` group runs at most 24 tests at once, which the one server's 500

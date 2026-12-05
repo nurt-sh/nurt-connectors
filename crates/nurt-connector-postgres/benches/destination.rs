@@ -15,7 +15,11 @@
 //! flushes and commits after each batch. A load is timed from its session's open to its last
 //! commit's answer, the table's creation included where it appends; a baseline from its
 //! transaction's start to its commit's answer, its table made before it, and its bytes encoded once
-//! before any run, both outside its time. Both reach the server in the clear.
+//! before any run, both outside its time. Both reach the server in the clear, and where
+//! `NURT_BENCH_DELAY_US` is set, through the testkit's proxy, which holds each message for that
+//! many microseconds each way, as a network's latency would: a round trip pays twice the delay,
+//! however many statements it carries, and `0` measures the proxy's own cost. The timed run prints
+//! the delay with the server's settings.
 //!
 //! Each run takes a database of its own, copied from one that holds what it starts from: the
 //! merge's table is the destination's merge of a million rows; the changes' table is created by
@@ -149,7 +153,7 @@ use std::time::Duration;
 use arrow_array::RecordBatch;
 use bytes::Bytes;
 use connectors_testkit::bench::{Memory, MemoryEvents};
-use connectors_testkit::{Database, Postgres};
+use connectors_testkit::{Database, Postgres, Proxy};
 use criterion::{BenchmarkId, Criterion, SamplingMode, Throughput};
 use nurt_connector::{ChangeOp, DELETED_AT_COLUMN, LogicalType};
 use tokio::runtime::Runtime;
@@ -168,6 +172,11 @@ use rows::{
 
 /// The variable that, set to `1`, asks for the cases as tests.
 const CHECK: &str = "NURT_CHECK_BENCHES";
+
+/// The variable that names the delay, in microseconds, a proxy holds each message of a run for,
+/// each way, `0` for none, which measures the proxy's own cost; where it is unset, a run reaches
+/// its server directly.
+const DELAY: &str = "NURT_BENCH_DELAY_US";
 
 /// Samples criterion takes of each case, each of one run, and the runs the summary's median is of.
 const SAMPLES: usize = 10;
@@ -431,6 +440,19 @@ impl Server {
 /// Whether criterion times the cases, rather than running each once as a test.
 fn timed() -> bool {
     env::args().any(|arg| arg == "--bench")
+}
+
+/// The delay [`DELAY`] names, where it is set.
+///
+/// # Panics
+///
+/// Where it names no count of microseconds.
+fn delay() -> Option<Duration> {
+    let named = env::var(DELAY).ok()?;
+    let micros: u64 = named
+        .parse()
+        .unwrap_or_else(|_| panic!("{DELAY} must be a count of microseconds, such as 500"));
+    Some(Duration::from_micros(micros))
 }
 
 /// The bytes of one binary `COPY` of `batches` into a table of `columns`.
@@ -1007,6 +1029,14 @@ async fn describe(postgres: &Postgres) {
         "destination: the bench's own server, on a named volume: {}",
         shown.join(", ")
     );
+    match delay() {
+        Some(delay) => println!(
+            "destination: each run reaches its server through a proxy that holds each message \
+             for {} µs each way ({DELAY})",
+            delay.as_micros()
+        ),
+        None => println!("destination: each run reaches its server directly, with no delay"),
+    }
     println!("destination: {PREPARED}");
 }
 
@@ -1038,12 +1068,25 @@ async fn run(
     memory: Option<&Memory>,
 ) -> (Run, Option<String>) {
     let database = postgres.copy(start).await;
+    // The load reaches the copy through a proxy that delays each message, where a delay is named.
+    let proxy = match delay() {
+        Some(delay) => {
+            let proxy = Proxy::before(&database).await;
+            proxy.delay(delay);
+            Some(proxy)
+        }
+        None => None,
+    };
+    let through = proxy
+        .as_ref()
+        .map_or_else(|| database.clone(), Proxy::database);
     postgres.checkpoint().await;
     let admin = database.admin().await;
     let before = written(&admin, postgres.major()).await;
     let cpu = cpu_time();
     let sampling = memory.map(Sampling::start);
-    let (took, phases) = loaded(&database, case, data).await;
+    let (took, phases) = loaded(&through, case, data).await;
+    drop(proxy);
     let held = match sampling {
         Some(sampling) => sampling.stop().await,
         None => None,
