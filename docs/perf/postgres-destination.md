@@ -5,8 +5,9 @@ the table, and a commit publishes them from there in one transaction with its pi
 row. This record keeps what that costs against Postgres doing the same work by hand: a million
 rows appended, at one commit and at a commit every 10 000 rows, beside one binary `COPY` of them;
 a million rows merged by key into a table of a million, beside `INSERT … ON CONFLICT` from a
-staging table; and a thousand changes into a change stream's table of a million, which has no
-bare baseline.
+staging table; a thousand changes into a change stream's table of a million, which has no
+bare baseline; and, in [Loading at once](#loading-at-once), a million rows appended by several
+tables, table writers or pipelines at once, beside as many binary `COPY`s at once.
 
 ## Method
 
@@ -283,12 +284,15 @@ in bare, not by the destination's first commit of a million changes, which at th
 finish in minutes; a change stream's first load, a million changes into an empty table through the
 destination, is measured once the fix lands.
 
-## Planned: loading at once
+## Loading at once
 
-Not measured yet: the cases are in the bench, `just bench-check` runs each once as a test, and the
-rules that will read their figures are written here first. Each appends the million rows of
-`append/1000000/once` in N shares at once, N = 1, 2, 4 and 8, share `k` holding every N-th batch
-from the `k`-th, each pipeline committing once. The bench's module doc holds the whole method.
+How loading scales when several tables, table writers or pipelines load at once, beside as many
+bare `COPY`s at once. Each case appends the million rows of `append/1000000/once` in N shares at
+once, N = 1, 2, 4 and 8, share `k` holding every N-th batch from the `k`-th, each pipeline
+committing once. The bench's module doc holds the whole method; the rules that read the figures
+were written before the run, and are kept here as written.
+
+### Method
 
 | Case | What a run times | Baseline |
 |---|---|---|
@@ -320,21 +324,24 @@ from the `k`-th, each pipeline committing once. The bench's module doc holds the
   above too, loads beside a 10 ms sampler of the server's memory, a task of the bench's runtime
   reading the cgroup's files, and an idle admin connection on the run's database, which reads the
   WAL before and after. Their cost is not measured: by reasoning, the sampler takes well under 1 %
-  of one core. These cases compare N > 1 only with N = 1 of the same rounds. The planned run
-  repeats two of the seven cases above, `append/1000000/once` and `bare-copy/1000000`, and a
-  figure above is set beside the new ones only where the same rounds' figures of those two match
-  it; the other five figures above stand for the rig without a limit or readings until a full run
-  replaces them.
-- **When, and with what.** The run follows the order ruling R92 gives: engine round 3, the move of
-  the engine's pin, the outcome of the staged index's design (R94), then 19c. The record names,
-  beside its figures, the engine's commit the bench was built at and the staging table's indexes
-  the bench prints, and each rule below is read with those.
+  of one core. These cases compare N > 1 only with N = 1 of the same rounds. The run repeats two
+  of the seven cases above, `append/1000000/once` and `bare-copy/1000000`, and a figure above is
+  set beside the new ones only where the same rounds' figures of those two match it; the other
+  five figures above stand for the rig without a limit or readings until a full run replaces them.
+- **When, and with what.** The plan was to run after ruling R92's order: engine round 3, the move
+  of the engine's pin, the outcome of the staged index's design (R94), then 19c. The run was taken
+  before them, at the bench's commit `08302f8`, the engine at its pin `d1ef9c1ca`, with the staging
+  index the bench printed for every destination case, a B-tree by who staged each row:
+  `CREATE INDEX … ON _nurt_staging__<table> USING btree (_nurt_pipeline, _nurt_epoch,
+  _nurt_segment)`. Each rule is read with those, and every case is measured again at the pin
+  move.
 - **Running.** `just bench destination 0-3 'parallel/|bare-copy/|append/1000000/once' 4-11`,
-  three rounds as above. At N = 8 the server's eight CPUs are expected to be all busy.
+  three rounds, the build done before them so it does not load the machine.
 - **Guard.** A run fails where the container's limit killed one of the server's processes since
   its case began. Timed, it also fails where the server held more than half its limit or the bench
   more than 2 GiB, which would mean the model of memory behind these cases is wrong, and the bench
-  does not start where it cannot read the server's memory and limit.
+  does not start where it cannot read the server's memory and limit. No run of the three rounds
+  failed.
 - **The publish's plan.** Run once as a test, `parallel/tables/1` prints Postgres's plans of its
   commit's publish, the destination's `INSERT … SELECT` from staging, as the commit plans it and
   with index scans off beside the `SELECT` alone, and fails where the publish plans a `Gather`.
@@ -361,8 +368,110 @@ from the `k`-th, each pipeline committing once. The bench's module doc holds the
           Filter: ((_nurt_generation IS NULL) AND (_nurt_segment >= 1000) AND (_nurt_segment <= 1099) AND (_nurt_pipeline = 'bench'::text) AND (_nurt_epoch = 1))
   ```
 
-**Decision rules.** Each compares figures of the same rounds, at the same engine commit and
-staging index, a case's figure the median of its rounds.
+### Results
+
+The machine above, 2026-12-05, the bench at commit `08302f8`, the engine at its pin `d1ef9c1ca`;
+the Postgres server 18.7 as above, its container limited to 6 GiB; governor `powersave` with energy
+preference `balance_performance` on every CPU. The one-minute load average was 0.71, 0.58 and 0.65
+as the three rounds started, under 1.0 as the recipe checks, and 6.43, 4.15 and 5.00 as they
+ended: other work on the machine loaded it during every round, which the record cannot place within
+a round.
+
+- **Round 3's late load is kept as measured** (ruling R106). Its cases late in the round ran
+  slower: `parallel/writers/1` took 4.201 s and `parallel/pipelines/1` 4.330 s, against 3.410–3.470
+  s in rounds 1 and 2, and `bare-copy/one-table/1` 1.155 s against 0.862–0.937 s. Its controls,
+  the first cases of the round, held: `append/1000000/once` 3.468 s and `bare-copy/1000000` 0.870
+  s. Rounds 1 and 2 ended loaded too, with less to see: round 1's `parallel/tables/4` (2.713 s)
+  and `bare-copy/tables/4` (0.405 s) are the slowest of their cases.
+- **The controls ran slower than the record's figures above for the destination, not for the
+  bare `COPY`:** `append/1000000/once` 3.493 s (3.468–3.554 s) against 3.234 s (3.044–3.305 s),
+  the ranges apart; `bare-copy/1000000` 0.870 s (0.844–0.873 s) against 0.848 s (0.787–0.862 s),
+  the ranges overlapping. Since those figures the destination's sessions turned JIT off
+  (`0c2ac9f`), every run loads beside the memory sampler and the idle admin connection, and the
+  server runs under its 6 GiB limit; which of them, if any, slowed the append is not measured. By
+  the rule above, the destination's figures above are not set beside these. The pin move measures
+  everything again.
+
+Each case's figure is the median of the three rounds' medians, with their range; its rows a second
+are a million over that median; its share of its baseline is the baseline's time over its own
+within a round, the median and range of the rounds; its scaling efficiency is its rows a second at
+N over N times its rows a second at N = 1, from the medians, with the range of the rounds'.
+
+| Case | Time a run | Rows a second | Share of its baseline | Scaling efficiency | Its baseline's |
+|---|---|---|---|---|---|
+| `append/1000000/once` | 3.493 s (3.468–3.554 s) | 286 k | 25 % (24–25 %) | | |
+| `bare-copy/1000000` | 0.870 s (0.844–0.873 s) | 1.15 M | | | |
+| `parallel/tables/1` | 3.451 s (3.325–3.502 s) | 290 k | 25 % (25–26 %) | | |
+| `parallel/tables/2` | 2.727 s (2.567–2.749 s) | 367 k | 20 % (19–22 %) | 0.63 (0.63–0.65) | 0.81 |
+| `parallel/tables/4` | 2.364 s (2.221–2.713 s) | 423 k | 15 % (15 %) | 0.36 (0.31–0.39) | 0.63 |
+| `parallel/tables/8` | 2.053 s (2.038–2.233 s) | 487 k | 16 % (12–16 %) | 0.21 (0.20–0.21) | 0.32 |
+| `parallel/writers/1` | 3.470 s (3.442–4.201 s) | 288 k | 27 % (25–27 %) | | |
+| `parallel/writers/2` | 2.899 s (2.726–3.277 s) | 345 k | 20 % (18–21 %) | 0.60 (0.60–0.64) | 0.76 |
+| `parallel/writers/4` | 2.338 s (2.238–2.742 s) | 428 k | 15 % (14–15 %) | 0.37 (0.37–0.38) | 0.67 |
+| `parallel/writers/8` | 2.181 s (2.107–2.544 s) | 459 k | 13 % (11–18 %) | 0.20 (0.20–0.21) | 0.42 |
+| `parallel/pipelines/1` | 3.415 s (3.410–4.330 s) | 293 k | 25 % (20–25 %) | | |
+| `parallel/pipelines/2` | 2.544 s (2.450–3.217 s) | 393 k | 20 % (19–21 %) | 0.67 (0.67–0.70) | 0.81 |
+| `parallel/pipelines/4` | 1.798 s (1.789–2.138 s) | 556 k | 19 % (15–23 %) | 0.47 (0.47–0.51) | 0.63 |
+| `parallel/pipelines/8` | 1.850 s (1.662–2.083 s) | 541 k | 17 % (15–18 %) | 0.23 (0.23–0.26) | 0.32 |
+| `bare-copy/tables/1` | 0.864 s (0.848–0.865 s) | 1.16 M | | | |
+| `bare-copy/tables/2` | 0.533 s (0.495–0.616 s) | 1.88 M | | 0.81 (0.70–0.86) | |
+| `bare-copy/tables/4` | 0.344 s (0.330–0.405 s) | 2.91 M | | 0.63 (0.52–0.66) | |
+| `bare-copy/tables/8` | 0.337 s (0.241–0.360 s) | 2.97 M | | 0.32 (0.30–0.45) | |
+| `bare-copy/one-table/1` | 0.937 s (0.862–1.155 s) | 1.07 M | | | |
+| `bare-copy/one-table/2` | 0.619 s (0.499–0.665 s) | 1.62 M | | 0.76 (0.76–0.87) | |
+| `bare-copy/one-table/4` | 0.348 s (0.337–0.395 s) | 2.87 M | | 0.67 (0.64–0.73) | |
+| `bare-copy/one-table/8` | 0.276 s (0.230–0.445 s) | 3.62 M | | 0.42 (0.32–0.47) | |
+
+**The parts of each run**, each the median of the three rounds' medians with their range; for
+several pipelines the setup and the commit are the longest among them and the staging is their
+span.
+
+| Case | Setup | Staging | Commit |
+|---|---|---|---|
+| `parallel/tables/1` | 55 ms (44–61 ms) | 1.992 s (1.958–2.073 s) | 1.263 s (1.251–1.395 s) |
+| `parallel/tables/2` | 63 ms (60–67 ms) | 1.262 s (1.224–1.381 s) | 1.306 s (1.223–1.487 s) |
+| `parallel/tables/4` | 93 ms (92–115 ms) | 0.812 s (0.810–1.056 s) | 1.398 s (1.300–1.543 s) |
+| `parallel/tables/8` | 158 ms (149–164 ms) | 0.611 s (0.609–0.720 s) | 1.192 s (1.179–1.346 s) |
+| `parallel/writers/1` | 55 ms (54–83 ms) | 2.031 s (2.014–2.712 s) | 1.447 s (1.424–1.469 s) |
+| `parallel/writers/2` | 58 ms (55–99 ms) | 1.392 s (1.378–1.623 s) | 1.382 s (1.316–1.559 s) |
+| `parallel/writers/4` | 67 ms (60–103 ms) | 1.013 s (0.931–1.098 s) | 1.357 s (1.187–1.482 s) |
+| `parallel/writers/8` | 73 ms (71–132 ms) | 0.837 s (0.750–0.936 s) | 1.302 s (1.215–1.462 s) |
+| `parallel/pipelines/1` | 54 ms (49–75 ms) | 2.059 s (2.012–2.690 s) | 1.349 s (1.303–1.566 s) |
+| `parallel/pipelines/2` | 102 ms (99–131 ms) | 1.229 s (1.224–1.434 s) | 1.162 s (1.116–1.520 s) |
+| `parallel/pipelines/4` | 215 ms (191–305 ms) | 0.891 s (0.851–1.222 s) | 0.722 s (0.669–0.818 s) |
+| `parallel/pipelines/8` | 392 ms (381–481 ms) | 0.835 s (0.768–0.986 s) | 0.870 s (0.702–0.938 s) |
+
+**Memory, WAL and the bench's CPU.** The server's figure is the most anonymous and shared memory
+its container held in any 10 ms sample of any run of the case; the WAL is a run's, the same in
+every round; the CPU is the bench process's during a run, in ticks of 10 ms, the median and range
+of the rounds; the resident set is the bench process's peak since the case began, the most of the
+rounds.
+
+| Case | Server's peak | WAL a run | Bench CPU a run | Bench's peak resident set |
+|---|---|---|---|---|
+| `append/1000000/once` | 0.37 GiB | 0.41 GiB | 0.20 s (0.19–0.20 s) | 0.13 GiB |
+| `bare-copy/1000000` | 0.36 GiB | 0.11 GiB | 0.04 s (0.04–0.05 s) | 0.26 GiB |
+| `parallel/tables/1`, `/2`, `/4`, `/8` | 0.37, 0.39, 0.39, 0.40 GiB | 0.41 GiB | 0.17, 0.18, 0.19, 0.21 s | 0.17, 0.19, 0.21, 0.23 GiB |
+| `parallel/writers/1`, `/2`, `/4`, `/8` | 0.41, 0.42, 0.42, 0.43 GiB | 0.41 GiB | 0.18, 0.18, 0.18, 0.20 s (round 3: 0.26–0.31 s) | 0.18, 0.21, 0.24, 0.27 GiB |
+| `parallel/pipelines/1`, `/2`, `/4`, `/8` | 0.41, 0.42, 0.42, 0.45 GiB | 0.41 GiB | 0.18, 0.18, 0.20, 0.23 s (round 3: 0.26–0.30 s) | 0.25, 0.26, 0.26, 0.26 GiB |
+| `bare-copy/tables/1`, `/2`, `/4`, `/8` | 0.37, 0.38, 0.39, 0.40 GiB | 0.11 GiB | 0.04, 0.04, 0.05, 0.07 s | 0.31, 0.29, 0.29, 0.30 GiB |
+| `bare-copy/one-table/1`, `/2`, `/4`, `/8` | 0.40, 0.41, 0.41, 0.43 GiB | 0.11 GiB | 0.05, 0.04, 0.05, 0.07 s | 0.41 GiB each |
+
+- No case came near a limit. The server held at most 0.45 GiB of its 6 GiB, `parallel/pipelines/8`,
+  against the 3 GiB at which a round stops, and 0.36 GiB at least. It never met its limit while a
+  case ran, and nothing was killed. The bench
+  process peaked at 0.41 GiB, against the 2 GiB at which a round stops. The model of memory the
+  run was planned on, about 1.3–1.5 GiB for the server and under 1 GiB for the bench, was an upper
+  bound well above what the cases held.
+- Every destination run wrote 0.41 GiB of WAL, and every bare run 0.11 GiB, at every N; no run
+  saw a checkpoint.
+- The bench's CPU is 0.16–0.31 s a run against runs of 1.6 s or more, so its four workers did not
+  bound any case.
+
+### The rules, as written before the run
+
+Each compares figures of the same rounds, at the same engine commit and staging index, a case's
+figure the median of its rounds.
 
 - A case's scaling efficiency at N is its rows a second at N over N times its rows a second at
   N = 1, read beside its baseline's at the same N.
@@ -384,3 +493,77 @@ staging index, a case's figure the median of its rounds.
   `parallel/writers/N` at no N has the range of its rounds apart from the same case's at N = 1;
   where one has, the commit is examined before any rule above is applied. That a commit runs on
   one backend rests on the plan above, with no `Gather`, not on these times.
+
+### The verdicts
+
+All are read at the engine's pin `d1ef9c1ca` and the B-tree staging index above.
+
+- **Scaling efficiency.** Below the baselines' at every N:
+  - at N = 4, `tables` 0.36 against 0.63, `writers` 0.37 against 0.67, `pipelines` 0.47 against
+    0.63;
+  - at N = 8, 0.21, 0.20 and 0.23 against 0.32, 0.42 and 0.32.
+
+  That is as the rules expect, since a case's commit and setup do not scale.
+- **The commit, independent of N: inconclusive here.**
+  - As written, the rule holds: at no N is the range of a commit's rounds apart from N = 1's.
+  - But every one of those overlaps rests on round 3, whose late load widened the ranges (R106).
+    With rounds 1 and 2 alone, every N would be apart from N = 1, in both directions:
+    `tables`' commit is longer at N = 2 and 4 and shorter at 8, and `writers`' shorter at every N.
+  - The medians lie between 1.19 and 1.45 s. `tables`' move up and down with N (1.263, 1.306,
+    1.398 and 1.192 s), and `writers`' fall a little (1.447 to 1.302 s).
+  - So the times neither show the commit depending on N nor show it independent. It is measured
+    again with the next pin move.
+  - That a commit runs on one backend rests on the plan above, which has no `Gather`; that part
+    holds.
+- **Spreading one partition's writes (G2): passes.**
+  - `parallel/writers/4` moves 428 k rows a second against `parallel/writers/1`'s 288 k, 1.48
+    times, the ranges of their rounds apart (2.238–2.742 s against 3.442–4.201 s).
+  - Within each round the ratio is 1.48, 1.54 and 1.53, so round 3 does not decide it.
+  - The gain is the staging: 2.031 s at N = 1 against 1.013 s at N = 4, four table writers
+    flushing into one staging table and its B-tree. The commit stays as long.
+  - By the rule, the engine may be asked to spread a partition's writes (G2), with these figures,
+    read at this pin and staging index. Filing is the owner's.
+  - The destination's own split of a flush over several connections waits on the engine's answer.
+- **Several pipelines as the documented fast way: not met.**
+  - `parallel/pipelines/4` moves 556 k rows a second against `parallel/tables/4`'s 423 k, 1.31
+    times, below the rule's 1.5. Their ranges are apart: 1.789–2.138 s against 2.221–2.713 s.
+  - Within the rounds the ratio was 1.52, 1.31 and 1.04. In round 3, `parallel/pipelines/4` ran
+    late under its load and `parallel/tables/4` early.
+  - The median ratio is round 2's, so round 3 does not decide it. The user's guide does not
+    document several pipelines as the way to load fast on these figures.
+  - It is read again at the pin move.
+- **Profiling by wait events: no case needs it.**
+  - At N = 4, staging scales:
+    - `tables` 2.45 times (1.992 s over 0.812 s), against its baseline's 2.51;
+    - `writers` 2.00 times (2.031 s over 1.013 s), against its baseline's 2.69;
+    - `pipelines` 2.31 times (2.059 s over 0.891 s), against its baseline's 2.51.
+  - None scales under half its baseline's figure.
+  - Each baseline's figure is above 2, so the rig is not examined first.
+
+### Reading the figures
+
+**One pipeline's ceiling is its commit.**
+- A pipeline's commit publishes every table it staged in one transaction, on its session's one
+  connection and one backend. It took 1.19–1.45 s of a million rows (the medians, 1.18–1.57 s over
+  the rounds), whatever the number of tables or table writers.
+- Staging scales with them, from about 2.0 s at N = 1 to 0.61 s for `parallel/tables/8`. But the
+  fastest round of one pipeline still took 2.038 s. The best median, `parallel/tables/8`, moved
+  487 k rows a second: about 1.7 times `parallel/tables/1` and 42 % of a bare `COPY`.
+- With staging free, a commit of 1.2–1.45 s and a setup of up to 0.16 s bound one pipeline near
+  0.65–0.8 M rows a second at this pin and index.
+
+**What passes the ceiling is several pipelines, each with its own commit.**
+- Four pipelines' commits ran at once, the longest 0.72 s, half of one pipeline's.
+- `parallel/pipelines/4` moved 556 k rows a second: the best median of the cases, and above every
+  case of one pipeline.
+- Eight did no better: 541 k. Their longest setup was 0.39 s, as their sessions open and create
+  in turn under the schema's lock.
+- The best round of any case, `parallel/pipelines/8` in round 2, took 1.662 s, 602 k rows a second.
+- A pipeline is atomic only within itself, so this speed comes at the cost of one commit across the
+  tables.
+
+**What this does not show:**
+- **The engine's routing.** These cases drive the destination's API, so the engine's routing of
+  writes to its writers (G1), which today sends streams of one partition each to every other
+  writer, is not shown. The case that runs the engine's own runtime is Task 21b, owed.
+- **N = 8.** It overstates what the engine gives on four cores, as the method says.
