@@ -2,10 +2,11 @@
 //! the writer and the session go on as their contracts say, and nothing a dropped call prepared
 //! is left on the server for good.
 //!
-//! `nurt_testkit::cancel::at_every_point` is the engine's way to do this, but its runtime's clock
-//! is paused, and a paused clock jumps to its next timer whenever the runtime waits on a socket,
-//! which every wait for a real server is: [`at_every_wait`] cuts the same way on the test's own
-//! runtime and clock.
+//! [`at_every_wait`] stands in for the engine's `nurt_testkit::cancel::at_every_point` until this
+//! repository builds against an engine whose testkit cuts on a real clock, and goes then. The
+//! engine's runs each operation on a runtime whose clock is paused, which cannot drive a real
+//! server: a paused clock jumps to its next timer whenever the runtime waits on a socket, which
+//! every wait for a server is.
 
 use std::future::{Future, poll_fn};
 use std::pin::pin;
@@ -51,28 +52,63 @@ async fn run<T>(operation: impl Future<Output = T>, cut: Option<usize>) -> (Ende
     (ended, waits)
 }
 
-/// Runs `operation` on what `make` builds, to its end and then dropped at each time it waits, and
+/// How many runs to their end the waits to cut at are the median of.
+const MEASURING: usize = 3;
+
+/// How many runs a wait is cut at, at most, until one waits that long.
+const TRIES: usize = 20;
+
+/// Runs `operation` on what `make` builds to its end, then dropped at each time it waits, and
 /// has `check` go on with what each run left; how many waits it was cut at.
 ///
-/// A server answers at its own pace, so a run may wait otherwise than the first did, and return
-/// before the wait it was to be cut at: `check` is then told it returned.
+/// It cuts as the engine's `at_every_point` does, but on the test's own runtime and clock, where a
+/// server answers at its own pace: a flight's answers come in one read or in several, so one run
+/// waits more or fewer times than another. So the waits cut at are the median of [`MEASURING`]
+/// runs to their end, and a run that returns before the wait it is to be cut at is checked, then
+/// made and run again, up to [`TRIES`] runs a wait. Every wait counted must be cut: one that no run
+/// reaches fails the test.
 async fn at_every_wait<S, T>(
     mut make: impl AsyncFnMut() -> S,
     mut operation: impl AsyncFnMut(&mut S) -> T,
     mut check: impl AsyncFnMut(&mut S, Ended<T>),
 ) -> usize {
-    let mut state = make().await;
-    let (ended, waits) = run(operation(&mut state), None).await;
-    check(&mut state, ended).await;
+    let mut measured = Vec::with_capacity(MEASURING);
+    for _ in 0..MEASURING {
+        let mut state = make().await;
+        let (ended, waits) = run(operation(&mut state), None).await;
+        check(&mut state, ended).await;
+        measured.push(waits);
+    }
+    measured.sort_unstable();
+    let waits = measured[MEASURING / 2];
     assert!(
         waits > 0,
         "the operation never waited: no point to cut it at"
     );
+    let (mut cancelled, mut again) = (0, 0);
     for at in 1..=waits {
-        let mut state = make().await;
-        let (ended, _) = run(operation(&mut state), Some(at)).await;
-        check(&mut state, ended).await;
+        for tries in 1..=TRIES {
+            let mut state = make().await;
+            let (ended, waited) = run(operation(&mut state), Some(at)).await;
+            let cut = matches!(ended, Ended::Cancelled { .. });
+            check(&mut state, ended).await;
+            if cut {
+                cancelled += 1;
+                break;
+            }
+            assert!(
+                tries < TRIES,
+                "no run of {TRIES} reached wait {at} of {waits}, the median of {measured:?}: the \
+                 last returned after {waited} waits"
+            );
+            again += 1;
+        }
     }
+    assert_eq!(cancelled, waits, "every wait counted is cut");
+    println!(
+        "cut at each of {waits} waits, the median of {measured:?}; {again} runs that returned \
+         before their cut were run again"
+    );
     waits
 }
 
