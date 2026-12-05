@@ -420,7 +420,8 @@ pipeline's fence row: the engine counts the commit once whether it landed or not
 A statement a connection keeps prepared (see [Connections](#connections)) that the server
 refuses for what it was prepared against is `statement_stale`, which the engine retries: its
 rows' types changed since, or the types its values were bound as no longer fit, as where an
-operator altered a column of the destination's catalog during a run. Such a statement binds
+operator altered a column of the destination's catalog during a run, or the server no longer
+holds it, as where `DEALLOCATE` or `DISCARD ALL` was sent on its session. Such a statement binds
 only the destination's own values: names, epochs, segments, counts and the receipt, never a
 row's or a state record's, so a value the server refuses there is not the data's. The
 connection lets go of every statement it kept, every other connection of the destination lets

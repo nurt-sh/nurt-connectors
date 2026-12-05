@@ -198,6 +198,15 @@ async fn a_kept_statement_is_planned_alike_with_its_values_and_without() {
     let (writing, writers) = pooled.split();
     chosen("session", &session.client).await;
     chosen("writer", writing).await;
+    // Each connection holds only what it keeps: what is prepared for one use is closed after it,
+    // and no lookup of a type the driver prepares for itself is there.
+    let held = prepared_on(&session.client).await.len();
+    assert_eq!(held, session.kept.count(), "the session's connection");
+    assert_eq!(
+        prepared_on(writing).await.len(),
+        writers.count(),
+        "the writer's"
+    );
     let mut kept = planned_kept(&session.kept);
     kept.extend(planned_kept(writers));
     // Every class of statement a flush and a commit keep: the locks, the reads of the catalogs,

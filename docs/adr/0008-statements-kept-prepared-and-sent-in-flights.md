@@ -53,13 +53,15 @@ The destination sorts its statements into two classes.
 - No text holds a value, and none is logged.
 
 **Invalidation.** A kept statement binds only the destination's own values. So the server can
-refuse it for only one reason: it no longer fits what it was prepared against. Those refusals are:
+refuse it only where it no longer stands as it was prepared. Those refusals are:
 
-- its rows' types changed (`0A000`);
-- it is gone (`26000`);
-- a value no longer fits the type it was bound as (class `22`, `42804`).
+- its rows' types changed (`0A000`), or a value no longer fits the type it was bound as (class
+  `22`, `42804`): an operator altered a column of the catalog during a run;
+- it is gone (`26000`): something let go of it on the server, as `DEALLOCATE` or `DISCARD ALL`
+  does on its session, or a pooler moved the session to a server connection that never prepared
+  it.
 
-Each happens where an operator altered a column of the catalog during a run. What follows:
+What follows:
 
 1. Such a refusal of a kept statement is Transient `statement_stale`.
 2. The connection lets go of every statement it keeps.
@@ -84,6 +86,19 @@ handle to close it by.
 - After such a drop, the next transaction on the connection first sends `DEALLOCATE ALL` and lets
   go of every statement it keeps.
 - The driver numbers statements across the process, so no name is prepared twice.
+- `DEALLOCATE ALL` also lets go of the driver's own statements. tokio-postgres prepares a lookup
+  of a type (`typeinfo`, `typeinfo_enum`, `typeinfo_composite`) the first time its connection
+  meets one that is not built in. It keeps the lookup for the client's life, and
+  `clear_type_cache` does not reset it.
+  - So on that connection, a later preparation that meets a type that is not built in would run
+    a lookup the server no longer holds, and fail with `26000`, for as long as the connection
+    lives.
+  - No statement the destination prepares meets such a type. Its values are texts, integers and
+    bytes, its columns are those of its catalog and the server's, and rows go by `COPY`, whose
+    preparation has no value or column. A test holds a flush's and a commit's connections to the
+    statements they keep, which a lookup would add to.
+  - Were a statement to meet one, a connection a dropped call left unsettled would have to be
+    ended in place of `DEALLOCATE ALL`.
 
 **Flights.** A transaction's statements that do not read one another's answers are sent at once:
 each is written before any answer is awaited.

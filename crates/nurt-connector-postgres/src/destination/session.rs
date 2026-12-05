@@ -141,6 +141,15 @@ impl Written {
 /// A call dropped while it prepared a statement may have left the statement on the server, which
 /// nothing records: the connection then lets go of every statement it holds first, so none is
 /// left behind for good.
+///
+/// `DEALLOCATE ALL` also takes tokio-postgres's own lookups of a type that is not built in
+/// (`typeinfo`, `typeinfo_enum`, `typeinfo_composite`), which it prepares at the first such type
+/// a connection meets and keeps for the client's life: `clear_type_cache` does not reset them,
+/// so a later preparation that met such a type would fail with `26000` for as long as the
+/// connection lives. No
+/// statement the destination prepares meets one: its values are texts, integers and bytes, and
+/// its columns those of its catalog and the server's. One that did would need the connection
+/// ended here instead.
 pub(super) async fn begin<'c>(client: &'c mut Client, kept: &'c Statements) -> Result<Tx<'c>> {
     if kept.unsettled() {
         client
