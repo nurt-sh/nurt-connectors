@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "xtask"]
 # Nested workspaces, as the engine lays them out: the examples build into this one's target
 # directory, and the fuzz targets, which need nightly, build on their own.
 exclude = ["examples/rust", "fuzz"]
@@ -79,6 +79,11 @@ serde_json = "1.0.151" # the configuration as JSON, in tests and in the schema's
 schemars = "1.2.2" # the configuration's JSON Schema, as the engine renders its own
 url = "2.5.8" # parses a connection string's URL
 percent-encoding = "2.3.2" # reads the characters a connection string's user and password escape
+
+# What the repository's automation, `xtask`, is built from, as the engine's is.
+anyhow = "1.0.105"                                   # the errors of its commands
+cargo_metadata = "0.23.1"                            # each workspace's packages and what each declares
+clap = { version = "4.6.10", features = ["derive"] } # its commands and their arguments
 
 [workspace.lints.rust]
 # Every target's root forbids unsafe code, which nothing below it can lift; the engine's lint

@@ -1,0 +1,273 @@
+//! What a recipe runs over: the packages, or the examples, its leading words name, every one that
+//! has the recipe's part where none is named, and the servers their tests start.
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeSet;
+
+use anyhow::{bail, ensure};
+use clap::ValueEnum;
+
+use crate::needs::Nextest;
+use crate::repository::{Package, Repository};
+
+/// The part of a package's checks a recipe runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Part {
+    /// Its tests, which every package has.
+    Test,
+    /// Clippy, rustdoc and cargo-hack, which every package has, and which start no server.
+    Compile,
+    Certify,
+    /// The check of its shipped binary, which starts no server.
+    Shipped,
+    /// Each case of its benches, run once.
+    Bench,
+    Coverage,
+    Faults,
+    Soak,
+    Mutants,
+    /// The examples, which the words name by their own names.
+    Examples,
+}
+
+impl Part {
+    /// The word the command line takes for it.
+    fn name(self) -> String {
+        self.to_possible_value()
+            .map(|value| value.get_name().to_owned())
+            .unwrap_or_default()
+    }
+
+    /// The part, where a package declares it as the nextest arguments that select its tests.
+    const fn nextest(self) -> Option<Nextest> {
+        match self {
+            Self::Certify => Some(Nextest::Certify),
+            Self::Shipped => Some(Nextest::Shipped),
+            Self::Faults => Some(Nextest::Faults),
+            Self::Soak => Some(Nextest::Soak),
+            _ => None,
+        }
+    }
+
+    fn has(self, package: &Package) -> bool {
+        let needs = &package.needs;
+        match self {
+            Self::Test | Self::Compile => true,
+            Self::Bench => package.benches,
+            Self::Coverage => needs.coverage.is_some(),
+            Self::Mutants => needs.mutants.is_some(),
+            Self::Examples => false,
+            Self::Certify | Self::Shipped | Self::Faults | Self::Soak => self
+                .nextest()
+                .is_some_and(|part| needs.arguments(part).is_some()),
+        }
+    }
+
+    /// Whether the recipe takes a number after the packages: how many times the faults run, how
+    /// many seconds the soak loads.
+    const fn takes_count(self) -> bool {
+        matches!(self, Self::Faults | Self::Soak)
+    }
+
+    const fn starts_servers(self) -> bool {
+        !matches!(self, Self::Compile | Self::Shipped)
+    }
+}
+
+/// What a recipe runs over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Selection {
+    /// The packages, or the examples, by name.
+    pub(crate) names: Vec<String>,
+    /// Those of the packages that have a library, whose doc tests run.
+    pub(crate) libraries: Vec<String>,
+    /// The databases whose servers their tests start.
+    pub(crate) servers: Vec<String>,
+    /// How many of the words named them: the rest go on to the command the recipe runs.
+    pub(crate) named: usize,
+}
+
+/// What the leading `words` that name a package, or an example for [`Part::Examples`], select
+/// for `part`, every one that has it where none does, refusing a named package without it.
+pub(crate) fn select(
+    repository: &Repository,
+    part: Part,
+    words: &[String],
+) -> anyhow::Result<Selection> {
+    if part == Part::Examples {
+        let selection = examples(repository, words);
+        let known: Vec<&str> = repository
+            .examples
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        unknown(part, words.get(selection.named), "example", &known)?;
+        return Ok(selection);
+    }
+    let mut chosen: Vec<&Package> = Vec::new();
+    for word in words {
+        let Some(package) = repository.named(word) else {
+            break;
+        };
+        ensure!(
+            part.has(package),
+            "{} has no {} to run",
+            package.name,
+            part.name()
+        );
+        if !chosen.contains(&package) {
+            chosen.push(package);
+        }
+    }
+    let named = words
+        .iter()
+        .take_while(|word| repository.named(word).is_some())
+        .count();
+    let known: Vec<String> = repository.packages.iter().map(known_as).collect();
+    let known: Vec<&str> = known.iter().map(String::as_str).collect();
+    unknown(part, words.get(named), "package", &known)?;
+    if named == 0 {
+        chosen = repository
+            .packages
+            .iter()
+            .filter(|package| part.has(package))
+            .collect();
+    }
+    let servers: BTreeSet<String> = chosen
+        .iter()
+        .filter(|_| part.starts_servers())
+        .filter_map(|package| package.needs.server.as_ref())
+        .map(|server| server.database.clone())
+        .collect();
+    Ok(Selection {
+        names: chosen.iter().map(|package| package.name.clone()).collect(),
+        libraries: chosen
+            .iter()
+            .filter(|package| package.library)
+            .map(|package| package.name.clone())
+            .collect(),
+        servers: servers.into_iter().collect(),
+        named,
+    })
+}
+
+/// Refuses `word`, the first after the names, where it names nothing and is neither an argument
+/// of the command, which starts with `-`, nor the count a part takes after its packages: a
+/// mistyped name would otherwise reach nextest as a filter that matches no test, and pass.
+fn unknown(part: Part, word: Option<&String>, kind: &str, known: &[&str]) -> anyhow::Result<()> {
+    let Some(word) = word else {
+        return Ok(());
+    };
+    let counted =
+        part.takes_count() && !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit());
+    ensure!(
+        word.starts_with('-') || counted,
+        "{word} is no {kind} of the repository: name one of {}, or give a test's name to nextest \
+         after `--` or in `-E`",
+        known.join(", ")
+    );
+    Ok(())
+}
+
+/// How a person may name `package`: its name, and the shorter name a recipe takes for it.
+fn known_as(package: &Package) -> String {
+    let short = package
+        .name
+        .strip_prefix("nurt-connector-")
+        .or_else(|| package.name.strip_prefix("connectors-"));
+    match short {
+        Some(short) => format!("{} ({short})", package.name),
+        None => package.name.clone(),
+    }
+}
+
+fn examples(repository: &Repository, words: &[String]) -> Selection {
+    let named = words
+        .iter()
+        .take_while(|word| repository.example(word).is_some())
+        .count();
+    let chosen: Vec<_> = if named == 0 {
+        repository.examples.iter().collect()
+    } else {
+        words[..named]
+            .iter()
+            .filter_map(|word| repository.example(word))
+            .collect()
+    };
+    let servers: BTreeSet<String> = chosen
+        .iter()
+        .filter_map(|example| repository.server_of(example))
+        .map(|server| server.database.clone())
+        .collect();
+    Selection {
+        names: chosen.iter().map(|example| example.name.clone()).collect(),
+        libraries: Vec::new(),
+        servers: servers.into_iter().collect(),
+        named,
+    }
+}
+
+impl Selection {
+    /// The selection as the recipes' script reads it: a line each of packages, libraries and
+    /// servers, each a list separated by spaces, then the count of words named.
+    pub(crate) fn lines(&self) -> String {
+        format!(
+            "{}\n{}\n{}\n{}\n",
+            self.names.join(" "),
+            self.libraries.join(" "),
+            self.servers.join(" "),
+            self.named
+        )
+    }
+}
+
+/// The nextest arguments `package` declares for `part`, one a line.
+pub(crate) fn arguments(
+    repository: &Repository,
+    part: Part,
+    package: &str,
+) -> anyhow::Result<String> {
+    let Some(package) = repository.named(package) else {
+        bail!("{package} is no package of the workspace");
+    };
+    let Some(nextest) = part.nextest() else {
+        bail!(
+            "{} is no part a package declares nextest arguments for",
+            part.name()
+        );
+    };
+    let Some(arguments) = package.needs.arguments(nextest) else {
+        bail!("{} declares no {}", package.name, part.name());
+    };
+    let mut lines = String::new();
+    for argument in arguments {
+        lines.push_str(argument);
+        lines.push('\n');
+    }
+    Ok(lines)
+}
+
+/// The coverage floors `package` declares, and the pattern of the files of every other package of
+/// the workspace, which its coverage leaves out: one line of three words.
+pub(crate) fn coverage(repository: &Repository, package: &str) -> anyhow::Result<String> {
+    let Some(measured) = repository.named(package) else {
+        bail!("{package} is no package of the workspace");
+    };
+    let Some(floors) = measured.needs.coverage else {
+        bail!("{} declares no coverage", measured.name);
+    };
+    let others: Vec<String> = repository
+        .packages
+        .iter()
+        .filter(|package| package.name != measured.name)
+        .map(|package| format!("/{}", package.dir.replace('.', r"\.")))
+        .collect();
+    Ok(format!(
+        "{} {} {}\n",
+        floors.lines,
+        floors.branches,
+        others.join("|")
+    ))
+}

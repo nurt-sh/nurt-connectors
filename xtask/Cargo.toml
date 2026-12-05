@@ -1,0 +1,28 @@
+[package]
+name = "xtask"
+description = "The repository's automation: what a change reaches, and the jobs CI runs for it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# What CI runs for this package (ADR 0007): its tests, on Linux, without a server or the
+# sandbox. A change to it runs everything besides, as it plans every run.
+[package.metadata.nurt.ci]
+platforms = ["linux"]
+sandbox = false
+
+[dependencies]
+anyhow.workspace = true         # the errors of its commands, which it prints and fails with
+cargo_metadata.workspace = true # each workspace's packages, their dependencies and what each declares
+clap.workspace = true           # its commands and their arguments
+serde.workspace = true          # reads what a package declares, and writes the plan
+serde_json.workspace = true     # the plan as the workflows read it, and what cargo reports
+
+[dev-dependencies]
+tempfile.workspace = true # a repository of its own, for the tests of what git says changed
