@@ -12,6 +12,7 @@
 //! [`failed`](crate::connect::failed), which keeps its text for the classes of `SQLSTATE` that hold
 //! none.
 
+mod flight;
 #[cfg(test)]
 mod tests;
 mod values;
@@ -24,10 +25,11 @@ use nurt_connector::sqlgen::{Column, SqlDialect as _, SqlValue, Statement};
 use nurt_connector::{ConnectorError, Result};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::FromSql as _;
-use tokio_postgres::{CopyInSink, Transaction};
+use tokio_postgres::{CopyInSink, Row, Transaction};
 
 use super::dialect::Postgres;
 use crate::connect::{Statements, failed, failed_stale, stale};
+pub(super) use flight::Flight;
 use values::{Bound, Read, bind, refs};
 
 /// A transaction, beside the statements its connection keeps prepared.
@@ -55,11 +57,6 @@ impl<'c> Tx<'c> {
     /// Rolls the transaction back.
     pub(crate) async fn rollback(self) -> Result<(), tokio_postgres::Error> {
         self.transaction.rollback().await
-    }
-
-    /// Sends `sql`, statements of no values, as a simple query, which prepares nothing.
-    pub(crate) async fn batch_execute(&self, sql: &str) -> Result<(), tokio_postgres::Error> {
-        self.transaction.batch_execute(sql).await
     }
 
     /// Starts the `COPY ... TO STDOUT` of the text `sql`, prepared for its one use: the stream of
@@ -125,17 +122,6 @@ pub(super) async fn answered(
     answering(tx, statement, Preparing::ForOneUse, sqlstate, answer).await
 }
 
-/// Runs `statement` as [`answered`] does, but kept prepared on its connection, as
-/// [`run_kept`] keeps one.
-pub(super) async fn answered_kept(
-    tx: &Tx<'_>,
-    statement: &Statement,
-    sqlstate: &SqlState,
-    answer: impl FnOnce(ConnectorError) -> ConnectorError,
-) -> Result<u64> {
-    answering(tx, statement, Preparing::Kept, sqlstate, answer).await
-}
-
 /// Runs `statement`, prepared as `preparing` says, where the server's refusal of it with
 /// `sqlstate` is what `answer` makes of the error.
 async fn answering(
@@ -191,6 +177,11 @@ pub(super) async fn query(tx: &Tx<'_>, statement: &Statement) -> Result<Vec<Vec<
                 error,
             )
         })?;
+    rows_of(&rows)
+}
+
+/// Each of `rows`, each value as the planner's own value type.
+fn rows_of(rows: &[Row]) -> Result<Vec<Vec<SqlValue>>> {
     rows.iter()
         .map(|row| {
             (0..row.len())
@@ -371,15 +362,14 @@ pub(super) async fn columns(tx: &Tx<'_>, dialect: &Postgres, table: &str) -> Res
         .collect()
 }
 
-/// The columns each of `tables` has in the current schema, none for one that is missing: what
-/// [`columns`] reads of each, read in one query.
-pub(super) async fn columns_of<const N: usize>(
-    tx: &Tx<'_>,
-    dialect: &Postgres,
+/// The columns each of `tables` has, as `rows`, what the dialect's query of their columns
+/// returned, list them.
+pub(super) fn listed<const N: usize>(
     tables: [&str; N],
+    rows: &[Vec<SqlValue>],
 ) -> Result<[Vec<Column>; N]> {
     let mut listed: [Vec<Column>; N] = array::from_fn(|_| Vec::new());
-    for row in query(tx, &dialect.columns_of(tables)).await? {
+    for row in rows {
         let [table, name, declared] = &row[..] else {
             return Err(ConnectorError::internal(
                 "a table lists a column the catalog query cannot read",

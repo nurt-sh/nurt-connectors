@@ -8,22 +8,22 @@ use nurt_connector::{ConnectorError, ConnectorErrorKind};
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
 
-use super::super::super::{Tx, answered_kept, query, run, run_kept};
+use super::super::super::{Flight, Tx, query, run, run_kept};
 use super::statement;
 use crate::connect::Statements;
 use crate::connect::tests::server as connect_server;
 
 /// A database of its own, reached through a proxy that counts what its connection sends, and that
 /// connection.
-struct Counted {
-    database: Database,
-    proxy: Proxy,
-    client: Client,
-    kept: Statements,
+pub(super) struct Counted {
+    pub(super) database: Database,
+    pub(super) proxy: Proxy,
+    pub(super) client: Client,
+    pub(super) kept: Statements,
 }
 
 impl Counted {
-    async fn new() -> Option<Self> {
+    pub(super) async fn new() -> Option<Self> {
         let database = Server::shared().await?.database().await;
         let proxy = Proxy::before(&database).await;
         let client = connect_server::connected_plainly(&proxy.database()).await;
@@ -36,7 +36,7 @@ impl Counted {
     }
 
     /// Runs `sql`, as its superuser, on a connection of its own.
-    async fn admin(&self, sql: &str) {
+    pub(super) async fn admin(&self, sql: &str) {
         self.database
             .admin()
             .await
@@ -47,7 +47,7 @@ impl Counted {
 
     /// What `asking` returns, in a transaction of its own that is committed where it succeeds,
     /// and what was asked of the server for it, beyond starting and ending the transaction.
-    async fn asked<T>(
+    pub(super) async fn asked<T>(
         &mut self,
         asking: impl AsyncFnOnce(&Tx<'_>) -> nurt_connector::Result<T>,
     ) -> (nurt_connector::Result<T>, Counts) {
@@ -66,7 +66,7 @@ impl Counted {
 }
 
 /// The counts of `trips` round trips, `statements` statements run and `parses` prepared.
-const fn counts(trips: u64, statements: u64, parses: u64) -> Counts {
+pub(super) const fn counts(trips: u64, statements: u64, parses: u64) -> Counts {
     Counts {
         trips,
         statements,
@@ -75,7 +75,7 @@ const fn counts(trips: u64, statements: u64, parses: u64) -> Counts {
 }
 
 /// The error `answer` is, which it must be.
-fn refused<T: std::fmt::Debug>(answer: nurt_connector::Result<T>) -> ConnectorError {
+pub(super) fn refused<T: std::fmt::Debug>(answer: nurt_connector::Result<T>) -> ConnectorError {
     answer.expect_err("the statement is refused")
 }
 
@@ -235,10 +235,12 @@ async fn a_kept_query_whose_rows_changed_type_is_stale_then_read_as_they_are() {
 
 /// Takes the lock of `locked` as a flush takes its staging table's, a table that is gone refused
 /// as unowned.
-async fn lock(tx: &Tx<'_>) -> nurt_connector::Result<u64> {
+async fn lock(tx: &Tx<'_>) -> nurt_connector::Result<()> {
     let lock = statement("LOCK TABLE locked IN ROW EXCLUSIVE MODE", vec![]);
     let gone = |refused: ConnectorError| refused.with_code("table_unowned");
-    answered_kept(tx, &lock, &SqlState::UNDEFINED_TABLE, gone).await
+    let mut locking = Flight::default();
+    locking.answered_kept(lock, SqlState::UNDEFINED_TABLE, gone);
+    locking.send(tx).await.map(drop)
 }
 
 /// A kept `LOCK` names its table as the text says at each run: one dropped and made again is the

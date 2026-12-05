@@ -60,7 +60,7 @@ async fn prepared_on(client: &Client) -> Vec<(String, u64, u64)> {
 }
 
 /// `value` as a literal of SQL.
-fn literal(value: &SqlValue) -> String {
+pub(in crate::destination::session) fn literal(value: &SqlValue) -> String {
     match value {
         SqlValue::Null => "NULL".to_owned(),
         SqlValue::Integer(integer) => integer.to_string(),

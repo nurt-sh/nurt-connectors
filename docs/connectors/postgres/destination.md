@@ -90,6 +90,17 @@ server plans with the statistics of what the commit staged, its state records, w
 values are the source's, and every change of a schema, are prepared for each use. A pooled
 connection keeps its statements while it is idle, and they end with it.
 
+A transaction's statements that do not read one another's answers are sent at once, in one round
+trip, and the server runs them in the order sent: a flush's lock, owner record and columns, then
+its `COPY`'s end with each segment's record; a commit's durability, locks, fence row and segments,
+then every table's owner record and columns, then its publish, state and receipt. Every value is
+bound before any of them is sent, and where the server refuses one, the statements after it meet
+the transaction it aborted: the error told is the first in the order sent, as that statement's
+own. Every `COMMIT` is sent alone, once every answer before it is read. Once its
+connection keeps its statements, a flush takes six round trips, and a commit that drops, swaps
+and abandons nothing at most six, however many tables it publishes; abandoned segments, a swap
+and a drop each read what they change, in round trips of their own.
+
 Connect to the server directly, or through a pooler in session mode. A pooler in transaction
 mode, such as PgBouncer's `pool_mode = transaction` or a managed service's pooled endpoint, is not
 supported: it runs each transaction on whichever server connection is free, which neither the

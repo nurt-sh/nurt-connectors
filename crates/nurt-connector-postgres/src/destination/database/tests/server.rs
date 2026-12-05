@@ -1,5 +1,6 @@
 //! The helpers run against a server: the testkit's, which these skip where none can run.
 
+mod flights;
 mod kept;
 
 use bytes::Bytes;
@@ -8,7 +9,7 @@ use nurt_connector::ConnectorErrorKind;
 use nurt_connector::sqlgen::{Column, SqlValue, Statement};
 use tokio_postgres::Client;
 
-use super::super::{columns, columns_of, query, run, run_all};
+use super::super::{columns, listed, query, run, run_all};
 use crate::JsonColumn;
 use crate::connect::Statements;
 use crate::connect::tests::server as connect_server;
@@ -423,13 +424,14 @@ async fn the_columns_of_tables_read_at_once_are_each_tables_own() {
     let dialect = Postgres::new(JsonColumn::Jsonb);
     let kept = Statements::default();
     let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
-    tx.batch_execute(
-        "CREATE TABLE \"events\" (id int8, \"B c\" numeric(10, 2)); \
+    tx.transaction()
+        .batch_execute(
+            "CREATE TABLE \"events\" (id int8, \"B c\" numeric(10, 2)); \
          CREATE TABLE \"_nurt_staging__events\" (_nurt_pipeline text, id int8); \
          CREATE TABLE \"_nurt_g7__events\" (id int8, d text)",
-    )
-    .await
-    .expect("the tables are created");
+        )
+        .await
+        .expect("the tables are created");
     let staging = "_nurt_staging__events";
     for tables in [
         ["events", staging],
@@ -445,10 +447,7 @@ async fn the_columns_of_tables_read_at_once_are_each_tables_own() {
             columns(&tx, &dialect, first).await.unwrap(),
             columns(&tx, &dialect, second).await.unwrap(),
         ];
-        assert_eq!(
-            columns_of(&tx, &dialect, tables).await.unwrap(),
-            each,
-            "{tables:?}"
-        );
+        let read = query(&tx, &dialect.columns_of(tables)).await.unwrap();
+        assert_eq!(listed(tables, &read).unwrap(), each, "{tables:?}");
     }
 }

@@ -184,7 +184,8 @@ async fn released(database: &Database) {
         session.client.transaction().await.expect("a transaction"),
         &kept,
     );
-    tx.batch_execute(&format!("DROP TABLE {staging}"))
+    tx.transaction()
+        .batch_execute(&format!("DROP TABLE {staging}"))
         .await
         .expect("a drop");
     tx.commit().await.expect("the drop commits");

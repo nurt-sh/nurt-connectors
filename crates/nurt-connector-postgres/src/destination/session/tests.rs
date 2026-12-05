@@ -1,4 +1,4 @@
-mod plans;
+pub(super) mod plans;
 
 use std::collections::BTreeSet;
 use std::fs;

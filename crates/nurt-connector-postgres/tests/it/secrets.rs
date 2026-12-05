@@ -490,22 +490,30 @@ async fn certified(planted: &Planted, shipped: &Path) -> Said {
     }
 }
 
-/// A run cut short mid-load: through the proxy, whose connections are cut at the first `COMMIT`
-/// once the table is created, with one attempt, so the run fails.
+/// A run cut short mid-load: through the proxy, whose connections are cut once the table is
+/// created, at the first `COMMIT`, or inside the first flight of a commit, as it makes the commit
+/// durable; with one attempt, so the run fails.
 async fn cut(planted: &Planted, proxy: &Proxy, host: &Host) -> Vec<Said> {
     let mut said = Vec::new();
-    for plant in PLANTS {
+    let cuts = [
+        ("at a COMMIT", "COMMIT"),
+        ("inside a flight", "SELECT pg_catalog.set_config"),
+    ];
+    for (plant, (place, query)) in PLANTS
+        .into_iter()
+        .flat_map(|plant| cuts.map(|cut| (plant, cut)))
+    {
         let builder = merging(ID, planted.through_the_proxy(plant), 100_000)
             .commit(Commit::new().rows(10_000))
             .retry(Retry::new().max_attempts(1));
         let mut armed = None;
         let arming = |event: &Event| {
             if armed.is_none() && matches!(event.kind, EventKind::SchemaChanged { .. }) {
-                armed = Some(proxy.cut_when(Cut::Before("COMMIT")));
+                armed = Some(proxy.cut_when(Cut::Before(query)));
             }
         };
         let ((outcome, told), heard) = sink::hearing(ran(host, builder, arming)).await;
-        let boundary = format!("a run cut mid-load, in process, {plant:?}");
+        let boundary = format!("a run cut mid-load {place}, in process, {plant:?}");
         let fired = armed.is_some_and(|armed| armed.fired());
         assert!(fired, "{boundary}: the cut never fell");
         assert_eq!(outcome.status(), RunStatus::Failed, "{boundary}");

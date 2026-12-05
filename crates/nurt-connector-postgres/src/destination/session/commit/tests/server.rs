@@ -15,8 +15,9 @@ use tokio::time;
 
 use super::super::super::PostgresSession;
 use super::super::super::owners::owned;
+use super::super::super::tests::plans::literal;
 use super::super::super::tests::{context, destination};
-use super::super::{analyze, staged_segment};
+use super::super::{analyses, read, staged_segment};
 use crate::connect::Statements;
 use crate::connect::tests::server as connect_server;
 use crate::destination::database::{Tx, columns, query, text};
@@ -210,12 +211,14 @@ async fn created(database: &Database, session: &mut PostgresSession, table: &Tab
 }
 
 /// The lines `EXPLAIN` prints of the first statement of the merge `opened` would commit of
-/// `segments`, planned as the commit plans it, after what the commit does before it.
+/// `segments`, planned as the commit plans it, after what the commit does before it: prepared
+/// before the staging is analyzed, as the commit's flights prepare it, then planned as it runs;
+/// and, beside it, planned as it is sent once the staging is analyzed.
 async fn explained(
     database: &Database,
     opened: &Opened<PostgresSession>,
     segments: &SegmentSet,
-) -> Vec<String> {
+) -> [Vec<String>; 2] {
     let planner = SqlPlanner::try_new(Postgres::default()).expect("a planner");
     let pipeline = PipelineId::parse(PIPELINE).expect("a pipeline id");
     let mut client = connect_server::connected(database).await;
@@ -230,9 +233,10 @@ async fn explained(
         .iter()
         .map(|row| staged_segment(row).expect("a staged segment").0)
         .collect();
-    analyze(&tx, &planner, &pipeline, &staged)
-        .await
-        .expect("the staging is analyzed");
+    let reads = read(&tx, &planner, &staged).await.expect("the reads");
+    let merging = staged.iter().map(|staged| staged.name.clone()).collect();
+    let analyses =
+        analyses(&tx, &planner, &pipeline, (&merging, &staged), &reads).expect("the analyses");
     let owner = owned(&tx, &planner, &pipeline, "t")
         .await
         .expect("the pipeline's table");
@@ -253,18 +257,33 @@ async fn explained(
     let plan = planner
         .publish(&owner, &staged[0], tables, &names, opened.epoch, segments)
         .expect("a plan");
-    let explain = Statement {
+    let prepare = format!("PREPARE planned AS {}", plan[0].sql);
+    for sql in [prepare].into_iter().chain(analyses) {
+        let ran = tx.transaction().batch_execute(&sql).await;
+        ran.expect("the merge is prepared, then its staging analyzed");
+    }
+    let values: Vec<String> = plan[0].params.iter().map(literal).collect();
+    let prepared = Statement {
+        sql: format!("EXPLAIN (COSTS OFF) EXECUTE planned({})", values.join(", ")),
+        params: Vec::new(),
+    };
+    let sent = Statement {
         sql: format!("EXPLAIN (COSTS OFF) {}", plan[0].sql),
         params: plan[0].params.clone(),
     };
-    let lines = query(&tx, &explain)
+    let explained = [lines(&tx, &prepared).await, lines(&tx, &sent).await];
+    tx.rollback().await.expect("the transaction rolls back");
+    explained
+}
+
+/// The lines `explain` answers in `tx`.
+async fn lines(tx: &Tx<'_>, explain: &Statement) -> Vec<String> {
+    query(tx, explain)
         .await
         .expect("the plan is explained")
         .iter()
         .map(|row| text(&row[0]).expect("a line"))
-        .collect();
-    tx.rollback().await.expect("the transaction rolls back");
-    lines
+        .collect()
 }
 
 #[tokio::test]
@@ -297,12 +316,14 @@ async fn a_merge_is_planned_from_the_rows_its_commit_staged() {
     stage(&mut opened.session, &table, 1, rows(&ids, "b", 1)).await;
     let segments = SegmentSet::from_iter([SegmentId(1)]);
 
-    let plan = explained(&database, &opened, &segments).await;
+    let [plan, sent] = explained(&database, &opened, &segments).await;
     assert!(
         !rescans(&plan, STAGING),
         "the merge reads its staging whole for each row it replaces:\n{}",
         plan.join("\n")
     );
+    // Prepared before the analysis, it is planned with the analysis's statistics all the same.
+    assert_eq!(plan, sent);
     // The commit takes the statistics itself, and they stay with the staging.
     assert_eq!(statistics(&database, STAGING).await, 0);
     let key = CommitKey {

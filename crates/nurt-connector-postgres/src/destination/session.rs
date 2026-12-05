@@ -14,10 +14,9 @@ mod writer;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nurt_connector::prelude::*;
-use nurt_connector::sqlgen::{self, SqlDialect as _, SqlPlanner, SqlValue, Statement};
+use nurt_connector::sqlgen::{SqlDialect as _, SqlPlanner, SqlValue, Statement};
 use nurt_connector::{
     Epoch, GenerationId, MergeKey, PipelineId, SCHEMA_CONFLICT, SegmentId, SegmentSet, StateRecord,
 };
@@ -25,10 +24,10 @@ use parking_lot::Mutex;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, IsolationLevel};
 
-use super::database::{Tx, answered, columns, integer, query, run_all, run_kept, text};
+use super::database::{Flight, Tx, answered, columns, integer, query, run_all, run_kept, text};
 use super::dialect::Postgres;
 use crate::connect::{PERMISSION_DENIED, Pool, SCHEMA_MISSING, Statements, failed};
-use commit::{drop_tables, fence, finish, publish};
+use commit::{apply, fence, fence_of};
 use owners::{catalog, changed, created, discard, distinct};
 use publications::replicable;
 pub use writer::PostgresWriter;
@@ -165,7 +164,14 @@ pub(super) async fn serialize_pipeline(
     schema: &str,
     pipeline: &PipelineId,
 ) -> Result<()> {
-    advisory(tx, format!("{PIPELINE_LOCK_NAMESPACE}{pipeline}/{schema}")).await
+    run_kept(tx, &pipeline_lock(schema, pipeline))
+        .await
+        .map(drop)
+}
+
+/// The statement [`serialize_pipeline`] takes `pipeline`'s lock in `schema` with.
+fn pipeline_lock(schema: &str, pipeline: &PipelineId) -> Statement {
+    advisory(format!("{PIPELINE_LOCK_NAMESPACE}{pipeline}/{schema}"))
 }
 
 /// Takes the lock every transaction that changes a table's or the catalog's schema in `schema`
@@ -173,19 +179,23 @@ pub(super) async fn serialize_pipeline(
 /// such transactions run one after the other, so neither meets a table or a type the other is
 /// creating.
 pub(super) async fn serialize(tx: &Tx<'_>, schema: &str) -> Result<()> {
-    advisory(tx, format!("{LOCK_NAMESPACE}{schema}")).await
+    run_kept(tx, &schema_lock(schema)).await.map(drop)
 }
 
-/// Takes the transaction's advisory lock of the text `key`, which is bound, never written into
-/// the statement.
-async fn advisory(tx: &Tx<'_>, key: String) -> Result<()> {
-    let lock = Statement {
+/// The statement [`serialize`] takes the lock of `schema` with.
+fn schema_lock(schema: &str) -> Statement {
+    advisory(format!("{LOCK_NAMESPACE}{schema}"))
+}
+
+/// The statement taking the transaction's advisory lock of the text `key`, which is bound, never
+/// written into the statement.
+fn advisory(key: String) -> Statement {
+    Statement {
         sql: "SELECT pg_catalog.pg_advisory_xact_lock(\
               pg_catalog.hashtextextended($1::pg_catalog.text, 0))"
             .to_owned(),
         params: vec![SqlValue::Text(key)],
-    };
-    run_kept(tx, &lock).await.map(drop)
+    }
 }
 
 /// Takes the schema's lock, then refuses a `schema` that is missing, or that the role may not use
@@ -407,16 +417,26 @@ impl Session for PostgresSession {
         let (planner, pipeline, epoch) = (&*self.planner, &self.pipeline, self.epoch);
         let noted = self.written.of(&meta.segments);
         let tx = begin(&mut self.client, &self.kept).await?;
-        tx.batch_execute(DURABLE)
-            .await
-            .map_err(failed("making a commit durable"))?;
-        serialize_pipeline(&tx, &self.schema, pipeline).await?;
         // A commit that drops or swaps tables changes the schema, so it takes the schema's lock
         // too, as every change of the schema does.
-        if !meta.drop_tables.is_empty() || !meta.finish_generations.is_empty() {
-            serialize(&tx, &self.schema).await?;
+        let changes_schema = !meta.drop_tables.is_empty() || !meta.finish_generations.is_empty();
+        // The commit made durable, its locks taken, and its fence row and what it staged read, at
+        // once, in that order.
+        let mut opening = Flight::default();
+        opening.simple(DURABLE.to_owned(), "making a commit durable");
+        opening.run_kept(pipeline_lock(&self.schema, pipeline));
+        if changes_schema {
+            opening.run_kept(schema_lock(&self.schema));
         }
-        let decided = fence(&tx, planner, pipeline).await?.decide(meta)?;
+        let fenced = opening.query(planner.fence(pipeline));
+        // More segments than one statement names are refused as the commit publishes them.
+        let staged = planner.staged(pipeline, epoch, &meta.segments);
+        let staged_at = staged
+            .as_ref()
+            .ok()
+            .map(|staged| opening.query(staged.clone()));
+        let mut opened = opening.send(&tx).await?;
+        let decided = fence_of(pipeline, &opened.rows(fenced))?.decide(meta)?;
         let (receipt, changed) = if let Some(landed) = decided {
             (landed, None)
         } else {
@@ -426,19 +446,12 @@ impl Session for PostgresSession {
                     meta.key
                 )));
             }
-            let (rows, bytes) = publish(&tx, planner, (pipeline, epoch), meta, &noted).await?;
-            let mut changed = finish(&tx, planner, pipeline, meta).await?;
-            changed.extend(drop_tables(&tx, planner, pipeline, meta).await?);
-            // A state record is the source's, so each is prepared for this commit.
-            run_all(&tx, &planner.state_changes(pipeline, &meta.state_delta)).await?;
-            let committed_at = sqlgen::micros(SystemTime::now());
-            let receipt = Receipt {
-                key: meta.key,
-                committed_at: UNIX_EPOCH + Duration::from_micros(committed_at),
-                rows,
-                bytes,
+            let staged = match staged_at {
+                Some(place) => opened.rows(place),
+                None => query(&tx, &staged?).await?,
             };
-            run_kept(&tx, &planner.land(pipeline, &receipt)).await?;
+            let (receipt, changed) =
+                apply(&tx, planner, (pipeline, epoch), (meta, &noted), &staged).await?;
             (receipt, Some(changed))
         };
         tx.commit().await.map_err(failed("committing"))?;
