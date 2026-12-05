@@ -188,7 +188,10 @@ impl Proxy {
     /// it arrives: messages that arrive together, as statements sent at once do, are held
     /// together, so a round trip takes twice `delay` more, however many messages it carries.
     ///
-    /// Cuts, holds and stalls fall on messages as the delay lets them go.
+    /// The runtime's timer has a millisecond's granularity: a hold ends no sooner than the end of
+    /// the millisecond its delay falls in, so it lasts longer than `delay`. A zero `delay` holds
+    /// nothing and sets no timer: a connection goes on as through an undelayed proxy. Cuts, holds
+    /// and stalls fall on messages as the delay lets them go.
     pub fn delay(&self, delay: Duration) {
         *self.shared.delay.lock() = delay;
     }

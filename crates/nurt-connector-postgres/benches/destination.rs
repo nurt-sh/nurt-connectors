@@ -17,9 +17,14 @@
 //! transaction's start to its commit's answer, its table made before it, and its bytes encoded once
 //! before any run, both outside its time. Both reach the server in the clear, and where
 //! `NURT_BENCH_DELAY_US` is set, through the testkit's proxy, which holds each message for that
-//! many microseconds each way, as a network's latency would: a round trip pays twice the delay,
-//! however many statements it carries, and `0` measures the proxy's own cost. The timed run prints
-//! the delay with the server's settings.
+//! many microseconds each way, as a network's latency would: a round trip pays the delay twice,
+//! however many statements it carries. The runtime's timer has a millisecond's granularity: a
+//! hold ends no sooner than the end of the millisecond its delay falls in, so a round trip pays
+//! more than twice the delay. `0` takes the proxy's path with no hold and no timer, so it measures
+//! the proxy's copying alone. The timed
+//! run prints the delay with the server's settings, and beside it the median and 90th percentile
+//! of [`ROUND_TRIPS`] round trips of `SELECT 1` through the proxy: the latency its runs were
+//! measured under.
 //!
 //! Each run takes a database of its own, copied from one that holds what it starts from: the
 //! merge's table is the destination's merge of a million rows; the changes' table is created by
@@ -148,7 +153,7 @@ mod rows;
 use std::collections::BTreeMap;
 use std::env;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arrow_array::RecordBatch;
 use bytes::Bytes;
@@ -177,6 +182,10 @@ const CHECK: &str = "NURT_CHECK_BENCHES";
 /// each way, `0` for none, which measures the proxy's own cost; where it is unset, a run reaches
 /// its server directly.
 const DELAY: &str = "NURT_BENCH_DELAY_US";
+
+/// The round trips of `SELECT 1` through a delayed run's proxy that tell the latency it runs
+/// under.
+const ROUND_TRIPS: usize = 200;
 
 /// Samples criterion takes of each case, each of one run, and the runs the summary's median is of.
 const SAMPLES: usize = 10;
@@ -1024,20 +1033,77 @@ async fn describe(postgres: &Postgres) {
         shown.push(format!("{setting} {}", row.get::<_, String>(0)));
     }
     drop(admin);
+    let measured = match delay() {
+        Some(delay) => Some(round_trips(&database, delay).await),
+        None => None,
+    };
     postgres.discard(&database).await;
     println!(
         "destination: the bench's own server, on a named volume: {}",
         shown.join(", ")
     );
-    match delay() {
-        Some(delay) => println!(
-            "destination: each run reaches its server through a proxy that holds each message \
-             for {} µs each way ({DELAY})",
+    let Some(RoundTrips {
+        delay,
+        median,
+        ninetieth,
+    }) = measured
+    else {
+        println!("destination: each run reaches its server directly, with no delay");
+        println!("destination: {PREPARED}");
+        return;
+    };
+    let held = if delay.is_zero() {
+        "holds no message and sets no timer".to_owned()
+    } else {
+        format!(
+            "holds each message for {} µs each way, or longer, as the runtime's timer ends it",
             delay.as_micros()
-        ),
-        None => println!("destination: each run reaches its server directly, with no delay"),
-    }
+        )
+    };
+    println!(
+        "destination: each run reaches its server through a proxy that {held} ({DELAY}): \
+         {ROUND_TRIPS} round trips of `SELECT 1` through it took {} at the median and {} at the \
+         90th percentile",
+        milliseconds(median),
+        milliseconds(ninetieth)
+    );
     println!("destination: {PREPARED}");
+}
+
+/// How long the round trips of `SELECT 1` through a proxy that holds each message for `delay`
+/// took.
+struct RoundTrips {
+    delay: Duration,
+    median: Duration,
+    ninetieth: Duration,
+}
+
+/// [`ROUND_TRIPS`] round trips of `SELECT 1` to `database` through a proxy that holds each message
+/// for `delay` each way, as a delayed run's proxy does, timed one by one.
+async fn round_trips(database: &Database, delay: Duration) -> RoundTrips {
+    let proxy = Proxy::before(database).await;
+    proxy.delay(delay);
+    let client = proxy.database().admin().await;
+    let mut took = Vec::with_capacity(ROUND_TRIPS);
+    for _ in 0..ROUND_TRIPS {
+        let started = Instant::now();
+        client
+            .simple_query("SELECT 1")
+            .await
+            .expect("the server answers through the proxy");
+        took.push(started.elapsed());
+    }
+    took.sort_unstable();
+    RoundTrips {
+        delay,
+        median: took[ROUND_TRIPS / 2],
+        ninetieth: took[ROUND_TRIPS * 9 / 10],
+    }
+}
+
+/// `took` in milliseconds, to the hundredth.
+fn milliseconds(took: Duration) -> String {
+    format!("{:.2} ms", took.as_secs_f64() * 1_000.0)
 }
 
 /// Where the server's WAL ends, in bytes from its start, and the checkpoints it has counted,

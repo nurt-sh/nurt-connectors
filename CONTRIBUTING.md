@@ -52,8 +52,12 @@ at that commit, and applies here as it does there. This file holds what is this 
   measured round starts on a quiet machine; `NURT_BENCH_LOAD_LIMIT` raises the limit for one that
   never quiets, and the record names it. `NURT_BENCH_DELAY_US` has each run of the destination's
   bench reach its server through the testkit's proxy, which holds each message that many
-  microseconds each way, as a network's latency would, `0` for the proxy's own cost; the run
-  prints it, and the record names it.
+  microseconds each way, as a network's latency would. The runtime's timer has a millisecond's
+  granularity: a hold ends no sooner than the end of the millisecond its delay falls in, so a
+  round trip pays more than twice the delay. `0` takes the proxy's path with no hold and no
+  timer, which measures the proxy's copying alone. The run prints the
+  delay, and beside it the median and 90th percentile of 200 round trips of `SELECT 1` through
+  the proxy, the latency its runs were measured under; the record names both.
 - Nextest's profiles are in `.config/nextest.toml`: `default` by hand, `ci` in every CI and
   nightly job that runs this workspace's tests, and `mutants` for each mutant's. Each ends a hung
   test, and its `server` group runs at most 24 tests at once, which the one server's 500
