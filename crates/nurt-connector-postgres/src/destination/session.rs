@@ -30,7 +30,7 @@ use super::dialect::Postgres;
 use crate::connect::{PERMISSION_DENIED, Pool, SCHEMA_MISSING, Statements, failed};
 use commit::{Applied, apply, fence, fence_of};
 use owners::{catalog, changed, created, discard, distinct};
-use publications::replicable;
+use publications::{Unidentified, pending, replicable, unidentified};
 pub use writer::PostgresWriter;
 
 /// What the text a schema's lock is taken on starts with, so it is no other program's lock.
@@ -220,21 +220,24 @@ fn advisory(key: String) -> Statement {
 }
 
 /// Takes the schema's lock, then refuses a `schema` that is missing, or that the role may not use
-/// or create in, or whose tables of the destination's a publication publishes deletes from, and a
-/// database that takes the name of a catalog table for another table; then creates the catalog's
-/// tables where they are missing.
+/// or create in, and a database that takes the name of a catalog table for another table; then
+/// creates the catalog's tables where they are missing, and refuses a schema where a publication
+/// publishes deletes from a table of the destination's own whose replica identity a user took;
+/// returns the tables of the schema without an identity that a publication of deletes takes.
 ///
 /// `check` and `open` both start here, so they refuse alike.
 pub(super) async fn prepared(
     tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     schema: &str,
-) -> Result<()> {
+) -> Result<Vec<Unidentified>> {
     serialize(tx, schema).await?;
     granted(tx, planner.dialect(), schema).await?;
-    replicable(tx, planner.dialect(), schema).await?;
     let standing = catalog(tx, planner).await?;
-    run_all(tx, &planner.bootstrap(&standing)).await
+    run_all(tx, &planner.bootstrap(&standing)).await?;
+    let unidentified = unidentified(tx).await?;
+    replicable(*planner.dialect(), schema, &unidentified)?;
+    Ok(unidentified)
 }
 
 /// Refuses `schema` where it is missing, or where the role lacks `USAGE` or `CREATE` on it, as a
@@ -324,7 +327,8 @@ impl PostgresSession {
         .await?;
         let tx = begin(&mut client, &kept).await?;
         serialize_pipeline(&tx, schema, &pipeline).await?;
-        prepared(&tx, &planner, schema).await?;
+        let unidentified = prepared(&tx, &planner, schema).await?;
+        Box::pin(pending(&tx, &planner, &pipeline, &unidentified)).await?;
         run_all(&tx, &planner.open(&pipeline)).await?;
         let fence = fence(&tx, &planner, &pipeline).await?;
         let state = query(&tx, &planner.state(&pipeline))

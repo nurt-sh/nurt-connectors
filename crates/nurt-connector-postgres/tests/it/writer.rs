@@ -658,6 +658,62 @@ async fn a_table_another_pipeline_owns_has_no_writer() {
 }
 
 #[tokio::test]
+async fn a_merged_table_a_publication_takes_without_an_identity_has_no_writer() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut loading = Loading::new(postgres, |_| {}).await;
+    let mut keyed = table("keyed");
+    keyed.merge = Some(MergeKey {
+        columns: vec!["id".into()],
+        seq: "seq".into(),
+        root: None,
+        changes: None,
+        history: None,
+    });
+    let columns = [("id", LogicalType::Int32), ("seq", LogicalType::Binary)];
+    loading.create(&keyed, &columns).await;
+    drop(loading.writer(&keyed).await);
+    let admin = loading.database.admin().await;
+    // Made after the session opened: the table has the identity of one a database made before
+    // holds, which the next open gives it one in place of, so it is refused as retryable.
+    admin
+        .batch_execute(
+            "ALTER TABLE keyed REPLICA IDENTITY DEFAULT; \
+             CREATE PUBLICATION named FOR TABLE keyed WITH (publish = 'delete')",
+        )
+        .await
+        .expect("the publication is made");
+    let Err(pending) = loading.opened.session.writer(&keyed).await else {
+        panic!("the table is published without an identity");
+    };
+    assert_eq!(
+        (pending.kind(), pending.code()),
+        (ConnectorErrorKind::Transient, Some("identity_pending")),
+        "{pending}"
+    );
+    assert!(pending.to_string().contains("\"named\""), "{pending}");
+    // One a user took is refused for good, with the statement that gives it one.
+    admin
+        .batch_execute("ALTER TABLE keyed REPLICA IDENTITY NOTHING")
+        .await
+        .expect("the identity is taken");
+    let Err(taken) = loading.opened.session.writer(&keyed).await else {
+        panic!("the table is published without an identity");
+    };
+    assert_eq!(
+        (taken.kind(), taken.code()),
+        (
+            ConnectorErrorKind::Config,
+            Some("publication_needs_identity")
+        ),
+        "{taken}"
+    );
+    let statement = "ALTER TABLE \"public\".\"keyed\" REPLICA IDENTITY FULL";
+    assert!(taken.to_string().contains(statement), "{taken}");
+}
+
+#[tokio::test]
 async fn a_table_no_pipeline_created_has_no_writer() {
     let Some(postgres) = Postgres::shared().await else {
         return;

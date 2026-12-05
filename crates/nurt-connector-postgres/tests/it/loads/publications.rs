@@ -1,23 +1,35 @@
 //! Loads into a database with a publication, as one that feeds logical replicas or change data
 //! capture has: Postgres refuses to delete from, or update, a table a publication publishes deletes
-//! or updates of where the table has no replica identity.
+//! or updates of where the table has no replica identity, which every table the destination
+//! creates has.
 
 use std::error::Error as _;
 
 use connectors_testkit::{Database, Postgres};
 use nurt::{
-    DeleteMode, Error, ErrorKind, Host, Outcome, Pipeline, PipelineBuilder, ReadMode, RunStatus,
-    Stream, WriteMode,
+    Connector, DeleteMode, Error, ErrorKind, Host, Nested, Outcome, Pipeline, PipelineBuilder,
+    ReadMode, RunStatus, Side, Stream, WriteMode,
 };
+use nurt_connector::{
+    ConnectContext, ConnectorError, ConnectorErrorKind, Destination, OpenContext, PipelineId,
+    destination_factory,
+};
+use nurt_connector_postgres::PostgresDestination;
 use nurt_connector_reference::changes::ChangedStream;
+use serde_json::{Value, json};
 
 use super::changes::{merged, modeled, orders, source};
 use super::{
-    destination, generated, generated_rows, generator, host, relations, run, succeeded, within,
+    Generated, destination, generated, generated_rows, generator, host, run, succeeded, within,
 };
+use crate::config;
 
 /// The code of a run refused for a publication.
 const PUBLICATION_NEEDS_IDENTITY: &str = "publication_needs_identity";
+
+/// The code of an open refused for a table it left without an identity, which a later open gives
+/// it.
+const IDENTITY_PENDING: &str = "identity_pending";
 
 /// Runs `sql` in `database` as its superuser.
 async fn execute(database: &Database, sql: &str) {
@@ -120,49 +132,80 @@ async fn merge_changes(host: &Host, database: &Database, deletes: DeleteMode) ->
     commits
 }
 
-/// A new database of `postgres` with a publication of every table that publishes inserts alone.
-async fn inserts_published(postgres: &Postgres) -> Database {
+/// The run of the pipeline `replaced` that replaces the generator's table `replaced` with `rows`
+/// rows.
+async fn replace(host: &Host, database: &Database, rows: u64) -> Outcome {
+    let builder = Pipeline::builder(
+        "replaced",
+        generator(3, &[("replaced", rows)]),
+        destination(database),
+    )
+    .stream(Stream::new("replaced").write(WriteMode::Replace));
+    run(host, builder).await
+}
+
+/// The run of the pipeline `baskets` that merges `rows`, baskets each holding an array `items`,
+/// which normalizes into the child table `baskets__items`.
+async fn merge_baskets(host: &Host, database: &Database, rows: Value) -> Outcome {
+    let source = Side::new(Connector::new("sh.nurt.memory"))
+        .config(json!({ "streams": { "baskets": rows } }));
+    let builder = Pipeline::builder("baskets", source, destination(database)).stream(
+        Stream::new("baskets")
+            .nested(Nested::Normalize { max_depth: 3 })
+            .write(WriteMode::merge(["id"])),
+    );
+    run(host, builder).await
+}
+
+/// How many rows the table `table` of `database` holds.
+async fn count(database: &Database, table: &str) -> i64 {
+    let sql = format!("SELECT count(*) FROM \"{table}\"");
+    database
+        .admin()
+        .await
+        .query_one(&sql, &[])
+        .await
+        .expect("the table reads")
+        .get(0)
+}
+
+/// The current version of each key of the table `versioned` of `database`, by id.
+async fn current_versions(database: &Database) -> Vec<Generated> {
+    database
+        .admin()
+        .await
+        .query(
+            "SELECT id, value, name FROM versioned WHERE _nurt_is_current ORDER BY id",
+            &[],
+        )
+        .await
+        .expect("the table reads")
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect()
+}
+
+/// A new database of `postgres` with the publication `every`, made `FOR` `publishing`.
+async fn published(postgres: &Postgres, publishing: &str) -> Database {
     let database = postgres.database().await;
     execute(
         &database,
-        "CREATE PUBLICATION inserts FOR ALL TABLES WITH (publish = 'insert')",
+        &format!("CREATE PUBLICATION every FOR {publishing}"),
     )
     .await;
     database
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_publication_of_deletes_from_every_table_refuses_a_pipeline_before_it_stages() {
-    let Some(postgres) = Postgres::shared().await else {
-        return;
-    };
-    let database = postgres.database().await;
+/// Loads each way, under the publication `every`, made `FOR` `publishing` before anything was
+/// loaded, into new databases of `postgres`, and reads back what each load left.
+///
+/// Each way of loading commits twice, in two runs: the second run's open discards what an older
+/// session staged, and its commit deletes from staging and from the table it replaces rows of, or
+/// updates the versions it closes, or empties a replaced table, or deletes the children of the
+/// baskets it replaces from a child table that staged nothing.
+async fn takes_every_load(postgres: &Postgres, publishing: &str) {
+    let database = published(postgres, publishing).await;
     let host = host();
-    // A pipeline built before the publication is made is refused as its run opens.
-    let built = within(appending(&database).build(&host))
-        .await
-        .expect("the pipeline builds");
-    execute(&database, "CREATE PUBLICATION every FOR ALL TABLES").await;
-    refused(&within(built.start()).await, &["\"every\""]);
-    // One built after it is refused by the destination's check, as it builds.
-    let error = within(appending(&database).build(&host))
-        .await
-        .expect_err("the build is refused");
-    for_publication(&error, &["\"every\""]);
-    let staging = relations(&database, "\\_nurt\\_staging\\_%").await;
-    assert_eq!(staging, [] as [String; 0], "a staging table is made");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_publication_of_inserts_alone_takes_appends_merges_history_and_change_merges() {
-    let Some(postgres) = Postgres::shared().await else {
-        return;
-    };
-    let database = inserts_published(postgres).await;
-    let host = host();
-    // Each way of loading commits twice, in two runs: the second run's open discards what an
-    // older session staged, and its commit deletes from staging and from the table it replaces
-    // rows of, or updates the versions it closes.
     for (way, seeds) in [("append", [1, 1]), ("merge", [5, 6]), ("history", [5, 6])] {
         let mut commits = 0;
         for seed in seeds {
@@ -185,13 +228,198 @@ async fn a_publication_of_inserts_alone_takes_appends_merges_history_and_change_
         generated_rows(&database, "keyed").await,
         generated(6, 0..300)
     );
-    // A change merge deletes from its tombstones too; one with soft deletes, from a database of
-    // its own, as the table's name is the stream's.
+    // The second run changed every value, so each key has closed its first version.
+    assert_eq!(count(&database, "versioned").await, 600);
+    assert_eq!(current_versions(&database).await, generated(6, 0..300));
+    succeeded(replace(&host, &database, 200).await);
+    succeeded(replace(&host, &database, 0).await);
+    assert_eq!(count(&database, "replaced").await, 0);
+    let filled = json!([
+        { "id": 1, "items": [{ "sku": "x" }, { "sku": "y" }] },
+        { "id": 2, "items": [{ "sku": "z" }] },
+    ]);
+    succeeded(merge_baskets(&host, &database, filled).await);
+    assert_eq!(count(&database, "baskets__items").await, 3);
+    let emptied = json!([{ "id": 1, "items": [] }, { "id": 2, "items": [] }]);
+    succeeded(merge_baskets(&host, &database, emptied).await);
+    assert_eq!(count(&database, "baskets__items").await, 0);
+    // A change merge deletes from its tombstones too, and truncates; one with soft deletes, from a
+    // database of its own, as the table's name is the stream's.
     let commits = merge_changes(&host, &database, DeleteMode::Hard).await;
     assert!(commits >= 2, "{commits}");
-    let soft = inserts_published(postgres).await;
+    let soft = published(postgres, publishing).await;
     let commits = merge_changes(&host, &soft, DeleteMode::Soft).await;
     assert!(commits >= 2, "{commits}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_publication_of_inserts_alone_takes_every_load() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    takes_every_load(postgres, "ALL TABLES WITH (publish = 'insert')").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_publication_of_every_table_takes_every_load() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    takes_every_load(postgres, "ALL TABLES").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_publication_of_the_destination_s_schema_takes_every_load() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    takes_every_load(postgres, "TABLES IN SCHEMA public").await;
+}
+
+/// The destination of `database`.
+async fn connected(database: &Database) -> Box<dyn Destination> {
+    destination_factory::<PostgresDestination>()
+        .connect(config(database), ConnectContext::new())
+        .await
+        .expect("a destination")
+}
+
+/// An open of a session of `pipeline` on `destination`.
+async fn open(destination: &dyn Destination, pipeline: &str) -> Result<(), ConnectorError> {
+    let pipeline = PipelineId::parse(pipeline).expect("a pipeline id");
+    within(destination.open(&OpenContext { pipeline }))
+        .await
+        .map(drop)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_table_left_without_an_identity_under_a_publication_is_refused_until_it_has_one() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let host = host();
+    succeeded(append(&host, &database).await);
+    // The staging table has the identity of one a database made before holds, and a reader holds
+    // it as the next open would give it one: the open leaves it to a later one, and refuses its
+    // pipeline as retryable rather than meet Postgres's refusal of the discard.
+    execute(
+        &database,
+        "ALTER TABLE _nurt_staging__events REPLICA IDENTITY DEFAULT; \
+         CREATE PUBLICATION every FOR ALL TABLES",
+    )
+    .await;
+    let reader = database.admin().await;
+    reader
+        .batch_execute("BEGIN; LOCK TABLE _nurt_staging__events IN ACCESS SHARE MODE")
+        .await
+        .expect("the lock is held");
+    let destination = connected(&database).await;
+    let refused = open(&*destination, "appended")
+        .await
+        .expect_err("the open is refused");
+    assert_eq!(
+        (refused.kind(), refused.code()),
+        (ConnectorErrorKind::Transient, Some(IDENTITY_PENDING)),
+        "{refused}"
+    );
+    for named in ["\"every\"", "_nurt_staging__events"] {
+        assert!(refused.to_string().contains(named), "{named}: {refused}");
+    }
+    // What an open gives itself is no refusal of `check`'s.
+    within(destination.check())
+        .await
+        .expect("check passes where an open gives the table its identity");
+    reader
+        .batch_execute("COMMIT")
+        .await
+        .expect("the lock is released");
+    succeeded(append(&host, &database).await);
+    assert_eq!(count(&database, "events").await, 600);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_table_left_without_an_identity_refuses_its_pipeline_until_it_has_one() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let host = host();
+    let filled = json!([{ "id": 1, "items": [{ "sku": "x" }] }]);
+    succeeded(merge_baskets(&host, &database, filled).await);
+    // A target, which the open cannot tell is one whose children a commit deletes, and which
+    // stages nothing in the next run, so no table writer of it opens.
+    execute(
+        &database,
+        "ALTER TABLE baskets__items REPLICA IDENTITY DEFAULT; \
+         CREATE PUBLICATION every FOR ALL TABLES",
+    )
+    .await;
+    let reader = database.admin().await;
+    reader
+        .batch_execute("BEGIN; LOCK TABLE baskets__items IN ACCESS SHARE MODE")
+        .await
+        .expect("the lock is held");
+    let destination = connected(&database).await;
+    let refused = open(&*destination, "baskets")
+        .await
+        .expect_err("the open is refused");
+    assert_eq!(refused.code(), Some(IDENTITY_PENDING), "{refused}");
+    assert!(refused.to_string().contains("baskets__items"), "{refused}");
+    reader
+        .batch_execute("COMMIT")
+        .await
+        .expect("the lock is released");
+    let emptied = json!([{ "id": 1, "items": [] }]);
+    succeeded(merge_baskets(&host, &database, emptied).await);
+    assert_eq!(count(&database, "baskets__items").await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_table_of_the_destination_s_a_user_took_the_identity_of_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let host = host();
+    succeeded(append(&host, &database).await);
+    // No identity, then an index that is gone; each table, the statement that takes its
+    // identity, and the statement that gives it back.
+    let taken = [
+        (
+            "_nurt_staging__events",
+            "ALTER TABLE _nurt_staging__events REPLICA IDENTITY NOTHING",
+            "ALTER TABLE _nurt_staging__events REPLICA IDENTITY FULL",
+        ),
+        (
+            "_nurt_epochs",
+            "CREATE UNIQUE INDEX gone ON _nurt_epochs (pipeline); \
+             ALTER TABLE _nurt_epochs REPLICA IDENTITY USING INDEX gone; \
+             DROP INDEX gone",
+            "ALTER TABLE _nurt_epochs REPLICA IDENTITY DEFAULT",
+        ),
+    ];
+    execute(&database, "CREATE PUBLICATION every FOR ALL TABLES").await;
+    for (table, take, give) in taken {
+        // A pipeline built before the identity is taken is refused as its run opens.
+        let built = within(appending(&database).build(&host))
+            .await
+            .expect("the pipeline builds");
+        execute(&database, take).await;
+        let named = [
+            "\"every\"".to_owned(),
+            format!("ALTER TABLE \"public\".\"{table}\" REPLICA IDENTITY FULL"),
+        ];
+        let named: Vec<&str> = named.iter().map(String::as_str).collect();
+        refused(&within(built.start()).await, &named);
+        // `check` refuses one built after it, as it builds.
+        let error = within(appending(&database).build(&host))
+            .await
+            .expect_err("the build is refused");
+        for_publication(&error, &named);
+        execute(&database, give).await;
+        succeeded(append(&host, &database).await);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

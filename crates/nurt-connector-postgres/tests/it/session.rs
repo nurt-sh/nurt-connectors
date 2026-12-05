@@ -297,84 +297,89 @@ async fn check_passes_exactly_when_open_does() {
     }
 }
 
-/// What the refusal of a publication of every table, or of the schema, tells the operator to do.
-const PUBLISH_BY_NAME: &str = "publish the tables to replicate by name";
-
-/// What the refusal of a publication that names `_nurt_segments` tells the operator to do.
-const DROP_SEGMENTS: &str = "ALTER PUBLICATION \"p\" DROP TABLE \"public\".\"_nurt_segments\"";
+/// What the refusal of a publication of `_nurt_segments` without an identity tells the operator to
+/// do.
+const IDENTIFY_SEGMENTS: &str = "ALTER TABLE \"public\".\"_nurt_segments\" REPLICA IDENTITY FULL";
 
 /// Publications `check` and `open` are held to, each by what it takes, the statements that make
 /// it once the catalog stands, and what its refusal tells the operator to do, or none where a run
 /// can write under it.
-fn publications() -> [(&'static str, &'static str, Option<&'static str>); 10] {
-    [
-        (
-            "every table",
-            "CREATE PUBLICATION p FOR ALL TABLES",
-            Some(PUBLISH_BY_NAME),
-        ),
-        (
-            "the schema",
-            "CREATE PUBLICATION p FOR TABLES IN SCHEMA public",
-            Some(PUBLISH_BY_NAME),
-        ),
-        (
-            "a table of the destination's own a user took the identity of",
-            "ALTER TABLE _nurt_segments REPLICA IDENTITY NOTHING; \
-             CREATE PUBLICATION p FOR TABLE _nurt_segments",
-            Some(DROP_SEGMENTS),
-        ),
-        (
-            "every table, but no delete",
-            "CREATE PUBLICATION p FOR ALL TABLES WITH (publish = 'insert, update, truncate')",
-            None,
-        ),
-        (
-            "another schema",
-            "CREATE SCHEMA other; CREATE PUBLICATION p FOR TABLES IN SCHEMA other",
-            None,
-        ),
-        (
-            "a table of the destination's own identified by all its columns",
-            "ALTER TABLE _nurt_segments REPLICA IDENTITY FULL; \
-             CREATE PUBLICATION p FOR TABLE _nurt_segments",
-            None,
-        ),
-        (
-            "a table of the destination's own identified by its key",
-            "CREATE PUBLICATION p FOR TABLE _nurt_epochs",
-            None,
-        ),
-        (
-            "a table of the destination's own identified by an index",
-            "ALTER TABLE _nurt_epochs REPLICA IDENTITY USING INDEX _nurt_epochs_pkey; \
-             CREATE PUBLICATION p FOR TABLE _nurt_epochs",
-            None,
-        ),
-        (
-            "a table of the destination's own identified by nothing",
-            "ALTER TABLE _nurt_epochs REPLICA IDENTITY NOTHING; \
-             CREATE PUBLICATION p FOR TABLE _nurt_epochs",
-            Some("ALTER PUBLICATION \"p\" DROP TABLE \"public\".\"_nurt_epochs\""),
-        ),
-        // Postgres takes no key it checks only as a transaction ends for an identity.
-        (
-            "a table of the destination's own whose key is deferred",
-            "ALTER TABLE _nurt_segments ADD COLUMN probe bigint GENERATED ALWAYS AS IDENTITY \
-             PRIMARY KEY DEFERRABLE; \
-             ALTER TABLE _nurt_segments REPLICA IDENTITY DEFAULT; \
-             CREATE PUBLICATION p FOR TABLE _nurt_segments",
-            Some(DROP_SEGMENTS),
-        ),
-    ]
-}
+const PUBLICATIONS: [(&str, &str, Option<&str>); 12] = [
+    ("every table", "CREATE PUBLICATION p FOR ALL TABLES", None),
+    (
+        "the schema",
+        "CREATE PUBLICATION p FOR TABLES IN SCHEMA public",
+        None,
+    ),
+    (
+        "every table, one of the destination's own a user took the identity of",
+        "ALTER TABLE _nurt_segments REPLICA IDENTITY NOTHING; \
+         CREATE PUBLICATION p FOR ALL TABLES",
+        Some(IDENTIFY_SEGMENTS),
+    ),
+    (
+        "the schema, one of the destination's own a user took the identity of",
+        "ALTER TABLE _nurt_segments REPLICA IDENTITY NOTHING; \
+         CREATE PUBLICATION p FOR TABLES IN SCHEMA public",
+        Some(IDENTIFY_SEGMENTS),
+    ),
+    (
+        "a table of the destination's own a user took the identity of",
+        "ALTER TABLE _nurt_segments REPLICA IDENTITY NOTHING; \
+         CREATE PUBLICATION p FOR TABLE _nurt_segments",
+        Some(IDENTIFY_SEGMENTS),
+    ),
+    (
+        "every table, but no delete",
+        "CREATE PUBLICATION p FOR ALL TABLES WITH (publish = 'insert, update, truncate')",
+        None,
+    ),
+    (
+        "another schema",
+        "CREATE SCHEMA other; CREATE PUBLICATION p FOR TABLES IN SCHEMA other",
+        None,
+    ),
+    (
+        "a table of the destination's own identified by all its columns",
+        "ALTER TABLE _nurt_segments REPLICA IDENTITY FULL; \
+         CREATE PUBLICATION p FOR TABLE _nurt_segments",
+        None,
+    ),
+    (
+        "a table of the destination's own identified by its key",
+        "CREATE PUBLICATION p FOR TABLE _nurt_epochs",
+        None,
+    ),
+    (
+        "a table of the destination's own identified by an index",
+        "ALTER TABLE _nurt_epochs REPLICA IDENTITY USING INDEX _nurt_epochs_pkey; \
+         CREATE PUBLICATION p FOR TABLE _nurt_epochs",
+        None,
+    ),
+    (
+        "a table of the destination's own identified by nothing",
+        "ALTER TABLE _nurt_epochs REPLICA IDENTITY NOTHING; \
+         CREATE PUBLICATION p FOR TABLE _nurt_epochs",
+        Some("ALTER TABLE \"public\".\"_nurt_epochs\" REPLICA IDENTITY FULL"),
+    ),
+    // Postgres takes no key it checks only as a transaction ends for an identity, and an open
+    // gives none to a table with a key.
+    (
+        "a table of the destination's own whose key is deferred",
+        "ALTER TABLE _nurt_segments ADD COLUMN probe bigint GENERATED ALWAYS AS IDENTITY \
+         PRIMARY KEY DEFERRABLE; \
+         ALTER TABLE _nurt_segments REPLICA IDENTITY DEFAULT; \
+         CREATE PUBLICATION p FOR TABLE _nurt_segments",
+        Some(IDENTIFY_SEGMENTS),
+    ),
+];
 
 #[tokio::test]
-async fn check_and_open_refuse_a_publication_of_deletes_from_the_destination_s_tables() {
+async fn check_and_open_refuse_a_published_table_a_user_took_the_identity_of() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
-    for (name, publication, remedy) in publications() {
+    for (name, publication, remedy) in PUBLICATIONS {
         let database = postgres.database().await;
         let destination = connected(&database).await;
         opened(&*destination, "published").await;

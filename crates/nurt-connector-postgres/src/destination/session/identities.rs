@@ -18,7 +18,7 @@
 
 use nurt_connector::PipelineId;
 use nurt_connector::prelude::*;
-use nurt_connector::sqlgen::{SqlDialect as _, SqlPlanner, SqlValue, Statement};
+use nurt_connector::sqlgen::{Identity, SqlDialect as _, SqlPlanner, SqlValue, Statement};
 use tokio_postgres::Client;
 
 use super::super::database::{Flight, Tx, query, run, simple, text};
@@ -62,6 +62,28 @@ pub(super) async fn identify(
         .map_err(failed("giving tables an identity"))
 }
 
+/// The identities the planner gives the tables `pipeline` keeps that `lacking`, rows of a table's
+/// name each, names, read in `tx`, whose catalog stands: `_nurt_segments`, then each table the
+/// pipeline owns with its staging, its tombstones and its generation tables.
+pub(super) async fn planned(
+    tx: &Tx<'_>,
+    planner: &SqlPlanner<Postgres>,
+    pipeline: &PipelineId,
+    lacking: &[Vec<SqlValue>],
+) -> Result<Vec<Identity>> {
+    let mut tables = Vec::new();
+    for row in query(tx, &planner.owned_by(pipeline)).await? {
+        let [name] = &row[..] else {
+            return Err(ConnectorError::internal(
+                "an owned table's row is not its name",
+            ));
+        };
+        tables.push(owned(tx, planner, pipeline, &text(name)?).await?);
+    }
+    let generations = query(tx, &planner.generation_tables()).await?;
+    planner.identities(&tables, &generations, lacking)
+}
+
 /// Gives each table `pipeline` keeps that `lacking`, the rows of the dialect's query of the tables
 /// without an identity, names that identity in `tx`, each in a savepoint, where it can lock the
 /// table at once; nothing where the catalog does not stand whole, as before a pipeline's first
@@ -75,18 +97,8 @@ async fn give(
     if catalog(tx, planner).await?.len() < planner.catalog().len() {
         return Ok(());
     }
-    let mut tables = Vec::new();
-    for row in query(tx, &planner.owned_by(pipeline)).await? {
-        let [name] = &row[..] else {
-            return Err(ConnectorError::internal(
-                "an owned table's row is not its name",
-            ));
-        };
-        tables.push(owned(tx, planner, pipeline, &text(name)?).await?);
-    }
-    let generations = query(tx, &planner.generation_tables()).await?;
     let dialect = planner.dialect();
-    for identity in planner.identities(&tables, &generations, lacking)? {
+    for identity in planned(tx, planner, pipeline, lacking).await? {
         simple(
             tx,
             &format!("SAVEPOINT {SAVEPOINT}"),
