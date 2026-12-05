@@ -278,6 +278,9 @@ async fn a_flush_dropped_at_any_wait_stages_its_rows_once() {
 /// under names no statement it keeps records: the session's next transaction lets go of every
 /// statement its connection holds first, so none stays there for good, and none is asked to be
 /// prepared again under a name the server holds.
+///
+/// The proxy holds the server's answers from the commit's first Parse on, so the commit is dropped
+/// with its preparations sent and none of them answered, at whatever pace the server goes.
 #[tokio::test]
 async fn a_commit_dropped_while_it_prepares_leaves_nothing_prepared_behind() {
     let Some(server) = Server::shared().await else {
@@ -285,13 +288,11 @@ async fn a_commit_dropped_while_it_prepares_leaves_nothing_prepared_behind() {
     };
     let database = server.database().await;
     let proxy = Proxy::before(&database).await;
-    // The server's answers come back late, so the commit is dropped before they do.
-    proxy.delay(Duration::from_millis(50));
     let destination = connected(plain(&proxy.database())).await;
     let mut committing = committing(&destination).await;
-    let before = proxy.counts();
+    let held = proxy.hold_answers_to_parse();
     let preparing = async {
-        while proxy.counts().parses == before.parses {
+        while !held.held() {
             time::sleep(Duration::from_millis(1)).await;
         }
     };
@@ -302,6 +303,8 @@ async fn a_commit_dropped_while_it_prepares_leaves_nothing_prepared_behind() {
             panic!("the commit ended before it prepared a statement: {landed:?}");
         }
     }
+    // The commit is dropped: what it sent reaches the server, and the answers go to no one.
+    held.release();
     let session = &committing.session;
     let left = prepared_on(&session.client).await;
     assert!(
