@@ -319,8 +319,9 @@ fn publications() -> [(&'static str, &'static str, Option<&'static str>); 10] {
             Some(PUBLISH_BY_NAME),
         ),
         (
-            "a table of the destination's own",
-            "CREATE PUBLICATION p FOR TABLE _nurt_segments",
+            "a table of the destination's own a user took the identity of",
+            "ALTER TABLE _nurt_segments REPLICA IDENTITY NOTHING; \
+             CREATE PUBLICATION p FOR TABLE _nurt_segments",
             Some(DROP_SEGMENTS),
         ),
         (
@@ -361,6 +362,7 @@ fn publications() -> [(&'static str, &'static str, Option<&'static str>); 10] {
             "a table of the destination's own whose key is deferred",
             "ALTER TABLE _nurt_segments ADD COLUMN probe bigint GENERATED ALWAYS AS IDENTITY \
              PRIMARY KEY DEFERRABLE; \
+             ALTER TABLE _nurt_segments REPLICA IDENTITY DEFAULT; \
              CREATE PUBLICATION p FOR TABLE _nurt_segments",
             Some(DROP_SEGMENTS),
         ),

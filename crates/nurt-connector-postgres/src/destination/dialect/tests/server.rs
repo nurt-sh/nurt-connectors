@@ -439,3 +439,48 @@ async fn the_array_type_made_beside_a_table_does_not_take_its_name() {
     assert_eq!(answers(&client, &dialect.resolves("_x")).await, [["_x"]]);
     assert_eq!(answers(&client, &dialect.resolves("x")).await, [["x"]]);
 }
+
+#[tokio::test]
+async fn the_tables_without_an_identity_are_those_of_the_schema_with_no_key_or_one_given() {
+    let Some((client, admin)) = fixture().await else {
+        return;
+    };
+    admin
+        .batch_execute(
+            "CREATE TABLE keyless (id bigint NOT NULL); \
+             CREATE TABLE \"Odd name\" (id bigint); \
+             CREATE TABLE keyed (id bigint PRIMARY KEY); \
+             CREATE TABLE whole (id bigint); \
+             ALTER TABLE whole REPLICA IDENTITY FULL; \
+             CREATE TABLE nothing (id bigint); \
+             ALTER TABLE nothing REPLICA IDENTITY NOTHING; \
+             CREATE TABLE indexed (id bigint NOT NULL); \
+             CREATE UNIQUE INDEX indexed_id ON indexed (id); \
+             ALTER TABLE indexed REPLICA IDENTITY USING INDEX indexed_id; \
+             CREATE VIEW viewed AS SELECT id FROM keyless; \
+             CREATE MATERIALIZED VIEW materialized AS SELECT id FROM keyless; \
+             CREATE TABLE parted (id bigint) PARTITION BY RANGE (id); \
+             CREATE SEQUENCE sequenced; \
+             CREATE SCHEMA other; \
+             CREATE TABLE other.elsewhere (id bigint)",
+        )
+        .await
+        .expect("the setup");
+    let unidentified = Postgres::default()
+        .unidentified()
+        .expect("a query of the tables without an identity");
+    // Each a name, as text.
+    let mut found = answers(&client, &unidentified).await;
+    found.sort();
+    assert_eq!(found, [["Odd name"], ["keyless"]]);
+    // A table given an identity is none of them.
+    admin
+        .batch_execute(
+            "ALTER TABLE keyless REPLICA IDENTITY FULL; \
+             ALTER TABLE \"Odd name\" ADD PRIMARY KEY (id)",
+        )
+        .await
+        .expect("both are given an identity");
+    let found = answers(&client, &unidentified).await;
+    assert!(found.is_empty(), "{found:?}");
+}

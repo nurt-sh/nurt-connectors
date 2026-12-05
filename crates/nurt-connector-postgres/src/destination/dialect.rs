@@ -175,6 +175,29 @@ impl SqlDialect for Postgres {
         POSTGRESQL_MAX_COLUMNS
     }
 
+    fn identify(&self, table: &str) -> Option<String> {
+        // All its columns: the planner gives none of its tables a key, and a key added for this
+        // would cost every load at every `wal_level` (ADR 0028).
+        Some(format!("ALTER TABLE {table} REPLICA IDENTITY FULL"))
+    }
+
+    /// The query of the ordinary tables of the current schema whose replica identity is the
+    /// default and that have no primary key, as rows of each one's name: the catalog alone, so it
+    /// waits for no lock on a table.
+    fn unidentified(&self) -> Option<Statement> {
+        Some(Statement {
+            sql: format!(
+                "SELECT _nurt_c.relname::pg_catalog.text FROM pg_catalog.pg_class _nurt_c \
+                 WHERE _nurt_c.relnamespace = {CURRENT_SCHEMA} AND _nurt_c.relkind = 'r' \
+                 AND _nurt_c.relreplident = 'd' \
+                 AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_index _nurt_i \
+                                 WHERE _nurt_i.indrelid = _nurt_c.oid AND _nurt_i.indisprimary) \
+                 ORDER BY _nurt_c.relname"
+            ),
+            params: Vec::new(),
+        })
+    }
+
     fn reserves_table(&self, name: &str) -> bool {
         // Postgres cuts a longer name, so two names may become one. Its own relations are named
         // in lower case, and a quoted name compares as written, so the prefix compares with its

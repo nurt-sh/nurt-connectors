@@ -203,10 +203,13 @@ async fn a_publication_of_a_merged_table_s_deletes_needs_the_table_to_have_an_id
     let host = host();
     succeeded(append(&host, &database).await);
     succeeded(merge(&host, &database, 5).await);
-    // A merge deletes the rows it replaces, and an append changes no row its table holds.
+    // A merge deletes the rows it replaces, and an append changes no row its table holds; a user
+    // took the identity the destination gave each.
     execute(
         &database,
-        "CREATE PUBLICATION named FOR TABLE events, keyed WITH (publish = 'delete')",
+        "ALTER TABLE events REPLICA IDENTITY NOTHING; \
+         ALTER TABLE keyed REPLICA IDENTITY NOTHING; \
+         CREATE PUBLICATION named FOR TABLE events, keyed WITH (publish = 'delete')",
     )
     .await;
     succeeded(append(&host, &database).await);
@@ -248,10 +251,12 @@ async fn a_publication_of_a_history_table_s_updates_needs_the_table_to_have_an_i
     let database = postgres.database().await;
     let host = host();
     succeeded(version(&host, &database, 5).await);
-    // History updates the versions it closes, and deletes no row of its table.
+    // History updates the versions it closes, and deletes no row of its table; a user took the
+    // identity the destination gave it.
     execute(
         &database,
-        "CREATE PUBLICATION named FOR TABLE versioned WITH (publish = 'delete')",
+        "ALTER TABLE versioned REPLICA IDENTITY NOTHING; \
+         CREATE PUBLICATION named FOR TABLE versioned WITH (publish = 'delete')",
     )
     .await;
     succeeded(version(&host, &database, 6).await);
@@ -277,10 +282,12 @@ async fn a_publication_of_the_schema_or_of_every_table_takes_a_keyed_table_it_le
     let database = postgres.database().await;
     let host = host();
     succeeded(version(&host, &database, 5).await);
-    // Neither publishes deletes, which the destination's own tables take.
+    // Neither publishes deletes, which the destination's own tables take; a user took the
+    // identity the destination gave the table.
     execute(
         &database,
-        "CREATE PUBLICATION of_schema FOR TABLES IN SCHEMA public WITH (publish = 'update')",
+        "ALTER TABLE versioned REPLICA IDENTITY NOTHING; \
+         CREATE PUBLICATION of_schema FOR TABLES IN SCHEMA public WITH (publish = 'update')",
     )
     .await;
     refused(&version(&host, &database, 6).await, &["\"of_schema\""]);

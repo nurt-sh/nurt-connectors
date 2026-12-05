@@ -411,3 +411,31 @@ fn the_catalog_queries_bind_names_and_qualify_every_object() {
         assert!(!both.sql.contains("$3"), "{both:?}");
     }
 }
+
+#[test]
+fn a_table_the_planner_creates_takes_all_its_columns_as_its_identity() {
+    let dialect = Postgres::default();
+    // The table as the planner names it, quoted or not.
+    assert_eq!(
+        dialect.identify("\"a\"\"b\"").as_deref(),
+        Some("ALTER TABLE \"a\"\"b\" REPLICA IDENTITY FULL")
+    );
+    assert_eq!(
+        dialect.identify("_nurt_segments").as_deref(),
+        Some("ALTER TABLE _nurt_segments REPLICA IDENTITY FULL")
+    );
+}
+
+#[test]
+fn the_tables_without_an_identity_are_read_from_the_catalog_alone() {
+    let unidentified = Postgres::default()
+        .unidentified()
+        .expect("a query of the tables without an identity");
+    assert_eq!(unidentified.params, []);
+    assert_carries_no_chosen_text(&unidentified.sql, "_nurt_segments");
+    assert!(
+        !unidentified.sql.contains("pg_publication"),
+        "{}",
+        unidentified.sql
+    );
+}
