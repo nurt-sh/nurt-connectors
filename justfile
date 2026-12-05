@@ -37,20 +37,24 @@ locked:
     cargo metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
     cargo metadata --locked --format-version 1 --manifest-path examples/rust/Cargo.toml > /dev/null
 
-# Every static check that needs no credential: these build and run the workspace's and its
-# dependencies' code
-checks: locked style-check compose-check
+# Every static check that needs no credential: those of the whole repository, then the compile
+# checks of every package. These build and run the workspace's and its dependencies' code
+checks: global-checks compile-checks
+
+# The static checks of the whole repository, which every CI run runs, whatever it changes: the
+# lockfiles, STYLE.md and the links to the engine, the example's image, the formatting of both
+# workspaces' Rust and of TOML, typos, the engine's lint, the advisories, the workflows and the
+# scripts
+global-checks: locked style-check compose-check
     cargo fmt --all --check
+    cargo fmt --all --check --manifest-path examples/rust/Cargo.toml
     taplo fmt --check
     typos
     just engine lint --root .
-    cargo clippy --workspace --all-targets --all-features -- -D warnings
     just deny
-    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
-    RUSTFLAGS="-D warnings" cargo hack check --workspace --each-feature --no-dev-deps
     actionlint
-    shellcheck .github/sandbox.sh
-    shellcheck --shell=bash scripts/postgres-server.sh scripts/untested.sh
+    shellcheck .github/sandbox.sh .github/server.sh .github/required.sh
+    shellcheck --shell=bash scripts/postgres-server.sh scripts/select.sh scripts/untested.sh
     shellcheck -x scripts/untested-check.sh
     just untested-check
 
@@ -59,6 +63,41 @@ checks: locked style-check compose-check
 # passes on clean ones
 untested-check:
     bash scripts/untested-check.sh
+
+# Clippy with every warning an error, rustdoc and cargo-hack over each feature, of the packages
+# named, each by its name or its connector's (`just compile-checks postgres`), or of every package
+# where none is. CI runs it on each system over the packages a change reaches (ADR 0007)
+[positional-arguments]
+compile-checks *packages:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source scripts/select.sh compile "$@"
+    [[ ${#rest[@]} -eq 0 ]] || { echo "${rest[0]} is no package of the workspace" >&2; exit 2; }
+    cargo clippy "${package_flags[@]}" --all-targets --all-features -- -D warnings
+    RUSTDOCFLAGS="-D warnings" cargo doc "${package_flags[@]}" --no-deps --all-features
+    RUSTFLAGS="-D warnings" cargo hack check "${package_flags[@]}" --each-feature --no-dev-deps
+
+# Print what a change against `base` reaches, the jobs a pull request runs for it, and the recipes
+# that run the same by hand (ADR 0007). The change is this branch's commits since it meets `base`
+# (`main`, or `origin/main` where `main` is not a local branch), with what is not committed and
+# files not yet added; where `head` names a revision, it is that revision's commits alone
+affected base="main" head="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    base="{{ base }}" head="{{ head }}"
+    git rev-parse --verify --quiet "$base" > /dev/null || base="origin/$base"
+    cargo run --quiet -p xtask -- plan --base "$base" ${head:+--head "$head"}
+
+# The plan of a CI run (ADR 0007): `event` is `pull-request`, `main` or `nightly`, `base` the
+# revision the change's commits are compared with, every package where it is empty, and `format`
+# `github`, the step outputs a workflow reads, one matrix a line, or `text`, as `affected` prints
+[private]
+plan event base="" format="github":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    base="{{ base }}"
+    github=$([[ "{{ format }}" == github ]] && echo --github || true)
+    cargo run --quiet -p xtask -- plan --event "{{ event }}" ${base:+--base "$base" --head HEAD} $github
 
 # Check that each action is pinned to the commit of the version beside it; GITHUB_TOKEN, where
 # set, keeps the lookups within GitHub's rate limit. CI runs this in a job of its own, the only
@@ -104,7 +143,7 @@ engine-checkout:
     [[ "$(git -C target/engine rev-parse HEAD)" == "$rev" ]] || { echo "target/engine is not at $rev after its checkout" >&2; exit 1; }
 
 # Run one of the engine's xtask commands from the pinned commit, for example `just engine
-# coverage-gate target/coverage.json --lines 97 --branches 94`
+# coverage-gate target/coverage/nurt-connector-postgres.json --lines 97 --branches 94`
 engine *args: engine-checkout
     cargo run --quiet --manifest-path target/engine/xtask/Cargo.toml -- {{ args }}
 
@@ -166,97 +205,152 @@ fuzz target seconds="60":
     cd fuzz
     cargo +{{ nightly }} fuzz run {{ target }} --target "$(rustc -vV | sed -n 's/host: //p')" "${corpora[@]}" -- "${options[@]}"
 
-# Run the test suite against one Postgres server for the whole run: the testkit's binary starts
-# one where NURT_TEST_POSTGRES_URL names none. The test that fills a disk starts a server of its own
-# on a small tmpfs, and runs only where NURT_TEST_POSTGRES_TMPFS=1 asks. NURT_POSTGRES_VERSION
-# picks the server's major (nightly runs 15 to 19). Where each variable is set: CI's Linux jobs set
-# NURT_REQUIRE_POSTGRES, NURT_REQUIRE_SANDBOX where they make a sandbox, and NURT_POSTGRES_VERSION;
-# nightly adds NURT_TEST_POSTGRES_TMPFS in its fault job (`faults`) and at 19; by hand none is set,
-# and a test that cannot run skips. Extra arguments go to nextest, for example `--profile ci`, which
-# CI runs; a crate with no tests yet passes
+# Run the test suite of the packages named, each by its name, its connector's or as `testkit`
+# (`just test postgres`), or of every package where none is, against one server of each database
+# their tests need for the whole run: the testkit's binary starts Postgres where
+# NURT_TEST_POSTGRES_URL names none. A word that names no package is refused, rather than handed to
+# nextest as a filter that matches no test: a test's name goes after `--` or in `-E`. The test that
+# fills a disk starts a server of its own on a small tmpfs, and runs only where
+# NURT_TEST_POSTGRES_TMPFS=1 asks. NURT_POSTGRES_VERSION picks the server's major (nightly runs 15
+# to 19). Where each variable is set: CI's Linux jobs set NURT_REQUIRE_POSTGRES,
+# NURT_REQUIRE_SANDBOX where they make a sandbox, and NURT_POSTGRES_VERSION; nightly adds
+# NURT_TEST_POSTGRES_TMPFS in its fault jobs (`faults`) and at 19; by hand none is set, and a test
+# that cannot run skips. The arguments after the packages go to nextest, for example
+# `--profile ci`, which CI runs; a crate with no tests yet passes
+[positional-arguments]
 test *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    source scripts/postgres-server.sh
-    cargo nextest run --workspace --all-features --no-tests pass {{ args }}
-    cargo test --workspace --all-features --doc
+    source scripts/select.sh test "$@"
+    start_servers
+    cargo nextest run "${package_flags[@]}" --all-features --no-tests pass ${rest[@]+"${rest[@]}"}
+    if (( ${#library_flags[@]} > 0 )); then cargo test "${library_flags[@]}" --all-features --doc; fi
 
-# Run the fault tests `times` times (nextest has no repetition of its own), against one Postgres
-# server for the whole run as `test` has it, and stop at the first failure. `test` runs them once
-# among the rest; nightly runs this with NURT_TEST_POSTGRES_TMPFS=1, which adds the test that
-# fills a disk and the testkit's own test of a server on a tmpfs, and NURT_REQUIRE_SANDBOX=1,
-# which has the killed connector fail where it cannot be sandboxed. Extra arguments go to nextest
-faults times="20" *args:
+# Run the fault tests of the packages named, or of each that declares them (`faults` in its
+# `[package.metadata.nurt.ci]`, the nextest arguments that select them), as many times as the
+# number after the packages says, 20 where none does (nextest has no repetition of its own),
+# against one server for the whole run as `test` has it, and stop at the first failure: `just
+# faults postgres 5`. `test` runs them once among the rest; nightly runs this for each package
+# with NURT_TEST_POSTGRES_TMPFS=1, which adds the destination's test that fills a disk and the
+# testkit's own test of a server on a tmpfs, which is the testkit's fault test, and
+# NURT_REQUIRE_SANDBOX=1, which has the killed connector fail where it cannot be sandboxed. The
+# arguments after the number go to nextest
+[positional-arguments]
+faults *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    source scripts/postgres-server.sh
-    for i in $(seq 1 {{ times }}); do
-        echo "faults: run $i of {{ times }}" >&2
-        cargo nextest run -p nurt-connector-postgres -p connectors-testkit --all-features --test it \
-            -E '(package(nurt-connector-postgres) & test(/^faults::/)) | (package(connectors-testkit) & test(=postgres::a_database_on_a_tmpfs_fills_it_until_its_tables_move_off))' {{ args }}
+    source scripts/select.sh faults "$@"
+    times=20
+    if [[ ${rest[0]:-} =~ ^[0-9]+$ ]]; then times=${rest[0]}; rest=("${rest[@]:1}"); fi
+    start_servers
+    for i in $(seq 1 "$times"); do
+        echo "faults: run $i of $times" >&2
+        for package in "${packages[@]}"; do
+            declared faults "$package"
+            cargo nextest run -p "$package" "${declared_arguments[@]}" ${rest[@]+"${rest[@]}"}
+        done
     done
 
-# Build what `soak` runs: the testkit's binary, which starts its server, and the tests
-soak-build:
-    cargo build --quiet -p connectors-testkit --bin connectors-testkit-postgres
-    cargo nextest run -p nurt-connector-postgres --all-features --test it --no-run
-
-# Follow a log that grows on the real clock, read incrementally, into an append table and a
-# merge table for `seconds` (NURT_SOAK_SECONDS, a minute where it is unset), against one Postgres
-# server as `test` has it: the destination holds no more connections than its writers and its
-# session throughout, and each table every offset the run committed once at the end. Nightly runs
-# it for an hour. Extra arguments go to nextest
-soak seconds=env("NURT_SOAK_SECONDS", "60") *args: soak-build
+# Build what `soak` runs for the packages named, or for each that declares a soak: the testkit's
+# binary that starts each server they need, `connectors-testkit-<database>`, which
+# `scripts/<database>-server.sh` runs, and the tests that select the soak. Nightly runs this under
+# a limit of its own, so that the soak's limit holds the soak alone
+[positional-arguments]
+soak-build *packages:
     #!/usr/bin/env bash
     set -euo pipefail
-    source scripts/postgres-server.sh
-    NURT_SOAK_SECONDS="{{ seconds }}" cargo nextest run -p nurt-connector-postgres --all-features --test it --run-ignored ignored-only -E 'test(/^soak::/)' {{ args }}
+    source scripts/select.sh soak "$@"
+    for server in ${servers[@]+"${servers[@]}"}; do
+        cargo build --quiet -p connectors-testkit --bin "connectors-testkit-$server"
+    done
+    for package in "${packages[@]}"; do
+        declared soak "$package"
+        cargo nextest run -p "$package" "${declared_arguments[@]}" --no-run
+    done
 
-# Certify the Postgres destination in its three placements: in process, read back through its own
-# read-back; and its certify binary spawned for each connection, sandboxed where a sandbox can be
-# made (NURT_REQUIRE_SANDBOX=1 fails where none can), and listening over mutual TLS, read back
-# through the binary itself, beside the shipped binary spawned, which reads back nothing. Against
-# one Postgres server for the whole run as `test` has it: NURT_POSTGRES_VERSION picks its major.
-# Extra arguments go to nextest
+# Run the soak of the packages named, or of each that declares one, for as many seconds as the
+# number after the packages says (NURT_SOAK_SECONDS where none does, a minute where it is unset),
+# against one server as `test` has it. The destination's follows a log that grows on the real
+# clock, read incrementally, into an append table and a merge table: it holds no more connections
+# than its writers and its session throughout, and each table every offset the run committed once
+# at the end. Nightly runs it for an hour. The arguments after the number go to nextest
+[positional-arguments]
+soak *args: soak-build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source scripts/select.sh soak "$@"
+    seconds=${NURT_SOAK_SECONDS:-60}
+    if [[ ${rest[0]:-} =~ ^[0-9]+$ ]]; then seconds=${rest[0]}; rest=("${rest[@]:1}"); fi
+    start_servers
+    for package in "${packages[@]}"; do
+        declared soak "$package"
+        NURT_SOAK_SECONDS="$seconds" cargo nextest run -p "$package" "${declared_arguments[@]}" ${rest[@]+"${rest[@]}"}
+    done
+
+# Certify the connectors named, or each that declares its certification (`certify`, the nextest
+# arguments that select it), in their three placements. The Postgres destination's: in process,
+# read back through its own read-back; and its certify binary spawned for each connection,
+# sandboxed where a sandbox can be made (NURT_REQUIRE_SANDBOX=1 fails where none can), and
+# listening over mutual TLS, read back through the binary itself, beside the shipped binary
+# spawned, which reads back nothing. Against one server for the whole run as `test` has it:
+# NURT_POSTGRES_VERSION picks its major. The arguments after the packages go to nextest
+[positional-arguments]
 certify *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    source scripts/postgres-server.sh
-    cargo nextest run -p nurt-connector-postgres --features certify --test it -E 'test(/^(certify|wire)::/)' {{ args }}
+    source scripts/select.sh certify "$@"
+    start_servers
+    for package in "${packages[@]}"; do
+        declared certify "$package"
+        cargo nextest run -p "$package" "${declared_arguments[@]}" ${rest[@]+"${rest[@]}"}
+    done
 
-# Check that the shipped binary, built as a release builds it, its package alone, holds no surface
-# of a test or of certification, as the engine's `xtask shipped` checks its own. The check builds a
-# release, so it runs only where NURT_CHECK_SHIPPED=1 asks, as here: `test`, `coverage` and each
-# mutant's run skip it. It needs no server. Extra arguments go to nextest
+# Check that the shipped binary of each connector named, or of each that declares the check
+# (`shipped`), built as a release builds it, its package alone, holds no surface of a test or of
+# certification, as the engine's `xtask shipped` checks its own. The check builds a release, so it
+# runs only where NURT_CHECK_SHIPPED=1 asks, as here: `test`, `coverage` and each mutant's run skip
+# it. It needs no server. The arguments after the packages go to nextest
+[positional-arguments]
 shipped *args:
-    NURT_CHECK_SHIPPED=1 cargo nextest run -p nurt-connector-postgres --features certify --test it -E 'test(/^shipped::/)' {{ args }}
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source scripts/select.sh shipped "$@"
+    for package in "${packages[@]}"; do
+        declared shipped "$package"
+        NURT_CHECK_SHIPPED=1 cargo nextest run -p "$package" "${declared_arguments[@]}" ${rest[@]+"${rest[@]}"}
+    done
 
-# Check the examples, a workspace of their own that builds into this one's target directory: its
-# formatting, clippy with every warning an error and its docs, then its tests, which run each
-# example against one Postgres server for the whole run as `test` has it. Extra arguments go to
-# nextest
+# Check the examples named (`just examples postgres-load`), or every one where none is, of a
+# workspace of their own that builds into this one's target directory: clippy with every warning
+# an error and their docs, then their tests, which run each example against one server of its
+# connector's database for the whole run as `test` has it. `global-checks` checks their formatting.
+# The arguments after the examples go to nextest
+[positional-arguments]
 examples *args: locked
     #!/usr/bin/env bash
     set -euo pipefail
+    source scripts/select.sh examples "$@"
     (
         cd examples/rust
-        cargo fmt --all --check
-        cargo clippy --locked --workspace --all-targets -- -D warnings
-        RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
+        cargo clippy --locked "${package_flags[@]}" --all-targets -- -D warnings
+        RUSTDOCFLAGS="-D warnings" cargo doc --locked "${package_flags[@]}" --no-deps
     )
-    source scripts/postgres-server.sh
+    start_servers
     cd examples/rust
-    cargo nextest run --locked --workspace {{ args }}
+    cargo nextest run --locked "${package_flags[@]}" ${rest[@]+"${rest[@]}"}
 
-# Run each case of every bench once, as a test, against one Postgres server for the whole run as
-# `test` has it, so a bench that breaks fails. Each case loads a million rows, so a bench runs its
-# cases only where NURT_CHECK_BENCHES=1 asks, as here: a run of the benches without it, as `cargo
-# test --benches`, returns at once. Extra arguments go to nextest
+# Run each case of every bench of the packages named, or of each that has a bench, once, as a
+# test, against one server for the whole run as `test` has it, so a bench that breaks fails. Each
+# case loads a million rows, so a bench runs its cases only where NURT_CHECK_BENCHES=1 asks, as
+# here: a run of the benches without it, as `cargo test --benches`, returns at once. The arguments
+# after the packages go to nextest
+[positional-arguments]
 bench-check *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    source scripts/postgres-server.sh
-    NURT_CHECK_BENCHES=1 cargo nextest run --workspace --all-features --benches -E 'kind(bench)' {{ args }}
+    source scripts/select.sh bench "$@"
+    start_servers
+    NURT_CHECK_BENCHES=1 cargo nextest run "${package_flags[@]}" --all-features --benches -E 'kind(bench)' ${rest[@]+"${rest[@]}"}
 
 # The package whose manifest declares the bench `name`, and the features it builds with
 [private]
@@ -328,21 +422,30 @@ bench $name $cores="" $filter="" $server="":
     taskset -c "$cores" "$exe" --bench --noplot --save-baseline "$commit" ${filter:+"$filter"} | tee -a "$record"
     echo "load after: $(cut -d' ' -f1-3 /proc/loadavg)" | tee -a "$record"
 
-# Measure line and branch coverage of the code that ships, with the integration tests among those
-# that run, the tests, the benches, the fixtures they build on and the testkit (test infrastructure,
-# which the shared server leaves its start-up unrun in) left out, print both totals and
-# apply the engine's gate. The floors are the spec's, 97 for lines and 94 for branches, which the
-# totals measured when they were set cleared (97.82 and 98.90): a floor is a limit to hold, not
-# the last total. A run in which no code of the workspace ran fails, as llvm-cov has no data
-coverage:
+# Measure line and branch coverage of the code that ships of each package named, or of each that
+# declares its floors (`coverage`), with its integration tests among those that run, its tests,
+# its benches, the fixtures they build on and every other package's code left out (the testkit is
+# test infrastructure, which the shared server leaves its start-up unrun in), print both totals
+# into `target/coverage/<package>.json` and apply the engine's gate with the package's floors.
+# Postgres's are the spec's, 97 for lines and 94 for branches, which the totals measured when they
+# were set cleared (97.82 and 98.90): a floor is a limit to hold, not the last total. A run in which
+# none of the package's code ran fails, as llvm-cov has no data
+[positional-arguments]
+coverage *packages:
     #!/usr/bin/env bash
     set -euo pipefail
-    source scripts/postgres-server.sh
+    source scripts/select.sh coverage "$@"
+    [[ ${#rest[@]} -eq 0 ]] || { echo "${rest[0]} is no package of the workspace" >&2; exit 2; }
+    start_servers
     rustup toolchain install {{ nightly }} --profile minimal --component llvm-tools-preview
-    mkdir -p target
-    rm -f target/coverage.json
-    cargo +{{ nightly }} llvm-cov nextest --failure-mode all --branch --workspace --all-features --no-tests pass --json --summary-only --output-path target/coverage.json --ignore-filename-regex '/tests?(\.rs|/)|/bench|/fixtures(\.rs|/)|/generated/|/crates/connectors-testkit/'
-    just engine coverage-gate target/coverage.json --lines 97 --branches 94
+    mkdir -p target/coverage
+    for package in "${packages[@]}"; do
+        floors=$(xtask coverage "$package")
+        read -r lines branches others <<< "$floors"
+        rm -f "target/coverage/$package.json"
+        cargo +{{ nightly }} llvm-cov nextest --failure-mode all --branch -p "$package" --all-features --no-tests pass --json --summary-only --output-path "target/coverage/$package.json" --ignore-filename-regex "/tests?(\.rs|/)|/bench|/fixtures(\.rs|/)|/generated/${others:+|$others}"
+        just engine coverage-gate "target/coverage/$package.json" --lines "$lines" --branches "$branches"
+    done
 
 # Mutation testing over this branch's changes against `base`, uncommitted ones and files not yet
 # added under `crates/` among them, in `jobs` parallel builds, with one Postgres server (the
@@ -365,7 +468,8 @@ mutants-diff base="main" jobs="4":
     done
     {{ mutant_test_limit }}
     source scripts/untested.sh
-    source scripts/postgres-server.sh
+    source scripts/select.sh test
+    start_servers
     failed=0
     for dir in crates/*/; do
         crate=$(basename "$dir")
@@ -379,31 +483,37 @@ mutants-diff base="main" jobs="4":
             untested "target/mutants/$crate" || failed=1
         fi
     done
-    if ! { server_log target/mutants/server.log && untested_server target/mutants/server.log; }; then
+    # The Postgres server's own log, where the selection's tests needed one
+    if [[ " ${servers[*]-} " == *" postgres "* ]] \
+        && ! { server_log target/mutants/server.log && untested_server target/mutants/server.log; }; then
         failed=1
     fi
     exit "$failed"
 
-# Mutation testing of a crate, whole, against the tests of its own package, as `mutants-diff`
-# runs a change's: the nightly pass runs each shard of it, for example `just mutants
-# nurt-connector-postgres --shard 1/8`. Extra arguments go to cargo-mutants
+# Mutation testing of a crate that declares its shards (`mutants`), whole, against the tests of
+# its own package, as `mutants-diff` runs a change's: the nightly pass runs each shard of it, for
+# example `just mutants postgres --shard 1/8`. Extra arguments go to cargo-mutants
 mutants crate *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    [[ -d "crates/{{ crate }}" ]] || { echo "{{ crate }} is not a crate of this workspace" >&2; exit 2; }
+    source scripts/select.sh mutants "{{ crate }}"
+    [[ $named -eq 1 ]] || { echo "{{ crate }} is no package of the workspace with mutants" >&2; exit 2; }
     {{ mutant_test_limit }}
     source scripts/untested.sh
-    source scripts/postgres-server.sh
+    start_servers
+    package="${packages[0]}"
     failed=0
     # cargo-mutants makes its output's directory but not that directory's parent, which a fresh
     # checkout lacks
-    mkdir -p "target/mutants/{{ crate }}"
-    rm -rf "target/mutants/{{ crate }}/mutants.out"
-    CARGO_INCREMENTAL=1 cargo mutants --package "{{ crate }}" --output "target/mutants/{{ crate }}" {{ args }} \
+    mkdir -p "target/mutants/$package"
+    rm -rf "target/mutants/$package/mutants.out"
+    CARGO_INCREMENTAL=1 cargo mutants --package "$package" --output "target/mutants/$package" {{ args }} \
         -- --profile mutants --no-tests pass || failed=1
-    untested "target/mutants/{{ crate }}" || failed=1
-    server="target/mutants/{{ crate }}/server.log"
-    if ! { server_log "$server" && untested_server "$server"; }; then
+    untested "target/mutants/$package" || failed=1
+    # The Postgres server's own log, where the package's tests needed one
+    if [[ " ${servers[*]-} " == *" postgres "* ]] \
+        && ! { server_log "target/mutants/$package/server.log" \
+            && untested_server "target/mutants/$package/server.log"; }; then
         failed=1
     fi
     exit "$failed"

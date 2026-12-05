@@ -23,17 +23,61 @@ env:
   # mise installs a tool only as mise.lock holds it: its version, download and checksum.
   MISE_LOCKED: "1"
 
-# Each job that runs this workspace's tests runs nextest's `ci` profile (.config/nextest.toml),
-# which lets a failure leave the rest of the run to finish and ends a hung test: `--profile ci`
-# where the recipe hands its arguments to nextest, NEXTEST_PROFILE where cargo-llvm-cov reads
-# `--profile` as its own. The examples are a workspace of their own, without that file.
+# A run runs what its change reaches (ADR 0007): `plan` reads the change and what each package
+# declares, and lists each job's matrix; the checks of the whole repository run whatever the
+# change; and `required`, the one check branch protection requires, passes where each job the
+# plan named passed. Each job that runs the workspace's tests runs nextest's `ci` profile
+# (.config/nextest.toml), which lets a failure leave the rest of the run to finish and ends a hung
+# test. The examples are a workspace of their own, without that file.
 jobs:
+  # The packages, examples and fuzz targets the change reaches, and the matrices of the jobs they
+  # need, which `xtask plan` writes from `cargo metadata` and each package's
+  # `[package.metadata.nurt.ci]`: each package that holds or reads a changed path, and each that
+  # depends on one, dev-dependencies included; everything where the change touches a file every
+  # package's checks read, or a path no rule names. A pull request's checkout is the change merged
+  # into its base, so the base is that merge's first parent; on `main` each push is compared with
+  # the one before, and plans everything where GitHub names no commit before it. The summary shows
+  # the plan as `just affected` prints it.
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      compile: ${{ steps.plan.outputs.compile }}
+      packages: ${{ steps.plan.outputs.packages }}
+      examples: ${{ steps.plan.outputs.examples }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just
+          cache_key_prefix: mise-v1-plan
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - id: plan
+        run: |
+          just --quiet plan "${EVENT}" "${BASE}" github >> "$GITHUB_OUTPUT"
+          {
+            echo '```'
+            just --quiet plan "${EVENT}" "${BASE}" text
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          EVENT: ${{ github.event_name == 'pull_request' && 'pull-request' || 'main' }}
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before || '') }}
+
+  # The static checks of the whole repository, which no package's change narrows: the lockfiles,
+  # STYLE.md and the links to the engine, the example's image, formatting, typos, the engine's
+  # lint, the advisories, the workflows and the scripts. None depends on the runner's system.
   lint:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,14 +87,14 @@ jobs:
         timeout-minutes: 5
         with:
           version: ${{ env.SETUP_MISE_VERSION }}
-          sha256: ${{ runner.os == 'macOS' && env.SETUP_MISE_SHA256_MACOS || env.SETUP_MISE_SHA256_LINUX }}
+          sha256: ${{ env.SETUP_MISE_SHA256_LINUX }}
           github_token: ""
-          install_args: --locked just typos taplo cargo-deny actionlint shellcheck github:taiki-e/cargo-hack
+          install_args: --locked just typos taplo cargo-deny actionlint shellcheck
           cache_key_prefix: mise-v1-lint
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: just checks
+      - run: just global-checks
 
   # The token, which keeps the lookups within GitHub's rate limit, goes to this job alone. It
   # installs `just` and `pinact` as the lockfile holds them and runs them: no build script, proc
@@ -98,21 +142,19 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
 
-  # Linux runs the tests against a Postgres in a container, the default major on `main` and the
-  # oldest and newest supported on a pull request, and in the sandbox nurt ships; the tests fail
-  # where either cannot be had. macOS runs no test that needs a server: its runners have no
-  # container runtime, so the integration tests return early there, and a defect that shows only
-  # on macOS, in code a server test reaches, is one no job here finds.
-  test:
+  # Clippy with every warning an error, rustdoc and cargo-hack over each feature, on each system,
+  # over the packages the change reaches that run on it, twenty a job, each job one build that
+  # shares their dependencies. The first job of a system saves its cache of compile checks.
+  compile:
+    needs: plan
+    if: needs.plan.outputs.compile != '[]'
+    name: compile (${{ matrix.platform }}, ${{ matrix.chunk }})
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(github.event_name == 'pull_request' && '{"include":[{"os":"ubuntu-24.04","postgres":"15"},{"os":"ubuntu-24.04","postgres":"19"},{"os":"macos-15","postgres":"18"}]}' || '{"include":[{"os":"ubuntu-24.04","postgres":"18"},{"os":"macos-15","postgres":"18"}]}') }}
-    runs-on: ${{ matrix.os }}
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.compile) }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
-    env:
-      NURT_POSTGRES_VERSION: ${{ matrix.postgres }}
-      NURT_REQUIRE_POSTGRES: ${{ startsWith(matrix.os, 'ubuntu') && '1' || '' }}
-      NURT_REQUIRE_SANDBOX: ${{ startsWith(matrix.os, 'ubuntu') && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -123,127 +165,52 @@ jobs:
           version: ${{ env.SETUP_MISE_VERSION }}
           sha256: ${{ runner.os == 'macOS' && env.SETUP_MISE_SHA256_MACOS || env.SETUP_MISE_SHA256_LINUX }}
           github_token: ""
-          install_args: --locked just aqua:nextest-rs/nextest/cargo-nextest
-          cache_key_prefix: mise-v1-test
+          install_args: --locked just github:taiki-e/cargo-hack
+          cache_key_prefix: mise-v1-compile
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      # A test that needs the sandbox fails where none can be made, rather than skip.
-      - name: Make a sandbox available
-        if: runner.os == 'Linux'
-        timeout-minutes: 15
-        run: ./.github/sandbox.sh
-      - run: just test --profile ci
+          shared-key: ${{ matrix.platform }}-check
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.save }}
+      - run: |
+          read -r -a packages <<< "${PACKAGES}"
+          just compile-checks "${packages[@]}"
+        env:
+          PACKAGES: ${{ matrix.packages }}
 
-  # Each case of every bench run once, as a test, against a Postgres in a container at the default
-  # major, so a bench that breaks fails the pull request; it fails where the server cannot start.
-  bench-check:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      NURT_POSTGRES_VERSION: "18"
-      NURT_REQUIRE_POSTGRES: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
-        timeout-minutes: 5
-        with:
-          version: ${{ env.SETUP_MISE_VERSION }}
-          sha256: ${{ env.SETUP_MISE_SHA256_LINUX }}
-          github_token: ""
-          install_args: --locked just aqua:nextest-rs/nextest/cargo-nextest
-          cache_key_prefix: mise-v1-bench-check
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: just bench-check --profile ci
-
-  # The destination certified against a Postgres in a container, at the majors the `test` job runs
-  # on Linux, in its three placements: in process, and its binaries spawned in the sandbox nurt
-  # ships and listening over mutual TLS; the certification fails where the server cannot start or
-  # no sandbox can be made. Then the shipped binary, built as a release builds it, is checked to
-  # hold no surface of a test or of certification.
-  certify:
+  # Each package the change reaches, its jobs in a workflow of its own, `package.yml`, with the
+  # rows the plan lists: its tests on each system and major, its certification, its coverage and
+  # its benches. A package's jobs share no build with another's, and a matrix of packages, each
+  # with its own small matrices, stays within GitHub's limit of 256 jobs a matrix.
+  packages:
+    needs: plan
+    if: needs.plan.outputs.packages != '[]'
+    name: ${{ matrix.package }}
     strategy:
       fail-fast: false
       matrix:
-        postgres: ${{ fromJSON(github.event_name == 'pull_request' && '["15","19"]' || '["18"]') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      NURT_POSTGRES_VERSION: ${{ matrix.postgres }}
-      NURT_REQUIRE_POSTGRES: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
-        timeout-minutes: 5
-        with:
-          version: ${{ env.SETUP_MISE_VERSION }}
-          sha256: ${{ env.SETUP_MISE_SHA256_LINUX }}
-          github_token: ""
-          install_args: --locked just aqua:nextest-rs/nextest/cargo-nextest
-          cache_key_prefix: mise-v1-certify
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Make a sandbox available
-        timeout-minutes: 15
-        run: ./.github/sandbox.sh
-      # A test that needs the sandbox fails where none can be made, rather than skip.
-      - run: just certify --profile ci
-        env:
-          NURT_REQUIRE_SANDBOX: "1"
-      - run: just shipped --profile ci
+        include: ${{ fromJSON(needs.plan.outputs.packages) }}
+    uses: ./.github/workflows/package.yml
+    with:
+      package: ${{ matrix.package }}
+      test: ${{ matrix.test }}
+      certify: ${{ matrix.certify }}
+      coverage: ${{ matrix.coverage }}
+      bench: ${{ matrix.bench }}
 
-  # The line and branch coverage of the code that ships, the integration tests among those that
-  # run, against a Postgres in a container at the default major and in the sandbox nurt ships, so
-  # that the tests that spawn a binary run rather than skip. What such a binary runs is not
-  # counted: in the sandbox it can write no coverage profile the run reads. It fails where the
-  # server cannot start or no sandbox can be made, and where either total falls below its limit.
-  coverage:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      NURT_POSTGRES_VERSION: "18"
-      NURT_REQUIRE_POSTGRES: "1"
-      NURT_REQUIRE_SANDBOX: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
-        timeout-minutes: 5
-        with:
-          version: ${{ env.SETUP_MISE_VERSION }}
-          sha256: ${{ env.SETUP_MISE_SHA256_LINUX }}
-          github_token: ""
-          install_args: --locked just aqua:nextest-rs/nextest/cargo-nextest aqua:taiki-e/cargo-llvm-cov
-          cache_key_prefix: mise-v1-coverage
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Make a sandbox available
-        timeout-minutes: 15
-        run: ./.github/sandbox.sh
-      # cargo-llvm-cov's own `--profile` names a build profile, so nextest's is chosen by the
-      # environment.
-      - run: just coverage
-        env:
-          NEXTEST_PROFILE: ci
-
-  # The examples, a workspace of their own: formatted, linted and tested, each example run against
-  # a Postgres in a container at the default major; it fails where the server cannot start. `lint`
-  # checks their lockfile with every workspace's.
+  # The examples the change reaches, a workspace of their own: linted and tested, each run against
+  # its connector's server at its default major. `lint` checks their formatting and their
+  # lockfile with every workspace's. They build into the workspace's target directory, from the
+  # cache of the packages' tests, which they read and do not save.
   examples:
-    runs-on: ubuntu-24.04
+    needs: plan
+    if: needs.plan.outputs.examples != '[]'
+    name: example (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.examples) }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
-    env:
-      NURT_POSTGRES_VERSION: "18"
-      NURT_REQUIRE_POSTGRES: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -258,5 +225,43 @@ jobs:
           cache_key_prefix: mise-v1-examples
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: just examples
+          shared-key: ${{ matrix.platform }}-dev
+          save-if: false
+      - name: Name the server
+        if: matrix.database != ''
+        run: ./.github/server.sh "$DATABASE" "$MAJOR" "$TMPFS"
+        env:
+          DATABASE: ${{ matrix.database }}
+          MAJOR: ${{ matrix.major }}
+          TMPFS: ${{ matrix.tmpfs }}
+      - run: just examples "$EXAMPLE"
+        env:
+          EXAMPLE: ${{ matrix.name }}
+
+  # The check branch protection requires: a matrix the plan writes cannot be required by name.
+  # `required.sh` passes where the plan and the checks of the whole repository passed, the
+  # commits' check on a pull request, and each job the plan named; a job is skipped only where the
+  # plan named none of its rows, and one skipped otherwise, as by a plan that failed, fails it. It
+  # is given whether the plan named rows, not the rows, whose size grows with the packages.
+  required:
+    needs: [plan, lint, pins, commits, compile, packages, examples]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./.github/required.sh
+        env:
+          EVENT: ${{ github.event_name }}
+          PLAN: ${{ needs.plan.result }}
+          LINT: ${{ needs.lint.result }}
+          PINS: ${{ needs.pins.result }}
+          COMMITS: ${{ needs.commits.result }}
+          COMPILE: ${{ needs.compile.result }}
+          COMPILE_PLANNED: ${{ needs.plan.outputs.compile != '[]' }}
+          PACKAGES: ${{ needs.packages.result }}
+          PACKAGES_PLANNED: ${{ needs.plan.outputs.packages != '[]' }}
+          EXAMPLES: ${{ needs.examples.result }}
+          EXAMPLES_PLANNED: ${{ needs.plan.outputs.examples != '[]' }}
