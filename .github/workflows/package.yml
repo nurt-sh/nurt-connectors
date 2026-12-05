@@ -1,0 +1,430 @@
+name: Package
+
+# One package's jobs, as the plan of a run lists them (ADR 0007): `ci.yml` and `nightly.yml` call
+# this once for each package the run reaches, with each job's matrix as JSON, which `xtask plan`
+# wrote from what the package declares in `[package.metadata.nurt.ci]`. An empty list runs no
+# job. No job names a package, a database or a major: a new connector adds its declaration and
+# nothing here.
+on:
+  workflow_call:
+    inputs:
+      package:
+        description: The package, by its name
+        type: string
+        required: true
+      nightly:
+        description: Whether the nightly run calls, whose tests take longer
+        type: boolean
+        default: false
+      test:
+        description: The test job's rows
+        type: string
+        default: "[]"
+      certify:
+        description: The certification job's rows, each checking the shipped binary where it says
+        type: string
+        default: "[]"
+      coverage:
+        description: The coverage job's rows
+        type: string
+        default: "[]"
+      bench:
+        description: The rows of the job that runs each case of each bench once
+        type: string
+        default: "[]"
+      faults:
+        description: The rows of the job that repeats the fault tests
+        type: string
+        default: "[]"
+      soak:
+        description: The soak job's rows
+        type: string
+        default: "[]"
+      fuzz:
+        description: The fuzz targets, a job each
+        type: string
+        default: "[]"
+      mutants:
+        description: The shards of the mutation testing, a job each
+        type: string
+        default: "[]"
+
+# Every job's token can read the repository and nothing else, as the calling workflow's can.
+permissions:
+  contents: read
+
+# A called workflow takes none of its caller's variables: these are `ci.yml`'s.
+env:
+  CARGO_TERM_COLOR: always
+  # The mise release every job installs, and the SHA-256 of its binary on each runner's platform.
+  SETUP_MISE_VERSION: "2026.10.21"
+  SETUP_MISE_SHA256_LINUX: ccfe12d7a62c6fb9def2a20db1f210f13a51de881f21fd8c85db4b6312405d07
+  SETUP_MISE_SHA256_MACOS: b20d30788a819fade398a1cb92aee56c383e3c34324162ec39fb8567dee79ba6
+  # mise installs a tool only as mise.lock holds it: its version, download and checksum.
+  MISE_LOCKED: "1"
+
+# Each row names its runner, its server's database and major, and whether it makes the sandbox
+# nurt ships. `server.sh` names the server in the job's environment and has its tests fail on
+# Linux where it cannot start; a row with a sandbox has a test that needs one fail where none can
+# be made. Each job that runs the workspace's tests runs nextest's `ci` profile
+# (.config/nextest.toml). Every package's jobs of a kind share one cache on each system, so the
+# connectors share their dependencies' builds: `<system>-dev` for the tests, the benches, the
+# faults and the soak, `-certify` and `-coverage`. One row of a run on `main`, which the plan
+# marks, saves each: the first of the package the most packages use.
+jobs:
+  # The package's tests, on each system and at each major of its rows: on Linux, the oldest and
+  # newest the package supports on a pull request, its default on `main`, and every one each
+  # night, the newest with the tests of a server on a tmpfs. macOS's runners have no container
+  # runtime, so the tests that need a server return early there, and a defect that shows only on
+  # macOS, in code a server test reaches, is one no job here finds.
+  test:
+    if: inputs.test != '[]'
+    name: test (${{ matrix.platform }}${{ matrix.database && format(', {0} {1}', matrix.database, matrix.major) || '' }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.test) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ inputs.nightly && 45 || 30 }}
+    env:
+      NURT_REQUIRE_SANDBOX: ${{ matrix.sandbox && '1' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ runner.os == 'macOS' && env.SETUP_MISE_SHA256_MACOS || env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just aqua:nextest-rs/nextest/cargo-nextest
+          cache_key_prefix: mise-v1-test
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: ${{ matrix.platform }}-dev
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.save }}
+      - name: Name the server
+        if: matrix.database != ''
+        run: ./.github/server.sh "$DATABASE" "$MAJOR" "$TMPFS"
+        env:
+          DATABASE: ${{ matrix.database }}
+          MAJOR: ${{ matrix.major }}
+          TMPFS: ${{ matrix.tmpfs }}
+      - name: Make a sandbox available
+        if: matrix.sandbox
+        timeout-minutes: 15
+        run: ./.github/sandbox.sh
+      - run: just test "$PACKAGE" --profile ci
+        env:
+          PACKAGE: ${{ inputs.package }}
+
+  # The package certified at each major of its rows, on Linux: in process, and its binaries
+  # spawned, in the sandbox where its row makes one, and listening over mutual TLS. Then, where
+  # the row says so, the shipped binary, built as a release builds it, is checked to hold no
+  # surface of a test or of certification; nightly leaves that check out.
+  certify:
+    if: inputs.certify != '[]'
+    name: certify (${{ matrix.database && format('{0} {1}', matrix.database, matrix.major) || matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.certify) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      NURT_REQUIRE_SANDBOX: ${{ matrix.sandbox && '1' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ runner.os == 'macOS' && env.SETUP_MISE_SHA256_MACOS || env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just aqua:nextest-rs/nextest/cargo-nextest
+          cache_key_prefix: mise-v1-certify
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: ${{ matrix.platform }}-certify
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.save }}
+      - name: Name the server
+        if: matrix.database != ''
+        run: ./.github/server.sh "$DATABASE" "$MAJOR" "$TMPFS"
+        env:
+          DATABASE: ${{ matrix.database }}
+          MAJOR: ${{ matrix.major }}
+          TMPFS: ${{ matrix.tmpfs }}
+      - name: Make a sandbox available
+        if: matrix.sandbox
+        timeout-minutes: 15
+        run: ./.github/sandbox.sh
+      - run: just certify "$PACKAGE" --profile ci
+        env:
+          PACKAGE: ${{ inputs.package }}
+      - if: matrix.shipped
+        run: just shipped "$PACKAGE" --profile ci
+        env:
+          PACKAGE: ${{ inputs.package }}
+
+  # The line and branch coverage of the package's code that ships, its integration tests among
+  # those that run, at its default major and in the sandbox where its row makes one, so that the
+  # tests that spawn a binary run rather than skip. What such a binary runs is not counted: in the
+  # sandbox it can write no coverage profile the run reads. It fails where either total falls below
+  # the floor the package declares.
+  coverage:
+    if: inputs.coverage != '[]'
+    name: coverage
+    strategy:
+      matrix:
+        include: ${{ fromJSON(inputs.coverage) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      NURT_REQUIRE_SANDBOX: ${{ matrix.sandbox && '1' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ runner.os == 'macOS' && env.SETUP_MISE_SHA256_MACOS || env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just aqua:nextest-rs/nextest/cargo-nextest aqua:taiki-e/cargo-llvm-cov
+          cache_key_prefix: mise-v1-coverage
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: ${{ matrix.platform }}-coverage
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.save }}
+      - name: Name the server
+        if: matrix.database != ''
+        run: ./.github/server.sh "$DATABASE" "$MAJOR" "$TMPFS"
+        env:
+          DATABASE: ${{ matrix.database }}
+          MAJOR: ${{ matrix.major }}
+          TMPFS: ${{ matrix.tmpfs }}
+      - name: Make a sandbox available
+        if: matrix.sandbox
+        timeout-minutes: 15
+        run: ./.github/sandbox.sh
+      # cargo-llvm-cov's own `--profile` names a build profile, so nextest's is chosen by the
+      # environment.
+      - run: just coverage "$PACKAGE"
+        env:
+          PACKAGE: ${{ inputs.package }}
+          NEXTEST_PROFILE: ci
+
+  # Each case of each of the package's benches run once, as a test, at its default major, so a
+  # bench that breaks fails the pull request.
+  bench-check:
+    if: inputs.bench != '[]'
+    name: bench-check
+    strategy:
+      matrix:
+        include: ${{ fromJSON(inputs.bench) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ runner.os == 'macOS' && env.SETUP_MISE_SHA256_MACOS || env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just aqua:nextest-rs/nextest/cargo-nextest
+          cache_key_prefix: mise-v1-bench-check
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: ${{ matrix.platform }}-dev
+          save-if: false
+      - name: Name the server
+        if: matrix.database != ''
+        run: ./.github/server.sh "$DATABASE" "$MAJOR" "$TMPFS"
+        env:
+          DATABASE: ${{ matrix.database }}
+          MAJOR: ${{ matrix.major }}
+          TMPFS: ${{ matrix.tmpfs }}
+      - run: just bench-check "$PACKAGE" --profile ci
+        env:
+          PACKAGE: ${{ inputs.package }}
+
+  # The fault tests, loads under cut connections, restarts, a killed connector and a full disk,
+  # twenty times over at the default major, each time against the one server the recipe starts,
+  # and stopping at the first failure. A fault that lands at a moment of a commit the first run
+  # missed is the finding this repetition is for: it lies in the package's own timing, which no
+  # major changes, so the other majors run these tests once, in `test`. The tests of a server on
+  # a tmpfs run here, as `test` skips them below the newest major.
+  faults:
+    if: inputs.faults != '[]'
+    name: faults
+    strategy:
+      matrix:
+        include: ${{ fromJSON(inputs.faults) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      NURT_REQUIRE_SANDBOX: ${{ matrix.sandbox && '1' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ runner.os == 'macOS' && env.SETUP_MISE_SHA256_MACOS || env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just aqua:nextest-rs/nextest/cargo-nextest
+          cache_key_prefix: mise-v1-test
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: ${{ matrix.platform }}-dev
+          save-if: false
+      - name: Name the server
+        if: matrix.database != ''
+        run: ./.github/server.sh "$DATABASE" "$MAJOR" "$TMPFS"
+        env:
+          DATABASE: ${{ matrix.database }}
+          MAJOR: ${{ matrix.major }}
+          TMPFS: ${{ matrix.tmpfs }}
+      - name: Make a sandbox available
+        if: matrix.sandbox
+        timeout-minutes: 15
+        run: ./.github/sandbox.sh
+      - run: just faults "$PACKAGE" 20 --profile ci
+        env:
+          PACKAGE: ${{ inputs.package }}
+
+  # An hour of the package's soak at its default major: what grows with each commit, as the
+  # destination's connections do, shows only over time. The build has a limit of its own, so a
+  # slow build fails as itself rather than cutting the soak short; the soak's limit holds its
+  # hour, its stop and its read of the tables.
+  soak:
+    if: inputs.soak != '[]'
+    name: soak
+    strategy:
+      matrix:
+        include: ${{ fromJSON(inputs.soak) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ runner.os == 'macOS' && env.SETUP_MISE_SHA256_MACOS || env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just aqua:nextest-rs/nextest/cargo-nextest
+          cache_key_prefix: mise-v1-test
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: ${{ matrix.platform }}-dev
+          save-if: false
+      - name: Name the server
+        if: matrix.database != ''
+        run: ./.github/server.sh "$DATABASE" "$MAJOR" "$TMPFS"
+        env:
+          DATABASE: ${{ matrix.database }}
+          MAJOR: ${{ matrix.major }}
+          TMPFS: ${{ matrix.tmpfs }}
+      - run: just soak-build "$PACKAGE"
+        timeout-minutes: 20
+        env:
+          PACKAGE: ${{ inputs.package }}
+      - run: just --no-deps soak "$PACKAGE" 3600 --profile ci
+        timeout-minutes: 70
+        env:
+          PACKAGE: ${{ inputs.package }}
+
+  # Each of the package's fuzz targets for twenty minutes, from the seeds in fuzz/seeds: a run
+  # keeps no corpus and uploads no crash, so a finding is read from the job's log.
+  fuzz:
+    if: inputs.fuzz != '[]'
+    name: fuzz (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.fuzz) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just github:rust-fuzz/cargo-fuzz
+          cache_key_prefix: mise-v2-fuzz
+      - run: just fuzz "$TARGET" 1200
+        env:
+          TARGET: ${{ matrix.target }}
+
+  # The full mutation pass over the package: its mutants against its own tests, the integration
+  # tests among them, at its default major and, where a test spawns a binary, in the sandbox nurt
+  # ships. A change's mutants run before it merges (`just ready`), which nothing enforces, so a
+  # survivor that reached `main` is found here. The mutants are cut into the shards the package
+  # declares, which run at once; a shard cut off at its limit reports none of its mutants, so the
+  # limit is well above a shard's run. The fault tests are left out of each mutant's run, as
+  # `just mutants-diff` leaves them out: the paths they load keep tests that run.
+  mutants:
+    if: inputs.mutants != '[]'
+    name: mutants (${{ matrix.shard }} of ${{ matrix.shards }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.mutants) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    env:
+      NURT_REQUIRE_SANDBOX: ${{ matrix.sandbox && '1' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just github:sourcefrog/cargo-mutants aqua:nextest-rs/nextest/cargo-nextest aqua:rui314/mold
+          cache_key_prefix: mise-v1-mutants
+      - name: Name the server
+        if: matrix.database != ''
+        run: ./.github/server.sh "$DATABASE" "$MAJOR" "$TMPFS"
+        env:
+          DATABASE: ${{ matrix.database }}
+          MAJOR: ${{ matrix.major }}
+          TMPFS: ${{ matrix.tmpfs }}
+      - name: Make a sandbox available
+        if: matrix.sandbox
+        timeout-minutes: 15
+        run: ./.github/sandbox.sh
+      # Each mutant at once copies the tree and builds it whole, more than the runner leaves free
+      # on the disk `/tmp` lies on; the toolchains no step uses give it back.
+      - name: Free the disk the mutants' builds take
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h / /tmp
+      # Two mutants at once on four cores, each tested on two threads, and linked by mold.
+      - run: just mutants "$PACKAGE" --shard "$SHARD/$SHARDS" -j 2
+        env:
+          PACKAGE: ${{ inputs.package }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ matrix.shards }}
+          NEXTEST_TEST_THREADS: "2"
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
