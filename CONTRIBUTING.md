@@ -33,11 +33,28 @@ at that commit, and applies here as it does there. This file holds what is this 
   - the server's own log for the run, read from its container, holds "terminated by signal",
     "could not resize shared memory segment", "out of shared memory", "too many clients
     already", "No space left on device" or "in recovery mode";
-  - the run left no baseline log, a log cannot be read, or the recipe started no server whose
-    log it can read, as where `NURT_TEST_POSTGRES_URL` names one.
+  - the run left no baseline log, a log cannot be read, or, where its tests need a Postgres
+    server, the recipe started none whose log it can read, as where `NURT_TEST_POSTGRES_URL`
+    names one.
 
   The run is then not evidence: find the cause, and run it again. `just untested-check` checks
   the scans.
+- CI runs what a change reaches ([ADR 0007](docs/adr/0007-ci-runs-what-a-change-reaches.md)):
+  each package holding or reading a changed path and each built on one, with the checks of the
+  whole repository, or everything where the change touches a file every package's checks read.
+  `just affected [base] [head]` prints what your change reaches, the jobs a pull request runs for
+  it and the recipes that run the same: each recipe that runs tests takes packages, by name, by
+  connector or as `testkit` (`just test postgres`, `just certify postgres`), and runs every
+  package that has its part where none is named. A word after the packages that names none is
+  refused, so a mistyped name runs nothing rather than every package: a test's name goes to
+  nextest after `--` or in `-E`. Every package declares what CI runs for it in its manifest's
+  `[package.metadata.nurt.ci]`, which the plan reads, `platforms` and `sandbox` always; a new
+  connector adds its table and changes no workflow. A change under `python/` fails the plan until
+  a workflow runs the Python connectors' checks. Branch protection requires one check, `required`,
+  which passes where every job the plan named passed.
+- The recipes run in bash 3.2 or later, the one macOS ships among them: they use nothing bash 4
+  added, such as `mapfile`, and expand an array that may be empty as `${a[@]+"${a[@]}"}`, as
+  `set -u` in bash 3.2 refuses an empty one. `bench`, which runs on Linux alone, is the exception.
 - Variables steer the tests that need more than a build. `NURT_REQUIRE_POSTGRES=1` and
   `NURT_REQUIRE_SANDBOX=1` make a test fail, not skip, where no database or sandbox can be had.
   `NURT_CHECK_SHIPPED=1` runs the check of the shipped binary, which builds a release.
@@ -54,14 +71,16 @@ at that commit, and applies here as it does there. This file holds what is this 
   `docker inspect`'s `State.OOMKilled`, or the `oom_kill` count in the `memory.events` of the
   container's cgroup, says whether a process was killed.
   `NURT_SOAK_SECONDS` is how long `just soak` loads, a minute where it is unset; the suite
-  leaves the soak out, and nightly runs it for an hour. Where each is set: CI sets
-  `NURT_REQUIRE_POSTGRES` on Linux, `NURT_REQUIRE_SANDBOX` for `test` on Linux, `certify` and
-  `coverage`, `NURT_POSTGRES_VERSION` in each job that starts a server, `NURT_CHECK_SHIPPED`
-  through `just shipped` and `NURT_CHECK_BENCHES` through `just bench-check`; nightly sets
-  `NURT_REQUIRE_POSTGRES`, `NURT_REQUIRE_SANDBOX` and `NURT_POSTGRES_VERSION` for every major from
-  15 to 19, never `NURT_CHECK_SHIPPED` or `NURT_CHECK_BENCHES`, and `NURT_TEST_POSTGRES_TMPFS` in
-  its fault job, which repeats the fault tests twenty times (`just faults`), and in its test job
-  of the newest major. By hand, none is set, and a test that cannot run skips.
+  leaves the soak out, and nightly runs it for an hour. Where each is set: CI sets, in each job
+  that starts a server, the variables of the database its package declares, from the plan's row
+  (`.github/server.sh`): `NURT_POSTGRES_VERSION`, and `NURT_REQUIRE_POSTGRES` on Linux; it sets
+  `NURT_REQUIRE_SANDBOX` in a package's test, certification and coverage jobs on Linux where the
+  package declares the sandbox, as Postgres does, `NURT_CHECK_SHIPPED` through `just shipped` and
+  `NURT_CHECK_BENCHES` through `just bench-check`; nightly sets `NURT_REQUIRE_POSTGRES`,
+  `NURT_REQUIRE_SANDBOX` and `NURT_POSTGRES_VERSION` for every major from 15 to 19, never
+  `NURT_CHECK_SHIPPED` or `NURT_CHECK_BENCHES`, and `NURT_TEST_POSTGRES_TMPFS` in its fault jobs,
+  which repeat the fault tests twenty times (`just faults`), and in its test jobs of the newest
+  major. By hand, none is set, and a test that cannot run skips.
 - Three variables name a server and a runtime of your own. `NURT_TEST_POSTGRES_URL` is the
   superuser's URL of a server the tests use in place of a container, and `NURT_TEST_POSTGRES_CA`,
   which it needs, is the path of the PEM file of the CA the server's certificate is signed by;
