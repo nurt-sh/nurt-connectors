@@ -282,3 +282,105 @@ shown here. Its cases are measured again when the pin moves to the fix. The chan
 in bare, not by the destination's first commit of a million changes, which at the pin does not
 finish in minutes; a change stream's first load, a million changes into an empty table through the
 destination, is measured once the fix lands.
+
+## Planned: loading at once
+
+Not measured yet: the cases are in the bench, `just bench-check` runs each once as a test, and the
+rules that will read their figures are written here first. Each appends the million rows of
+`append/1000000/once` in N shares at once, N = 1, 2, 4 and 8, share `k` holding every N-th batch
+from the `k`-th, each pipeline committing once. The bench's module doc holds the whole method.
+
+| Case | What a run times | Baseline |
+|---|---|---|
+| `parallel/tables/N` | One session creates a table of each share and opens a table writer of each, in turn; each table writer writes and flushes on a task of its own, all at once; one commit | `bare-copy/tables/N` |
+| `parallel/writers/N` | The same into one table: a table writer of each share | `bare-copy/one-table/N` |
+| `parallel/pipelines/N` | N pipelines at once, each with its own destination, session, table and table writer, none waiting for another | `bare-copy/tables/N` |
+| `bare-copy/tables/N` | N clients, each one transaction with one binary `COPY` of its share into a plain table of its own, all at once, connected and their tables made before the timer | |
+| `bare-copy/one-table/N` | The same into one plain table | |
+
+- **What they show, and do not.** The destination is driven through its API with the concurrency
+  the engine gives it, a task a table writer, so these cases measure the destination and
+  Postgres. They do not show how the engine routes writes to its writers: today it sends stream
+  `i` to writer `2i mod W`, W = 4 on the four performance cores, so `parallel/tables/4` measures
+  what the engine gives once that is fixed. At N = 8 the cases overstate what the engine gives on
+  four cores, routing fixed or not: with W = 4 it flushes at most four table writers at once, and
+  a stream of eight partitions shares four table writers, so `parallel/tables/8` and
+  `parallel/writers/8` are what it gives only where a pipeline sets its writers to eight or the
+  host has eight cores. The bench's runtime, which checks and encodes each flush's rows, has four
+  workers on the performance cores, where the engine's runtime in process has two there.
+- **Readings.** Each case prints its setup, staging and commit apart. For several pipelines the
+  setup and the commit are each the longest among them, and the staging is the span from the
+  first pipeline's end of setup to the last one's last flush; the parts overlap. Each table
+  writer's first flush dials its pooled connection inside the staging, where the bare clients
+  connect before their time. Every case prints the WAL and checkpoints of a run, the bench's CPU
+  time, the most anonymous and shared memory the server's container held, its memory events, and
+  the bench process's peak resident set. Each destination case prints its staging table's indexes.
+- **The rig changed.** The figures above were measured with no memory limit and no readings
+  beside them. Now the bench server has a 6 GiB limit, and every run, those of the seven cases
+  above too, loads beside a 10 ms sampler of the server's memory, a task of the bench's runtime
+  reading the cgroup's files, and an idle admin connection on the run's database, which reads the
+  WAL before and after. Their cost is not measured: by reasoning, the sampler takes well under 1 %
+  of one core. These cases compare N > 1 only with N = 1 of the same rounds. The planned run
+  repeats two of the seven cases above, `append/1000000/once` and `bare-copy/1000000`, and a
+  figure above is set beside the new ones only where the same rounds' figures of those two match
+  it; the other five figures above stand for the rig without a limit or readings until a full run
+  replaces them.
+- **When, and with what.** The run follows the order ruling R92 gives: engine round 3, the move of
+  the engine's pin, the outcome of the staged index's design (R94), then 19c. The record names,
+  beside its figures, the engine's commit the bench was built at and the staging table's indexes
+  the bench prints, and each rule below is read with those.
+- **Running.** `just bench destination 0-3 'parallel/|bare-copy/|append/1000000/once' 4-11`,
+  three rounds as above. At N = 8 the server's eight CPUs are expected to be all busy.
+- **Guard.** A run fails where the container's limit killed one of the server's processes since
+  its case began. Timed, it also fails where the server held more than half its limit or the bench
+  more than 2 GiB, which would mean the model of memory behind these cases is wrong, and the bench
+  does not start where it cannot read the server's memory and limit.
+- **The publish's plan.** Run once as a test, `parallel/tables/1` prints Postgres's plans of its
+  commit's publish, the destination's `INSERT … SELECT` from staging, as the commit plans it and
+  with index scans off beside the `SELECT` alone, and fails where the publish plans a `Gather`.
+  Captured once, on the test server of Postgres 18, 2026-12-05, `COSTS OFF`. As the commit plans
+  it, an index scan of the staged index, the staging table being never analyzed:
+
+  ```text
+  Insert on events_0
+    ->  Index Scan using _nurt_staged___nurt_staging__events_0 on _nurt_staging__events_0
+          Index Cond: ((_nurt_pipeline = 'bench'::text) AND (_nurt_epoch = 1) AND (_nurt_segment >= 1000) AND (_nurt_segment <= 1099))
+          Filter: (_nurt_generation IS NULL)
+  ```
+
+  With index scans off, the `SELECT` alone plans two parallel workers, and the publish none:
+
+  ```text
+  Gather
+    Workers Planned: 2
+    ->  Parallel Seq Scan on _nurt_staging__events_0
+          Filter: ((_nurt_generation IS NULL) AND (_nurt_segment >= 1000) AND (_nurt_segment <= 1099) AND (_nurt_pipeline = 'bench'::text) AND (_nurt_epoch = 1))
+
+  Insert on events_0
+    ->  Seq Scan on _nurt_staging__events_0
+          Filter: ((_nurt_generation IS NULL) AND (_nurt_segment >= 1000) AND (_nurt_segment <= 1099) AND (_nurt_pipeline = 'bench'::text) AND (_nurt_epoch = 1))
+  ```
+
+**Decision rules.** Each compares figures of the same rounds, at the same engine commit and
+staging index, a case's figure the median of its rounds.
+
+- A case's scaling efficiency at N is its rows a second at N over N times its rows a second at
+  N = 1, read beside its baseline's at the same N.
+- The engine is asked to spread one partition's writes for a table over several writers only if
+  `parallel/writers/4` moves at least 1.3 times the rows a second of `parallel/writers/1`, the
+  ranges of their rounds apart.
+- The destination splits one table writer's flush over several connections only if that rule
+  passes and the engine declines to spread the writes on the engine's own merits.
+- Several pipelines become the documented way to load much data fast only if
+  `parallel/pipelines/4` moves at least 1.5 times the rows a second of `parallel/tables/4`, the
+  ranges of their rounds apart.
+- A case is profiled by its server's wait events before anything is built on it where its staging
+  at N = 4 scales under half as well as its baseline: its staging time at N = 1 over N = 4, against
+  its baseline's whole time at N = 1 over N = 4. Its commit and setup do not scale, so its share of
+  its baseline falls with N anyway. Where the baseline's own figure is under 2, the rig is examined
+  first, the path to the server among it, since a baseline that does not scale lets any staging
+  pass.
+- The commit is taken as independent of N while the commit of `parallel/tables/N` and of
+  `parallel/writers/N` at no N has the range of its rounds apart from the same case's at N = 1;
+  where one has, the commit is examined before any rule above is applied. That a commit runs on
+  one backend rests on the plan above, with no `Gather`, not on these times.

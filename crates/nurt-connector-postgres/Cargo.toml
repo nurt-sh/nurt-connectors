@@ -35,8 +35,9 @@ name = "nurt-connector-postgres"
 name = "nurt-connector-postgres-certify"
 required-features = ["certify"]
 
-# The destination's appends, merge and changes, each beside its bare baseline: `just bench
-# destination` times them, and `just bench-check` runs each once as a test.
+# The destination's appends, merge and changes, and its appends in shares at once, each beside its
+# bare baseline: `just bench destination` times them, and `just bench-check` runs each once as a
+# test.
 [[bench]]
 name = "destination"
 harness = false

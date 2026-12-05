@@ -10,8 +10,9 @@ use bytes::Bytes;
 use connectors_testkit::Database;
 use futures_util::SinkExt as _;
 use nurt_connector::{
-    CommitKey, CommitMeta, ConnectContext, Destination, LogicalType, OpenContext, OpenedSession,
-    PipelineId, SegmentId, SegmentSet, TableChange, TableRef, TableSchema, destination_factory,
+    CommitKey, CommitMeta, ConnectContext, Destination, DestinationWriter, Epoch, LogicalType,
+    OpenContext, OpenedSession, PipelineId, SegmentId, SegmentSet, TableChange, TableRef,
+    TableSchema, destination_factory,
 };
 use nurt_connector_postgres::PostgresDestination;
 use serde_json::json;
@@ -19,8 +20,8 @@ use tokio_postgres::{Client, NoTls, Transaction};
 
 use crate::rows::TABLE;
 
-/// The pipeline every session belongs to.
-const PIPELINE: &str = "bench";
+/// The pipeline every session belongs to, but those of several pipelines loading at once.
+pub(crate) const PIPELINE: &str = "bench";
 
 /// The staging table a bare baseline copies into before it upserts.
 pub(crate) const STAGING: &str = "staging";
@@ -36,8 +37,8 @@ pub(crate) enum Commits {
 }
 
 /// The destination, loading into `database` in the clear, as the bare baselines' client reaches
-/// it.
-async fn destination(database: &Database) -> Box<dyn Destination> {
+/// it, with its default writers, eight: a pool of eight connections beside its sessions'.
+pub(crate) async fn destination(database: &Database) -> Box<dyn Destination> {
     let config = json!({
         "host": database.host,
         "port": database.port,
@@ -53,15 +54,15 @@ async fn destination(database: &Database) -> Box<dyn Destination> {
         .expect("the destination connects")
 }
 
-/// A session of the bench's pipeline, and the key of the commit that landed last.
-struct Session {
+/// A session of a pipeline, and the key of the commit that landed last.
+pub(crate) struct Session {
     opened: OpenedSession,
     landed: Option<CommitKey>,
 }
 
 impl Session {
-    async fn open(destination: &dyn Destination) -> Self {
-        let pipeline = PipelineId::parse(PIPELINE).expect("a pipeline id");
+    pub(crate) async fn open(destination: &dyn Destination, pipeline: &str) -> Self {
+        let pipeline = PipelineId::parse(pipeline).expect("a pipeline id");
         let opened = destination
             .open(&OpenContext { pipeline })
             .await
@@ -70,8 +71,35 @@ impl Session {
         Self { opened, landed }
     }
 
+    /// Creates `table` with `schema`.
+    pub(crate) async fn create(&mut self, table: &TableRef, schema: &TableSchema) {
+        let create = TableChange::Create {
+            table: table.clone(),
+            schema: schema.clone(),
+        };
+        self.opened
+            .session
+            .apply_schema(&create)
+            .await
+            .expect("the table is created");
+    }
+
+    /// The epoch the session's open set.
+    pub(crate) const fn epoch(&self) -> Epoch {
+        self.opened.epoch
+    }
+
+    /// A table writer of `table`.
+    pub(crate) async fn writer(&mut self, table: &TableRef) -> Box<dyn DestinationWriter> {
+        self.opened
+            .session
+            .writer(table)
+            .await
+            .expect("a table writer opens")
+    }
+
     /// Commits `segments`, which the session's table writers staged and flushed.
-    async fn commit(&mut self, segments: SegmentSet) {
+    pub(crate) async fn commit(&mut self, segments: SegmentSet) {
         let meta = CommitMeta {
             key: CommitKey {
                 epoch: self.opened.epoch,
@@ -111,25 +139,11 @@ pub(crate) async fn load(
         Commits::Every(batches) => batches,
     };
     let started = Instant::now();
-    let mut session = Session::open(destination.as_ref()).await;
+    let mut session = Session::open(destination.as_ref(), PIPELINE).await;
     if let Some(schema) = schema {
-        let create = TableChange::Create {
-            table: table.clone(),
-            schema: schema.clone(),
-        };
-        session
-            .opened
-            .session
-            .apply_schema(&create)
-            .await
-            .expect("the table is created");
+        session.create(table, schema).await;
     }
-    let mut writer = session
-        .opened
-        .session
-        .writer(table)
-        .await
-        .expect("a table writer opens");
+    let mut writer = session.writer(table).await;
     let firsts = (first..).step_by(every.max(1));
     for (first, chunk) in firsts.zip(batches.chunks(every.max(1))) {
         let mut segments = Vec::with_capacity(chunk.len());
@@ -147,17 +161,17 @@ pub(crate) async fn load(
     started.elapsed()
 }
 
-/// How many commits of the bench's pipeline landed in `database`, and the rows the last of them
-/// published, as the destination's fence row holds them, read as its superuser.
+/// How many commits of `pipeline` landed in `database`, and the rows the last of them published,
+/// as the destination's fence row holds them, read as its superuser.
 ///
 /// The bench numbers its commits from 1, each one past the last that landed, and the destination
 /// lands a commit only where the key it expects landed is the key that did, so the place of the
 /// last is how many landed.
-pub(crate) async fn landed(database: &Database) -> (usize, usize) {
+pub(crate) async fn landed(database: &Database, pipeline: &str) -> (usize, usize) {
     let admin = database.admin().await;
     let fence = "SELECT landed_seq, landed_rows FROM _nurt_epochs WHERE pipeline = $1";
     let row = admin
-        .query_one(fence, &[&PIPELINE])
+        .query_one(fence, &[&pipeline])
         .await
         .expect("the pipeline has a fence row");
     let number = |column: usize| {
@@ -168,7 +182,7 @@ pub(crate) async fn landed(database: &Database) -> (usize, usize) {
 }
 
 /// A client of `database` as its role, in the clear as the destination reaches it here.
-async fn client(database: &Database) -> Client {
+pub(crate) async fn client(database: &Database) -> Client {
     let (client, connection) = tokio_postgres::Config::new()
         .host(&database.host)
         .port(database.port)
@@ -184,7 +198,7 @@ async fn client(database: &Database) -> Client {
 
 /// Sends `data`, one binary `COPY` of `columns`, into `table`, in messages as the destination
 /// sends them.
-async fn copy_in(
+pub(crate) async fn copy_in(
     tx: &Transaction<'_>,
     table: &str,
     columns: &[(String, LogicalType)],
@@ -277,10 +291,11 @@ pub(crate) fn declared(logical: &LogicalType) -> &'static str {
     }
 }
 
-/// Creates a bare baseline's plain table in `database`, of `columns`, keyed by `id` with an empty
-/// staging table beside it where `keyed`, and copies `data` into it where there is some.
+/// Creates a bare baseline's plain table `table` in `database`, of `columns`, keyed by `id` with
+/// an empty staging table beside it where `keyed`, and copies `data` into it where there is some.
 pub(crate) async fn bare_table(
     database: &Database,
+    table: &str,
     columns: &[(String, LogicalType)],
     keyed: bool,
     data: Option<&Bytes>,
@@ -293,7 +308,7 @@ pub(crate) async fn bare_table(
     let mut client = client(database).await;
     let tx = client.transaction().await.expect("a transaction starts");
     let key = if keyed { ", PRIMARY KEY (id)" } else { "" };
-    let create = format!("CREATE TABLE \"{TABLE}\" ({listed}{key})");
+    let create = format!("CREATE TABLE \"{table}\" ({listed}{key})");
     tx.batch_execute(&create)
         .await
         .expect("the table is created");
@@ -304,7 +319,7 @@ pub(crate) async fn bare_table(
             .expect("the staging table is created");
     }
     if let Some(data) = data {
-        copy_in(&tx, TABLE, columns, data).await;
+        copy_in(&tx, table, columns, data).await;
     }
     tx.commit().await.expect("the tables commit");
 }

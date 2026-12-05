@@ -159,6 +159,11 @@ fn merge_sequence(segment: u64, rows: usize) -> ArrayRef {
 
 /// The table every case loads into, written as `written` says.
 pub(crate) fn table(written: Written) -> TableRef {
+    named(TABLE, written)
+}
+
+/// The table `name`, written as `written` says.
+pub(crate) fn named(name: &str, written: Written) -> TableRef {
     let key = |changes: Option<ChangeColumns>| MergeKey {
         columns: vec!["id".into()],
         seq: SEQ_COLUMN.into(),
@@ -181,8 +186,8 @@ pub(crate) fn table(written: Written) -> TableRef {
         }))),
     };
     TableRef {
-        path: TablePath::new([TABLE]).expect("a table path"),
-        name: TABLE.into(),
+        path: TablePath::new([name]).expect("a table path"),
+        name: name.into(),
         version: SchemaVersion(1),
         generation: None,
         merge,
