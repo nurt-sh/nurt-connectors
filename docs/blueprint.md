@@ -30,68 +30,67 @@ opened by its four spikes.
 
 Copy the layout and the checks, then each line's files in turn:
 
-- the workspace, its lints, `justfile`, `mise.toml`, `deny.toml` and the workflows, which mirror
-  the engine's, with `STYLE.md` checked against the engine's at the commit the workspace names;
+- the workspace, its lints, `justfile`, `mise.toml`, `deny.toml`, `xtask` and the workflows,
+  which mirror the engine's, with `STYLE.md` checked against the engine's at the commit the
+  workspace names;
 - `crates/connectors-testkit`, which holds only what a second connector would also use, and
   takes a module of its own for another system's server;
 - a crate cut as [ADR 0002](adr/0002-one-crate-a-connector.md) says, its tests where they reach
-  what they test;
+  what they test, and its manifest's `[package.metadata.nurt.ci]`, which is all the workflows
+  read of it (below);
 - an example in `examples/rust`, its README's console block checked by its test;
 - a guide in `docs/connectors/<name>`, its type table checked by a test.
 
 A connector meets the checklist line by line, and a line it cannot meet is a gap to close,
 named here, not a line to drop.
 
-### What names this connector outside `crates/`
+### What a connector declares, and what still names Postgres
 
-A crate added beside `nurt-connector-postgres` gets the generic gates without a change:
-formatting, lints, `deny`, `coverage`, `bench`, `bench-check`, `mutants-diff`, `mutants` and the
-engine's lint all read every crate of the workspace. These name Postgres, or its crate, and do
-not reach a second connector until each is changed:
+A crate added beside `nurt-connector-postgres` declares what CI runs for it in its manifest's
+`[package.metadata.nurt.ci]` ([ADR 0007](adr/0007-ci-runs-what-a-change-reaches.md)), and changes
+no workflow: `xtask plan` reads the table of each package a change reaches, and the pull-request
+and nightly workflows run its jobs through `package.yml`. Postgres's table is the one to copy: the
+systems its tests run on and whether in the sandbox, which every table says, its database and the
+majors it supports, the nextest arguments that select its certification, its shipped binary's
+check, its faults and its soak, its coverage floors, its mutants' shards and its fuzz targets. Its
+guide needs no line: a change under `docs/connectors/<name>/` reaches the connector of that name,
+and `inputs` names any other path a connector's tests read, each of which must exist. A bench needs
+no line either: a crate with a bench target runs `bench-check`. The plan refuses a package that
+declares no table or leaves out `platforms` or `sandbox`, an input the repository does not have, a
+fuzz target that no package or two declare, a target `fuzz/` does not have, and, until a workflow
+runs their checks, a change under `python/`; `just affected` prints what a change reaches, and
+runs.
 
-- **Recipes** (`justfile`). `certify`, `shipped`, `faults`, `soak` and `soak-build` name
-  `-p nurt-connector-postgres` and its `--test it`, `certify` and `shipped` its
-  `--features certify`, and `faults` the testkit's own test of a server on a tmpfs beside the
-  destination's `faults::`. A second crate's `shipped::` test never runs, since
-  `NURT_CHECK_SHIPPED=1` is set only by `just shipped`, which names Postgres's crate alone. Its
-  certification never runs in `just certify` or CI's `certify` job, which certify Postgres's crate
-  alone. Its faults are never repeated, since `just faults`, which nightly runs 20 times, names
-  Postgres's crate alone, and its soak never runs, since `just soak` does too. Add its own line to
-  each, or make the recipe loop over `crates/nurt-connector-*`. `fuzz` gives the options of the two
-  Postgres targets that need them (`postgres_copy_decode`, `postgres_login`); another target's
-  options go beside them. `compose-check` compares the example's `compose.yaml` with the testkit's
-  Postgres images.
-- **A server.** `test`, `faults`, `soak`, `certify`, `examples`, `bench-check`, `coverage`,
-  `mutants` and `mutants-diff` source `scripts/postgres-server.sh`, which has the testkit's binary
-  start one Postgres for the run. A system with a server of its own needs a module in
-  `crates/connectors-testkit` that starts it, as `postgres` does (container runtime, images by
-  digest, a certificate for TLS, a cleanup that outlives a killed process), and a script like that
-  one, sourced by the same recipes for its tests; with two servers, one script that starts both, or
-  recipes that start the one a crate names.
-- **CI** (`.github/workflows/ci.yml`). The `test` job's matrix is Postgres majors
-  (`NURT_POSTGRES_VERSION`); `certify` runs `just certify` and `just shipped` on those majors;
-  `bench-check`, `coverage` and `examples` start Postgres at the default. A second system's
-  versions are another matrix, its server another variable, and each job sets
-  `NURT_REQUIRE_POSTGRES` for the database it must have. macOS runs no test that needs a server,
-  since its runners have no container runtime, so a defect that shows only there, in code a
-  server test reaches, is found by no job; `just test` on a Mac with a container runtime runs
-  them.
-- **Nightly** (`.github/workflows/nightly.yml`). `test` runs every Postgres major, 15 to 19, with
-  `just test` and `just certify`, and the two tests of a server on a tmpfs at 19
-  (`NURT_TEST_POSTGRES_TMPFS`); `faults` runs `just faults 20` at the default major and takes
-  both tmpfs tests with `NURT_TEST_POSTGRES_TMPFS`; `soak` runs `just soak 3600`, an hour of the
-  destination's `soak::` test at the default major, after `just soak-build` under a limit of its
-  own; `fuzz` lists the three Postgres targets; `mutants` lists the crate and eight shards of it,
-  which a larger crate raises; `report` names every job in its `needs`. A new crate adds its
-  entries to each.
+The recipes take the crate by its name or its connector's, as `just test <name>` and
+`just certify <name>`, refuse a name that is no package's, and read the same table, so none names
+a connector's crate. These still name Postgres, or its crate, and a second connector changes them
+where it needs to:
+
+- **Recipes** (`justfile`). `fuzz` gives the options of the two Postgres targets that need them
+  (`postgres_copy_decode`, `postgres_login`); another target's options go beside them.
+  `compose-check` compares the example's `compose.yaml` with the testkit's Postgres images.
+- **A server.** Each recipe that runs tests starts, through `scripts/select.sh`, one server of
+  each database the packages it runs declare, with `scripts/<database>-server.sh`;
+  `postgres-server.sh` has the testkit's binary start Postgres for the run. A system with a server
+  of its own needs a module in `crates/connectors-testkit` that starts it, as `postgres` does
+  (container runtime, images by digest, a certificate for TLS, a cleanup that outlives a killed
+  process), a binary of the testkit's named after it, `connectors-testkit-<database>`, which
+  `soak-build` builds ahead of the soak, a script named after its database, whose trap on the
+  recipe's exit keeps the one `postgres-server.sh` sets, and the declarations that name it. Its
+  variables take the database's
+  name, `NURT_<DATABASE>_VERSION`, `NURT_REQUIRE_<DATABASE>` and `NURT_TEST_<DATABASE>_TMPFS`,
+  which `.github/server.sh` sets in CI from the plan's rows.
+- **CI.** No job names a connector, a database or a major. macOS runs no test that needs a
+  server, since its runners have no container runtime, so a defect that shows only there, in
+  code a server test reaches, is found by no job; `just test` on a Mac with a container runtime
+  runs them.
 - **Configuration.** `.cargo/mutants.toml` excludes the testkit and
   `crates/nurt-connector-postgres/tests/bin/panicking.rs`, the binary that panics for the secret
-  scan: a connector with such a binary excludes its own. `justfile`'s `coverage` leaves out
-  `/crates/connectors-testkit/` by regular expression. `.config/nextest.toml` names the crate in
+  scan: a connector with such a binary excludes its own. `.config/nextest.toml` names the crate in
   the filters of its overrides, the soak's, the shipped check's and the longest tests' limits,
   and in the `mutants` profile's `default-filter`, which leaves the fault tests out; its `server`
   group runs at most 24 tests at once, sized to the one server's 500 connections at some twenty
   a test, which a connector whose tests hold more lowers. `deny.toml`, `mise.toml` and
   `rust-toolchain.toml` name no connector.
-- **Documents.** The README's connectors table and commands, and CONTRIBUTING's variables, which
-  name Postgres's.
+- **Documents.** The README's connectors table, and CONTRIBUTING's variables, which name
+  Postgres's.

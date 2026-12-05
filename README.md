@@ -33,17 +33,19 @@ Install the tools with `mise install --locked`, then:
 |---|---|
 | `just lint` | the lockfiles, `STYLE.md` and the documents' links to the engine against the pin, the example's image against the testkit's, rustfmt, taplo, typos, the engine's own lint, clippy, cargo-deny, rustdoc, cargo-hack over each feature, actionlint, shellcheck, and `committed` over the branch |
 | `just pins` | that each action in the workflows is pinned to the commit of the version beside it |
-| `just test` | unit, integration and doc tests |
-| `just faults` | the fault tests, repeated (20 times by default), stopping at the first failure |
-| `just soak [seconds]` | one pipeline following a growing log into an append table and a merge table, for a minute by default (`NURT_SOAK_SECONDS`), its connections held to its writers' and session's and every offset landed once; nightly runs it for an hour |
-| `just bench-check` | each case of every bench run once, as a test |
+| `just affected [base] [head]` | what a change against `base` (`main` by default) reaches, the jobs a pull request runs for it, and the recipes that run the same by hand |
+| `just compile-checks [packages]` | clippy, rustdoc and cargo-hack over each feature, of the packages named or of every one |
+| `just test [packages]` | unit, integration and doc tests, of the packages named, such as `postgres` or `testkit`, or of every one |
+| `just faults [packages] [times]` | the fault tests, repeated (20 times by default), stopping at the first failure |
+| `just soak [packages] [seconds]` | one pipeline following a growing log into an append table and a merge table, for a minute by default (`NURT_SOAK_SECONDS`), its connections held to its writers' and session's and every offset landed once; nightly runs it for an hour |
+| `just bench-check [packages]` | each case of every bench run once, as a test |
 | `just bench <name>` | a bench timed as its record is, the record written under `target/bench`; it refuses above a one-minute load average of 1.0 |
-| `just certify` | the engine's certification of the Postgres destination: in process, and its binary spawned and listening over mutual TLS |
-| `just shipped` | that the shipped binary, built as a release builds it, holds no surface of a test or of certification |
-| `just examples` | the examples' workspace: its formatting, clippy and docs, and each example run as its README shows |
-| `just coverage` | line and branch coverage, held to the engine's limits |
+| `just certify [packages]` | the engine's certification of each connector, the Postgres destination's: in process, and its binary spawned and listening over mutual TLS |
+| `just shipped [packages]` | that each shipped binary, built as a release builds it, holds no surface of a test or of certification |
+| `just examples [examples]` | the examples' workspace: clippy and docs, and each example run as its README shows |
+| `just coverage [packages]` | line and branch coverage of each connector's code, held to the floors it declares |
 | `just mutants-diff` | mutation testing of the change, files not yet added included |
-| `just mutants <crate>` | mutation testing of a whole crate, which nightly runs in shards |
+| `just mutants <package>` | mutation testing of a whole crate, which nightly runs in shards |
 | `just fuzz <target> [seconds]` | one fuzz target, from its corpus and seeds, for a number of seconds (60 by default); needs nightly Rust and `cargo-fuzz` |
 | `just ci` | everything the pull-request workflow runs: lint, pins, test, bench-check, certify, shipped, examples and coverage |
 | `just ready` | before a push: `just ci` and mutants-diff |
