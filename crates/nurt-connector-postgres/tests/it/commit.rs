@@ -4,6 +4,7 @@ mod faults;
 mod locks;
 mod merges;
 mod refusals;
+mod widths;
 
 use std::sync::Arc;
 use std::time::SystemTime;
