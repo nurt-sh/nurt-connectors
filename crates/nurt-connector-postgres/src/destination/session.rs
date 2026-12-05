@@ -6,6 +6,7 @@
 //! waiting for each other on it is the order of locks [`serialize_pipeline`] documents.
 
 mod commit;
+mod identities;
 pub(super) mod owners;
 mod publications;
 #[cfg(test)]
@@ -302,7 +303,8 @@ async fn applied(tx: &Tx<'_>, change: &TableChange, plan: &[Statement]) -> Resul
 }
 
 impl PostgresSession {
-    /// Creates the catalog where it is missing, increments `pipeline`'s epoch and reads its last
+    /// Gives the tables of `pipeline` a database made before an identity where it can, then
+    /// creates the catalog where it is missing, increments `pipeline`'s epoch and reads its last
     /// commit that landed, its state and the tables it owns, on `client`, which the session keeps.
     pub(super) async fn open(
         mut client: Client,
@@ -312,6 +314,14 @@ impl PostgresSession {
         pipeline: PipelineId,
     ) -> Result<Opened<Self>> {
         let kept = staging.statements();
+        Box::pin(identities::identify(
+            &mut client,
+            &kept,
+            &planner,
+            schema,
+            &pipeline,
+        ))
+        .await?;
         let tx = begin(&mut client, &kept).await?;
         serialize_pipeline(&tx, schema, &pipeline).await?;
         prepared(&tx, &planner, schema).await?;

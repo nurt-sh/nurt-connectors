@@ -178,6 +178,15 @@ async fn answering(
     })
 }
 
+/// Runs `sql`, a statement of no values, as a simple query, prepared nowhere; `what` is being
+/// done where it fails.
+pub(super) async fn simple(tx: &Tx<'_>, sql: &str, what: &'static str) -> Result<()> {
+    tx.transaction
+        .batch_execute(sql)
+        .await
+        .map_err(failed(what))
+}
+
 /// Runs every statement of `statements`, in order, each prepared for its one use.
 pub(super) async fn run_all(tx: &Tx<'_>, statements: &[Statement]) -> Result<()> {
     for statement in statements {

@@ -1,9 +1,11 @@
 //! The replica identity of the tables the destination keeps, which Postgres needs to delete a
 //! table's rows, or update them, while a publication of those changes takes the table: none of
 //! them has a key, so each is given all its columns as its identity, `REPLICA IDENTITY FULL`, in
-//! the transaction that creates it.
+//! the transaction that creates it, and a pipeline's open gives it to those of its tables a
+//! database made before holds without one.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use connectors_testkit::{Database, Postgres};
 use nurt::{Connector, DeleteMode, Host, Nested, Pipeline, ReadMode, Side, Stream, WriteMode};
@@ -49,6 +51,37 @@ async fn identities(database: &Database) -> BTreeMap<String, String> {
         .iter()
         .map(|row| (row.get(0), row.get(1)))
         .collect()
+}
+
+/// The replica identity of the table `table` of `public`, as [`identities`] tells it.
+async fn identity(database: &Database, table: &str) -> String {
+    database
+        .admin()
+        .await
+        .query_one(
+            "SELECT relreplident::text FROM pg_class \
+             WHERE relnamespace = 'public'::regnamespace AND relname = $1",
+            &[&table],
+        )
+        .await
+        .expect("the table stands")
+        .get(0)
+}
+
+/// Gives every table [`identities`] lists in `database` the default identity, which is none, as
+/// a database made before the destination gave its tables one holds them, but those of `kept`.
+async fn made_before(database: &Database, kept: &[&str]) {
+    let admin = database.admin().await;
+    for table in identities(database).await.keys() {
+        if kept.contains(&table.as_str()) {
+            continue;
+        }
+        let sql = format!("ALTER TABLE \"{table}\" REPLICA IDENTITY DEFAULT");
+        admin
+            .batch_execute(&sql)
+            .await
+            .expect("the identity is set");
+    }
 }
 
 /// The memory source, holding two rows of the stream `baskets`: one with an array of objects,
@@ -217,4 +250,148 @@ async fn an_open_alters_no_catalog_table_that_stands() {
         .batch_execute("COMMIT")
         .await
         .expect("the lock is released");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_gives_the_tables_of_its_pipeline_made_before_an_identity() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    load_every_kind(&host(), &database).await;
+    ready_a_generation(&database).await;
+    // A user's choices: no identity, an index, and a key, which leaves the default its identity.
+    database
+        .admin()
+        .await
+        .batch_execute(
+            "ALTER TABLE merged REPLICA IDENTITY NOTHING; \
+             ALTER TABLE appended ALTER COLUMN id SET NOT NULL; \
+             CREATE UNIQUE INDEX appended_id ON appended (id); \
+             ALTER TABLE appended REPLICA IDENTITY USING INDEX appended_id; \
+             ALTER TABLE replaced ADD PRIMARY KEY (id); \
+             ALTER TABLE replaced REPLICA IDENTITY DEFAULT",
+        )
+        .await
+        .expect("the user's choices");
+    made_before(&database, &["merged", "appended"]).await;
+    let destination = connected(config(&database)).await;
+    drop(opened(&*destination, "merged").await);
+    let merged = identities(&database).await;
+    let given: Vec<_> = merged
+        .iter()
+        .filter(|(_, identity)| *identity == "f")
+        .map(|(table, _)| table.as_str())
+        .collect();
+    assert_eq!(given, ["_nurt_segments", "_nurt_staging__merged"]);
+    for pipeline in PIPELINES {
+        drop(opened(&*destination, pipeline).await);
+    }
+    let mut identities = identities(&database).await;
+    assert_eq!(identities.remove("merged").as_deref(), Some("n"));
+    assert_eq!(identities.remove("appended").as_deref(), Some("i"));
+    let unidentified: Vec<_> = identities
+        .iter()
+        .filter(|(_, identity)| *identity != "f")
+        .collect();
+    assert!(unidentified.is_empty(), "{unidentified:?}");
+    let generations = identities
+        .keys()
+        .filter(|table| table.starts_with("_nurt_generation_"))
+        .count();
+    assert_eq!(generations, 1, "{identities:?}");
+    assert_eq!(identity(&database, "replaced").await, "d", "a keyed table");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_first_open_beside_a_user_s_table_without_an_identity_leaves_it() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database
+        .admin()
+        .await
+        .batch_execute("CREATE TABLE theirs (id bigint)")
+        .await
+        .expect("a user's table");
+    // No catalog stands yet, so no table is the destination's.
+    let destination = connected(config(&database)).await;
+    drop(opened(&*destination, "first").await);
+    assert_eq!(identity(&database, "theirs").await, "d");
+    assert_eq!(identity(&database, "_nurt_segments").await, "f");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_leaves_a_table_in_use_to_a_later_open() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let host = host();
+    let appending = Pipeline::builder(
+        "appended",
+        generator(5, &[("appended", 300)]),
+        destination(&database),
+    )
+    .stream(Stream::new("appended"));
+    succeeded(run(&host, appending).await);
+    made_before(&database, &[]).await;
+    // A reader of the table, as a report's query is, which a change of its identity waits for:
+    // the open neither waits for it, within its lock's thirty seconds, nor fails.
+    let reader = database.admin().await;
+    reader
+        .batch_execute("BEGIN; LOCK TABLE appended IN ACCESS SHARE MODE")
+        .await
+        .expect("the lock is held");
+    let destination = connected(config(&database)).await;
+    let context = OpenContext {
+        pipeline: PipelineId::parse("appended").expect("a pipeline id"),
+    };
+    tokio::time::timeout(Duration::from_secs(10), destination.open(&context))
+        .await
+        .expect("the open waits for no lock")
+        .expect("an open session");
+    assert_eq!(identity(&database, "appended").await, "d");
+    assert_eq!(identity(&database, "_nurt_staging__appended").await, "f");
+    assert_eq!(identity(&database, "_nurt_segments").await, "f");
+    reader
+        .batch_execute("COMMIT")
+        .await
+        .expect("the lock is released");
+    drop(opened(&*destination, "appended").await);
+    assert_eq!(identity(&database, "appended").await, "f");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_that_may_not_lock_a_table_fails() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let appending = Pipeline::builder(
+        "appended",
+        generator(5, &[("appended", 300)]),
+        destination(&database),
+    )
+    .stream(Stream::new("appended"));
+    succeeded(run(&host(), appending).await);
+    made_before(&database, &[]).await;
+    // Another role's now, which the destination's may not lock: no lock another session holds,
+    // so the open is refused, and gives no table its identity.
+    database
+        .admin()
+        .await
+        .batch_execute("ALTER TABLE appended OWNER TO CURRENT_USER")
+        .await
+        .expect("the table changes hands");
+    let destination = connected(config(&database)).await;
+    let context = OpenContext {
+        pipeline: PipelineId::parse("appended").expect("a pipeline id"),
+    };
+    let Err(refused) = within(destination.open(&context)).await else {
+        panic!("the open is refused");
+    };
+    assert_eq!(refused.code(), Some("permission_denied"), "{refused}");
+    assert_eq!(identity(&database, "_nurt_segments").await, "d");
 }
