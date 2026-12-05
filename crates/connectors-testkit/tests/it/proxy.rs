@@ -639,3 +639,21 @@ async fn a_delayed_proxy_still_cuts_and_holds() {
     gone(&database).await;
     assert_eq!(rows(&database).await, 1);
 }
+
+/// The database a proxy stands in front of takes its superuser's connection through the proxy too,
+/// as a bench's reads of a run it delays do.
+#[tokio::test]
+async fn a_database_through_a_proxy_takes_its_superuser_through_it() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let proxy = Proxy::before(&database).await;
+    let admin = proxy.database().admin().await;
+    let (answer, counted) = asked(&proxy, admin.simple_query("SELECT current_database()")).await;
+    assert_eq!(
+        answered(&answer.expect("an answer")),
+        [database.name.as_str()]
+    );
+    assert_eq!(counted, counts(1, 1, 0), "the query went through the proxy");
+}
