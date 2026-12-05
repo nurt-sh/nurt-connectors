@@ -1,18 +1,31 @@
-//! The pool: its size, and what it does with a connection that is dead, in a transaction or
-//! stalled.
+//! The pool: its size, and what it does with a connection that is dead, returned after its
+//! `COMMIT`, cancelled in a transaction or stalled.
 
 use std::time::Duration;
 
-use connectors_testkit::{Database, Postgres};
+use connectors_testkit::{Counts, Postgres, Proxy};
+use serde_json::json;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::TcpListener,
     sync::oneshot,
     time,
 };
+use tokio_postgres::SimpleQueryMessage;
 
 use super::{configuration, purpose, trusting};
-use crate::connect::{Dialer, pool::Pool};
+use crate::connect::Dialer;
+use crate::connect::pool::{Pool, Pooled, commit};
+
+/// Returns `connection` to its pool as a flush does: once a `COMMIT` its server answered.
+async fn released(mut connection: Pooled) {
+    let ticket = connection.ticket();
+    let transaction = connection.transaction().await.expect("a transaction");
+    let committed = commit(transaction, ticket)
+        .await
+        .expect("the commit is answered");
+    connection.release(committed);
+}
 
 #[tokio::test]
 async fn a_pool_hands_out_no_more_than_its_size() {
@@ -44,7 +57,7 @@ async fn a_pool_does_not_hand_out_a_dead_connection() {
     let dialer = Dialer::new(&configuration(&database, "localhost", &trusting(&database)))
         .expect("a dialer");
     let pool = Pool::new(dialer, purpose(false), 1.try_into().expect("one"));
-    pool.get().await.expect("a connection").release().await;
+    released(pool.get().await.expect("a connection")).await;
     postgres.terminate(&database).await;
     let connection = pool.get().await.expect("a connection that answers");
     connection
@@ -68,7 +81,7 @@ async fn a_pool_hands_a_returned_connection_out_again() {
         .await
         .expect("a pid")
         .get(0);
-    first.release().await;
+    released(first).await;
     let second = pool.get().await.expect("a connection");
     let again: i32 = second
         .query_one("SELECT pg_backend_pid()", &[])
@@ -106,8 +119,26 @@ async fn a_dropped_connection_is_not_kept() {
     );
 }
 
+/// Whether `connection` is in no transaction block, asked as the pool once asked it of a
+/// connection it was handed back: a statement sent alone outside a block starts its own
+/// transaction, at its own time, where one in an open block finds an earlier time, and one in an
+/// aborted block is refused.
+async fn outside_any_transaction(connection: &Pooled) -> bool {
+    let probe = "SELECT pg_catalog.statement_timestamp() = pg_catalog.transaction_timestamp()";
+    let Ok(answer) = connection.simple_query(probe).await else {
+        return false;
+    };
+    answer.iter().any(|message| match message {
+        SimpleQueryMessage::Row(row) => row.get(0) == Some("t"),
+        _ => false,
+    })
+}
+
+/// A `COMMIT` the server answered ends its transaction block, whether the transaction committed
+/// or, an error having aborted it, rolled back: the connection is handed out again as it was
+/// returned, in no transaction.
 #[tokio::test]
-async fn a_connection_in_a_transaction_is_not_released() {
+async fn a_connection_returned_after_its_commit_is_in_no_transaction() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
@@ -115,63 +146,66 @@ async fn a_connection_in_a_transaction_is_not_released() {
     let dialer = Dialer::new(&configuration(&database, "localhost", &trusting(&database)))
         .expect("a dialer");
     let pool = Pool::new(dialer, purpose(false), 1.try_into().expect("one"));
-    for statements in ["BEGIN", "BEGIN; SELECT 1/0"] {
-        let first = pool.get().await.expect("a connection");
+    for statement in ["SELECT 1", "SELECT 1/0"] {
+        let mut first = pool.get().await.expect("a connection");
         let pid = backend_pid(&first).await;
-        // The second ends in a failed transaction, which the driver reports as an error.
-        first.batch_execute(statements).await.ok();
-        first.release().await;
+        let ticket = first.ticket();
+        let transaction = first.transaction().await.expect("a transaction");
+        // The second fails, and its transaction is aborted.
+        transaction.batch_execute(statement).await.ok();
+        let committed = commit(transaction, ticket)
+            .await
+            .expect("the commit is answered");
+        first.release(committed);
         let second = pool.get().await.expect("a connection");
-        assert_ne!(pid, backend_pid(&second).await, "{statements}");
-        second.release().await;
+        assert_eq!(pid, backend_pid(&second).await, "{statement}");
+        assert!(outside_any_transaction(&second).await, "{statement}");
+        released(second).await;
     }
 }
 
-/// How many transactions of `database` the server has counted as rolled back, read on a
-/// connection of its own, whose first statement reads the counts afresh.
-async fn rolled_back(database: &Database) -> i64 {
-    database
-        .admin()
-        .await
-        .query_one(
-            "SELECT xact_rollback FROM pg_stat_database WHERE datname = current_database()",
-            &[],
-        )
-        .await
-        .expect("the database's counts")
-        .get(0)
-}
-
-/// A release asks whether its connection is in a transaction without an error, so the server
-/// logs no `ERROR` and counts no rollback for it: a busy pipeline releases one at every flush.
+/// A connection returned after its `COMMIT` is asked nothing more: the commit's answer said all
+/// the pool needs.
 #[tokio::test]
-async fn a_release_rolls_nothing_back() {
+async fn a_release_asks_nothing_of_its_connection() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
     let database = postgres.database().await;
-    let dialer = Dialer::new(&configuration(&database, "localhost", &trusting(&database)))
-        .expect("a dialer");
-    let pool = Pool::new(dialer, purpose(false), 1.try_into().expect("one"));
-    let before = rolled_back(&database).await;
-    for _ in 0..3 {
-        pool.get().await.expect("a connection").release().await;
-    }
-    // A rollback of the test's own, which the count must show: it is read once the server has
-    // counted what the connection did.
-    let connection = pool.get().await.expect("a connection");
-    connection
-        .batch_execute("BEGIN; ROLLBACK")
-        .await
-        .expect("a rollback");
-    connection.release().await;
-    // A backend counts what it did by the time it has ended, which this waits for.
-    postgres.terminate(&database).await;
-    assert_eq!(
-        rolled_back(&database).await - before,
-        1,
-        "a release rolled a transaction back"
+    let proxy = Proxy::before(&database).await;
+    let through = proxy.database();
+    let config = serde_json::from_value(json!({
+        "host": through.host,
+        "port": through.port,
+        "database": through.name,
+        "user": through.user,
+        "password": through.password,
+        "tls": { "mode": "disable" },
+        "allow_plaintext": true,
+    }))
+    .expect("a configuration");
+    let pool = Pool::new(
+        Dialer::new(&config).expect("a dialer"),
+        purpose(false),
+        1.try_into().expect("one"),
     );
+    let mut connection = pool.get().await.expect("a connection");
+    let ticket = connection.ticket();
+    let transaction = connection.transaction().await.expect("a transaction");
+    let committed = commit(transaction, ticket)
+        .await
+        .expect("the commit is answered");
+    let before = proxy.counts();
+    connection.release(committed);
+    // The pool's probe of the idle connection it hands out, alone.
+    let again = pool.get().await.expect("a connection");
+    let probed = Counts {
+        trips: 1,
+        statements: 1,
+        parses: 0,
+    };
+    assert_eq!(proxy.counts().since(before), probed);
+    assert!(outside_any_transaction(&again).await);
 }
 
 #[tokio::test]
@@ -209,7 +243,7 @@ async fn a_cancelled_write_is_not_committed_by_the_next_holder() {
             // The batch that would end the transaction is never reached: the future is cancelled
             // where it waits, holding the connection.
             std::future::pending::<()>().await;
-            connection.release().await;
+            drop(connection);
         }
     });
     time::timeout(Duration::from_secs(30), written)
@@ -233,7 +267,6 @@ async fn a_cancelled_write_is_not_committed_by_the_next_holder() {
         0,
         "the cancelled write was committed"
     );
-    next.release().await;
 }
 
 /// A server that accepts a login without a password and then never answers a thing.
@@ -291,4 +324,33 @@ async fn a_pool_does_not_wait_on_an_idle_connection_that_never_answers() {
         .query_one("SELECT 1", &[])
         .await
         .expect("an answer");
+}
+
+/// The answer to a `COMMIT` on one connection says nothing of another: released with it, the
+/// other is ended, not handed out again.
+#[tokio::test]
+async fn a_connection_released_with_the_commit_of_another_is_ended() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let dialer = Dialer::new(&configuration(&database, "localhost", &trusting(&database)))
+        .expect("a dialer");
+    let pool = Pool::new(dialer, purpose(false), 2.try_into().expect("two"));
+    let mut committing = pool.get().await.expect("a connection");
+    let other = pool.get().await.expect("a second connection");
+    let pid = backend_pid(&other).await;
+    let ticket = committing.ticket();
+    let transaction = committing.transaction().await.expect("a transaction");
+    let committed = commit(transaction, ticket)
+        .await
+        .expect("the commit is answered");
+    other.release(committed);
+    drop(committing);
+    let next = pool.get().await.expect("a connection");
+    assert_ne!(
+        pid,
+        backend_pid(&next).await,
+        "a connection was released on another's commit"
+    );
 }

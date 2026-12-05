@@ -9,6 +9,7 @@
 #[cfg(test)]
 mod tests;
 
+use std::array;
 use std::error::Error;
 
 use arrow_buffer::i256;
@@ -127,6 +128,34 @@ pub(super) async fn columns(
             ))),
         })
         .collect()
+}
+
+/// The columns each of `tables` has in the current schema, none for one that is missing: what
+/// [`columns`] reads of each, read in one query.
+pub(super) async fn columns_of<const N: usize>(
+    tx: &Transaction<'_>,
+    dialect: &Postgres,
+    tables: [&str; N],
+) -> Result<[Vec<Column>; N]> {
+    let mut listed: [Vec<Column>; N] = array::from_fn(|_| Vec::new());
+    for row in query(tx, &dialect.columns_of(tables)).await? {
+        let [table, name, declared] = &row[..] else {
+            return Err(ConnectorError::internal(
+                "a table lists a column the catalog query cannot read",
+            ));
+        };
+        let table = text(table)?;
+        let column = Column {
+            name: text(name)?,
+            declared: text(declared)?,
+        };
+        for (of, columns) in tables.iter().zip(&mut listed) {
+            if *of == table {
+                columns.push(column.clone());
+            }
+        }
+    }
+    Ok(listed)
 }
 
 /// The text of `value`, or an internal error naming what the catalog holds instead.

@@ -6,7 +6,7 @@ use nurt_connector::ConnectorErrorKind;
 use nurt_connector::sqlgen::{Column, SqlValue, Statement};
 use tokio_postgres::Client;
 
-use super::super::{columns, query, run, run_all};
+use super::super::{columns, columns_of, query, run, run_all};
 use crate::JsonColumn;
 use crate::connect::tests::server as connect_server;
 use crate::destination::dialect::Postgres;
@@ -395,4 +395,43 @@ async fn the_columns_of_a_table_are_listed_as_declared() {
             declared: declared.to_owned(),
         });
     assert_eq!(columns(&tx, &dialect, "listed").await.unwrap(), expected);
+}
+
+/// The columns of several tables read at once are those each table's own read lists: of both
+/// tables, of one where the other is missing, of none, and of one table named twice.
+#[tokio::test]
+async fn the_columns_of_tables_read_at_once_are_each_tables_own() {
+    let Some(mut client) = client().await else {
+        return;
+    };
+    let dialect = Postgres::new(JsonColumn::Jsonb);
+    let tx = client.transaction().await.expect("a transaction");
+    tx.batch_execute(
+        "CREATE TABLE \"events\" (id int8, \"B c\" numeric(10, 2)); \
+         CREATE TABLE \"_nurt_staging__events\" (_nurt_pipeline text, id int8); \
+         CREATE TABLE \"_nurt_g7__events\" (id int8, d text)",
+    )
+    .await
+    .expect("the tables are created");
+    let staging = "_nurt_staging__events";
+    for tables in [
+        ["events", staging],
+        [staging, "events"],
+        ["events", "_nurt_g7__events"],
+        ["events", "missing"],
+        ["missing", "events"],
+        ["missing", "gone"],
+        ["events", "events"],
+    ] {
+        let [first, second] = tables;
+        let each = [
+            columns(&tx, &dialect, first).await.unwrap(),
+            columns(&tx, &dialect, second).await.unwrap(),
+        ];
+        assert_eq!(
+            columns_of(&tx, &dialect, tables).await.unwrap(),
+            each,
+            "{tables:?}"
+        );
+    }
 }

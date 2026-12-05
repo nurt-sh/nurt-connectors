@@ -22,6 +22,14 @@ const RESERVED_PREFIX: &str = "pg_";
 pub(super) const CURRENT_SCHEMA: &str = "(SELECT _nurt_n.oid FROM pg_catalog.pg_namespace _nurt_n \
                               WHERE _nurt_n.nspname = pg_catalog.current_schema())";
 
+/// What a column of a table is declared as, which a query of its columns selects beside its name.
+const DECLARED: &str = "pg_catalog.format_type(_nurt_a.atttypid, _nurt_a.atttypmod)";
+
+/// Where a query of a table's columns reads them from: `_nurt_c`, the tables, and `_nurt_a`, their
+/// columns.
+const COLUMNS_FROM: &str = "FROM pg_catalog.pg_attribute _nurt_a \
+                            JOIN pg_catalog.pg_class _nurt_c ON _nurt_c.oid = _nurt_a.attrelid";
+
 /// Postgres: numbered `$` placeholders, `ON CONFLICT`, transactional DDL, and the column types of
 /// the native type table.
 ///
@@ -38,6 +46,38 @@ impl Postgres {
     pub(crate) const fn new(json: JsonColumn) -> Self {
         Self { json }
     }
+
+    /// The query for the columns of each of `tables` at once, as rows of a table's name, a
+    /// column's name and what the column is declared as, by table and then in the table's order:
+    /// for each table, the rows [`SqlDialect::columns`] returns.
+    pub(crate) fn columns_of<const N: usize>(self, tables: [&str; N]) -> Statement {
+        let placeholders: Vec<String> = (1..=N)
+            .map(|index| format!("{}::pg_catalog.text", self.placeholder(index)))
+            .collect();
+        Statement {
+            sql: format!(
+                "SELECT _nurt_c.relname::pg_catalog.text, _nurt_a.attname::pg_catalog.text, \
+                 {DECLARED} {COLUMNS_FROM} WHERE _nurt_c.relname IN ({}) AND {} \
+                 ORDER BY _nurt_c.relname, _nurt_a.attnum",
+                placeholders.join(", "),
+                columns_listed()
+            ),
+            params: tables
+                .iter()
+                .map(|table| SqlValue::Text((*table).to_owned()))
+                .collect(),
+        }
+    }
+}
+
+/// Which of a table's columns, `_nurt_a`, of the tables `_nurt_c`, a query of its columns
+/// lists: those of a table or a partitioned table of the current schema that are not dropped or
+/// the system's own.
+fn columns_listed() -> String {
+    format!(
+        "_nurt_c.relnamespace = {CURRENT_SCHEMA} AND _nurt_c.relkind IN ('r', 'p') \
+         AND _nurt_a.attnum > 0 AND NOT _nurt_a.attisdropped"
+    )
 }
 
 impl SqlDialect for Postgres {
@@ -74,15 +114,10 @@ impl SqlDialect for Postgres {
     fn columns(&self, table: &str) -> Statement {
         Statement {
             sql: format!(
-                "SELECT _nurt_a.attname::pg_catalog.text, \
-                 pg_catalog.format_type(_nurt_a.atttypid, _nurt_a.atttypmod) \
-                 FROM pg_catalog.pg_attribute _nurt_a \
-                 JOIN pg_catalog.pg_class _nurt_c ON _nurt_c.oid = _nurt_a.attrelid \
-                 WHERE _nurt_c.relname = $1::pg_catalog.text \
-                 AND _nurt_c.relnamespace = {CURRENT_SCHEMA} \
-                 AND _nurt_c.relkind IN ('r', 'p') \
-                 AND _nurt_a.attnum > 0 AND NOT _nurt_a.attisdropped \
-                 ORDER BY _nurt_a.attnum"
+                "SELECT _nurt_a.attname::pg_catalog.text, {DECLARED} {COLUMNS_FROM} \
+                 WHERE _nurt_c.relname = $1::pg_catalog.text AND {} \
+                 ORDER BY _nurt_a.attnum",
+                columns_listed()
             ),
             params: vec![SqlValue::Text(table.to_owned())],
         }

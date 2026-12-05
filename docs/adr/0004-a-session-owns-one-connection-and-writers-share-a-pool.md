@@ -33,8 +33,10 @@ engine's writers stage at once, and no more connections than it may use are ever
 **A connection comes back only where its holder says so.** A pooled connection that is dropped,
 as one is where the flush holding it is cancelled, is ended, since nothing says what it left half
 done: a transaction left open on it would be committed by the next holder's `COMMIT`. `release`
-returns it to the pool only where it answers and is outside a transaction, and ends it otherwise.
-An idle connection is checked within the connect timeout before it is handed out again.
+returns it to the pool only after a `COMMIT` its server answered, which takes the proof of that
+answer: the answer says the connection answers and is outside any transaction, whether the
+transaction committed or rolled back, so nothing more is asked of it. An idle connection is
+checked within the connect timeout before it is handed out again.
 
 **Locks are taken in one order:** a pipeline's lock, then its schema's, then the fence row, then
 tables. The two locks are advisory locks held to the transaction's end, of

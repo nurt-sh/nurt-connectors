@@ -30,21 +30,22 @@ const CYCLES: u64 = 3;
 const ROWS: i64 = 1_000;
 
 /// What a flush asks of its server: the pool's probe of the idle connection, `START`, the staging
-/// table's lock, its owner and name read, both column lists read, the `COPY` and the segment's
-/// record, `COMMIT`, then the probe of the released connection.
+/// table's lock, its owner and name read, both column lists read at once, the `COPY` and the
+/// segment's record, then `COMMIT`, whose answer says the connection can go back to the pool.
 const FLUSH: Counts = Counts {
-    trips: 19,
-    statements: 11,
-    parses: 7,
+    trips: 16,
+    statements: 9,
+    parses: 6,
 };
 
 /// What a commit asks of its server: `START`, the commit made durable, the pipeline's lock, the
-/// fence row and what was staged read, the table's owner and name read, both column lists read,
-/// the publish's two statements, the segments forgotten and the receipt landed, then `COMMIT`.
+/// fence row and what was staged read, the table's owner and name read, both column lists read at
+/// once, the publish's two statements, the segments forgotten and the receipt landed, then
+/// `COMMIT`.
 const COMMIT: Counts = Counts {
-    trips: 25,
-    statements: 14,
-    parses: 11,
+    trips: 23,
+    statements: 13,
+    parses: 10,
 };
 
 /// A session of a destination reached through a proxy, with a table writer of one table, which

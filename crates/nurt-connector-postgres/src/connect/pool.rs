@@ -1,13 +1,17 @@
 //! A bounded set of connections of one purpose.
 //!
-//! A connection comes back only where its holder says so: a [`Pooled`] that is dropped, as one is
-//! where the future that holds it is cancelled, ends its connection, since nothing says what
-//! was left half done on it, a transaction that a later holder's `COMMIT` would commit included.
+//! A connection comes back only where its holder says so, once a `COMMIT` its server answered
+//! left it in no transaction: a [`Pooled`] that is dropped, as one is where the future that holds
+//! it is cancelled, ends its connection, since nothing says what was left half done on it, a
+//! transaction that a later holder's `COMMIT` would commit included.
 
 use std::{
     num::NonZeroU16,
     ops::{Deref, DerefMut},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use nurt_connector::Result;
@@ -16,7 +20,7 @@ use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore},
     time,
 };
-use tokio_postgres::{Client, SimpleQueryMessage};
+use tokio_postgres::{Client, Transaction};
 
 use super::{Dialer, Purpose};
 
@@ -32,6 +36,8 @@ struct Shared {
     purpose: Purpose,
     places: Arc<Semaphore>,
     idle: Mutex<Vec<Client>>,
+    /// How many connections the pool has handed out, which numbers each.
+    handed: AtomicU64,
 }
 
 impl Pool {
@@ -42,6 +48,7 @@ impl Pool {
                 purpose,
                 places: Arc::new(Semaphore::new(usize::from(size.get()))),
                 idle: Mutex::new(Vec::new()),
+                handed: AtomicU64::new(0),
             }),
         }
     }
@@ -71,6 +78,7 @@ impl Pool {
     fn pooled(&self, client: Client, place: OwnedSemaphorePermit) -> Pooled {
         Pooled {
             client,
+            handed: self.shared.handed.fetch_add(1, Ordering::Relaxed),
             shared: Arc::clone(&self.shared),
             _place: place,
         }
@@ -89,44 +97,70 @@ impl Pool {
 #[derive(Debug)]
 pub(crate) struct Pooled {
     client: Client,
+    /// Which hand-out of its pool this is, which a [`Committed`] of it names.
+    handed: u64,
     shared: Arc<Shared>,
     _place: OwnedSemaphorePermit,
 }
 
 impl Pooled {
-    /// Returns the connection to the pool, where it is idle: out of any transaction, and
-    /// answering within the connect timeout.
+    /// What a `COMMIT` of a transaction on this connection is told apart by, which [`commit`]
+    /// takes.
+    #[must_use]
+    pub(crate) const fn ticket(&self) -> Ticket {
+        Ticket {
+            handed: self.handed,
+        }
+    }
+
+    /// Returns the connection to the pool, which `committed`, the answer to the `COMMIT` its holder
+    /// sent last on it, says is idle: nothing is asked of it.
     ///
-    /// Where it is not, it is ended instead.
-    pub(crate) async fn release(self) {
+    /// The answer to a `COMMIT` on another connection says nothing of this one, which is ended
+    /// instead.
+    pub(crate) fn release(self, committed: Committed) {
         let Self {
             client,
+            handed,
             shared,
             _place,
         } = self;
-        let timeout = shared.dialer.connect_timeout();
-        if let Ok(true) = time::timeout(timeout, outside_transaction(&client)).await {
-            // The place is released after the connection is in the list.
-            shared.idle.lock().push(client);
+        let Committed { ticket } = committed;
+        if ticket.handed != handed {
+            return;
         }
+        // The place is released after the connection is in the list.
+        shared.idle.lock().push(client);
     }
 }
 
-/// Whether `client` answers and is in no transaction block, which it asks without an error, so
-/// the server logs none and counts no rollback.
+/// Which hand-out of a pool a connection is, which tells its `COMMIT`'s answer apart from another
+/// connection's.
+#[derive(Debug)]
+pub(crate) struct Ticket {
+    handed: u64,
+}
+
+/// What a server's answer to a `COMMIT` says of the connection it ran on: that the connection
+/// answers, and is in no transaction block, whether the transaction committed or, an error having
+/// aborted it, rolled back.
+#[derive(Debug)]
+#[must_use = "a connection whose COMMIT was answered goes back to its pool"]
+pub(crate) struct Committed {
+    /// The connection it says so of.
+    ticket: Ticket,
+}
+
+/// Commits `transaction`, on the connection `ticket` tells: what its answer says of the
+/// connection, which [`Pooled::release`] needs to return it to its pool.
 ///
-/// A transaction starts at its first statement, so the time it started is that statement's own
-/// exactly where the statement is sent alone, as a simple query is, outside any block. In an
-/// open block it is the time of an earlier one; an aborted block refuses the statement.
-async fn outside_transaction(client: &Client) -> bool {
-    let probe = "SELECT pg_catalog.statement_timestamp() = pg_catalog.transaction_timestamp()";
-    let Ok(answer) = client.simple_query(probe).await else {
-        return false;
-    };
-    answer.iter().any(|message| match message {
-        SimpleQueryMessage::Row(row) => row.get(0) == Some("t"),
-        _ => false,
-    })
+/// A `COMMIT` the server answered with an error, or did not answer, leaves nothing to say: its
+/// connection is dropped, which ends it.
+pub(crate) async fn commit(
+    transaction: Transaction<'_>,
+    ticket: Ticket,
+) -> Result<Committed, tokio_postgres::Error> {
+    transaction.commit().await.map(|()| Committed { ticket })
 }
 
 impl Deref for Pooled {

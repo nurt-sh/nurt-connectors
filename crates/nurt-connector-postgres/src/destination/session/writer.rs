@@ -18,12 +18,12 @@ use nurt_connector::{COLUMN_MISSING, Epoch, PipelineId, SegmentId};
 use tokio_postgres::Transaction;
 use tokio_postgres::error::{Severity, SqlState};
 
-use super::super::database::{answered, columns, run, run_all};
+use super::super::database::{answered, columns, columns_of, run, run_all};
 use super::super::dialect::Postgres;
 use super::owners::{changed, derived, distinct, owned};
 use super::publications::identified;
 use super::{Written, begin};
-use crate::connect::{Pool, failed};
+use crate::connect::{Pool, commit, failed};
 use crate::types::{self, COPY_HEADER, COPY_TRAILER, Native, TYPE_UNSTORABLE, encode, storable};
 
 /// The most bytes one message of `COPY` data carries; a flush holds at most one, and one slice of
@@ -157,14 +157,18 @@ impl TableWriter for PostgresWriter {
         }
         // A connection that fails is dropped, not released, which ends it.
         let mut client = self.pool.get().await?;
+        let ticket = client.ticket();
         let tx = begin(&mut client).await?;
         let stats = stage(&tx, self).await?;
         self.unanswered = true;
-        if let Err(error) = tx.commit().await {
-            // A commit the server answered with an error rolled back.
-            self.unanswered = unanswered(&error);
-            return Err(failed("committing staged rows")(error));
-        }
+        let committed = match commit(tx, ticket).await {
+            Ok(committed) => committed,
+            Err(error) => {
+                // A commit the server answered with an error rolled back.
+                self.unanswered = unanswered(&error);
+                return Err(failed("committing staged rows")(error));
+            }
+        };
         // What the commit staged leaves the buffer before anything else awaits, so a flush
         // cancelled from here on stages none of it again.
         self.unanswered = false;
@@ -173,7 +177,7 @@ impl TableWriter for PostgresWriter {
             let names = fields.map(|field| field.name().clone());
             self.written.note(&self.table, segment, names);
         }
-        client.release().await;
+        client.release(committed);
         Ok(stats)
     }
 }
@@ -228,8 +232,8 @@ async fn stage(tx: &Transaction<'_>, writer: &PostgresWriter) -> Result<WriteSta
     let dialect = planner.dialect();
     let staging_owner = locked(tx, planner, pipeline, table).await?;
     let staging_table = planner.staging_table(&table.name);
-    let target = columns(tx, dialect, &planner.target(table)).await?;
-    let staging = columns(tx, dialect, &staging_table).await?;
+    let [target, staging] =
+        columns_of(tx, dialect, [&planner.target(table), &staging_table]).await?;
     let mut prepared = Vec::with_capacity(writer.buffered.len());
     for (segment, batch) in &writer.buffered {
         let batch = sqlgen::staged_batch(batch, table, &target)?;

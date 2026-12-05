@@ -38,7 +38,7 @@ use crate::{
     config::{CONNECTION_MISSING, Target},
 };
 pub(crate) use errors::{PERMISSION_DENIED, SCHEMA_MISSING, failed};
-pub(crate) use pool::Pool;
+pub(crate) use pool::{Pool, commit};
 
 /// What a connection is for, which decides its session settings.
 #[derive(Clone, Debug)]

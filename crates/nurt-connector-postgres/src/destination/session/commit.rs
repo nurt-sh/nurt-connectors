@@ -15,7 +15,7 @@ use nurt_connector::{
 };
 use tokio_postgres::Transaction;
 
-use super::super::database::{columns, integer, query, run, run_all, text};
+use super::super::database::{columns, columns_of, integer, query, run, run_all, text};
 use super::super::dialect::Postgres;
 use super::Columns;
 use super::owners::{owned, standing};
@@ -86,8 +86,8 @@ pub(super) async fn publish(
         };
         let standing = standing(tx, planner, &staged.name).await?;
         let stage = planner.staging_table(&staged.name);
-        let staged_columns = columns(tx, planner.dialect(), &stage).await?;
-        let columns = columns(tx, planner.dialect(), &target).await?;
+        let [staged_columns, columns] =
+            columns_of(tx, planner.dialect(), [&stage, &target]).await?;
         // A child table the commit names that no row has reached is not created yet: it holds
         // no children to replace.
         let unreached = columns.is_empty() && standing.unowned();

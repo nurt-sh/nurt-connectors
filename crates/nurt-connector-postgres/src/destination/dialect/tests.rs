@@ -400,5 +400,14 @@ fn the_catalog_queries_bind_names_and_qualify_every_object() {
             assert!(sql.contains("$1"), "{sql}");
             assert!(!sql.contains("$2"), "{sql}");
         }
+        let both = dialect.columns_of([name, "other"]);
+        let bound = [name, "other"].map(|bound| SqlValue::Text(bound.to_owned()));
+        assert_eq!(both.params, bound);
+        assert_carries_no_chosen_text(&both.sql, name);
+        assert!(
+            both.sql.contains("$1") && both.sql.contains("$2"),
+            "{both:?}"
+        );
+        assert!(!both.sql.contains("$3"), "{both:?}");
     }
 }
