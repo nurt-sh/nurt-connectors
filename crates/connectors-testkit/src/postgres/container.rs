@@ -14,7 +14,9 @@ use std::{
 
 use tokio::{process::Command, time};
 
+use self::arguments::run_arguments;
 use self::cleanup::{sweep, watch};
+use self::memory::requested_memory;
 use self::ready::wait_ready;
 use super::{
     ClientCertificate, Credentials, Failure, Target, URL_VARIABLE,
@@ -22,7 +24,9 @@ use super::{
     tls, token,
 };
 
+mod arguments;
 mod cleanup;
+mod memory;
 mod ready;
 #[cfg(test)]
 mod tests;
@@ -32,6 +36,8 @@ pub(super) const VERSION_VARIABLE: &str = "NURT_POSTGRES_VERSION";
 /// The CPUs a bench server's container runs on, as a CPU list such as `4-15`; every CPU where it
 /// is not set.
 const SERVER_CORES_VARIABLE: &str = "NURT_BENCH_SERVER_CORES";
+/// The memory limit of every server's container, such as `8g`, in place of its purpose's own.
+pub(super) const MEMORY_VARIABLE: &str = "NURT_TEST_POSTGRES_MEMORY";
 
 const DEFAULT_MAJOR: u32 = 18;
 
@@ -277,6 +283,11 @@ pub(super) async fn start(
 ) -> Result<(Target, Container), SetupError> {
     let major = requested_major()?;
     let image = image(major)?;
+    let memory = purpose.memory(requested_memory()?)?;
+    let cores = match purpose {
+        Purpose::Bench => env::var(SERVER_CORES_VARIABLE).ok(),
+        Purpose::Test | Purpose::Tmpfs { .. } | Purpose::Certificates => None,
+    };
     let owner = process::id();
     sweep(&runtime).await;
 
@@ -306,6 +317,8 @@ pub(super) async fn start(
         purpose,
         settings: purpose.settings(),
         data: data_directory(major),
+        memory,
+        cores,
     };
     let started = match watch(&container, owner) {
         Ok(()) => match create_volume(&container, owner).await {
@@ -346,6 +359,10 @@ struct Launching {
     settings: &'static [&'static str],
     /// Where its image keeps the server's data.
     data: &'static str,
+    /// The memory limit of its container, in bytes.
+    memory: u64,
+    /// The CPUs its container runs on, as a CPU list; every CPU where none is given.
+    cores: Option<String>,
 }
 
 /// Creates the container's named volume, where it has one, labelled with its owner so the
@@ -403,49 +420,10 @@ async fn run_container(
     port: u16,
     password: &str,
 ) -> Result<(), CommandError> {
-    let mount = format!("{}:/testkit:ro,z", container.directory.display());
-    let publish = format!("127.0.0.1:{port}:5432");
-    let label = format!("{LABEL}={}", launching.owner);
     let mut command = Command::new(&container.runtime);
     command
-        // Without `--rm`, so a container that ends while it starts keeps what it wrote until it
-        // is removed, as `remove`, the watchdog and the sweep remove it.
-        .args([
-            "run",
-            "--detach",
-            "--name",
-            &container.name,
-            "--label",
-            &label,
-        ])
-        .args([
-            "--publish",
-            &publish,
-            "--volume",
-            &mount,
-            "--env",
-            "POSTGRES_PASSWORD",
-        ]);
-    if let Some(volume) = container.volume() {
-        command.args(["--volume", &format!("{volume}:{}", launching.data)]);
-    }
-    if launching.purpose == Purpose::Bench
-        && let Ok(cores) = env::var(SERVER_CORES_VARIABLE)
-    {
-        command.args(["--cpuset-cpus", &cores]);
-    }
-    let script = match launching.purpose {
-        Purpose::Tmpfs { bytes } => {
-            command.args(["--tmpfs", &format!("{TMPFS_MOUNT}:size={bytes}")]);
-            format!("install -d -m 700 -o postgres -g postgres {TMPFS_DIRECTORY} && {START_SCRIPT}")
-        }
-        Purpose::Test | Purpose::Certificates | Purpose::Bench => START_SCRIPT.to_owned(),
-    };
-    command.args(["--entrypoint", "sh", &launching.image, "-c", &script, "sh"]);
-    for setting in launching.settings {
-        command.args(["-c", setting]);
-    }
-    command.env("POSTGRES_PASSWORD", password);
+        .args(run_arguments(container, launching, port))
+        .env("POSTGRES_PASSWORD", password);
     output(command, PULL_LIMIT).await.map(drop)
 }
 

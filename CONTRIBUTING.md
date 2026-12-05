@@ -26,7 +26,10 @@ at that commit, and applies here as it does there. This file holds what is this 
   `NURT_CHECK_BENCHES=1` runs each case of every bench once, as a test; each loads a million rows,
   so `just test` runs none. `NURT_TEST_POSTGRES_TMPFS=1` runs the test that fills a disk, on a
   server of its own whose tables sit on a small tmpfs. `NURT_POSTGRES_VERSION` picks the server's
-  major. `NURT_SOAK_SECONDS` is how long `just soak` loads, a minute where it is unset; the suite
+  major. Each server the testkit starts has a memory limit, swap included, so a runaway statement
+  is killed in its container: 4 GiB, 6 GiB for a bench's, and the size of its tmpfs on top for a
+  server on one; `NURT_TEST_POSTGRES_MEMORY`, such as `8g`, stands in for the 4 or 6 GiB of each.
+  `NURT_SOAK_SECONDS` is how long `just soak` loads, a minute where it is unset; the suite
   leaves the soak out, and nightly runs it for an hour. Where each is set: CI sets
   `NURT_REQUIRE_POSTGRES` on Linux, `NURT_REQUIRE_SANDBOX` for `test` on Linux, `certify` and
   `coverage`, `NURT_POSTGRES_VERSION` in each job that starts a server, `NURT_CHECK_SHIPPED`

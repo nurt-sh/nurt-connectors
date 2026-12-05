@@ -22,7 +22,10 @@ vocabulary and the definition of done, which `just lint` enforces in part.
   `just shipped` does. Each case of a bench loads a million rows, so a bench runs its cases as
   tests only where `NURT_CHECK_BENCHES=1` asks, as `just bench-check` does. The test that fills a
   disk starts a server of its own, whose tables sit on a small tmpfs, and runs only where
-  `NURT_TEST_POSTGRES_TMPFS=1` asks. `NURT_POSTGRES_VERSION` picks the server's major.
+  `NURT_TEST_POSTGRES_TMPFS=1` asks. `NURT_POSTGRES_VERSION` picks the server's major. Each
+  server the testkit starts has a memory limit, swap included, so a runaway statement is killed
+  in its container: 4 GiB, 6 GiB for a bench's, and the size of its tmpfs on top for a server on
+  one; `NURT_TEST_POSTGRES_MEMORY`, such as `8g`, stands in for the 4 or 6 GiB of each.
   `NURT_SOAK_SECONDS` is how long `just soak` loads, a minute where it is unset; the suite leaves
   the soak out, and nightly runs it for an hour. CI sets `NURT_REQUIRE_POSTGRES` (on Linux),
   `NURT_POSTGRES_VERSION` (in each job that starts a server), `NURT_REQUIRE_SANDBOX` (for `test`

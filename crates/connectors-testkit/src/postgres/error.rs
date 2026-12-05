@@ -2,7 +2,10 @@
 
 use std::{io, path::PathBuf, process::ExitStatus, time::Duration};
 
-use super::{CA_VARIABLE, URL_VARIABLE, container::VERSION_VARIABLE};
+use super::{
+    CA_VARIABLE, URL_VARIABLE,
+    container::{MEMORY_VARIABLE, VERSION_VARIABLE},
+};
 
 /// Why the testkit could not start a server, attach to one, or set it up.
 #[derive(Debug, thiserror::Error)]
@@ -20,6 +23,20 @@ pub(crate) enum SetupError {
     /// The version variable holds something that is no major version.
     #[error("{} is {text:?}, which is not a major version", VERSION_VARIABLE)]
     NotAMajor { text: String },
+    /// The memory variable holds something that is no memory size.
+    #[error(
+        "{} is {text:?}, which is not a memory size: a whole number above zero, then `k`, `m` or \
+         `g`, such as `8g`",
+        MEMORY_VARIABLE
+    )]
+    NotAMemorySize { text: String },
+    /// A server's memory limit and the bytes of its tmpfs, which count against it, add up to more
+    /// bytes than a limit can hold.
+    #[error(
+        "a memory limit of {limit} bytes and a tmpfs of {tmpfs} bytes on top of it add up to more \
+         bytes than a limit can hold"
+    )]
+    MemoryPastTmpfs { limit: u64, tmpfs: u64 },
     /// The directory a container's files are written into could not be made.
     #[error("making {} failed: {source}", path.display())]
     Directory { path: PathBuf, source: io::Error },
@@ -54,6 +71,20 @@ pub(crate) enum SetupError {
     )]
     Exited {
         code: i64,
+        last: String,
+        logs: String,
+    },
+    /// The server's container ended before the server answered, and the runtime says a process of
+    /// it was killed at its memory limit.
+    #[error(
+        "the Postgres server's container ended with code {code} before the server answered, a \
+         process of it killed at the container's memory limit of {limit} bytes, which {} sets \
+         (last: {last})\n{logs}",
+        MEMORY_VARIABLE
+    )]
+    KilledForMemory {
+        code: i64,
+        limit: u64,
         last: String,
         logs: String,
     },
