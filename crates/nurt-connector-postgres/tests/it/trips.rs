@@ -9,6 +9,9 @@
 //! The counts are exact on this test's one thread: a request is queued as its future is first
 //! polled, so statements a connector sends at once are written before the proxy reads any of
 //! them, and so before the server can answer one.
+//!
+//! An open is counted too, on the connection it dials, which keeps no statement prepared: what
+//! every attempt of a run pays once.
 
 use std::sync::Arc;
 
@@ -16,9 +19,9 @@ use arrow_array::{ArrayRef, BinaryArray, Int64Array, RecordBatch, StringArray};
 use bytes::Bytes;
 use connectors_testkit::{Counts, Postgres, Proxy};
 use nurt_connector::{
-    CommitKey, CommitMeta, ConnectContext, DestinationWriter, Field, LogicalType, MergeKey,
-    OpenContext, OpenedSession, PipelineId, SchemaVersion, SegmentId, SegmentSet, StateChange,
-    StateRecord, TableChange, TablePath, TableRef, TableSchema, destination_factory,
+    CommitKey, CommitMeta, ConnectContext, Destination, DestinationWriter, Field, LogicalType,
+    MergeKey, OpenContext, OpenedSession, PipelineId, SchemaVersion, SegmentId, SegmentSet,
+    StateChange, StateRecord, TableChange, TablePath, TableRef, TableSchema, destination_factory,
 };
 use nurt_connector_postgres::PostgresDestination;
 
@@ -291,4 +294,85 @@ async fn a_merging_commit_prepares_its_publish_each_time() {
         assert_eq!(*flush, FLUSH, "cycle {cycle}'s flush");
         assert_eq!(*commit, MERGING_COMMIT, "cycle {cycle}'s commit");
     }
+}
+
+/// The tables the pipeline whose opens are counted owns.
+const OWNED: [&str; 3] = ["a", "b", "c"];
+
+/// What an open of a pipeline whose tables all have their replica identity asks of its server,
+/// on the connection it dials, past its login, with the discard that follows it.
+///
+/// It is the session's settings and the server's check of its client, the read of the tables
+/// without an identity, which finds none, then the open's transaction and the discard's, each
+/// read and lock of them as before the destination gave its tables an identity, with the read of
+/// the publications that take a table without one.
+const USUAL_OPEN: Counts = Counts {
+    trips: 69,
+    statements: 46,
+    parses: 23,
+};
+
+/// What the same open asks where the schema holds a table without a key that is not the
+/// pipeline's: the usual open's, and the migration's transaction, which reads the tables the
+/// pipeline owns and their witnesses at once, whatever their number, and finds none to give an
+/// identity to.
+const OPEN_BESIDE_A_KEYLESS_TABLE: Counts = Counts {
+    trips: 73,
+    statements: 61,
+    parses: 25,
+};
+
+/// What an open of the pipeline `tripping` on `destination` asks of its server, which `proxy`
+/// counts; the session is returned, so its connection, which a drop would close, sends nothing
+/// while another open is counted.
+async fn opening(destination: &dyn Destination, proxy: &Proxy) -> (Counts, OpenedSession) {
+    let before = proxy.counts();
+    let pipeline = PipelineId::parse("tripping").expect("a pipeline id");
+    let opened = destination
+        .open(&OpenContext { pipeline })
+        .await
+        .expect("an open session");
+    (proxy.counts().since(before), opened)
+}
+
+#[tokio::test]
+async fn an_open_takes_its_round_trips_whatever_keyless_table_the_schema_holds() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let proxy = Proxy::before(&database).await;
+    let destination = destination_factory::<PostgresDestination>()
+        .connect(plain(&proxy.database()), ConnectContext::new())
+        .await
+        .expect("a destination");
+    let (_, mut first) = opening(&*destination, &proxy).await;
+    for name in OWNED {
+        let table = TableRef {
+            path: TablePath::new([name]).expect("a table path"),
+            name: name.into(),
+            ..events()
+        };
+        let fields = vec![Field::new("id", LogicalType::Int64, true)];
+        let create = TableChange::Create {
+            table,
+            schema: TableSchema::new(fields).expect("a schema"),
+        };
+        first
+            .session
+            .apply_schema(&create)
+            .await
+            .expect("the table is created");
+    }
+    let (usual, _second) = opening(&*destination, &proxy).await;
+    database
+        .admin()
+        .await
+        .batch_execute("CREATE TABLE theirs (id bigint)")
+        .await
+        .expect("a table of the user's");
+    let (beside, _third) = opening(&*destination, &proxy).await;
+    println!("an open: {usual:?}; beside a table without a key: {beside:?}");
+    assert_eq!(usual, USUAL_OPEN);
+    assert_eq!(beside, OPEN_BESIDE_A_KEYLESS_TABLE);
 }

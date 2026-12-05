@@ -13,6 +13,7 @@
 //! none.
 
 mod flight;
+mod simple;
 #[cfg(test)]
 mod tests;
 mod values;
@@ -30,6 +31,7 @@ use tokio_postgres::{CopyInSink, Row, Transaction};
 use super::dialect::Postgres;
 use crate::connect::{Statements, failed, failed_stale, stale};
 pub(super) use flight::Flight;
+pub(super) use simple::{read_simply, simple};
 use values::{Bound, Read, bind, refs};
 
 /// A transaction, beside the statements its connection keeps prepared.
@@ -176,15 +178,6 @@ async fn answering(
         );
         if answered { answer(failed) } else { failed }
     })
-}
-
-/// Runs `sql`, a statement of no values, as a simple query, prepared nowhere; `what` is being
-/// done where it fails.
-pub(super) async fn simple(tx: &Tx<'_>, sql: &str, what: &'static str) -> Result<()> {
-    tx.transaction
-        .batch_execute(sql)
-        .await
-        .map_err(failed(what))
 }
 
 /// Runs every statement of `statements`, in order, each prepared for its one use.

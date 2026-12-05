@@ -22,6 +22,13 @@ const RESERVED_PREFIX: &str = "pg_";
 pub(super) const CURRENT_SCHEMA: &str = "(SELECT _nurt_n.oid FROM pg_catalog.pg_namespace _nurt_n \
                               WHERE _nurt_n.nspname = pg_catalog.current_schema())";
 
+/// Whether the relation `_nurt_c` is an ordinary table whose replica identity is the default and
+/// that has no primary key, so has none: as a table the destination created before it gave each
+/// one all its columns holds, which an open gives that identity.
+pub(super) const DEFAULT_IDENTITY: &str = "(_nurt_c.relkind = 'r' AND _nurt_c.relreplident = 'd' \
+                                AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_index _nurt_k \
+                                WHERE _nurt_k.indrelid = _nurt_c.oid AND _nurt_k.indisprimary))";
+
 /// What a column of a table is declared as, which a query of its columns selects beside its name.
 const DECLARED: &str = "pg_catalog.format_type(_nurt_a.atttypid, _nurt_a.atttypmod)";
 
@@ -188,10 +195,7 @@ impl SqlDialect for Postgres {
         Some(Statement {
             sql: format!(
                 "SELECT _nurt_c.relname::pg_catalog.text FROM pg_catalog.pg_class _nurt_c \
-                 WHERE _nurt_c.relnamespace = {CURRENT_SCHEMA} AND _nurt_c.relkind = 'r' \
-                 AND _nurt_c.relreplident = 'd' \
-                 AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_index _nurt_i \
-                                 WHERE _nurt_i.indrelid = _nurt_c.oid AND _nurt_i.indisprimary) \
+                 WHERE _nurt_c.relnamespace = {CURRENT_SCHEMA} AND {DEFAULT_IDENTITY} \
                  ORDER BY _nurt_c.relname"
             ),
             params: Vec::new(),

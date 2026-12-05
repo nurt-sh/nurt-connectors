@@ -323,6 +323,33 @@ async fn a_first_open_beside_a_user_s_table_without_an_identity_leaves_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_gives_identities_where_a_catalog_table_it_does_not_read_is_gone() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let appending = Pipeline::builder(
+        "appended",
+        generator(5, &[("appended", 300)]),
+        destination(&database),
+    )
+    .stream(Stream::new("appended"));
+    succeeded(run(&host(), appending).await);
+    made_before(&database, &[]).await;
+    // A user dropped the state, which the open makes again, and which the migration does not read.
+    database
+        .admin()
+        .await
+        .batch_execute("DROP TABLE _nurt_state")
+        .await
+        .expect("a catalog table is dropped");
+    let destination = connected(config(&database)).await;
+    drop(opened(&*destination, "appended").await);
+    assert_eq!(identity(&database, "appended").await, "f");
+    assert_eq!(identity(&database, "_nurt_staging__appended").await, "f");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_open_leaves_a_table_in_use_to_a_later_open() {
     let Some(postgres) = Postgres::shared().await else {
         return;
@@ -338,13 +365,15 @@ async fn an_open_leaves_a_table_in_use_to_a_later_open() {
     succeeded(run(&host, appending).await);
     made_before(&database, &[]).await;
     // A reader of the table, as a report's query is, which a change of its identity waits for:
-    // the open neither waits for it, within its lock's thirty seconds, nor fails.
+    // the open neither waits for it, within its lock's ten minutes, nor fails.
     let reader = database.admin().await;
     reader
         .batch_execute("BEGIN; LOCK TABLE appended IN ACCESS SHARE MODE")
         .await
         .expect("the lock is held");
-    let destination = connected(config(&database)).await;
+    let mut patient = config(&database);
+    patient["timeouts"] = json!({ "lock": "10m" });
+    let destination = connected(patient).await;
     let context = OpenContext {
         pipeline: PipelineId::parse("appended").expect("a pipeline id"),
     };
