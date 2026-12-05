@@ -11,6 +11,26 @@ publish = false
 [lints]
 workspace = true
 
+# What CI runs for this connector, which `xtask plan` reads (ADR 0007): its tests on Linux and
+# macOS, against Postgres at each major it supports and in the sandbox nurt ships, which a change
+# to its guide, `docs/connectors/postgres/`, runs too; its certification, the check of its shipped
+# binary and its coverage on each change; and each night its faults, its soak, its fuzz targets
+# and its mutants, in eight shards. Each part is the nextest arguments that select its tests,
+# which the recipes run as `just certify` does.
+[package.metadata.nurt.ci]
+platforms = ["linux", "macos"]
+database = "postgres"
+majors = ["15", "16", "17", "18", "19"]
+default-major = "18"
+sandbox = true
+certify = ["--features", "certify", "--test", "it", "-E", "test(/^(certify|wire)::/)"]
+shipped = ["--features", "certify", "--test", "it", "-E", "test(/^shipped::/)"]
+faults = ["--all-features", "--test", "it", "-E", "test(/^faults::/)"]
+soak = ["--all-features", "--test", "it", "--run-ignored", "ignored-only", "-E", "test(/^soak::/)"]
+coverage = { lines = 97, branches = 94 }
+mutants = 8
+fuzz = ["postgres_copy_decode", "postgres_config", "postgres_login"]
+
 [features]
 # What the benches reach: rows as one binary COPY in the destination's encoding, which their bare
 # baselines send, through `bench`. A build without it holds none of that.

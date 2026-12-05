@@ -11,6 +11,24 @@ publish = false
 [lints]
 workspace = true
 
+# What CI runs for the testkit, which `xtask plan` reads (ADR 0007): its own tests on Linux and
+# macOS against Postgres at each major the connectors support, none of which spawns a binary in the
+# sandbox, and each night, among the faults, its test of a server on a tmpfs, at the default
+# major. A change to it runs every connector that uses it besides.
+[package.metadata.nurt.ci]
+platforms = ["linux", "macos"]
+database = "postgres"
+majors = ["15", "16", "17", "18", "19"]
+default-major = "18"
+sandbox = false
+faults = [
+  "--all-features",
+  "--test",
+  "it",
+  "-E",
+  "test(=postgres::a_database_on_a_tmpfs_fills_it_until_its_tables_move_off)",
+]
+
 [dependencies]
 arrow-array.workspace = true # the batches a probe reads back, which the engine's probe names
 nurt-connector = { workspace = true, features = [
