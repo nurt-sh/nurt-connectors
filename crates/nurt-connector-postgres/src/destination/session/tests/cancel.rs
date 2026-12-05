@@ -1,6 +1,7 @@
-//! A flush and a commit dropped at each point they wait, as a `select!` or a timeout drops them:
-//! the writer and the session go on as their contracts say, and nothing a dropped call prepared
-//! is left on the server for good.
+//! A flush, a commit and an open dropped at each point they wait, as a `select!` or a timeout
+//! drops them: the writer and the session go on as their contracts say, nothing a dropped call
+//! prepared is left on the server for good, and an open dropped as it gave tables their identity
+//! leaves the next to give it.
 //!
 //! Each is cut by the engine's `nurt_testkit::cancel::at_every_wait`, which runs every cut on a
 //! runtime of its own whose clock is real, since each wait is for the server, off that runtime.
@@ -237,6 +238,88 @@ fn a_flush_dropped_at_any_wait_stages_its_rows_once() {
         async |(database, committing), ended| flushed(database, committing, ended).await,
     );
     println!("a flush was cut at each of {points} waits");
+    assert!(points >= FLUSH_WAITS, "a flush was cut at {points} waits");
+}
+
+/// The fewest waits a flush makes, one for each of its round trips: the pool's probe of its idle
+/// connection, `START`, the reads of the staging table, the `COPY`'s start, its data and its
+/// record, and `COMMIT`.
+const FLUSH_WAITS: usize = 6;
+
+/// A database in which the pipeline `cancelled` created `t` and committed a batch of it, then had
+/// its tables set back to the default identity, as a database made before holds them, and a
+/// destination of it.
+async fn made_before(server: &Server) -> (Database, PostgresDestination) {
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    drop(committing(&destination).await);
+    database
+        .admin()
+        .await
+        .batch_execute(
+            "ALTER TABLE t REPLICA IDENTITY DEFAULT; \
+             ALTER TABLE _nurt_staging__t REPLICA IDENTITY DEFAULT; \
+             ALTER TABLE _nurt_segments REPLICA IDENTITY DEFAULT",
+        )
+        .await
+        .expect("the tables are as a database made before holds them");
+    (database, destination)
+}
+
+/// What an open, dropped where it was, leaves the next to do: give each table of the pipeline its
+/// identity, and load.
+async fn reopened(
+    database: &Database,
+    destination: &PostgresDestination,
+    ended: Ended<Result<Opened<PostgresSession>>>,
+) {
+    if let Ended::Returned(opened) = ended {
+        drop(opened.expect("the open"));
+    }
+    let mut opened = destination
+        .open(&context("cancelled"))
+        .await
+        .expect("the open again");
+    let left = count(
+        database,
+        "SELECT count(*) FROM pg_catalog.pg_class \
+         WHERE relname IN ('t', '_nurt_staging__t', '_nurt_segments') AND relreplident <> 'f'",
+    )
+    .await;
+    assert_eq!(left, 0, "tables left without their identity");
+    let mut writer = opened
+        .session
+        .writer(&table("t", None))
+        .await
+        .expect("a table writer");
+    writer
+        .write(SegmentId(3), ids(2 * ROWS))
+        .await
+        .expect("a batch");
+    writer.flush().await.expect("the flush stages");
+    let landed = opened.landed.as_ref().map(|receipt| receipt.key);
+    let meta = commit_of(opened.epoch, landed, 3);
+    opened
+        .session
+        .commit(&meta)
+        .await
+        .expect("the commit lands");
+    let rows = count(database, "SELECT count(*) FROM t").await;
+    assert_eq!(rows, 2 * ROWS, "each row once");
+}
+
+#[test]
+fn an_open_dropped_at_any_wait_leaves_the_next_to_give_identities_and_load() {
+    let Some(server) = shared() else {
+        return;
+    };
+    let points = at_every_wait(
+        RUN,
+        async || made_before(server).await,
+        async |(_, destination)| destination.open(&context("cancelled")).await,
+        async |(database, destination), ended| reopened(database, destination, ended).await,
+    );
+    println!("an open was cut at each of {points} waits");
 }
 
 /// A commit dropped while its publish's statements are being prepared leaves them on the server,
