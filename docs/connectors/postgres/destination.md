@@ -34,7 +34,10 @@ GRANT USAGE, CREATE ON SCHEMA loads TO nurt_loader;
 
 - **No superuser**, no `REPLICATION`, no ownership of the schema or of anything the destination
   did not create. It owns the tables it creates and changes only those: a table its pipeline did
-  not create is never loaded into.
+  not create is never loaded into. A pipeline's open gives its tables a replica identity where a
+  database made before holds them without one ([publications](#publications)), which takes their
+  owner: a table of the pipeline's whose ownership was moved to another role fails that open as
+  `permission_denied`.
 - **`CONNECT`** is every role's by default; the grant matters where it was revoked from `PUBLIC`.
 - **The schema `public`** takes the same grants: `GRANT USAGE, CREATE ON SCHEMA public TO
   nurt_loader`. Since Postgres 15 no role but its owner may create in it unless granted.
@@ -58,14 +61,15 @@ within one transaction it rolls back:
 - no table takes a name the destination keeps for its catalog, or `table_name_clash`;
 - the catalog's tables can be created;
 - no publication publishes deletes from a table of the destination's own whose replica identity
-  was taken from it, or `publication_needs_identity` ([publications](#publications)).
+  was taken from it, or the updates of `_nurt_epochs` or `_nurt_tables`, which the destination
+  updates, or `publication_needs_identity` ([publications](#publications)).
 
 A pipeline's `open` starts the same way, so `check` and `open` refuse alike. An open also gives
 the tables of its pipeline a database made before a replica identity, and refuses, as
-`identity_pending`, one it could not give one to while a publication of its deletes takes it,
-which `check`, making nothing, leaves to the open. `check` knows no stream's write mode, so a
-table that merges into a publication is checked as its table writer opens
-([publications](#publications)).
+`identity_pending`, a table of the destination's own of its pipeline that it could not give one
+to while a publication of its deletes takes it, which `check`, making nothing, leaves to the
+open. `check` knows no stream's write mode, so a table that merges into a publication is checked
+as its table writer opens ([publications](#publications)).
 
 ### Connections
 
@@ -297,32 +301,47 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
 - **What it costs.** At `wal_level = replica`, nothing. At `logical`, Postgres logs the whole old
   row of each row deleted from or updated in such a table, whether or not a publication takes
   the table: each staged row once more, as the commit that publishes it empties staging, in every
-  write mode, an append's too, and each row of a table that a merge replaces or a history closes.
+  write mode, an append's too, or as an abandon or a discard deletes it; each row of a table that
+  a merge replaces, a change stream deletes or a history closes; the children a nested merge
+  replaces; and the rows emptying a replaced table deletes.
   Deleting a million rows of about 100 bytes logged about 62 MB more and took 0.2 to 0.3 s more
   on Postgres 18 ([the engine's ADR 0028](https://github.com/nurt-sh/nurt/blob/3d41d961c38069e7d31e0c6f911f9f43dda3f923/docs/adr/0028-portable-sqlgen.md)). A key the destination added instead would cost
   every load at every `wal_level`.
 - **A database loaded before is given them at the next open.** A table the destination created
   before it gave each one an identity keeps the default, which is none for a table with no key,
-  until a session of its pipeline opens. The open gives `FULL` to each table of its pipeline that
-  has the default identity and no primary key, and to `_nurt_segments`, in a transaction of its
-  own before the session's, and goes on without waiting for any: changing a table's identity
-  takes a lock that waits for every reader of the table, as a report's query is, and for every
-  flush, so a table another session holds is left to a later open. A table a user gave a key,
-  `NOTHING` or an index keeps it, and another pipeline's tables are left to its own open.
-- **What is still refused.** Where a publication of deletes takes a table of the destination's
-  that has no identity, the destination refuses before anything is staged or discarded:
-  - a table of the opening pipeline's that its open left to a later one: the open is refused as
-    `Transient`, coded `identity_pending`, which the engine retries, and the open that finds the
-    table free gives it its identity. `check` passes over it, since an open gives it one.
-  - a table of the destination's own whose identity was taken from it, `NOTHING`, an index that
-    is gone or not valid, or a key Postgres checks only as a transaction ends: `check` and every
-    open refuse it as `Config`, coded `publication_needs_identity`, with the statement that gives
-    it one, as `ALTER TABLE "loads"."_nurt_segments" REPLICA IDENTITY FULL`.
-  - a table that merges, where a publication publishes its deletes, or its updates where it
-    keeps history: its table writer is refused as it opens, `publication_needs_identity` with the
-    statement that gives it one where its identity was taken, `identity_pending` where an open
-    left it to a later one. An append changes no row it published, and history deletes none, so
-    neither is refused for what it never does.
+  until a session of its pipeline opens. The open first reads the tables of the schema without
+  an identity, in one query that waits for no lock; where it finds any, it gives `FULL` to each
+  table of its pipeline that has the default identity and no primary key, and then to
+  `_nurt_segments`, in a transaction of its own before the session's, and goes on without
+  waiting for any: changing a table's identity takes a lock that waits for every reader of the
+  table, as a report's query is, and for every flush, so a table another session holds is left
+  to a later open. A table a user gave a key, `NOTHING` or an index keeps it, and another
+  pipeline's tables are left to its own open. Giving a table its identity takes its owner, the
+  destination's role.
+- **What is still refused.** Where a publication takes the deletes of a table of the
+  destination's that has no identity, or its updates where the destination updates it, the
+  destination refuses as one of two, each as soon as it can tell:
+  - a table left without its identity, as an open finds one another session held: `Transient`,
+    coded `identity_pending`, which the engine retries. `check` passes over it, since an open
+    gives it one.
+  - a table whose identity was taken from it, `NOTHING`, an index that is gone or not valid, or
+    a key Postgres checks only as a transaction ends: `Config`, coded
+    `publication_needs_identity`, with the statement that gives it one, as
+    `ALTER TABLE "loads"."_nurt_segments" REPLICA IDENTITY FULL`.
+
+  The destination's own tables, which every pipeline's commits and discards delete from, and of
+  which it updates `_nurt_epochs` and `_nurt_tables`, are checked by `check` and by every open,
+  before anything is discarded; an open refuses `identity_pending` only for its own pipeline's.
+  A table that merges is checked as its table writer opens, for its deletes, or its updates where
+  it keeps history. An append changes no row it published, and history deletes none, so neither
+  is refused for what it never does. What no check can see is told where Postgres refuses it,
+  `55000`, as a commit or a discard deletes or updates: the children a nested merge replaces,
+  from a child table that staged nothing in the run; the rows ending a replaced table's
+  generation deletes from it, where the generation's table does not stand; and any change under
+  a publication made, or of a table whose identity was taken, while a run loads. The destination
+  then reads which of its pipeline's tables lack an identity under such a publication, and
+  answers as above; a table left without one it gives its identity first where no other session
+  holds it, so the commit, which the engine sends again on the same session, lands.
 - **Publish what is replicated by name.** A publication of every table, or of the schema, takes
   the destination's own tables too, and its subscribers receive them: every staged row, inserted
   then deleted, the catalog's rows as each commit changes them, and each new staging table and
@@ -337,10 +356,13 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
   exist to be named in a publication, and the destination creates it at its stream's first load:
   load once, then add it to the publication.
 - **A replaced table cannot be followed by a publication.** Each load of a `replace` stream
-  fills a new table, outside any publication, then drops the table and renames the new one to
-  it. Postgres sends no change of schema, so the rows of the load never reach a subscriber, and
-  the renamed table is in no publication that named the old one. Replicate a table that appends
-  or merges.
+  fills a new table, then drops the table and renames the new one to it, and Postgres sends no
+  change of schema. Under a publication that names the table, the rows of the load never reach a
+  subscriber, and the renamed table is in no publication that named the old one. Under one of
+  every table or of the schema, the new table is published as it fills, so its rows reach
+  subscribers as inserts into a `_nurt_generation_…` table, which a subscriber lacks, as it lacks
+  a staging table, and the renamed table stays published. Replicate a table that appends or
+  merges.
 - **Staging rows reach subscribers.** Staging tables are ordinary tables, logged as every table
   is. Under a publication that takes them, each staged row is sent to the publication's
   subscribers as an insert into its staging table, beside the insert of the row its commit
@@ -351,16 +373,9 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
   `logical replication target relation "public._nurt_staging__events" does not exist`. The
   destination creates a staging table at each stream's first load, so leave its schema out of the
   publication.
-- **What still fails untyped.** These deletes are not checked, and fail as an `Internal` error,
-  `55000`, where a publication of deletes takes their table without an identity:
-  - those of a table an open left to a later one, under a publication made after that open, until
-    the next open gives the table one or refuses as `identity_pending`;
-  - those of a table whose identity was taken from it after the check that covers it, while a
-    run loads;
-  - a commit's delete of the children its roots replaced, from a child table whose identity was
-    taken from it and that staged nothing in the run, so that no table writer of it opened, and
-    the delete that empties a replaced table whose identity was taken from it, where its load
-    staged nothing.
+- **What still fails untyped.** A refusal with `55000` stays an `Internal` error where none of
+  the pipeline's tables, or the catalog's, lacks an identity under such a publication, as where
+  a user's trigger raises it, or where the read that would tell it fails.
 
 ## What each write mode makes
 
