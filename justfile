@@ -76,10 +76,18 @@ engine-checkout:
     set -euo pipefail
     rev=$(sed -n 's/^nurt-connector = .*rev = "\([0-9a-f]\{40\}\)".*/\1/p' Cargo.toml)
     [[ -n "$rev" ]] || { echo "Cargo.toml pins no engine commit on its nurt-connector line" >&2; exit 1; }
-    [[ "$(git -C target/engine rev-parse HEAD 2> /dev/null || true)" == "$rev" ]] && exit 0
-    [[ -d target/engine/.git ]] || { mkdir -p target/engine; git -C target/engine init --quiet; }
+    # Kept only where it is the pinned commit with nothing missing or changed: a cache restores
+    # `target` with this checkout half removed, or at the commit of an earlier pin
+    if [[ -d target/engine/.git && "$(git -C target/engine rev-parse HEAD 2> /dev/null || true)" == "$rev" ]] \
+        && git -C target/engine diff --quiet HEAD 2> /dev/null; then
+        exit 0
+    fi
+    rm -rf target/engine
+    mkdir -p target/engine
+    git -C target/engine init --quiet
     git -C target/engine fetch --quiet --depth 1 "{{ engine_repository }}" "$rev"
     git -C target/engine checkout --quiet --detach FETCH_HEAD
+    [[ "$(git -C target/engine rev-parse HEAD)" == "$rev" ]] || { echo "target/engine is not at $rev after its checkout" >&2; exit 1; }
 
 # Run one of the engine's xtask commands from the pinned commit, for example `just engine
 # coverage-gate target/coverage.json --lines 97 --branches 94`
