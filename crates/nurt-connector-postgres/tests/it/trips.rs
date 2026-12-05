@@ -13,11 +13,12 @@
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, BinaryArray, Int64Array, RecordBatch, StringArray};
+use bytes::Bytes;
 use connectors_testkit::{Counts, Postgres, Proxy};
 use nurt_connector::{
     CommitKey, CommitMeta, ConnectContext, DestinationWriter, Field, LogicalType, MergeKey,
-    OpenContext, OpenedSession, PipelineId, SchemaVersion, SegmentId, SegmentSet, TableChange,
-    TablePath, TableRef, TableSchema, destination_factory,
+    OpenContext, OpenedSession, PipelineId, SchemaVersion, SegmentId, SegmentSet, StateChange,
+    StateRecord, TableChange, TablePath, TableRef, TableSchema, destination_factory,
 };
 use nurt_connector_postgres::PostgresDestination;
 
@@ -111,8 +112,14 @@ impl Cycling {
         }
     }
 
-    /// Stages `batch` in `segment` and commits it: what its flush asked, and what its commit did.
-    async fn cycle(&mut self, segment: u64, batch: RecordBatch) -> [Counts; 2] {
+    /// Stages `batch` in `segment` and commits it with `state`: what its flush asked, and what
+    /// its commit did.
+    async fn cycle(
+        &mut self,
+        segment: u64,
+        batch: RecordBatch,
+        state: Vec<StateChange>,
+    ) -> [Counts; 2] {
         let rows = batch.num_rows();
         self.writer
             .write(SegmentId(segment), batch)
@@ -129,7 +136,7 @@ impl Cycling {
             after: self.landed,
             segments: SegmentSet::from_iter([SegmentId(segment)]),
             abandoned: SegmentSet::new(),
-            state_delta: Vec::new(),
+            state_delta: state,
             finish_generations: Vec::new(),
             child_tables: Vec::new(),
             drop_tables: Vec::new(),
@@ -179,12 +186,53 @@ async fn a_flush_and_a_commit_take_their_round_trips() {
     let mut counted = Vec::new();
     for cycle in 1..=CYCLES {
         let first = i64::try_from(cycle).expect("a cycle") * ROWS;
-        counted.push(cycling.cycle(cycle, batch(first)).await);
+        counted.push(cycling.cycle(cycle, batch(first), Vec::new()).await);
     }
     println!("each cycle's flush and commit: {counted:?}");
     for (cycle, [flush, commit]) in (1..).zip(&counted).skip(1) {
         assert_eq!(*flush, FLUSH, "cycle {cycle}'s flush");
         assert_eq!(*commit, COMMIT, "cycle {cycle}'s commit");
+    }
+}
+
+/// What a commit that carries a state record asks of its server.
+///
+/// It is an appending commit's, with the state record's two statements, deleting the key and
+/// inserting its value, the source's values, each prepared for this commit in the publish's
+/// prepare flight and run in its last: no round trip more.
+const STATEFUL_COMMIT: Counts = Counts {
+    trips: 6,
+    statements: 15,
+    parses: 4,
+};
+
+/// The state record of the cursor at `cycle`.
+fn cursor(cycle: u64) -> Vec<StateChange> {
+    vec![StateChange::Put(StateRecord {
+        key: "cursor".to_owned(),
+        value: Bytes::from(cycle.to_string()),
+    })]
+}
+
+#[tokio::test]
+async fn a_commit_that_carries_state_takes_no_more_round_trips() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let fields = vec![
+        Field::new("id", LogicalType::Int64, true),
+        Field::new("name", LogicalType::Utf8, true),
+    ];
+    let mut cycling = Cycling::new(postgres, &events(), fields).await;
+    let mut counted = Vec::new();
+    for cycle in 1..=CYCLES {
+        let first = i64::try_from(cycle).expect("a cycle") * ROWS;
+        counted.push(cycling.cycle(cycle, batch(first), cursor(cycle)).await);
+    }
+    println!("each stateful cycle's flush and commit: {counted:?}");
+    for (cycle, [flush, commit]) in (1..).zip(&counted).skip(1) {
+        assert_eq!(*flush, FLUSH, "cycle {cycle}'s flush");
+        assert_eq!(*commit, STATEFUL_COMMIT, "cycle {cycle}'s commit");
     }
 }
 
@@ -232,7 +280,11 @@ async fn a_merging_commit_prepares_its_publish_each_time() {
     for cycle in 1..=CYCLES {
         // Half of each batch's ids are the last batch's, which the merge replaces.
         let first = i64::try_from(cycle).expect("a cycle") * ROWS / 2;
-        counted.push(cycling.cycle(cycle, sequenced(first, cycle)).await);
+        counted.push(
+            cycling
+                .cycle(cycle, sequenced(first, cycle), Vec::new())
+                .await,
+        );
     }
     println!("each merging cycle's flush and commit: {counted:?}");
     for (cycle, [flush, commit]) in (1..).zip(&counted).skip(1) {
