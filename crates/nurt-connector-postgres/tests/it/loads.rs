@@ -13,6 +13,7 @@
 mod changes;
 mod differential;
 mod nested;
+mod publications;
 mod shared;
 
 use std::future::IntoFuture;

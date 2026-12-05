@@ -21,6 +21,7 @@ use tokio_postgres::error::{Severity, SqlState};
 use super::super::database::{answered, columns, run, run_all};
 use super::super::dialect::Postgres;
 use super::owners::{changed, derived, distinct, owned};
+use super::publications::identified;
 use super::{Written, begin};
 use crate::connect::{Pool, failed};
 use crate::types::{self, COPY_HEADER, COPY_TRAILER, Native, TYPE_UNSTORABLE, encode, storable};
@@ -35,9 +36,10 @@ const LEADING_FIELDS: u16 = 4;
 /// The code of a table no pipeline owns, as the engine's planner refuses one.
 const TABLE_UNOWNED: &str = "table_unowned";
 
-/// Readies `table`, which its pipeline created, for a table writer of `pipeline`'s session: readies
-/// a change stream's tables, checks that it holds its merge key, and creates the generation table
-/// it fills where that is missing; returns its witness, which [`index`] takes.
+/// Readies `table`, which its pipeline created in `schema`, for a table writer of `pipeline`'s
+/// session: readies a change stream's tables, checks that it holds its merge key, creates the
+/// generation table it fills where that is missing, and refuses it where it merges into a table a
+/// publication needs a replica identity of; returns its witness, which [`index`] takes.
 ///
 /// Each statement creates or adds only what is missing, so on a table readied before it changes
 /// nothing and waits for no flush. It may change the schema, so the caller holds the schema's
@@ -45,6 +47,7 @@ const TABLE_UNOWNED: &str = "table_unowned";
 pub(super) async fn ready<'t>(
     tx: &'t Transaction<'_>,
     planner: &SqlPlanner<Postgres>,
+    schema: &str,
     pipeline: &PipelineId,
     epoch: Epoch,
     table: &TableRef,
@@ -68,6 +71,7 @@ pub(super) async fn ready<'t>(
         distinct(tx, planner, table).await?;
         run_all(tx, &planner.generation(&table_owner, table, &base)?).await?;
     }
+    identified(tx, planner, schema, table).await?;
     Ok(table_owner)
 }
 

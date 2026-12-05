@@ -7,6 +7,7 @@
 
 mod commit;
 pub(super) mod owners;
+mod publications;
 #[cfg(test)]
 mod tests;
 mod writer;
@@ -29,6 +30,7 @@ use super::dialect::Postgres;
 use crate::connect::{PERMISSION_DENIED, Pool, SCHEMA_MISSING, failed};
 use commit::{drop_tables, fence, finish, publish};
 use owners::{catalog, changed, created, discard, distinct};
+use publications::replicable;
 pub use writer::PostgresWriter;
 
 /// What the text a schema's lock is taken on starts with, so it is no other program's lock.
@@ -183,8 +185,9 @@ async fn advisory(tx: &Transaction<'_>, key: String) -> Result<()> {
 }
 
 /// Takes the schema's lock, then refuses a `schema` that is missing, or that the role may not use
-/// or create in, and a database that takes the name of a catalog table for another table; then
-/// creates the catalog's tables where they are missing.
+/// or create in, or whose tables of the destination's a publication publishes deletes from, and a
+/// database that takes the name of a catalog table for another table; then creates the catalog's
+/// tables where they are missing.
 ///
 /// `check` and `open` both start here, so they refuse alike.
 pub(super) async fn prepared(
@@ -194,6 +197,7 @@ pub(super) async fn prepared(
 ) -> Result<()> {
     serialize(tx, schema).await?;
     granted(tx, planner.dialect(), schema).await?;
+    replicable(tx, planner.dialect(), schema).await?;
     catalog(tx, planner).await?;
     run_all(tx, &planner.bootstrap()).await
 }
@@ -354,8 +358,15 @@ impl Session for PostgresSession {
         let tx = begin(&mut self.client).await?;
         serialize_pipeline(&tx, &self.schema, &self.pipeline).await?;
         serialize(&tx, &self.schema).await?;
-        let table_owner =
-            writer::ready(&tx, &self.planner, &self.pipeline, self.epoch, table).await?;
+        let table_owner = writer::ready(
+            &tx,
+            &self.planner,
+            &self.schema,
+            &self.pipeline,
+            self.epoch,
+            table,
+        )
+        .await?;
         let indexed = Indexed {
             name: Arc::clone(&table.name),
             generation: table.generation,

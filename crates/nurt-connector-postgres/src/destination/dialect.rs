@@ -19,7 +19,7 @@ const MAX_PARAMS: usize = 65_535;
 const RESERVED_PREFIX: &str = "pg_";
 
 /// The oid of the current schema, which the catalog queries look in and no other.
-const CURRENT_SCHEMA: &str = "(SELECT _nurt_n.oid FROM pg_catalog.pg_namespace _nurt_n \
+pub(super) const CURRENT_SCHEMA: &str = "(SELECT _nurt_n.oid FROM pg_catalog.pg_namespace _nurt_n \
                               WHERE _nurt_n.nspname = pg_catalog.current_schema())";
 
 /// Postgres: numbered `$` placeholders, `ON CONFLICT`, transactional DDL, and the column types of

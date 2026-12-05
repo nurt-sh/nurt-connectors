@@ -1,12 +1,15 @@
 //! Table writers and the locks of a staging table: a table writer that opens waits for no flush in
 //! flight, and a flush waits for a schema change in flight before it reads the table's columns.
+//!
+//! Reading what a publication publishes waits for none of its tables.
 
 use std::sync::Arc;
 
 use arrow_array::{BinaryArray, Int8Array, Int32Array, Int64Array, StringArray};
 use connectors_testkit::Postgres;
 use nurt_connector::{
-    ChangeOp, Field, LogicalType, MergeKey, SchemaVersion, SegmentId, TableChange, TableRef,
+    ChangeOp, Field, LogicalType, MergeKey, OpenContext, PipelineId, SchemaVersion, SegmentId,
+    TableChange, TableRef,
 };
 use tokio_postgres::Client;
 
@@ -323,4 +326,48 @@ async fn two_writers_of_a_table_flush_at_once() {
         .await;
     assert_eq!(distinct, ["10000"]);
     assert_eq!(loading.recorded_rows().await, ["(1,5000)", "(2,5000)"]);
+}
+
+#[tokio::test]
+async fn reading_publications_waits_for_no_table_they_publish() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut loading = Loading::new(postgres, short_locks).await;
+    let keyed = keyed();
+    let columns = [("id", LogicalType::Int32), ("seq", LogicalType::Binary)];
+    loading.create(&keyed, &columns).await;
+    // Check, open and a keyed table writer read a publication of every table, and one that names
+    // a table, while another session holds that table exclusively.
+    let admin = loading.database.admin().await;
+    admin
+        .batch_execute(
+            "CREATE TABLE bystander (id int); \
+             CREATE PUBLICATION every FOR ALL TABLES WITH (publish = 'insert'); \
+             CREATE PUBLICATION named FOR TABLE bystander",
+        )
+        .await
+        .expect("the publications are made");
+    admin
+        .batch_execute("BEGIN; LOCK TABLE bystander IN ACCESS EXCLUSIVE MODE")
+        .await
+        .expect("the lock is held");
+    loading
+        .destination
+        .check()
+        .await
+        .expect("check waits for no published table");
+    let pipeline = PipelineId::parse("loading").expect("a pipeline id");
+    loading.opened = loading
+        .destination
+        .open(&OpenContext { pipeline })
+        .await
+        .expect("open waits for no published table");
+    loading
+        .opened
+        .session
+        .writer(&keyed)
+        .await
+        .expect("a keyed table writer waits for no published table");
+    end(&admin).await;
 }

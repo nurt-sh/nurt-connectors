@@ -297,6 +297,105 @@ async fn check_passes_exactly_when_open_does() {
     }
 }
 
+/// What the refusal of a publication of every table, or of the schema, tells the operator to do.
+const PUBLISH_BY_NAME: &str = "publish the tables to replicate by name";
+
+/// What the refusal of a publication that names `_nurt_segments` tells the operator to do.
+const DROP_SEGMENTS: &str = "ALTER PUBLICATION \"p\" DROP TABLE \"public\".\"_nurt_segments\"";
+
+/// Publications `check` and `open` are held to, each by what it takes, the statements that make
+/// it once the catalog stands, and what its refusal tells the operator to do, or none where a run
+/// can write under it.
+fn publications() -> [(&'static str, &'static str, Option<&'static str>); 10] {
+    [
+        (
+            "every table",
+            "CREATE PUBLICATION p FOR ALL TABLES",
+            Some(PUBLISH_BY_NAME),
+        ),
+        (
+            "the schema",
+            "CREATE PUBLICATION p FOR TABLES IN SCHEMA public",
+            Some(PUBLISH_BY_NAME),
+        ),
+        (
+            "a table of the destination's own",
+            "CREATE PUBLICATION p FOR TABLE _nurt_segments",
+            Some(DROP_SEGMENTS),
+        ),
+        (
+            "every table, but no delete",
+            "CREATE PUBLICATION p FOR ALL TABLES WITH (publish = 'insert, update, truncate')",
+            None,
+        ),
+        (
+            "another schema",
+            "CREATE SCHEMA other; CREATE PUBLICATION p FOR TABLES IN SCHEMA other",
+            None,
+        ),
+        (
+            "a table of the destination's own identified by all its columns",
+            "ALTER TABLE _nurt_segments REPLICA IDENTITY FULL; \
+             CREATE PUBLICATION p FOR TABLE _nurt_segments",
+            None,
+        ),
+        (
+            "a table of the destination's own identified by its key",
+            "CREATE PUBLICATION p FOR TABLE _nurt_epochs",
+            None,
+        ),
+        (
+            "a table of the destination's own identified by an index",
+            "ALTER TABLE _nurt_epochs REPLICA IDENTITY USING INDEX _nurt_epochs_pkey; \
+             CREATE PUBLICATION p FOR TABLE _nurt_epochs",
+            None,
+        ),
+        (
+            "a table of the destination's own identified by nothing",
+            "ALTER TABLE _nurt_epochs REPLICA IDENTITY NOTHING; \
+             CREATE PUBLICATION p FOR TABLE _nurt_epochs",
+            Some("ALTER PUBLICATION \"p\" DROP TABLE \"public\".\"_nurt_epochs\""),
+        ),
+        // Postgres takes no key it checks only as a transaction ends for an identity.
+        (
+            "a table of the destination's own whose key is deferred",
+            "ALTER TABLE _nurt_segments ADD COLUMN probe bigint GENERATED ALWAYS AS IDENTITY \
+             PRIMARY KEY DEFERRABLE; \
+             CREATE PUBLICATION p FOR TABLE _nurt_segments",
+            Some(DROP_SEGMENTS),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn check_and_open_refuse_a_publication_of_deletes_from_the_destination_s_tables() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    for (name, publication, remedy) in publications() {
+        let database = postgres.database().await;
+        let destination = connected(&database).await;
+        opened(&*destination, "published").await;
+        execute(&database, publication).await;
+        let checked = destination.check().await;
+        let reopened = open(&*destination, "published").await;
+        assert_eq!(checked.is_err(), remedy.is_some(), "{name}: {checked:?}");
+        assert_eq!(
+            reopened.is_err(),
+            remedy.is_some(),
+            "{name}: check and open disagree"
+        );
+        if let (Err(checked), Err(reopened), Some(remedy)) = (checked, reopened, remedy) {
+            assert_eq!(checked.kind(), ConnectorErrorKind::Config, "{name}");
+            assert_eq!(checked.code(), Some("publication_needs_identity"), "{name}");
+            assert_eq!(checked.code(), reopened.code(), "{name}");
+            let message = checked.to_string();
+            assert!(message.contains("\"p\""), "{name}: {message}");
+            assert!(message.contains(remedy), "{name}: {message}");
+        }
+    }
+}
+
 /// The statements of the user's guide that make the destination's role, from its first SQL
 /// block, each without its `;`.
 fn guide_grants() -> Vec<String> {

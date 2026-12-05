@@ -15,7 +15,7 @@ use super::{destination, host, run, succeeded};
 
 /// A table of forty keys read in three snapshot partitions, then two hundred changes, partial
 /// updates among them, which truncate it at each of `truncates`.
-fn orders(truncates: &[u64]) -> ChangedStream {
+pub(super) fn orders(truncates: &[u64]) -> ChangedStream {
     ChangedStream {
         name: "orders".into(),
         keys: 40,
@@ -32,7 +32,7 @@ fn orders(truncates: &[u64]) -> ChangedStream {
 
 /// The change source under `seed`, keeping its positions in the slot `slot`, whose only stream is
 /// `stream`.
-fn source(seed: u64, slot: &str, stream: &ChangedStream) -> Side {
+pub(super) fn source(seed: u64, slot: &str, stream: &ChangedStream) -> Side {
     let stream = json!({
         "name": stream.name, "keys": stream.keys,
         "snapshot_partitions": stream.snapshot_partitions, "changes": stream.changes,
@@ -45,11 +45,11 @@ fn source(seed: u64, slot: &str, stream: &ChangedStream) -> Side {
 }
 
 /// A row of a table that merges changes: its value and counter, and whether it is marked deleted.
-type Merged = (Row, bool);
+pub(super) type Merged = (Row, bool);
 
 /// Each row of the table `orders` in `database` by key, marked deleted where `soft` says the
 /// table marks its deletes and the row's deletion time is set; a key held twice fails.
-async fn merged(database: &Database, soft: bool) -> BTreeMap<i64, Merged> {
+pub(super) async fn merged(database: &Database, soft: bool) -> BTreeMap<i64, Merged> {
     let deleted = if soft {
         "_nurt_deleted_at IS NOT NULL"
     } else {
@@ -76,7 +76,11 @@ async fn merged(database: &Database, soft: bool) -> BTreeMap<i64, Merged> {
 ///
 /// Hard deletes are [`expected`]'s model. A soft delete or a truncate marks a row and keeps its
 /// values, which a partial update of it keeps too; an ignored delete leaves its row as it was.
-fn modeled(seed: u64, stream: &ChangedStream, deletes: DeleteMode) -> BTreeMap<i64, Merged> {
+pub(super) fn modeled(
+    seed: u64,
+    stream: &ChangedStream,
+    deletes: DeleteMode,
+) -> BTreeMap<i64, Merged> {
     let soft = deletes == DeleteMode::Soft;
     let mut table: BTreeMap<i64, Merged> = snapshot(seed, stream)
         .into_iter()
