@@ -286,6 +286,8 @@ async fn a_column_outside_the_list_is_not_read() {
         ("1.5::numeric", "numeric"),
         ("(99999999999999999999)::numeric", "numeric"),
         ("'NaN'::numeric", "numeric"),
+        // Refused as it is prepared, so a query that returns no row is refused too.
+        ("1.5::float8 WHERE false", "float8"),
     ] {
         let kept = Statements::default();
         let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
