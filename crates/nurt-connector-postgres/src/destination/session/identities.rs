@@ -30,9 +30,10 @@ use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{Identity, SqlDialect as _, SqlPlanner, SqlValue};
 use tokio_postgres::Client;
 
-use super::super::database::{Flight, Tx, query, read_simply, simple, text};
+use super::super::database::{Flight, Tx, answered_simply, query, simple, text};
 use super::super::dialect::Postgres;
 use super::names::{GENERATIONS, OWNERS};
+use super::retired::retire;
 use super::{begin, pipeline_lock, schema_lock};
 use crate::connect::{LOCK_TIMEOUT, Statements, failed};
 
@@ -61,12 +62,14 @@ impl Readable {
 /// `kept`, in a transaction of its own; a table another session holds a lock on is left to a later
 /// open.
 ///
-/// The dialect's query of the tables without an identity is read first, alone; where it returns
-/// none, nothing else is sent. Otherwise the transaction takes the pipeline's lock, then the
-/// schema's, in the order of the session's own transactions, and reads it again, beside whether
-/// the catalog tables the plan reads stand: where the owners' does not, as before a pipeline's
-/// first open, only `_nurt_segments` is the pipeline's, and where the generations' does not, the
-/// pipeline has no generation table.
+/// The dialect's query of the tables without an identity is read first, beside its query of the
+/// indexes the planner retires ([`retired`](super::retired)), alone, in one round trip; where both
+/// return none, nothing else is sent. Otherwise the transaction takes the pipeline's lock, then
+/// the schema's, in the order of the session's own transactions, and reads both again, beside
+/// whether the catalog tables the plan reads stand: where the owners' does not, as before a
+/// pipeline's first open, only `_nurt_segments` is the pipeline's, and where the generations'
+/// does not, the pipeline has no generation table. The same transaction drops the indexes the
+/// planner retires of the stagings of the pipeline's tables.
 pub(super) async fn identify(
     client: &mut Client,
     kept: &Statements,
@@ -74,15 +77,12 @@ pub(super) async fn identify(
     schema: &str,
     pipeline: &PipelineId,
 ) -> Result<()> {
-    let Some(unidentified) = planner.unidentified() else {
+    let (Some(unidentified), Some(unretired)) = (planner.unidentified(), planner.unretired())
+    else {
         return Ok(());
     };
-    let lacking = read_simply(
-        client,
-        &unidentified,
-        "reading the tables without an identity",
-    );
-    if lacking.await?.is_empty() {
+    let what = "reading the tables without an identity and the indexes to retire";
+    if !answered_simply(client, &[&unidentified, &unretired], what).await? {
         return Ok(());
     }
     let tx = begin(client, kept).await?;
@@ -90,17 +90,23 @@ pub(super) async fn identify(
     reading.run_kept(pipeline_lock(schema, pipeline));
     reading.run_kept(schema_lock(schema));
     let lacking = reading.query(unidentified);
+    let listed = reading.query(unretired);
     let read = [OWNERS, GENERATIONS].map(|table| reading.query(planner.resolves(table)));
     let mut answers = reading.send(&tx).await?;
-    let lacking = answers.rows(lacking);
+    let (lacking, listed) = (answers.rows(lacking), answers.rows(listed));
     let mut stands = [false; 2];
     for ((table, place), stand) in [OWNERS, GENERATIONS].into_iter().zip(read).zip(&mut stands) {
         let resolved = answers.rows(place);
         planner.exact(table, &resolved)?;
         *stand = !resolved.is_empty();
     }
+    let [owners, generations] = stands;
+    // A pipeline owns no table before the owners' table stands. The indexes go first: giving
+    // identities locks the catalog's tables last, so their locks are held the shortest.
+    if owners && !listed.is_empty() {
+        retire(&tx, planner, pipeline, &listed).await?;
+    }
     if !lacking.is_empty() {
-        let [owners, generations] = stands;
         let readable = Readable {
             owners,
             generations,

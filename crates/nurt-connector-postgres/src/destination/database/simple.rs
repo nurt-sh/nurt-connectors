@@ -1,7 +1,7 @@
 //! Statements of no values sent as simple queries, prepared nowhere: transaction control, a batch
 //! of several, and a read outside any transaction.
 
-use nurt_connector::sqlgen::{SqlValue, Statement};
+use nurt_connector::sqlgen::Statement;
 use nurt_connector::{ConnectorError, Result};
 use tokio_postgres::{Client, SimpleQueryMessage};
 
@@ -30,33 +30,30 @@ pub(in crate::destination) async fn recovered(tx: &Tx<'_>, sql: &str) -> Result<
     Ok(())
 }
 
-/// Every row `statement`, a query of no values, returns, sent on `client` as a simple query,
-/// outside any transaction and prepared nowhere, each value as its text; `what` is being done
-/// where it fails.
-pub(in crate::destination) async fn read_simply(
+/// Whether any of `statements`, queries of no values, returns a row, all sent on `client` at once
+/// as one simple query, in one round trip, outside any transaction and prepared nowhere; `what`
+/// is being done where it fails.
+pub(in crate::destination) async fn answered_simply(
     client: &Client,
-    statement: &Statement,
+    statements: &[&Statement],
     what: &'static str,
-) -> Result<Vec<Vec<SqlValue>>> {
-    if !statement.params.is_empty() {
+) -> Result<bool> {
+    if statements
+        .iter()
+        .any(|statement| !statement.params.is_empty())
+    {
         return Err(ConnectorError::internal(
             "a query sent as a simple query binds values",
         ));
     }
+    let sql: Vec<&str> = statements
+        .iter()
+        .map(|statement| statement.sql.as_str())
+        .collect();
     let answered = client
-        .simple_query(&statement.sql)
+        .simple_query(&sql.join("; "))
         .await
         .map_err(failed(what))?;
-    let rows = answered.iter().filter_map(|message| match message {
-        SimpleQueryMessage::Row(row) => Some(
-            (0..row.len())
-                .map(|index| {
-                    row.get(index)
-                        .map_or(SqlValue::Null, |text| SqlValue::Text(text.to_owned()))
-                })
-                .collect(),
-        ),
-        _ => None,
-    });
-    Ok(rows.collect())
+    let row = |message: &SimpleQueryMessage| matches!(message, SimpleQueryMessage::Row(_));
+    Ok(answered.iter().any(row))
 }

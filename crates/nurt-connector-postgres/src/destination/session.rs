@@ -10,6 +10,7 @@ mod identities;
 mod names;
 pub(super) mod owners;
 mod publications;
+mod retired;
 #[cfg(test)]
 mod tests;
 mod writer;
