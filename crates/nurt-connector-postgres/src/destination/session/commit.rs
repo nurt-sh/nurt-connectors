@@ -3,25 +3,25 @@
 //! dropping tables, each table checked against its owner record before anything of it is locked
 //! or changed.
 
+mod clear;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nurt_connector::sqlgen::{
     self, Column, Owned, SqlDialect as _, SqlPlanner, SqlValue, Staged, Standing,
 };
 use nurt_connector::{
-    CommitMeta, ConnectorError, Epoch, Fence, GenerationId, PipelineId, Receipt, Result, SegmentSet,
+    CommitMeta, ConnectorError, Epoch, Fence, GenerationId, PipelineId, Receipt, Result,
 };
 
-use super::super::database::{
-    Flight, Tx, columns, integer, listed, query, run, run_all, run_kept, text,
-};
+use super::super::database::{Flight, Tx, columns, integer, listed, query, run, run_all, text};
 use super::super::dialect::Postgres;
 use super::owners::{owned, standing};
 use super::{Columns, pipeline_lock, schema_lock};
+use clear::{Staging, abandoned, cleared};
 
 /// `pipeline`'s fence row: its epoch and the receipt of its last commit that landed, read under
 /// the transaction's row lock.
@@ -127,8 +127,9 @@ struct Applied {
 }
 
 /// Applies the commit `meta` in `tx`: publishes what this session staged in its segments, which
-/// `staged`, the rows of [`SqlPlanner::staged`], lists, with the columns `noted` holds, removes
-/// what it abandoned, swaps generations in, drops tables, writes its state and lands it.
+/// `staged`, the rows of [`SqlPlanner::staged`], lists, with the columns `noted` holds, clears
+/// what it published and what it abandoned from staging, swaps generations in, drops tables,
+/// writes its state and lands it.
 ///
 /// Abandoned segments, swaps and drops each read what they change: where the commit has any, what
 /// comes before them is sent first, and what ends the commit after them.
@@ -144,12 +145,27 @@ async fn apply(
         rows,
         bytes,
         mut flight,
+        mut staging,
     } = published.await?;
-    let mut changed = Vec::new();
-    let changes_schema = !meta.drop_tables.is_empty() || !meta.finish_generations.is_empty();
-    if !meta.abandoned.is_empty() || changes_schema {
+    if !meta.abandoned.is_empty() {
         flight.send(tx).await?;
-        abandon(tx, planner, (pipeline, epoch), &meta.abandoned).await?;
+        flight = Flight::default();
+        let abandoned = abandoned(
+            tx,
+            planner,
+            (pipeline, epoch),
+            &meta.abandoned,
+            &mut staging,
+        );
+        abandoned.await?;
+    }
+    let mut deleting = cleared(planner, (pipeline, epoch), meta, staging, &mut flight)?;
+    let mut changed = Vec::new();
+    if !meta.drop_tables.is_empty() || !meta.finish_generations.is_empty() {
+        let answers = flight.send(tx).await?;
+        for deletes in deleting.drain(..) {
+            deletes.checked(&answers)?;
+        }
         changed = finish(tx, planner, pipeline, meta).await?;
         changed.extend(drop_tables(tx, planner, pipeline, meta).await?);
         flight = Flight::default();
@@ -166,18 +182,22 @@ async fn apply(
         bytes,
     };
     flight.run_kept(planner.land(pipeline, &receipt));
-    flight.send(tx).await?;
+    let answers = flight.send(tx).await?;
+    for deletes in &deleting {
+        deletes.checked(&answers)?;
+    }
     Ok(Applied { receipt, changed })
 }
 
-/// What a commit publishes: the rows and bytes of its segments, and the statements that publish
-/// them, which the commit sends with those it ends with.
-struct Published {
+/// What a commit publishes: the rows and bytes of its segments, the statements that publish them,
+/// which the commit sends with those it ends with, and the staging tables it clears.
+struct Published<'t> {
     rows: u64,
     bytes: u64,
-    /// The analyses of the staging of what merges, the publish of each table, then the segments
-    /// forgotten.
+    /// The analyses of the staging of what merges, then the publish of each table.
     flight: Flight,
+    /// The staging of each table the commit's segments staged rows of, by the table's name.
+    staging: BTreeMap<String, Staging<'t>>,
 }
 
 /// The statements that publish what this session staged in `meta`'s segments, which `staged`, the
@@ -187,30 +207,36 @@ struct Published {
 /// Every table's owner record, name and columns are read at once, and checked, before any of
 /// them is locked or changed: an `ANALYZE` or the preparation of a publish locks the table it
 /// names.
-async fn publish(
-    tx: &Tx<'_>,
+async fn publish<'t>(
+    tx: &'t Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     (pipeline, epoch): (&PipelineId, Epoch),
     (meta, noted): (&CommitMeta, &Columns),
     staged: &[Vec<SqlValue>],
-) -> Result<Published> {
+) -> Result<Published<'t>> {
     let (mut rows, mut bytes) = (0, 0);
     let mut tables = Vec::new();
+    let mut unclaimed: BTreeMap<String, Vec<Staged>> = BTreeMap::new();
     for row in staged {
         let (table, size) = staged_segment(row)?;
         rows += table.rows;
         bytes += size;
+        unclaimed
+            .entry(table.name.clone())
+            .or_default()
+            .push(table.clone());
         tables.push(table);
     }
     let written: Vec<String> = tables.iter().map(|staged| staged.name.clone()).collect();
     let merging = tables.iter().filter(|staged| staged.merge.is_some());
     let merging: BTreeSet<String> = merging.map(|staged| staged.name.clone()).collect();
-    let publishing = planner.publishing(tables, &meta.child_tables);
+    let publishing = planner.publishing(tables, &meta.child_tables)?;
     let reads = read(tx, planner, &publishing).await?;
     let mut flight = Flight::default();
     for analysis in analyses(tx, planner, pipeline, (&merging, &publishing), &reads)? {
         flight.simple(analysis, "running a statement");
     }
+    let mut staging = BTreeMap::new();
     for (staged, read) in publishing.iter().zip(&reads) {
         let standing = read.standing(tx, planner, &staged.name)?;
         let [staged_columns, columns] = &read.columns;
@@ -221,20 +247,27 @@ async fn publish(
             continue;
         }
         let table = standing.owned(pipeline)?;
-        let staging = (staged.name.clone(), staged.generation);
-        let names = noted.get(&staging).into_iter().flatten();
-        let names: Vec<&str> = names.map(String::as_str).collect();
+        let names = noted.get(&(staged.name.clone(), staged.generation));
+        let names: Vec<&str> = names.into_iter().flatten().map(String::as_str).collect();
         let columns = [columns.as_slice(), staged_columns.as_slice()];
         let plan = planner.publish(&table, staged, columns, &names, epoch, &meta.segments)?;
-        for statement in plan {
+        for statement in plan.statements {
             flight.run(statement);
         }
+        // A table's staging is cleared from the witness its first publish took.
+        if let Some(rows) = unclaimed.remove(&staged.name) {
+            let cleared = Staging {
+                owned: table,
+                staged: rows,
+            };
+            staging.insert(staged.name.clone(), cleared);
+        }
     }
-    flight.run_kept(planner.forget(pipeline, epoch, &meta.segments)?);
     Ok(Published {
         rows,
         bytes,
         flight,
+        staging,
     })
 }
 
@@ -333,27 +366,6 @@ pub(super) fn analyses(
         analyses.push(format!("ANALYZE {}", planner.dialect().quote(&staging)));
     }
     Ok(analyses)
-}
-
-/// Removes what this session staged in `abandoned`, segments the load abandoned, which nothing
-/// publishes.
-async fn abandon(
-    tx: &Tx<'_>,
-    planner: &SqlPlanner<Postgres>,
-    (pipeline, epoch): (&PipelineId, Epoch),
-    abandoned: &SegmentSet,
-) -> Result<()> {
-    if abandoned.is_empty() {
-        return Ok(());
-    }
-    for row in query(tx, &planner.staged(pipeline, epoch, abandoned)?).await? {
-        let (staged, _) = staged_segment(&row)?;
-        let table = owned(tx, planner, pipeline, &staged.name).await?;
-        let statement = planner.abandon(&table, &staged, (pipeline, epoch), abandoned)?;
-        run(tx, &statement).await?;
-    }
-    run_kept(tx, &planner.forget(pipeline, epoch, abandoned)?).await?;
-    Ok(())
 }
 
 /// A row of [`SqlPlanner::staged`]: what a table staged, with its rows and bytes.

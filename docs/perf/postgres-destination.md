@@ -45,10 +45,12 @@ What the destination does, as far as it bears on time. The
   Postgres's binary form, in messages of 1 MiB
   ([ADR 0005](../adr/0005-staging-by-binary-copy-through-stage-bulk.md)).
 - **The staging table's index.** While a table appends, the engine's planner indexes its staging
-  table by who staged its rows, a B-tree of `(_nurt_pipeline, _nurt_epoch, _nurt_segment)`: every
-  staged row is inserted into it, and a commit finds its rows by it. A dialect cannot choose its
-  kind. A keyed table and its staging are indexed by the key instead. A session makes a table's
-  indexes once ([ADR 0004](../adr/0004-a-session-owns-one-connection-and-writers-share-a-pool.md)).
+  table by when its rows were staged, a B-tree of `(_nurt_epoch, _nurt_segment)`: every staged
+  row is inserted into it, and a commit finds its rows by it. A dialect cannot choose its kind.
+  The figures below were measured with a B-tree of `(_nurt_pipeline, _nurt_epoch,
+  _nurt_segment)` ([Method](#method)). A keyed table and its staging are indexed by the key
+  instead. A session makes a table's indexes once
+  ([ADR 0004](../adr/0004-a-session-owns-one-connection-and-writers-share-a-pool.md)).
 - **A commit's statements.** A commit is one transaction on the session's own connection, at
   `READ COMMITTED`, with `synchronous_commit` at least `on`. It reads the fence row and what the
   session staged, then each table's owner record and the columns of the table and its staging
@@ -61,12 +63,12 @@ What the destination does, as far as it bears on time. The
   - a change stream's commit computes each changed key's row, in one statement that reads the
     table by key, its tombstones and the staged rows and joins nothing it computes with anything
     else it computes, and writes it into staging
-    ([the engine's planner](https://github.com/nurt-sh/nurt/blob/3d41d961c38069e7d31e0c6f911f9f43dda3f923/crates/nurt-connector/src/sqlgen/publish/changes.rs)).
+    ([the engine's planner](https://github.com/nurt-sh/nurt/blob/48f716480661ca770b3518cb24734286aad13a2b/crates/nurt-connector/src/sqlgen/publish/changes.rs)).
     Where its deletes mark rows, a second statement computes the rows a truncate marks. The
     statements after them move rows.
 
   So every row is written twice and deleted once: the staging design of the engine's
-  [ADR 0006](https://github.com/nurt-sh/nurt/blob/3d41d961c38069e7d31e0c6f911f9f43dda3f923/docs/adr/0006-sql-and-file-connectors.md).
+  [ADR 0006](https://github.com/nurt-sh/nurt/blob/48f716480661ca770b3518cb24734286aad13a2b/docs/adr/0006-sql-and-file-connectors.md).
   A commit publishes all its tables in one transaction, on one connection and one backend.
 - **Analyze.** A commit that staged rows into a table that merges runs `ANALYZE` on that table's
   staging, in its transaction, before it publishes, so Postgres plans the publish from the rows
@@ -112,16 +114,18 @@ What the destination does, as far as it bears on time. The
   [Where the time goes](#where-the-time-goes) are of `264aa99`, the engine at `d1ef9c1ca`, as that
   section says. The system above is main's. Against `c48f2c1`, main gives each table it creates
   its replica identity, and its opens, a session's and a table writer's, differ in what they read
-  of identities and publications; its engine, at `3d41d961c`, differs from `bbf19fcfa` in giving
-  tables an identity, and in its tests and docs. A flush and a commit send the same statements,
-  in the same round trips, at both. Nothing here measures main's code.
+  of identities and publications; its engine, at `48f716480`, differs from `bbf19fcfa` in giving
+  tables an identity, in indexing a staging by epoch and segment rather than by who staged it,
+  and in planning a commit's removal of what it published from staging apart from its publish,
+  which main runs as a delete once every table is published. A flush and a commit send as many
+  statements, in the same round trips, at both. Nothing here measures main's code.
 - **Rows.** The engine's passthrough bench's ten mixed columns, three 64-bit integers, two floats,
   two short strings, a timestamp, a boolean and a 32-bit integer, named, typed and valued as the
   engine's fixtures make them and built through `nurt-testkit`, with the columns the engine adds
   to each row it hands a destination: `_nurt_load_epoch`, `_nurt_loaded_at`, and `_nurt_seq`
   where the table merges. Batches of 10 000 rows for the appends and 50 000 for the merge, each
   batch a segment, as in the engine's
-  [SQLite record](https://github.com/nurt-sh/nurt/blob/3d41d961c38069e7d31e0c6f911f9f43dda3f923/docs/perf/sqlite.md).
+  [SQLite record](https://github.com/nurt-sh/nurt/blob/48f716480661ca770b3518cb24734286aad13a2b/docs/perf/sqlite.md).
 - **Cases.**
 
   | Case | What a run times | Baseline |
@@ -223,12 +227,13 @@ The destination at `c48f2c1`, the engine at `bbf19fcfa`, the machine and server 
   it publishes, so its plan does not wait on autovacuum.
 - **The server runs on the efficient cores.** An unmeasured run of `bare-copy/1000000` at
   `264aa99`, with the server's container on every CPU, took 0.55 s, against 0.81–0.91 s here.
-- **Beside SQLite.** The engine's SQLite destination took 2.74 s, 2.73 s and 12.45 s for the two
-  appends and the merge
-  ([its record](https://github.com/nurt-sh/nurt/blob/3d41d961c38069e7d31e0c6f911f9f43dda3f923/docs/perf/sqlite.md)),
-  in the engine's process on the performance cores at energy preference `performance`, where this
-  paper's server runs apart on the efficient cores at `balance_performance`. That record holds no
-  change stream: nothing of SQLite's stands beside `changes/1000`.
+- **Beside SQLite.** The engine's SQLite destination, whose commits empty a staging that holds
+  only their rows, takes 1.74 s and 2.92 s for the two appends, and 8.48 s, in one round, for the
+  merge at the code of `48f716480`
+  ([its record](https://github.com/nurt-sh/nurt/blob/48f716480661ca770b3518cb24734286aad13a2b/docs/perf/sqlite.md)),
+  in the engine's process on the performance cores, where this paper's server runs apart on the
+  efficient cores, both at energy preference `balance_performance`. That record holds no change
+  stream: nothing of SQLite's stands beside `changes/1000`.
 
 ## Where the time goes
 
@@ -686,7 +691,7 @@ the medians at 500 µs and with no hold.
 - **One partition's writes through one writer.** The engine writes a partition's rows for a table
   through one writer: on its own production path, four partitions through four writers, the most
   one partition spread over four could reach, move 0.98 times what one partition moves
-  ([the engine's ADR 0004](https://github.com/nurt-sh/nurt/blob/3d41d961c38069e7d31e0c6f911f9f43dda3f923/docs/adr/0004-engine-core.md)).
+  ([the engine's ADR 0004](https://github.com/nurt-sh/nurt/blob/48f716480661ca770b3518cb24734286aad13a2b/docs/adr/0004-engine-core.md)).
   Into this destination, four table writers of one table moved 1.50 times the rows of one, which
   passes this paper's rule for asking the engine to spread them.
 - **Several pipelines are not the documented way to load fast.** Four pipelines moved 1.29 times
@@ -698,8 +703,9 @@ the medians at 500 µs and with no hold.
   than their medians, and round 1's `changes/1000/hard` 43 % slower.
 - **Main is not measured.** The figures are of `c48f2c1`. Main gives each table it creates
   `REPLICA IDENTITY FULL`, which costs nothing at the bench server's `wal_level`, and its opens
-  read what bears on identities and publications otherwise; its engine is `3d41d961c`. No figure
-  here is of that code.
+  read what bears on identities and publications otherwise; its engine is `48f716480`, which
+  indexes a staging by epoch and segment and plans a commit's clear of its staging apart. No
+  figure here is of that code.
 
 ## Reproducing
 

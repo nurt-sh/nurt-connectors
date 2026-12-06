@@ -21,9 +21,9 @@ publish = false
 # and `just locked` fails first where this lockfile was not brought along. A change of the pin
 # changes both in its one commit.
 # The facade a program runs a pipeline through.
-nurt = { git = "https://github.com/nurt-sh/nurt", rev = "3d41d961c38069e7d31e0c6f911f9f43dda3f923" }
+nurt = { git = "https://github.com/nurt-sh/nurt", rev = "48f716480661ca770b3518cb24734286aad13a2b" }
 # The reference generator the examples load from.
-nurt-connector-reference = { git = "https://github.com/nurt-sh/nurt", rev = "3d41d961c38069e7d31e0c6f911f9f43dda3f923" }
+nurt-connector-reference = { git = "https://github.com/nurt-sh/nurt", rev = "48f716480661ca770b3518cb24734286aad13a2b" }
 nurt-connector-postgres = { path = "../../crates/nurt-connector-postgres" }
 # The repository's testkit, whose Postgres server the examples' tests run them against.
 connectors-testkit = { path = "../../crates/connectors-testkit" }

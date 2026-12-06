@@ -256,7 +256,8 @@ async fn explained(
     let tables = [tables[0].as_slice(), tables[1].as_slice()];
     let plan = planner
         .publish(&owner, &staged[0], tables, &names, opened.epoch, segments)
-        .expect("a plan");
+        .expect("a plan")
+        .statements;
     let prepare = format!("PREPARE planned AS {}", plan[0].sql);
     for sql in [prepare].into_iter().chain(analyses) {
         let ran = tx.transaction().batch_execute(&sql).await;
