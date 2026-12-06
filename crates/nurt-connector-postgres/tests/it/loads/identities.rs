@@ -70,13 +70,19 @@ async fn identity(database: &Database, table: &str) -> String {
 
 /// Gives every table [`identities`] lists in `database` the default identity, which is none, as
 /// a database made before the destination gave its tables one holds them, but those of `kept`.
+///
+/// Autovacuum is off on those tables. A worker that vacuums or analyzes one, as a load's rows
+/// invite it to, holds a lock on it, and an open leaves a table in use to a later open: the open
+/// a test asserts of would leave it without an identity for a reason that is not the test's.
 async fn made_before(database: &Database, kept: &[&str]) {
     let admin = database.admin().await;
     for table in identities(database).await.keys() {
         if kept.contains(&table.as_str()) {
             continue;
         }
-        let sql = format!("ALTER TABLE \"{table}\" REPLICA IDENTITY DEFAULT");
+        let sql = format!(
+            "ALTER TABLE \"{table}\" REPLICA IDENTITY DEFAULT, SET (autovacuum_enabled = false)"
+        );
         admin
             .batch_execute(&sql)
             .await

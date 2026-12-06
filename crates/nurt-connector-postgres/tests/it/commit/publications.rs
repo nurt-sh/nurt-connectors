@@ -72,10 +72,8 @@ async fn a_table_left_without_an_identity_is_given_one_and_the_commit_sent_again
         &pending,
         (ConnectorErrorKind::Transient, "identity_pending"),
     );
-    assert!(
-        pending.to_string().contains("_nurt_staging__t"),
-        "{pending}"
-    );
+    let gave = "this session gave _nurt_staging__t one";
+    assert!(pending.to_string().contains(gave), "{pending}");
     assert_eq!(identity(&committing, "_nurt_staging__t").await, "f");
     // The engine sends it again on the same session.
     committing
@@ -83,6 +81,49 @@ async fn a_table_left_without_an_identity_is_given_one_and_the_commit_sent_again
         .await
         .expect("the commit sent again lands");
     assert_eq!(committing.rows("SELECT count(*)::text FROM t").await, ["2"]);
+}
+
+#[tokio::test]
+async fn a_table_left_without_an_identity_that_another_session_holds_is_told_how_to_give_one() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut committing = Committing::new(postgres).await;
+    let t = table("t");
+    committing.create(&t, &NAMED).await;
+    committing.stage(&t, 1, named(&[1, 2])).await;
+    execute(
+        &committing.database,
+        "ALTER TABLE _nurt_staging__t REPLICA IDENTITY DEFAULT; \
+         CREATE PUBLICATION every FOR ALL TABLES",
+    )
+    .await;
+    // A session that holds the staging table, as an autovacuum of it would: a commit's delete
+    // waits for it no more than an insert does, and the classifier's lock, taken without
+    // waiting, is refused.
+    let reader = committing.database.admin().await;
+    reader
+        .batch_execute("BEGIN; LOCK TABLE _nurt_staging__t IN ACCESS SHARE MODE")
+        .await
+        .expect("the staging table is held");
+    let meta = committing.meta(&[1]);
+    let held = refused(committing.commit(&meta).await);
+    told(&held, (ConnectorErrorKind::Transient, "identity_pending"));
+    let left = "another session held a lock on _nurt_staging__t, left without one";
+    assert!(held.to_string().contains(left), "{held}");
+    assert!(
+        held.to_string().contains(&remedy("_nurt_staging__t")),
+        "{held}"
+    );
+    assert_eq!(identity(&committing, "_nurt_staging__t").await, "d");
+    reader.batch_execute("COMMIT").await.expect("the hold ends");
+    let pending = refused(committing.commit(&meta).await);
+    let gave = "this session gave _nurt_staging__t one";
+    assert!(pending.to_string().contains(gave), "{pending}");
+    committing
+        .commit(&meta)
+        .await
+        .expect("the commit sent again lands");
 }
 
 #[tokio::test]
@@ -345,6 +386,33 @@ async fn a_55000_of_another_cause_beside_a_taken_table_stays_postgres_s_own() {
     refusing(&committing, "ALTER TABLE t REPLICA IDENTITY NOTHING").await;
     let meta = committing.meta(&[1]);
     untold(&refused(committing.commit(&meta).await));
+}
+
+#[tokio::test]
+async fn a_55000_of_another_cause_on_a_delete_from_a_table_with_an_identity_stays_postgres_s_own() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut committing = Committing::new(postgres).await;
+    let t = table("t");
+    committing.create(&t, &NAMED).await;
+    committing.stage(&t, 1, named(&[1])).await;
+    // The commit's delete from staging, which has its identity, is refused by a trigger before
+    // the commit forgets its segment, beside `_nurt_segments`, which has none: only the table the
+    // refused statement deletes from is read.
+    execute(
+        &committing.database,
+        "CREATE FUNCTION refusing() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RAISE EXCEPTION 'not now' USING ERRCODE = '55000'; END $$; \
+         CREATE TRIGGER refusing BEFORE DELETE ON _nurt_staging__t \
+         FOR EACH ROW EXECUTE FUNCTION refusing(); \
+         ALTER TABLE _nurt_segments REPLICA IDENTITY DEFAULT; \
+         CREATE PUBLICATION every FOR ALL TABLES",
+    )
+    .await;
+    let meta = committing.meta(&[1]);
+    untold(&refused(committing.commit(&meta).await));
+    assert_eq!(identity(&committing, "_nurt_segments").await, "d");
 }
 
 #[tokio::test]

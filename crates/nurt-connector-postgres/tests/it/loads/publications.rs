@@ -330,7 +330,9 @@ async fn a_table_left_without_an_identity_under_a_publication_is_refused_until_i
         (ConnectorErrorKind::Transient, Some(IDENTITY_PENDING)),
         "{refused}"
     );
-    for named in ["\"every\"", "_nurt_staging__events"] {
+    // With the statement that gives it one now, which waits for the lock where an open does not.
+    let remedy = "ALTER TABLE \"public\".\"_nurt_staging__events\" REPLICA IDENTITY FULL";
+    for named in ["\"every\"", "_nurt_staging__events", remedy] {
         assert!(refused.to_string().contains(named), "{named}: {refused}");
     }
     // What an open gives itself is no refusal of `check`'s.
@@ -491,18 +493,55 @@ async fn a_publication_of_some_columns_of_a_merged_table_is_refused_by_postgres_
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
+    // All of the table's columns are its identity, which a list of some of them does not cover.
+    listed(postgres, |_| "id".to_owned()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_publication_of_every_column_of_a_merged_table_is_refused_by_postgres_as_42p10() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    listed(postgres, |columns| columns.join(", ")).await;
+}
+
+/// Merges into `keyed`, then has a publication of its deletes list the columns `list` names of
+/// all of them, and holds that the next merge fails untyped, as Postgres refuses its delete with
+/// `42P10`, its rows as they were.
+async fn listed(postgres: &Postgres, list: impl FnOnce(&[String]) -> String) {
     let database = postgres.database().await;
     let host = host();
     succeeded(merge(&host, &database, 5).await);
-    // All of the table's columns are its identity, which a list of some of them does not cover.
-    execute(
-        &database,
-        "CREATE PUBLICATION listed FOR TABLE keyed (id) WITH (publish = 'delete')",
-    )
-    .await;
+    let columns: Vec<String> = database
+        .admin()
+        .await
+        .query(
+            "SELECT quote_ident(attname) FROM pg_attribute \
+             WHERE attrelid = 'keyed'::regclass AND attnum > 0 AND NOT attisdropped \
+             ORDER BY attnum",
+            &[],
+        )
+        .await
+        .expect("the columns read")
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let publication = format!(
+        "CREATE PUBLICATION listed FOR TABLE keyed ({}) WITH (publish = 'delete')",
+        list(&columns)
+    );
+    execute(&database, &publication).await;
     let outcome = merge(&host, &database, 6).await;
     assert_eq!(outcome.status(), RunStatus::Failed);
     let error = outcome.error.as_ref().expect("the run is refused");
+    // The destination's own failure, untyped, as an `Internal` error of the connector is to the
+    // engine, which no attempt retries.
+    assert_eq!(
+        (error.kind(), error.connector_code(), error.is_retryable()),
+        (ErrorKind::Destination, None, false),
+        "{}",
+        chained(error)
+    );
     assert!(chained(error).contains("42P10"), "{}", chained(error));
     assert_eq!(
         generated_rows(&database, "keyed").await,

@@ -692,7 +692,11 @@ async fn a_merged_table_a_publication_takes_without_an_identity_has_no_writer() 
         (ConnectorErrorKind::Transient, Some("identity_pending")),
         "{pending}"
     );
-    assert!(pending.to_string().contains("\"named\""), "{pending}");
+    // With the statement that gives it one now, which waits for the lock where an open does not.
+    let remedy = "ALTER TABLE \"public\".\"keyed\" REPLICA IDENTITY FULL";
+    for named in ["\"named\"", remedy] {
+        assert!(pending.to_string().contains(named), "{named}: {pending}");
+    }
     // One a user took is refused for good, with the statement that gives it one.
     admin
         .batch_execute("ALTER TABLE keyed REPLICA IDENTITY NOTHING")
