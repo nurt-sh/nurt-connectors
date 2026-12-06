@@ -11,11 +11,11 @@ use arrow_array::{
 };
 use connectors_testkit::Postgres;
 use nurt_connector::{
-    ChangeColumns, ChangeOp, ChildTable, Deletion, GenerationId, HistoryColumns, LogicalType,
-    MergeKey, RootKey, TableRef, TimeUnit,
+    ChangeColumns, ChangeOp, ChildTable, ConnectorErrorKind, Deletion, GenerationId,
+    HistoryColumns, LogicalType, MergeKey, RootKey, TableRef, TimeUnit,
 };
 
-use super::{Committing, SEQUENCED, batch, keyed, seq, sequenced};
+use super::{Committing, SEQUENCED, batch, execute, keyed, refused, seq, sequenced};
 
 /// A batch of `rows` of an id, a name and a sequence.
 fn named(rows: &[(i64, Option<&str>, u8)]) -> RecordBatch {
@@ -299,4 +299,44 @@ async fn a_child_table_follows_its_root() {
         ["(1,old)"]
     );
     assert!(!committing.exists("unreached").await);
+}
+
+/// A child table the commit names where the database holds a table of that name no pipeline owns:
+/// it is no table of the pipeline's to replace rows in, so the commit is refused as
+/// `table_unowned`, and changes nothing.
+#[tokio::test]
+async fn a_child_table_no_pipeline_owns_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut committing = Committing::new(postgres).await;
+    let roots = keyed("roots");
+    committing.create(&roots, &SEQUENCED).await;
+    committing.stage(&roots, 1, sequenced(&[1])).await;
+    execute(
+        &committing.database,
+        "CREATE TABLE items (id int8); INSERT INTO items VALUES (1)",
+    )
+    .await;
+    let mut meta = committing.meta(&[1]);
+    meta.child_tables = vec![ChildTable {
+        table: "items".into(),
+        merge: MergeKey {
+            columns: vec!["id".into()],
+            seq: "seq".into(),
+            root: Some(RootKey {
+                table: "roots".into(),
+                id: "id".into(),
+                seq: "seq".into(),
+            }),
+            changes: None,
+            history: None,
+        },
+    }];
+    let error = refused(committing.commit(&meta).await);
+    assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
+    assert_eq!(error.code(), Some("table_unowned"));
+    assert_eq!(committing.table("items", "id", "id").await, ["(1)"]);
+    assert!(committing.table("roots", "id", "id").await.is_empty());
+    assert_eq!(committing.reopen().await.landed, None);
 }
