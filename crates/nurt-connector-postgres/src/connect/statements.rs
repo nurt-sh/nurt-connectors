@@ -50,7 +50,8 @@ struct Kept {
     /// The time of the last use: each lookup that finds a statement, and each statement kept,
     /// takes the next.
     used: u64,
-    /// The [`Generation`] the statements were kept at.
+    /// The [`Generation`] the statements were kept at, which each lookup and keep brings up to
+    /// date before it reads them.
     generation: u64,
     /// The values each statement was last bound with, by its text.
     #[cfg(test)]
@@ -80,10 +81,7 @@ impl Statements {
     pub(crate) fn of(generation: &Generation) -> Self {
         Self {
             generation: generation.clone(),
-            kept: Mutex::new(Kept {
-                generation: generation.now(),
-                ..Kept::default()
-            }),
+            kept: Mutex::default(),
             preparing: AtomicUsize::new(0),
         }
     }
