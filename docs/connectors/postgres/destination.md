@@ -303,6 +303,12 @@ leaves it dead for autovacuum. It empties one where:
   after it. A load that commits as it goes flushes the segments queued before each commit, so
   most of its commits find one and delete; its last, and a load that commits once, empty.
 
+Where the commit's segments staged at least 10,000 rows of a table that appends and the catalog
+records no other segment of it, the commit's insert reads the staging by a sequential scan, in
+the order its rows were staged, rather than through its index: the commit turns
+`enable_indexscan` and `enable_bitmapscan` off for its transaction before the insert, and back to
+the session's after it.
+
 To empty a staging, the commit takes a lock of it against every other session that fails at
 once rather than wait, `LOCK TABLE … IN ACCESS EXCLUSIVE MODE NOWAIT`, in a savepoint, then reads
 the catalog again under it, in a statement of its own, and, where the table merges, counts the
@@ -312,8 +318,10 @@ autovacuum does, where the read under the lock finds a segment or a row the comm
 clear, or where the role lacks `TRUNCATE` on it, the commit rolls back to the savepoint, which
 lets go of the lock, and deletes instead: it never waits to empty. Once the commit holds the lock,
 a flush of the table waits for the commit to end, which is milliseconds after the emptying, and
-for a table that merges also its count, a scan of the whole staging under the lock; the flush
-then stages into the emptied table. A flush of another table does not wait.
+for a table that merges also its count, a scan of the whole staging under the lock, about 45 ms
+in a commit of a million staged rows on the server of the
+[performance paper](../../perf/postgres-destination.md#a-merge); the flush then stages into the
+emptied table. A flush of another table does not wait.
 
 Emptying rests on a commit's transaction reading each statement on a snapshot of its own, as at
 `READ COMMITTED`, which every transaction of the destination's runs at, whatever the database's
