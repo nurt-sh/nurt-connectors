@@ -194,6 +194,157 @@ async fn a_commit_alone_in_its_staging_empties_it() {
 }
 
 #[tokio::test]
+async fn a_lone_append_reads_its_staging_in_order_and_a_later_publish_by_its_index() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut committing = Committing::new(postgres).await;
+    let (a, b) = (table("a"), table("b"));
+    for appended in [&a, &b] {
+        committing.create(appended, &Kind::Append.columns()).await;
+    }
+    // What each append's insert runs under: a trigger once a statement, which changes no count.
+    execute(
+        &committing.database,
+        "CREATE TABLE seen (appended text, indexed text, bitmapped text); \
+         GRANT INSERT ON seen TO PUBLIC; \
+         CREATE FUNCTION seen() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         INSERT INTO seen VALUES (TG_TABLE_NAME, current_setting('enable_indexscan'), \
+         current_setting('enable_bitmapscan')); RETURN NULL; END $$; \
+         CREATE TRIGGER seen AFTER INSERT ON a FOR EACH STATEMENT EXECUTE FUNCTION seen(); \
+         CREATE TRIGGER seen AFTER INSERT ON b FOR EACH STATEMENT EXECUTE FUNCTION seen()",
+    )
+    .await;
+    // `a` alone in its staging; `b` with a segment staged after the commit's.
+    committing.stage(&a, 1, Kind::Append.rows(0..ROWS)).await;
+    committing.stage(&b, 1, Kind::Append.rows(0..ROWS)).await;
+    committing
+        .stage(&b, 2, Kind::Append.rows(ROWS..2 * ROWS))
+        .await;
+    committing.publish(&[1]).await;
+    let seen = committing
+        .rows("SELECT row(appended, indexed, bitmapped)::text FROM seen ORDER BY appended")
+        .await;
+    assert_eq!(seen, ["(a,off,off)", "(b,on,on)"]);
+}
+
+/// Records in `scans` the scans of the staging of `t` its backend counted before and after each
+/// insert into `t`, by triggers once a statement, which change no count; and turns autovacuum
+/// off on that staging, whose lock would refuse an emptying a test does not refuse.
+async fn counting_scans(committing: &Committing) {
+    execute(
+        &committing.database,
+        "ALTER TABLE \"_nurt_staging__t\" SET (autovacuum_enabled = false); \
+         CREATE TABLE scans (n bigserial, at text, seq bigint, idx bigint); \
+         GRANT INSERT ON scans TO PUBLIC; GRANT USAGE ON SEQUENCE scans_n_seq TO PUBLIC; \
+         CREATE FUNCTION scans() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         INSERT INTO scans (at, seq, idx) VALUES (TG_WHEN, \
+         (SELECT seq_scan FROM pg_stat_xact_user_tables WHERE relname = '_nurt_staging__t'), \
+         (SELECT idx_scan FROM pg_stat_xact_user_tables WHERE relname = '_nurt_staging__t')); \
+         RETURN NULL; END $$; \
+         CREATE TRIGGER scans_before BEFORE INSERT ON t FOR EACH STATEMENT \
+         EXECUTE FUNCTION scans(); \
+         CREATE TRIGGER scans_after AFTER INSERT ON t FOR EACH STATEMENT \
+         EXECUTE FUNCTION scans()",
+    )
+    .await;
+}
+
+/// How each insert into `t` read its staging, `sequential` or `index`, from what
+/// [`counting_scans`] recorded: the backend's counts not yet reported run on across
+/// transactions, so an insert's are the difference of its two.
+async fn scanned(committing: &Committing) -> Vec<String> {
+    committing
+        .rows(
+            "SELECT CASE WHEN seq > 0 AND idx = 0 THEN 'sequential' \
+             WHEN idx > 0 AND seq = 0 THEN 'index' ELSE seq || ' and ' || idx END \
+             FROM (SELECT n, at, seq - lag(seq) OVER (ORDER BY n) AS seq, \
+             idx - lag(idx) OVER (ORDER BY n) AS idx FROM scans) AS run \
+             WHERE at = 'AFTER' ORDER BY n",
+        )
+        .await
+}
+
+/// Commits `segment` of `t`, beside a reader of its staging, which refuses its emptying, where
+/// `held` says; how the commit cleared the staging, `emptied` where its file is new.
+async fn published_beside(committing: &mut Committing, segment: u64, held: bool) -> &'static str {
+    let before = filenode(committing).await;
+    let reader = committing.database.admin().await;
+    if held {
+        reader
+            .batch_execute("BEGIN; SELECT count(*) FROM \"_nurt_staging__t\"")
+            .await
+            .expect("the staging is read");
+    }
+    committing.publish(&[segment]).await;
+    if held {
+        reader
+            .batch_execute("ROLLBACK")
+            .await
+            .expect("the reader ends");
+    }
+    if filenode(committing).await == before {
+        "deleted"
+    } else {
+        "emptied"
+    }
+}
+
+#[tokio::test]
+async fn each_commit_of_a_session_scans_its_staging_as_it_finds_it() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut committing = Committing::new(postgres).await;
+    let t = table("t");
+    committing.create(&t, &Kind::Append.columns()).await;
+    counting_scans(&committing).await;
+    // Each commit of one session: the segments staged before it, the segment it publishes, and
+    // whether a reader holds the staging, which refuses its emptying.
+    let commits: [(&[u64], u64, bool); 9] = [
+        (&[1], 1, false),
+        (&[2], 2, true),
+        (&[3, 4], 3, false),
+        (&[], 4, false),
+        (&[5], 5, true),
+        (&[6], 6, false),
+        (&[7, 8], 7, false),
+        (&[], 8, false),
+        (&[9, 10], 9, false),
+    ];
+    let mut cleared = Vec::new();
+    for (staged, published, held) in commits {
+        for &segment in staged {
+            let first = i64::try_from(segment).expect("a small segment") * ROWS;
+            committing
+                .stage(&t, segment, Kind::Append.rows(first..first + ROWS))
+                .await;
+        }
+        cleared.push(published_beside(&mut committing, published, held).await);
+    }
+    let seen: Vec<String> = scanned(&committing)
+        .await
+        .into_iter()
+        .zip(cleared)
+        .map(|(scan, cleared)| format!("{scan}, {cleared}"))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            "sequential, emptied",
+            "sequential, deleted",
+            "index, deleted",
+            "sequential, emptied",
+            "sequential, deleted",
+            "sequential, emptied",
+            "index, deleted",
+            "sequential, emptied",
+            "index, deleted",
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_commit_that_abandons_a_segment_empties_a_staging_holding_its_rows_alone() {
     let Some(postgres) = Postgres::shared().await else {
         return;
