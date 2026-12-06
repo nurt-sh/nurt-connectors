@@ -200,6 +200,53 @@ async fn a_flush_and_a_commit_take_their_round_trips() {
     }
 }
 
+/// The rows of each cycle whose commit empties its staging: as many as a staging alone in a
+/// commit must hold to be emptied.
+const ALONE: i64 = 10_000;
+
+/// What a commit that empties its staging asks of its server.
+///
+/// It is an appending commit's, but that its publish's flight reads whether the catalog records
+/// another segment of the table in place of the delete, which is not prepared; then at once a
+/// savepoint, the staging's lock, which fails rather than waits, and the read under it; then at
+/// once the emptying, the savepoint released, the segments forgotten and the receipt landed; then
+/// `COMMIT`: two round trips more.
+const EMPTYING_COMMIT: Counts = Counts {
+    trips: 8,
+    statements: 19,
+    parses: 1,
+};
+
+/// A batch of [`ALONE`] ids from `first`, each with a name.
+fn alone(first: i64) -> RecordBatch {
+    let ids: Vec<i64> = (first..first + ALONE).collect();
+    let names: Vec<String> = ids.iter().map(|id| format!("n{id}")).collect();
+    let id: ArrayRef = Arc::new(Int64Array::from(ids));
+    let name: ArrayRef = Arc::new(StringArray::from(names));
+    RecordBatch::try_from_iter([("id", id), ("name", name)]).expect("a batch")
+}
+
+#[tokio::test]
+async fn a_commit_that_empties_its_staging_takes_two_round_trips_more() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let fields = vec![
+        Field::new("id", LogicalType::Int64, true),
+        Field::new("name", LogicalType::Utf8, true),
+    ];
+    let mut cycling = Cycling::new(postgres, &events(), fields).await;
+    let mut counted = Vec::new();
+    for cycle in 1..=CYCLES {
+        let first = i64::try_from(cycle).expect("a cycle") * ALONE;
+        counted.push(cycling.cycle(cycle, alone(first), Vec::new()).await);
+    }
+    println!("each emptying cycle's flush and commit: {counted:?}");
+    for (cycle, [_, commit]) in (1..).zip(&counted).skip(1) {
+        assert_eq!(*commit, EMPTYING_COMMIT, "cycle {cycle}'s commit");
+    }
+}
+
 /// What a commit that carries a state record asks of its server.
 ///
 /// It is an appending commit's, with the state record's two statements, deleting the key and

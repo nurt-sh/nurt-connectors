@@ -22,6 +22,7 @@ use nurt_testkit::cancel::{Ended, at_every_wait};
 use tokio::time;
 use tokio_postgres::{Client, SimpleQueryMessage};
 
+use super::super::commit::EMPTIES_FROM;
 use super::super::{PostgresSession, PostgresWriter};
 use super::{connected, context, count, creates, destination, plain, table};
 use crate::destination::PostgresDestination;
@@ -44,7 +45,12 @@ fn shared() -> Option<&'static Server> {
 
 /// A batch of [`ROWS`] ids from `first`.
 fn ids(first: i64) -> RecordBatch {
-    let ids: ArrayRef = Arc::new(Int64Array::from_iter_values(first..first + ROWS));
+    many(first, ROWS)
+}
+
+/// A batch of `rows` ids from `first`.
+fn many(first: i64, rows: i64) -> RecordBatch {
+    let ids: ArrayRef = Arc::new(Int64Array::from_iter_values(first..first + rows));
     RecordBatch::try_from_iter([("id", ids)]).expect("a batch")
 }
 
@@ -84,8 +90,8 @@ async fn prepared_on(client: &Client) -> usize {
 
 /// A session of `destination`, of the pipeline `cancelled`, that created `t`, staged and committed
 /// its first batch, which leaves its connection keeping a commit's statements, then staged its
-/// second: the session, its table writer, and the second commit.
-async fn committing(destination: &PostgresDestination) -> Committing {
+/// second, of `second` rows: the session, its table writer, and the second commit.
+async fn committing(destination: &PostgresDestination, second: i64) -> Committing {
     let mut opened = destination
         .open(&context("cancelled"))
         .await
@@ -105,15 +111,17 @@ async fn committing(destination: &PostgresDestination) -> Committing {
     let first = commit_of(opened.epoch, None, 1);
     let receipt = opened.session.commit(&first).await.expect("a commit");
     writer
-        .write(SegmentId(2), ids(ROWS))
+        .write(SegmentId(2), many(ROWS, second))
         .await
         .expect("a batch");
     writer.flush().await.expect("the second flush stages");
+    let rows = ROWS + second;
     let second = commit_of(opened.epoch, Some(receipt.key), 2);
     Committing {
         session: opened.session,
         writer,
         second,
+        rows,
     }
 }
 
@@ -123,6 +131,8 @@ struct Committing {
     writer: PostgresWriter,
     /// The commit of the second batch.
     second: CommitMeta,
+    /// The rows of both batches.
+    rows: i64,
 }
 
 /// What a commit, dropped where it was, leaves its session to do: the commit lands when it is
@@ -134,7 +144,10 @@ async fn committed(
     ended: Ended<Result<Receipt>>,
 ) {
     let Committing {
-        session, second, ..
+        session,
+        second,
+        rows: staged,
+        ..
     } = committing;
     match ended {
         Ended::Returned(landed) => drop(landed.expect("the commit lands")),
@@ -144,7 +157,9 @@ async fn committed(
         }
     }
     let rows = count(database, "SELECT count(*) FROM t").await;
-    assert_eq!(rows, 2 * ROWS, "each row once");
+    assert_eq!(rows, *staged, "each row once");
+    let left = count(database, "SELECT count(*) FROM \"_nurt_staging__t\"").await;
+    assert_eq!(left, 0, "nothing left staged");
     let state = count(
         database,
         "SELECT count(*) FROM _nurt_state WHERE key = 'cursor' AND value = '\\x32'",
@@ -158,23 +173,40 @@ async fn committed(
     );
 }
 
+/// Cuts the second commit of a session that staged `second` rows for it at each wait, and checks
+/// what the cut commit leaves; returns how many waits it cut at.
+fn cut_at_every_wait(server: &'static Server, second: i64) -> usize {
+    at_every_wait(
+        RUN,
+        async || {
+            let database = server.database().await;
+            let destination = destination(&database).await;
+            let committing = committing(&destination, second).await;
+            (database, committing)
+        },
+        async |(_, committing)| committing.session.commit(&committing.second).await,
+        async |(database, committing), ended| committed(database, committing, ended).await,
+    )
+}
+
 #[test]
 fn a_commit_dropped_at_any_wait_lands_when_sent_again() {
     let Some(server) = shared() else {
         return;
     };
-    let points = at_every_wait(
-        RUN,
-        async || {
-            let database = server.database().await;
-            let destination = destination(&database).await;
-            let committing = committing(&destination).await;
-            (database, committing)
-        },
-        async |(_, committing)| committing.session.commit(&committing.second).await,
-        async |(database, committing), ended| committed(database, committing, ended).await,
-    );
+    let points = cut_at_every_wait(server, ROWS);
     println!("a commit was cut at each of {points} waits");
+}
+
+#[test]
+fn an_emptying_commit_dropped_at_any_wait_lands_when_sent_again() {
+    let Some(server) = shared() else {
+        return;
+    };
+    // As many rows as a staging alone in a commit must hold to be emptied.
+    let rows = i64::try_from(EMPTIES_FROM).expect("a count");
+    let points = cut_at_every_wait(server, rows);
+    println!("an emptying commit was cut at each of {points} waits");
 }
 
 /// What a flush, dropped where it was, leaves its table writer to do: it stages its batch when it
@@ -221,7 +253,7 @@ fn a_flush_dropped_at_any_wait_stages_its_rows_once() {
         async || {
             let database = server.database().await;
             let destination = destination(&database).await;
-            let mut committing = committing(&destination).await;
+            let mut committing = committing(&destination, ROWS).await;
             committing
                 .session
                 .commit(&committing.second)
@@ -256,7 +288,7 @@ const FLUSH_WAITS: usize = 6;
 async fn made_before(server: &Server) -> (Database, PostgresDestination) {
     let database = server.database().await;
     let destination = destination(&database).await;
-    drop(committing(&destination).await);
+    drop(committing(&destination, ROWS).await);
     database
         .admin()
         .await
@@ -350,7 +382,7 @@ async fn a_commit_dropped_while_it_prepares_leaves_nothing_prepared_behind() {
     let database = server.database().await;
     let proxy = Proxy::before(&database).await;
     let destination = connected(plain(&proxy.database())).await;
-    let mut committing = committing(&destination).await;
+    let mut committing = committing(&destination, ROWS).await;
     let held = proxy.hold_answers_to_parse();
     let preparing = async {
         while !held.held() {

@@ -427,6 +427,19 @@ fn a_table_the_planner_creates_takes_all_its_columns_as_its_identity() {
 }
 
 #[test]
+fn a_staging_table_is_emptied_under_a_lock_that_never_waits() {
+    let dialect = Postgres::default();
+    assert_eq!(
+        dialect.empty_table("\"_nurt_staging__t\"").as_deref(),
+        Some("TRUNCATE \"_nurt_staging__t\"")
+    );
+    assert_eq!(
+        dialect.lock_alone("\"_nurt_staging__t\"").as_deref(),
+        Some("LOCK TABLE \"_nurt_staging__t\" IN ACCESS EXCLUSIVE MODE NOWAIT")
+    );
+}
+
+#[test]
 fn the_tables_without_an_identity_are_read_from_the_catalog_alone() {
     let unidentified = Postgres::default()
         .unidentified()

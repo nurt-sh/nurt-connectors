@@ -6,12 +6,13 @@ use std::time::Duration;
 use arrow_array::{ArrayRef, BinaryArray, Int8Array, Int64Array, RecordBatch, StringArray};
 use connectors_testkit::{Database, Postgres as Server};
 use nurt_connector::prelude::*;
-use nurt_connector::sqlgen::{SqlPlanner, Statement};
+use nurt_connector::sqlgen::{Clear, SqlPlanner, Statement};
 use nurt_connector::{
     ChangeColumns, ChangeOp, CommitKey, CommitMeta, Deletion, Field, MergeKey, Opened, PipelineId,
     SchemaVersion, SegmentId, SegmentSet, TablePath,
 };
 use tokio::time;
+use tokio_postgres::IsolationLevel;
 
 use super::super::super::PostgresSession;
 use super::super::super::owners::owned;
@@ -20,7 +21,7 @@ use super::super::super::tests::{context, destination};
 use super::super::{analyses, read, staged_segment};
 use crate::connect::Statements;
 use crate::connect::tests::server as connect_server;
-use crate::destination::database::{Tx, columns, query, text};
+use crate::destination::database::{Tx, columns, integer, query, run, text};
 use crate::destination::dialect::Postgres;
 
 /// The rows the table holds before the merge: enough that, taking the staged rows for one, the
@@ -438,6 +439,149 @@ async fn first_commit(opened: &mut Opened<PostgresSession>) -> Result<Receipt> {
     time::timeout(Duration::from_secs(60), opened.session.commit(&meta))
         .await
         .expect("the commit answers without waiting for a lock")
+}
+
+/// The clear the commit of `segments` of `t` by `opened`'s session would plan, in `tx`.
+async fn clear_of(
+    tx: &Tx<'_>,
+    planner: &SqlPlanner<Postgres>,
+    opened: &Opened<PostgresSession>,
+    segments: &SegmentSet,
+) -> Clear {
+    let pipeline = PipelineId::parse(PIPELINE).expect("a pipeline id");
+    let listed = planner
+        .staged(&pipeline, opened.epoch, segments)
+        .expect("a query");
+    let staged: Vec<_> = query(tx, &listed)
+        .await
+        .expect("the staged segments")
+        .iter()
+        .map(|row| staged_segment(row).expect("a staged segment").0)
+        .collect();
+    let owner = owned(tx, planner, &pipeline, "t")
+        .await
+        .expect("the pipeline's table");
+    let sets = [segments, &SegmentSet::new()];
+    planner
+        .clear(&owner, &staged, opened.epoch, sets)
+        .expect("a clear")
+}
+
+/// What `deciding`, one of a clear's reads, answers in `tx`.
+async fn answered(tx: &Tx<'_>, deciding: &Statement) -> i64 {
+    let rows = query(tx, deciding).await.expect("the read answers");
+    integer(&rows[0][0]).expect("an integer")
+}
+
+/// What a clear of segment 1 of `t`, staged by `opened`'s session, comes to at `isolation`,
+/// where a flush of segment 2 commits once the clear's transaction took its first snapshot and
+/// before it takes the lock: the rows of segment 2 its staging holds after.
+async fn cleared_beside_a_flush(
+    database: &Database,
+    opened: &mut Opened<PostgresSession>,
+    table: &TableRef,
+    isolation: IsolationLevel,
+) -> i64 {
+    let planner = SqlPlanner::try_new(Postgres::default()).expect("a planner");
+    let mut client = connect_server::connected(database).await;
+    let kept = Statements::default();
+    let transaction = client.build_transaction().isolation_level(isolation);
+    let transaction = transaction.start().await.expect("a transaction");
+    let tx = Tx::new(transaction, &kept);
+    let segments = SegmentSet::from_iter([SegmentId(1)]);
+    // The clear's first read takes the transaction's snapshot at `REPEATABLE READ`.
+    let clear = clear_of(&tx, &planner, opened, &segments).await;
+    assert_eq!(answered(&tx, &clear.others).await, 0);
+    stage(&mut opened.session, table, 2, rows(&[50, 51], "later", 2)).await;
+    let lock = clear.lock.as_ref().expect("a lock");
+    run(&tx, lock).await.expect("the lock is granted");
+    if clear
+        .empties(answered(&tx, &clear.deciding).await)
+        .expect("an answer")
+    {
+        run(&tx, clear.empty.as_ref().expect("an emptying"))
+            .await
+            .expect("the staging is emptied");
+    }
+    tx.commit().await.expect("the clear commits");
+    let later = format!("SELECT count(*) FROM \"{STAGING}\" WHERE \"_nurt_segment\" = 2");
+    database
+        .admin()
+        .await
+        .query_one(&later, &[])
+        .await
+        .expect("the staging is counted")
+        .get(0)
+}
+
+#[tokio::test]
+async fn at_repeatable_read_a_clear_would_empty_a_flush_that_committed_after_its_first_read() {
+    let Some(server) = Server::shared().await else {
+        return;
+    };
+    let table = TableRef {
+        merge: None,
+        ..merged()
+    };
+    for (isolation, kept) in [
+        (IsolationLevel::ReadCommitted, 2),
+        (IsolationLevel::RepeatableRead, 0),
+    ] {
+        let database = server.database().await;
+        let destination = destination(&database).await;
+        let mut opened = destination.open(&context(PIPELINE)).await.expect("an open");
+        created(&database, &mut opened.session, &table).await;
+        stage(&mut opened.session, &table, 1, rows(&[1, 2], "first", 1)).await;
+        let held = cleared_beside_a_flush(&database, &mut opened, &table, isolation).await;
+        // At `READ COMMITTED` the read under the lock sees the flush's record and empties
+        // nothing; at `REPEATABLE READ` its snapshot predates the flush, so it empties the
+        // flush's rows, whose record stands for a commit that would lose them.
+        assert_eq!(held, kept, "{isolation:?}");
+    }
+}
+
+/// The lines `EXPLAIN ANALYZE` prints of `deciding` in `tx`, run without timing.
+async fn analyzed(tx: &Tx<'_>, deciding: &Statement) -> Vec<String> {
+    let explain = Statement {
+        sql: format!(
+            "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) {}",
+            deciding.sql
+        ),
+        params: deciding.params.clone(),
+    };
+    lines(tx, &explain).await
+}
+
+#[tokio::test]
+async fn a_keyed_staging_is_counted_under_its_lock_only_where_no_other_segment_is_recorded() {
+    let Some(server) = Server::shared().await else {
+        return;
+    };
+    let table = merged();
+    for ahead in [false, true] {
+        let database = server.database().await;
+        let destination = destination(&database).await;
+        let mut opened = destination.open(&context(PIPELINE)).await.expect("an open");
+        created(&database, &mut opened.session, &table).await;
+        stage(&mut opened.session, &table, 1, rows(&[1, 2], "first", 1)).await;
+        if ahead {
+            stage(&mut opened.session, &table, 2, rows(&[3], "later", 2)).await;
+        }
+        let planner = SqlPlanner::try_new(Postgres::default()).expect("a planner");
+        let mut client = connect_server::connected(&database).await;
+        let kept = Statements::default();
+        let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
+        let segments = SegmentSet::from_iter([SegmentId(1)]);
+        let clear = clear_of(&tx, &planner, &opened, &segments).await;
+        let plan = analyzed(&tx, &clear.deciding).await;
+        let scan = format!("Seq Scan on {STAGING} ");
+        let node = |line: &&String| line.trim_start_matches([' ', '-', '>']).starts_with(&scan);
+        let scans: Vec<&String> = plan.iter().filter(node).collect();
+        assert_eq!(scans.len(), 1, "{}", plan.join("\n"));
+        let never = scans[0].contains("never executed");
+        assert_eq!(never, ahead, "ahead: {ahead}\n{}", plan.join("\n"));
+        tx.rollback().await.expect("the transaction rolls back");
+    }
 }
 
 #[tokio::test]

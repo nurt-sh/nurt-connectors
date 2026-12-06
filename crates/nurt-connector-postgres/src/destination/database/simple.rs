@@ -21,6 +21,15 @@ pub(in crate::destination) async fn simple(
     })
 }
 
+/// Runs `sql`, a rollback to a savepoint, as a simple query in `tx`, which recovers the
+/// transaction from a refusal after the savepoint: the refusal no longer ended the transaction,
+/// and a later one is what ends it.
+pub(in crate::destination) async fn recovered(tx: &Tx<'_>, sql: &str) -> Result<()> {
+    simple(tx, sql, "rolling back to a savepoint").await?;
+    tx.recovered();
+    Ok(())
+}
+
 /// Every row `statement`, a query of no values, returns, sent on `client` as a simple query,
 /// outside any transaction and prepared nowhere, each value as its text; `what` is being done
 /// where it fails.

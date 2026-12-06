@@ -78,6 +78,56 @@ async fn a_commit_cut_before_commit_publishes_nothing() {
     assert_eq!(fenced.kind(), ConnectorErrorKind::Fenced);
 }
 
+/// The rows a load stages where its commit empties its staging: as many as a staging alone in a
+/// commit must hold to be emptied.
+const ALONE: i64 = 10_000;
+
+/// A commit cut once its emptying of the staging ran rolls back with it: nothing lands and the
+/// staging holds what it held, which the engine's next attempt, a session of the next epoch,
+/// discards and stages again, and its commit publishes every row once.
+#[tokio::test]
+async fn a_commit_cut_after_its_empty_publishes_nothing_and_its_retry_publishes_all() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let (proxy, mut committing) = proxied(postgres).await;
+    let t = table("t");
+    let ids: Vec<i64> = (0..ALONE).collect();
+    committing.stage(&t, 1, named(&ids)).await;
+    let staging = "SELECT pg_relation_filenode('\"_nurt_staging__t\"')::text";
+    let before = committing.rows(staging).await;
+    let mut meta = committing.meta(&[1]);
+    meta.state_delta = vec![put("cursor", "1")];
+    let armed = proxy.cut_when(Cut::AfterSent("TRUNCATE"));
+    let error = refused(committing.commit(&meta).await);
+    assert!(armed.fired(), "the cut never fell after the emptying");
+    assert_eq!(error.kind(), ConnectorErrorKind::Transient, "{error}");
+    assert_eq!(error.code(), Some("connection_lost"));
+    assert!(committing.table("t", "id", "id").await.is_empty());
+    let staged = usize::try_from(ALONE).expect("a count");
+    assert_eq!(committing.staged("t").await, staged);
+    assert_eq!(
+        committing.rows(staging).await,
+        before,
+        "the emptying rolled back"
+    );
+    assert_eq!(committing.recorded().await, ["(1,t)"]);
+    let mut next = committing.reopen().await;
+    assert_eq!(next.landed, None);
+    assert!(next.state.is_empty());
+    assert_eq!(committing.staged("t").await, 0, "the next open discards it");
+    super::stage(&mut next, &t, 1, named(&ids)).await;
+    let mut again = meta.clone();
+    again.key.epoch = next.epoch;
+    let receipt = next.session.commit(&again).await.expect("the retry lands");
+    assert_eq!(receipt.rows, u64::try_from(ALONE).expect("a count"));
+    assert_eq!(committing.table("t", "id", "id").await.len(), staged);
+    assert_eq!(committing.staged("t").await, 0);
+    let last = committing.reopen().await;
+    assert_eq!(last.landed, Some(receipt));
+    assert_eq!(state(&last).len(), 1, "the retry's state");
+}
+
 /// A commit's first statements are sent at once, the commit made durable first among them: a
 /// connection cut there loses the commit, which the next session fences.
 #[tokio::test]

@@ -7,17 +7,21 @@
 //! ends, and it ends with the first error in the order sent, mapped as it would be were its
 //! statement run alone: the statements after it meet the transaction it aborted.
 
+mod answers;
+
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::task::Poll;
 
-use nurt_connector::sqlgen::{SqlValue, Statement};
+use nurt_connector::sqlgen::Statement;
 use nurt_connector::{ConnectorError, Result};
 use tokio_postgres::Row;
 use tokio_postgres::error::SqlState;
 
 use super::{ANY_ROWS, Bound, Fits, Found, Preparing, READABLE, Tx, bind, refs, refused, rows_of};
 use crate::connect::failed;
+use answers::Answered;
+pub(in crate::destination) use answers::{Answers, Attempt, Refused};
 
 /// What a server's refusal of a statement with a `SQLSTATE` makes of the error it would be.
 type Answer = Box<dyn FnOnce(ConnectorError) -> ConnectorError + Send>;
@@ -96,48 +100,6 @@ struct Preparation<'s> {
     places: Vec<usize>,
 }
 
-/// What the statements of a flight answered, each at the place [`Flight`] gave it.
-#[derive(Debug)]
-pub(in crate::destination) struct Answers(Vec<Answered>);
-
-/// What one statement of a flight answered.
-#[derive(Debug)]
-enum Answered {
-    /// The rows of a read, until they are taken.
-    Rows(Option<Vec<Vec<SqlValue>>>),
-    /// The rows a statement run changed, as the server counts them.
-    Changed(u64),
-    /// A simple query's end, which counts nothing.
-    Done,
-}
-
-impl Answers {
-    /// The rows the read at `place` returned.
-    ///
-    /// # Panics
-    ///
-    /// Where `place` is not a read of the flight, or its rows were taken: a bug of the caller's.
-    pub(in crate::destination) fn rows(&mut self, place: usize) -> Vec<Vec<SqlValue>> {
-        match self.0.get_mut(place) {
-            Some(Answered::Rows(rows)) => rows.take(),
-            _ => None,
-        }
-        .expect("the place of a read of the flight, taken once")
-    }
-
-    /// The rows the statement run at `place` changed, as the server counts them.
-    ///
-    /// # Panics
-    ///
-    /// Where `place` is not a statement the flight ran: a bug of the caller's.
-    pub(in crate::destination) fn changed(&self, place: usize) -> u64 {
-        match self.0.get(place) {
-            Some(Answered::Changed(changed)) => *changed,
-            _ => panic!("place {place} is no statement the flight ran"),
-        }
-    }
-}
-
 impl Flight {
     /// Asks the rows of `statement`, a read kept prepared on its connection; returns its place.
     pub(in crate::destination) fn query(&mut self, statement: Statement) -> usize {
@@ -181,6 +143,13 @@ impl Flight {
 
     /// Sends the flight in `tx`: what each statement answered.
     pub(in crate::destination) async fn send(self, tx: &Tx<'_>) -> Result<Answers> {
+        self.attempt(tx).await?.answered()
+    }
+
+    /// Sends the flight in `tx` as [`send`](Self::send) does, but tells a statement the server
+    /// refused apart, with what the statements before it answered: the caller may recover from
+    /// it, as from a refusal after a savepoint.
+    pub(in crate::destination) async fn attempt(self, tx: &Tx<'_>) -> Result<Attempt> {
         let ready = prepared(tx, &self.sent).await?;
         self.sending(tx, ready, None).await
     }
@@ -201,7 +170,9 @@ impl Flight {
             first.await?;
             return self.send(tx).await;
         };
-        self.sending(tx, ready, Some(Box::pin(first))).await
+        self.sending(tx, ready, Some(Box::pin(first)))
+            .await?
+            .answered()
     }
 
     /// Sends the flight's statements, prepared as `ready` holds them, each bound, after `first`
@@ -211,7 +182,7 @@ impl Flight {
         tx: &'f Tx<'_>,
         ready: Vec<Option<Ready>>,
         first: Option<Sending<'f, Result<u64>>>,
-    ) -> Result<Answers> {
+    ) -> Result<Attempt> {
         let Self { sent, told } = self;
         let bound = bound(tx, &sent, ready).await?;
         let values: Vec<_> = bound
@@ -246,11 +217,22 @@ impl Flight {
         }
         let mut answered = Vec::with_capacity(sent.len());
         let asked = sent.iter().zip(told).zip(&bound);
-        for (((sent, told), bound), ran) in asked.zip(ran) {
+        for (place, (((sent, told), bound), ran)) in asked.zip(ran).enumerate() {
             let found = bound.as_ref().map(|bound| bound.found);
-            answered.push(answer_of(tx, sent, told, found, ran)?);
+            match answer_of(tx, sent, told, found, ran) {
+                Ok(answer) => answered.push(answer),
+                Err(error) => {
+                    return Ok(Attempt {
+                        answers: Answers(answered),
+                        refused: Some(Refused { place, error }),
+                    });
+                }
+            }
         }
-        Ok(Answers(answered))
+        Ok(Attempt {
+            answers: Answers(answered),
+            refused: None,
+        })
     }
 }
 

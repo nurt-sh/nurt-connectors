@@ -107,9 +107,13 @@ the transaction it aborted: the error told is the first in the order sent, as th
 own. Every `COMMIT` is sent alone, once every answer before it is read. Once its
 connection keeps its statements, a flush whose batches share their columns takes six round
 trips, and at least two more for each further run of batches of other columns, which a `COPY` of
-its own stages; a commit that drops, swaps and abandons nothing takes at most six, however many
-tables it publishes; abandoned segments, a swap and a drop each read what they change, in round
-trips of their own.
+its own stages; a commit that drops, swaps and abandons nothing, and empties no staging
+([Commits](#commits)), takes at most six, however many tables it publishes; abandoned segments, a
+swap and a drop each read what they change, in round trips of their own. A commit that empties a
+staging takes two more, and one more for each further staging it empties: each staging's lock is
+taken in a round trip that ends with the read under it, since a refused lock aborts every
+statement sent after it, and its emptying is sent with the next. One that falls back from
+emptying to deleting takes one more for its rollback.
 
 Connect to the server directly, or through a pooler in session mode. A pooler in transaction
 mode, such as PgBouncer's `pool_mode = transaction` or a managed service's pooled endpoint, is not
@@ -281,6 +285,36 @@ recorded as staged:
   the table at a time; another count is the same `Internal` error. A change stream's commit
   deletes the rows it computed into staging apart, unchecked: no segment recorded them.
 
+A commit empties a staging table that holds nothing a later commit publishes with `TRUNCATE`,
+rather than delete the rows it published one by one, which writes each again to the WAL and
+leaves it dead for autovacuum. It empties one where:
+
+- the segments it clears name at least 10,000 rows of it: below that, deleting them takes less
+  than emptying, whose cost is its own whatever the rows;
+- its table's count was checked, which covers its emptying where it appends, as the engine
+  flushes each segment before the commit that publishes it;
+- the catalog records no segment of the table that the commit does not clear, as one staged
+  after it. A load that commits as it goes flushes the segments queued before each commit, so
+  most of its commits find one and delete; its last, and a load that commits once, empty.
+
+To empty a staging, the commit takes a lock of it against every other session that fails at
+once rather than wait, `LOCK TABLE … IN ACCESS EXCLUSIVE MODE NOWAIT`, in a savepoint, then reads
+the catalog again under it, in a statement of its own, and, where the table merges, counts the
+staging's rows against what its segments recorded: fewer is the `Internal` error above. Where
+another session holds a lock on the staging, as a flush in flight, a reader, a `VACUUM` or an
+autovacuum does, where the read under the lock finds a segment or a row the commit does not
+clear, or where the role lacks `TRUNCATE` on it, the commit rolls back to the savepoint, which
+lets go of the lock, and deletes instead: it never waits to empty. Once the commit holds the lock,
+a flush of the table waits for the commit to end, which is milliseconds after the emptying, and
+for a table that merges also its count, a scan of the whole staging under the lock; the flush
+then stages into the emptied table. A flush of another table does not wait.
+
+Emptying rests on a commit's transaction reading each statement on a snapshot of its own, as at
+`READ COMMITTED`, which every transaction of the destination's runs at, whatever the database's
+`default_transaction_isolation`: on a snapshot taken as the transaction began, the read under
+the lock would miss a flush that committed after it, and the commit would empty that flush's
+rows.
+
 ## Readers
 
 The destination's role owns the tables it creates, so another role reads them only by a grant.
@@ -325,8 +359,10 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
   the destination's schema, `FOR TABLES IN SCHEMA`, takes every load.
 - **What it costs.** At `wal_level = replica`, nothing. At `logical`, Postgres logs the whole old
   row of each row deleted from or updated in such a table, whether or not a publication takes
-  the table: each staged row once more, as the commit that publishes it empties staging, in every
-  write mode, an append's too, or as an abandon or a discard deletes it; each row of a table that
+  the table: each staged row once more, as the commit that publishes it deletes it from a
+  staging it does not empty ([Commits](#commits)), in every write mode, an append's too, or as
+  an abandon or a discard deletes it; a staging emptied logs no row, and needs no identity to be
+  emptied under a publication of deletes; each row of a table that
   a merge replaces, a change stream deletes or a history closes; the children a nested merge
   replaces; and the rows emptying a replaced table deletes.
   Deleting a million rows of about 100 bytes logged about 62 MB more and took 0.2 to 0.3 s more
@@ -405,8 +441,12 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
 - **Staging rows reach subscribers.** Staging tables are ordinary tables, logged as every table
   is. Under a publication that takes them, each staged row is sent to the publication's
   subscribers as an insert into its staging table, beside the insert of the row its commit
-  publishes, and, where the publication publishes deletes, the delete that empties staging, the
-  whole row. On Postgres 18, under `FOR ALL TABLES WITH (publish = 'insert')`, a thousand rows
+  publishes. Where the commit deletes it from staging and the publication publishes deletes, it
+  is sent again as a delete, the whole row; where the commit empties the staging and the
+  publication publishes truncates, as one does unless its `publish` leaves them out, a
+  `TRUNCATE` of the staging table is sent, which a subscriber applies to the whole of its copy of
+  the table, and which reaches no table but the staging. On Postgres 18, under
+  `FOR ALL TABLES WITH (publish = 'insert')`, a thousand rows
   staged and published were sent as a thousand inserts into each, and a Postgres subscriber that
   lacked the staging table stopped applying the subscription,
   `logical replication target relation "public._nurt_staging__events" does not exist`. The
@@ -479,7 +519,7 @@ certificate and presents none, or one for another name, is refused as `login_fai
 | `Auth` | `login_failed`, `login_method_refused` | Ends the run |
 | `Config` | `permission_denied`, `database_missing`, `schema_missing`, `server_encoding_unsupported`, `tls_untrusted`, `tls_unavailable`, `tls_handshake_failed`, `table_name_clash`, `table_has_dependents`, `search_path_overridden`, `publication_needs_identity`, the configuration's codes above | Ends the run |
 | `Data` | `value_refused`, `column_missing`, `limit_exceeded`, and the refused values' codes on the [types](types.md) page | Ends the run |
-| `Internal` | None: a commit whose insert or delete changed another count than its segments recorded ([Commits](#commits)), a bug of the destination's, or a change behind it that no other kind tells | Ends the run |
+| `Internal` | None: a commit whose insert or delete changed another count than its segments recorded, or whose staging of a table that merges holds fewer of its rows than they recorded ([Commits](#commits)), a bug of the destination's, or a change behind it that no other kind tells | Ends the run |
 
 A destination pointed at a standby, or at a primary that a failover made one, fails `check` and
 every write as `server_read_only`, which the engine retries: a standby that is promoted, or a host

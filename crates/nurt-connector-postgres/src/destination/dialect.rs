@@ -185,6 +185,17 @@ impl SqlDialect for Postgres {
         true
     }
 
+    fn empty_table(&self, table: &str) -> Option<String> {
+        // A new file for the table, which the transaction's end keeps or throws away.
+        Some(format!("TRUNCATE {table}"))
+    }
+
+    fn lock_alone(&self, table: &str) -> Option<String> {
+        Some(format!(
+            "LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE NOWAIT"
+        ))
+    }
+
     fn upserts(&self) -> Upserts {
         Upserts::OnConflict
     }
