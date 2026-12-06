@@ -21,6 +21,14 @@ fn a_connection_s_parts_are_left_out_its_port_only_as_a_whole_number() {
         "connection to server at \"…\" (10.0.0.5), port … failed: \
          password for \"…\" refused after 15432 ms, 54321 tries, …"
     );
+    // A role that starts the database's name, and a port inside it, each left out with the
+    // name, not before it.
+    let parts = ["db.example", "5432", "nurt", "secret", "nurt_ab5432cd"].map(str::to_owned);
+    let said = "3D000: database \"nurt_ab5432cd\" does not exist";
+    assert_eq!(
+        left_out(said.to_owned(), &parts),
+        "3D000: database \"…\" does not exist"
+    );
 }
 
 #[tokio::test]

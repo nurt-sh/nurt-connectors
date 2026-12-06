@@ -161,29 +161,31 @@ pub(crate) fn told(error: &tokio_postgres::Error, parts: &[String]) -> String {
 
 /// `said` with each of `parts` put as `…`: a part of digits, as a port is, only where it stands
 /// as a whole number, so the numbers of a message that hold its digits are left as they are.
+///
+/// The longest part goes first, so a part inside another, as a role that starts a database's
+/// name, or a port among its letters, does not break the other's match and leave the rest of it.
 pub(crate) fn left_out(said: String, parts: &[String]) -> String {
-    parts
-        .iter()
-        .filter(|part| !part.is_empty())
-        .fold(said, |said, part| {
-            if !part.bytes().all(|byte| byte.is_ascii_digit()) {
-                return said.replace(part.as_str(), "…");
+    let mut longest_first: Vec<&String> = parts.iter().filter(|part| !part.is_empty()).collect();
+    longest_first.sort_by_key(|part| std::cmp::Reverse(part.len()));
+    longest_first.into_iter().fold(said, |said, part| {
+        if !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return said.replace(part.as_str(), "…");
+        }
+        let mut left = String::with_capacity(said.len());
+        let mut rest = said.as_str();
+        while let Some(at) = rest.find(part.as_str()) {
+            left.push_str(&rest[..at]);
+            rest = &rest[at + part.len()..];
+            let digit = |character: Option<char>| character.is_some_and(|c| c.is_ascii_digit());
+            if digit(left.chars().next_back()) || digit(rest.chars().next()) {
+                left.push_str(part);
+            } else {
+                left.push('…');
             }
-            let mut left = String::with_capacity(said.len());
-            let mut rest = said.as_str();
-            while let Some(at) = rest.find(part.as_str()) {
-                left.push_str(&rest[..at]);
-                rest = &rest[at + part.len()..];
-                let digit = |character: Option<char>| character.is_some_and(|c| c.is_ascii_digit());
-                if digit(left.chars().next_back()) || digit(rest.chars().next()) {
-                    left.push_str(part);
-                } else {
-                    left.push('…');
-                }
-            }
-            left.push_str(rest);
-            left
-        })
+        }
+        left.push_str(rest);
+        left
+    })
 }
 
 /// The names `statement` quotes, between double quotes, and the strings it holds, between single
@@ -217,8 +219,8 @@ pub(crate) enum CommandError {
     Failed { status: ExitStatus, stderr: String },
 }
 
-/// The server refused to make a role that logs in as asked, which the server's own message says
-/// why.
+/// The server refused to make a role that logs in as asked, which the server's own code and
+/// message say why.
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
 pub struct Refused {
@@ -226,14 +228,15 @@ pub struct Refused {
 }
 
 impl Refused {
-    pub(super) fn of(error: &tokio_postgres::Error) -> Self {
-        let message = error
-            .as_db_error()
-            .map_or_else(|| error.to_string(), |db| db.message().to_owned());
-        Self { message }
+    /// The refusal `error` says, as [`told`] words it, with each of `parts` left out.
+    pub(super) fn of(error: &tokio_postgres::Error, parts: &[String]) -> Self {
+        Self {
+            message: told(error, parts),
+        }
     }
 
-    /// The server's message, or the client's where the server did not answer.
+    /// The server's code and message, or the client's where the server did not answer, without
+    /// the names and secrets of the connection and of the role asked for.
     pub fn message(&self) -> &str {
         &self.message
     }

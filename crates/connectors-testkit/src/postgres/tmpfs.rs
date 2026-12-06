@@ -6,7 +6,7 @@ use tokio_postgres::Client;
 
 use super::container::TMPFS_DIRECTORY;
 use super::error::{SetupError, told};
-use super::{Database, Failure, Postgres, Purpose, connect, missing, say, setup, started};
+use super::{Database, Failure, Postgres, Purpose, Target, connect, missing, say, setup, started};
 
 /// The variable that, set to `1`, lets a test start a server on a tmpfs.
 const TMPFS_VARIABLE: &str = "NURT_TEST_POSTGRES_TMPFS";
@@ -66,13 +66,13 @@ impl Postgres {
         for kind in ["TABLE", "INDEX"] {
             let moved =
                 format!("ALTER {kind} ALL IN TABLESPACE {TABLESPACE} SET TABLESPACE pg_default");
-            setup(&own, &moved).await;
+            setup(&own, &self.target, &moved).await;
         }
         let kept = format!(
             "ALTER DATABASE \"{}\" RESET default_tablespace",
             database.name
         );
-        setup(&own, &kept).await;
+        setup(&own, &self.target, &kept).await;
     }
 }
 
@@ -97,10 +97,10 @@ pub(super) async fn tablespace(postgres: &mut Postgres) -> Result<(), Failure> {
 }
 
 /// Has the database `name` keep its tables on the tmpfs, where the role `user` may create them,
-/// through `maintenance`, a superuser's client.
-pub(super) async fn kept(maintenance: &Client, name: &str, user: &str) {
+/// through `maintenance`, a superuser's client of the server `target` reaches.
+pub(super) async fn kept(maintenance: &Client, target: &Target, name: &str, user: &str) {
     let granted = format!("GRANT CREATE ON TABLESPACE {TABLESPACE} TO \"{user}\"");
-    setup(maintenance, &granted).await;
+    setup(maintenance, target, &granted).await;
     let kept = format!("ALTER DATABASE \"{name}\" SET default_tablespace = {TABLESPACE}");
-    setup(maintenance, &kept).await;
+    setup(maintenance, target, &kept).await;
 }

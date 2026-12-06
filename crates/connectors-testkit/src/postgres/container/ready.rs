@@ -8,7 +8,10 @@ use tokio::{
 };
 
 use super::{ATTEMPT_LIMIT, COMMAND_LIMIT, Container, READY_LIMIT, run};
-use crate::postgres::{Target, connect, error::SetupError};
+use crate::postgres::{
+    Target, connect,
+    error::{SetupError, told},
+};
 
 /// Waits until the server answers on its port, which it does only after the image has set it up;
 /// fails at once, with what the container wrote, where the container ends first.
@@ -21,7 +24,7 @@ pub(super) async fn wait_ready(target: &Target, container: &Container) -> Result
         let attempt = time::timeout(ATTEMPT_LIMIT, connect(target, "postgres")).await;
         let reason = match attempt {
             Ok(Ok(_)) => return Ok(()),
-            Ok(Err(error)) => error.to_string(),
+            Ok(Err(error)) => told(&error, &target.parts("postgres")),
             Err(_) => format!("no answer in {ATTEMPT_LIMIT:?}"),
         };
         let state = inspect(container).await;

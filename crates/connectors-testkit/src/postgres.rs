@@ -231,41 +231,36 @@ impl Postgres {
                 login.group()
             ),
         };
+        let mut parts = self.target.parts(&name);
+        parts.extend(quoted(&create));
         if login == Some(Login::Md5) {
             maintenance
                 .batch_execute("SET password_encryption = 'md5'")
                 .await
-                .map_err(|error| Refused::of(&error))?;
+                .map_err(|error| Refused::of(&error, &parts))?;
         }
         let created = maintenance.batch_execute(&create).await;
         if login == Some(Login::Md5) {
-            maintenance
-                .batch_execute("RESET password_encryption")
-                .await
-                .expect("resetting the password encryption failed");
+            let reset = maintenance.batch_execute("RESET password_encryption").await;
+            reset.unwrap_or_else(|error| {
+                let told = told(&error, &parts);
+                panic!("resetting the password encryption failed: {told}")
+            });
         }
         if let Err(error) = created {
-            return Err(Refused::of(&error));
+            return Err(Refused::of(&error, &parts));
         }
-        setup(&maintenance, &format!("CREATE DATABASE \"{name}\"")).await;
-        setup(
-            &maintenance,
-            &format!("REVOKE ALL ON DATABASE \"{name}\" FROM PUBLIC"),
-        )
-        .await;
-        setup(
-            &maintenance,
-            &format!("GRANT CONNECT ON DATABASE \"{name}\" TO \"{user}\""),
-        )
-        .await;
+        let target = &self.target;
+        setup(&maintenance, target, &format!("CREATE DATABASE \"{name}\"")).await;
+        let revoke = format!("REVOKE ALL ON DATABASE \"{name}\" FROM PUBLIC");
+        setup(&maintenance, target, &revoke).await;
+        let grant = format!("GRANT CONNECT ON DATABASE \"{name}\" TO \"{user}\"");
+        setup(&maintenance, target, &grant).await;
         let own = self.superuser_client(&name).await;
-        setup(
-            &own,
-            &format!("GRANT USAGE, CREATE ON SCHEMA public TO \"{user}\""),
-        )
-        .await;
+        let granted = format!("GRANT USAGE, CREATE ON SCHEMA public TO \"{user}\"");
+        setup(&own, target, &granted).await;
         if self.on_tmpfs {
-            tmpfs::kept(&maintenance, &name, &user).await;
+            tmpfs::kept(&maintenance, target, &name, &user).await;
         }
         let dropping = Dropping::of(&self.target, &name);
         Ok(Database {
@@ -287,14 +282,17 @@ impl Postgres {
     /// Where the server cannot be reached.
     pub async fn terminate(&self, database: &Database) {
         let maintenance = self.superuser_client("postgres").await;
-        maintenance
+        let ended = maintenance
             .query(
                 "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity \
                  WHERE datname = $1 AND pid <> pg_backend_pid()",
                 &[&database.name],
             )
-            .await
-            .expect("ending the connections of a database failed");
+            .await;
+        ended.unwrap_or_else(|error| {
+            let told = told(&error, &self.target.parts(&database.name));
+            panic!("ending the connections of a database failed: {told}")
+        });
     }
 
     /// Whether the testkit started this server, and so can restart it.
@@ -348,6 +346,12 @@ impl Postgres {
                 panic!("connecting to the Postgres server failed: {told}")
             })
     }
+
+    /// Runs `statement`, a step of a test database's setup, on `client`, this server's
+    /// superuser's, as [`setup`] does.
+    pub(crate) async fn setup(&self, client: &Client, statement: &str) {
+        setup(client, &self.target, statement).await;
+    }
 }
 
 impl Database {
@@ -385,18 +389,21 @@ impl Database {
     }
 }
 
-/// Runs `statement`, a step of a test database's setup, on `client`, a superuser's.
+/// Runs `statement`, a step of a test database's setup, on `client`, a superuser's of the server
+/// `target` reaches.
 ///
 /// # Panics
 ///
-/// Where the server refuses it, with its `SQLSTATE` and message, leaving out the names and the
-/// password the statement quotes.
-pub(crate) async fn setup(client: &Client, statement: &str) {
+/// Where the server refuses it, with its `SQLSTATE` and message, leaving out the parts of the
+/// target and the names and the password the statement quotes.
+async fn setup(client: &Client, target: &Target, statement: &str) {
     client
         .batch_execute(statement)
         .await
         .unwrap_or_else(|error| {
-            let told = told(&error, &quoted(statement));
+            let mut parts = target.parts("");
+            parts.extend(quoted(statement));
+            let told = told(&error, &parts);
             panic!("setting up a test database failed: {told}")
         });
 }

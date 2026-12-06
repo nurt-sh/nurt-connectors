@@ -27,6 +27,9 @@ impl fmt::Debug for Credentials {
 }
 
 /// How to reach a server as its superuser.
+///
+/// Its `Debug` names the server, its host, port and superuser's role, though never the
+/// password: no error or log line formats it.
 #[derive(Debug, Clone)]
 pub(super) struct Target {
     pub(super) host: String,

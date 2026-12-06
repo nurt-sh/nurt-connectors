@@ -12,7 +12,7 @@ mod memory;
 mod tests;
 
 pub use self::memory::{Memory, MemoryEvents};
-use crate::postgres::{Purpose, missing, setup, started, token};
+use crate::postgres::{Purpose, missing, started, token};
 use crate::{Database, Postgres};
 
 /// What a bench server runs with beyond its image's defaults, each `name=value`: every write
@@ -59,15 +59,15 @@ impl Postgres {
             "CREATE DATABASE \"{}\" TEMPLATE \"{}\" STRATEGY FILE_COPY",
             copy.name, template.name
         );
-        setup(&maintenance, &create).await;
+        self.setup(&maintenance, &create).await;
         // A database's own grants are not copied with it.
         let revoke = format!("REVOKE ALL ON DATABASE \"{}\" FROM PUBLIC", copy.name);
-        setup(&maintenance, &revoke).await;
+        self.setup(&maintenance, &revoke).await;
         let grant = format!(
             "GRANT CONNECT ON DATABASE \"{}\" TO \"{}\"",
             copy.name, copy.user
         );
-        setup(&maintenance, &grant).await;
+        self.setup(&maintenance, &grant).await;
         copy
     }
 
@@ -79,7 +79,7 @@ impl Postgres {
     pub async fn discard(&self, database: &Database) {
         let maintenance = self.superuser_client("postgres").await;
         let drop = format!("DROP DATABASE IF EXISTS \"{}\" WITH (FORCE)", database.name);
-        setup(&maintenance, &drop).await;
+        self.setup(&maintenance, &drop).await;
     }
 
     /// The memory of the server's container, read from its cgroup on this host: the container the
@@ -98,6 +98,6 @@ impl Postgres {
     /// Where the server cannot be reached, or refuses the checkpoint.
     pub async fn checkpoint(&self) {
         let maintenance = self.superuser_client("postgres").await;
-        setup(&maintenance, "CHECKPOINT").await;
+        self.setup(&maintenance, "CHECKPOINT").await;
     }
 }
