@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use connectors_testkit::{Database, Postgres};
+use connectors_testkit::{Cut, Database, Postgres, Proxy};
 use nurt_connector::{
     ConnectContext, ConnectorError, ConnectorErrorKind, DecimalType, Destination, Field,
     LogicalType, OpenContext, OpenedSession, PipelineId, SchemaVersion, TableChange, TablePath,
@@ -11,7 +11,7 @@ use nurt_connector::{
 use nurt_connector_postgres::PostgresDestination;
 use serde_json::{Value, json};
 
-use super::config;
+use super::{config, plain};
 
 async fn connect(config: Value) -> Result<Box<dyn Destination>, ConnectorError> {
     destination_factory::<PostgresDestination>()
@@ -295,6 +295,29 @@ async fn check_passes_exactly_when_open_does() {
             assert_eq!(kept(&database).await, 0, "{name}: nothing is left behind");
         }
     }
+}
+
+/// A check whose connection is lost as it rolls back what it made fails: it passes only once the
+/// server has answered every step of it.
+#[tokio::test]
+async fn a_check_cut_as_it_rolls_back_fails() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let proxy = Proxy::before(&database).await;
+    let destination = connect(plain(&proxy.database()))
+        .await
+        .expect("a destination");
+    let armed = proxy.cut_when(Cut::Before("ROLLBACK"));
+    let error = destination
+        .check()
+        .await
+        .expect_err("a check cut short fails");
+    assert!(armed.fired(), "the cut never fell");
+    assert_eq!(error.kind(), ConnectorErrorKind::Transient, "{error}");
+    assert_eq!(error.code(), Some("connection_lost"));
+    assert_eq!(kept(&database).await, 0, "a check leaves nothing behind");
 }
 
 /// What the refusal of a publication of `_nurt_segments` without an identity tells the operator to
