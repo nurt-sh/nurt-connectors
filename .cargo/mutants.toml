@@ -19,3 +19,9 @@ exclude_globs = [
 # Every feature, as `just test` builds: code behind one, as the read-back behind `certify`, is
 # mutated whatever the build, and a mutant in code the build left out would pass every test.
 all_features = true
+# The mutants no test can tell from the code, each with why, by the name `--list` gives it.
+exclude_re = [
+  # Postgres resolves a name only to what bears it exactly, so `SqlPlanner::exact` refuses none of
+  # a table's derived names here: the check is the planner's contract, for dialects that fold names.
+  'nurt-connector-postgres/src/destination/session/owners\.rs:\d+:\d+: replace derived -> Result<\(\)> with Ok\(\(\)\)$',
+]
