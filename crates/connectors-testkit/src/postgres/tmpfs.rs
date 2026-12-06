@@ -5,7 +5,7 @@ use std::env;
 use tokio_postgres::Client;
 
 use super::container::TMPFS_DIRECTORY;
-use super::error::SetupError;
+use super::error::{SetupError, told};
 use super::{Database, Failure, Postgres, Purpose, connect, missing, say, setup, started};
 
 /// The variable that, set to `1`, lets a test start a server on a tmpfs.
@@ -79,8 +79,10 @@ impl Postgres {
 /// Makes the tablespace on the tmpfs of `postgres`, a server started with one, whose databases
 /// keep their tables there from then on.
 pub(super) async fn tablespace(postgres: &mut Postgres) -> Result<(), Failure> {
+    let parts = postgres.target.parts("postgres");
     let broken = |what: &'static str, source: tokio_postgres::Error| {
-        Failure::Broken(SetupError::Server { what, source })
+        let told = told(&source, &parts);
+        Failure::Broken(SetupError::Server { what, told })
     };
     let client = connect(&postgres.target, "postgres")
         .await

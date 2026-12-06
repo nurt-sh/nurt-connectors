@@ -152,7 +152,7 @@ where
     F: Fn(&Runtime, &Client, Native, &Shape, &[Scalar]) -> Result<(), TestCaseError> + Copy,
 {
     let runtime = runtime();
-    let Some((client, _)) = runtime.block_on(client()) else {
+    let Some((client, _, _database)) = runtime.block_on(client()) else {
         return;
     };
     for native in NATIVES {

@@ -52,7 +52,8 @@ fn certificates(pem: &[u8]) -> Vec<rustls::pki_types::CertificateDer<'static>> {
 
 /// The major the server `postgres` says it is, asked over SQL.
 async fn served(postgres: &Postgres) -> u32 {
-    let admin = postgres.database().await.admin().await;
+    let database = postgres.database().await;
+    let admin = database.admin().await;
     let row = admin
         .query_one(
             "SELECT current_setting('server_version_num')::int / 10000",
@@ -82,6 +83,35 @@ async fn the_server_is_the_version_asked_for() {
         let shared = (shared.major(), served(shared).await);
         assert_eq!(shared, (named, named), "the shared server, as it says");
     }
+}
+
+#[tokio::test]
+async fn a_database_is_dropped_as_its_last_clone_is() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let looking = postgres.database().await;
+    let admin = looking.admin().await;
+    let database = postgres.database().await;
+    let name = database.name.clone();
+    let counted = async || -> i64 {
+        admin
+            .query_one(
+                "SELECT count(*) FROM pg_database WHERE datname = $1",
+                &[&name],
+            )
+            .await
+            .expect("the databases are counted")
+            .get(0)
+    };
+    let clone = database.clone();
+    drop(database);
+    assert_eq!(counted().await, 1, "a clone holds the database");
+    let connected = connect_plain(&clone).await;
+    drop(clone);
+    assert_eq!(counted().await, 0, "the last clone dropped it");
+    let ended = connected.simple_query("SELECT 1").await;
+    assert!(ended.is_err(), "its connections ended with it");
 }
 
 #[tokio::test]

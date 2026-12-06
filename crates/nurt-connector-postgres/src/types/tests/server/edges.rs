@@ -23,7 +23,7 @@ use crate::types::{Native, encode, storable};
 #[test]
 fn floats_keep_their_bits() {
     let runtime = runtime();
-    let Some((client, _)) = runtime.block_on(client()) else {
+    let Some((client, _, _database)) = runtime.block_on(client()) else {
         return;
     };
     runtime.block_on(async {
@@ -157,7 +157,7 @@ async fn views(client: &Client) {
 #[test]
 fn odd_batches_encode() {
     let runtime = runtime();
-    let Some((client, _)) = runtime.block_on(client()) else {
+    let Some((client, _, _database)) = runtime.block_on(client()) else {
         return;
     };
     runtime.block_on(async {
@@ -172,7 +172,7 @@ fn odd_batches_encode() {
 #[test]
 fn storable_refuses_what_postgres_does_not_store_of_json() {
     let runtime = runtime();
-    let Some((client, major)) = runtime.block_on(client()) else {
+    let Some((client, major, _database)) = runtime.block_on(client()) else {
         return;
     };
     // Postgres 15 refuses a zero of this exponent, which later majors store: refused on all.
@@ -230,7 +230,7 @@ fn storable_refuses_what_postgres_does_not_store_of_json() {
 fn postgres_calendar_is_stored_to_its_ends() {
     use arrow_array::{Date32Array, TimestampMicrosecondArray};
     let runtime = runtime();
-    let Some((client, _)) = runtime.block_on(client()) else {
+    let Some((client, _, _database)) = runtime.block_on(client()) else {
         return;
     };
     runtime.block_on(async {
@@ -254,7 +254,7 @@ fn postgres_calendar_is_stored_to_its_ends() {
 fn past_postgres_calendar_nothing_is_stored() {
     use arrow_array::{Date32Array, TimestampMicrosecondArray};
     let runtime = runtime();
-    let Some((client, _)) = runtime.block_on(client()) else {
+    let Some((client, _, _database)) = runtime.block_on(client()) else {
         return;
     };
     let refused = |array: ArrayRef, native| {
@@ -294,7 +294,7 @@ fn a_numeric_is_stored_to_its_last_digit() {
     use arrow_array::Decimal256Array;
     use arrow_buffer::i256;
     let runtime = runtime();
-    let Some((client, _)) = runtime.block_on(client()) else {
+    let Some((client, _, _database)) = runtime.block_on(client()) else {
         return;
     };
     let most = i256::from_i128(10).checked_pow(76).expect("10^76") - i256::ONE;

@@ -1,5 +1,6 @@
 //! What goes wrong in starting a Postgres server of the testkit, or in reaching one.
 
+use std::error::Error as _;
 use std::{io, path::PathBuf, process::ExitStatus, time::Duration};
 
 use super::{
@@ -128,12 +129,78 @@ pub(crate) enum SetupError {
     /// The URL names no user.
     #[error("{} names no user", URL_VARIABLE)]
     NoUser,
-    /// The server refused a step of the setup, or could not be reached.
-    #[error("{what} failed: {source}")]
-    Server {
-        what: &'static str,
-        source: tokio_postgres::Error,
-    },
+    /// The server refused a step of the setup, or could not be reached, as [`told`] words it.
+    #[error("{what} failed: {told}")]
+    Server { what: &'static str, told: String },
+    /// A runtime to drop a test's database on could not be built.
+    #[error("building a runtime to drop a test database failed: {0}")]
+    Runtime(io::Error),
+}
+
+/// What `error` says of a step of the testkit's own that failed: the server's `SQLSTATE` and
+/// message, or the client's words and their causes, where the server did not answer, with each
+/// of `parts` left out, as [`left_out`] leaves them.
+///
+/// `parts` are what names the connection and the database it reaches, and its secrets: its host,
+/// port, role and password, its database, and the names a statement quoted. A server's message
+/// may name a role or a database, as a refused login does, and a client's the host and port it
+/// dialled.
+pub(crate) fn told(error: &tokio_postgres::Error, parts: &[String]) -> String {
+    if let Some(db) = error.as_db_error() {
+        let said = format!("{}: {}", db.code().code(), db.message());
+        return left_out(said, parts);
+    }
+    let mut said = error.to_string();
+    let mut cause = error.source();
+    while let Some(inner) = cause {
+        said = format!("{said}: {inner}");
+        cause = inner.source();
+    }
+    left_out(said, parts)
+}
+
+/// `said` with each of `parts` put as `…`: a part of digits, as a port is, only where it stands
+/// as a whole number, so the numbers of a message that hold its digits are left as they are.
+pub(crate) fn left_out(said: String, parts: &[String]) -> String {
+    parts
+        .iter()
+        .filter(|part| !part.is_empty())
+        .fold(said, |said, part| {
+            if !part.bytes().all(|byte| byte.is_ascii_digit()) {
+                return said.replace(part.as_str(), "…");
+            }
+            let mut left = String::with_capacity(said.len());
+            let mut rest = said.as_str();
+            while let Some(at) = rest.find(part.as_str()) {
+                left.push_str(&rest[..at]);
+                rest = &rest[at + part.len()..];
+                let digit = |character: Option<char>| character.is_some_and(|c| c.is_ascii_digit());
+                if digit(left.chars().next_back()) || digit(rest.chars().next()) {
+                    left.push_str(part);
+                } else {
+                    left.push('…');
+                }
+            }
+            left.push_str(rest);
+            left
+        })
+}
+
+/// The names `statement` quotes, between double quotes, and the strings it holds, between single
+/// quotes, as the testkit writes them, with no quote doubled.
+pub(crate) fn quoted(statement: &str) -> Vec<String> {
+    let mut quoted = Vec::new();
+    let mut rest = statement;
+    while let Some(at) = rest.find(['"', '\'']) {
+        let mark = &rest[at..=at];
+        let after = &rest[at + 1..];
+        let Some(end) = after.find(mark) else {
+            break;
+        };
+        quoted.push(after[..end].to_owned());
+        rest = &after[end + 1..];
+    }
+    quoted
 }
 
 /// Why a command of the container runtime did not give its output.

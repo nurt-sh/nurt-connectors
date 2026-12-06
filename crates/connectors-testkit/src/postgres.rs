@@ -3,21 +3,22 @@
 
 use std::{
     collections::hash_map::RandomState,
-    env,
-    ffi::OsString,
-    fmt,
+    env, fmt,
     hash::BuildHasher as _,
     path::{Path, PathBuf},
     process,
+    sync::Arc,
 };
 
 use tokio::sync::OnceCell;
-use tokio_postgres::{Client, Config, NoTls, config::Host};
+use tokio_postgres::Client;
 
 pub use self::certificates::ClientCertificate;
 pub(crate) use self::container::Purpose;
 use self::container::{Container, as_asked, find_runtime, requested_major, start};
-use self::error::SetupError;
+use self::dropping::Dropping;
+use self::error::{SetupError, quoted, told};
+use self::target::{Credentials, Target, attached, connect};
 pub use self::{
     error::Refused,
     proxy::{Armed, Counts, Cut, Held, Proxy},
@@ -25,8 +26,10 @@ pub use self::{
 
 mod certificates;
 mod container;
+mod dropping;
 mod error;
 mod proxy;
+mod target;
 mod tls;
 mod tmpfs;
 
@@ -80,6 +83,9 @@ impl Login {
 }
 
 /// One database of a [`Postgres`] and how to reach it.
+///
+/// The database is dropped as its last clone is, as a test that made it ends, so a server that
+/// many runs reuse does not keep every database each made.
 #[derive(Clone)]
 pub struct Database {
     /// The host to dial.
@@ -95,22 +101,8 @@ pub struct Database {
     /// The CA that signed the server's certificate, as a PEM file.
     pub ca: PathBuf,
     superuser: Credentials,
-}
-
-#[derive(Clone)]
-struct Credentials {
-    user: String,
-    password: String,
-}
-
-impl fmt::Debug for Credentials {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Credentials")
-            .field("user", &self.user)
-            .field("password", &"<redacted>")
-            .finish()
-    }
+    /// What drops the database, which every clone holds.
+    dropping: Arc<Dropping>,
 }
 
 impl fmt::Debug for Database {
@@ -124,17 +116,8 @@ impl fmt::Debug for Database {
             .field("password", &"<redacted>")
             .field("ca", &self.ca)
             .field("superuser", &self.superuser)
-            .finish()
+            .finish_non_exhaustive()
     }
-}
-
-/// How to reach a server as its superuser.
-#[derive(Debug, Clone)]
-struct Target {
-    host: String,
-    port: u16,
-    superuser: Credentials,
-    ca: PathBuf,
 }
 
 /// Why there is no server to share.
@@ -284,6 +267,7 @@ impl Postgres {
         if self.on_tmpfs {
             tmpfs::kept(&maintenance, &name, &user).await;
         }
+        let dropping = Dropping::of(&self.target, &name);
         Ok(Database {
             host: self.target.host.clone(),
             port: self.target.port,
@@ -292,6 +276,7 @@ impl Postgres {
             password,
             ca: self.target.ca.clone(),
             superuser: self.target.superuser.clone(),
+            dropping,
         })
     }
 
@@ -358,7 +343,10 @@ impl Postgres {
     pub(crate) async fn superuser_client(&self, database: &str) -> Client {
         connect(&self.target, database)
             .await
-            .unwrap_or_else(|error| panic!("connecting to the Postgres server failed: {error}"))
+            .unwrap_or_else(|error| {
+                let told = told(&error, &self.target.parts(database));
+                panic!("connecting to the Postgres server failed: {told}")
+            })
     }
 }
 
@@ -377,25 +365,40 @@ impl Database {
             superuser: self.superuser.clone(),
             ca: self.ca.clone(),
         };
-        connect(&target, &self.name)
-            .await
-            .unwrap_or_else(|error| panic!("connecting to the database failed: {error}"))
+        connect(&target, &self.name).await.unwrap_or_else(|error| {
+            let mut parts = target.parts(&self.name);
+            parts.push(self.user.clone());
+            let told = told(&error, &parts);
+            panic!("connecting to the database failed: {told}")
+        })
     }
 
-    /// This database's role, server and CA, for the database named `name`.
+    /// This database's role, server and CA, for the database named `name`, which is dropped as
+    /// the last clone of what this returns is.
     pub(crate) fn named(&self, name: String) -> Self {
+        let dropping = Dropping::of(&self.dropping.target, &name);
         Self {
             name,
+            dropping,
             ..self.clone()
         }
     }
 }
 
+/// Runs `statement`, a step of a test database's setup, on `client`, a superuser's.
+///
+/// # Panics
+///
+/// Where the server refuses it, with its `SQLSTATE` and message, leaving out the names and the
+/// password the statement quotes.
 pub(crate) async fn setup(client: &Client, statement: &str) {
     client
         .batch_execute(statement)
         .await
-        .unwrap_or_else(|error| panic!("setting up a test database failed: {error}"));
+        .unwrap_or_else(|error| {
+            let told = told(&error, &quoted(statement));
+            panic!("setting up a test database failed: {told}")
+        });
 }
 
 /// Says why a test has no server and returns, where none can run and none is required; panics
@@ -450,7 +453,8 @@ pub(crate) async fn started(purpose: Purpose) -> Result<Postgres, Failure> {
 /// image for the major asked for.
 async fn prepared(target: Target, container: Option<Container>) -> Result<Postgres, Failure> {
     let broken = |what: &'static str, source: tokio_postgres::Error| {
-        Failure::Broken(SetupError::Server { what, source })
+        let told = told(&source, &target.parts("postgres"));
+        Failure::Broken(SetupError::Server { what, told })
     };
     let client = connect(&target, "postgres")
         .await
@@ -491,54 +495,6 @@ async fn prepared(target: Target, container: Option<Container>) -> Result<Postgr
         container,
         on_tmpfs: false,
     })
-}
-
-/// The server `NURT_TEST_POSTGRES_URL` names.
-///
-/// It never prints the URL, which holds a password.
-fn attached(url: &str, ca: Option<OsString>) -> Result<Target, SetupError> {
-    let Some(ca) = ca else {
-        return Err(SetupError::NoCa);
-    };
-    let ca = PathBuf::from(ca);
-    if !ca.is_file() {
-        return Err(SetupError::CaNotFile { path: ca });
-    }
-    let config: Config = url
-        .parse()
-        .map_err(|source| SetupError::NotAUrl { source })?;
-    let Some(Host::Tcp(host)) = config.get_hosts().first() else {
-        return Err(SetupError::NoHost);
-    };
-    let port = config.get_ports().first().copied().unwrap_or(5432);
-    let user = config.get_user().ok_or(SetupError::NoUser)?;
-    let password = config.get_password().map_or_else(String::new, |bytes| {
-        String::from_utf8_lossy(bytes).into_owned()
-    });
-    Ok(Target {
-        host: host.clone(),
-        port,
-        superuser: Credentials {
-            user: user.to_owned(),
-            password,
-        },
-        ca,
-    })
-}
-
-async fn connect(target: &Target, database: &str) -> Result<Client, tokio_postgres::Error> {
-    let mut config = Config::new();
-    config
-        .host(&target.host)
-        .port(target.port)
-        .user(&target.superuser.user)
-        .password(&target.superuser.password)
-        .dbname(database);
-    let (client, connection) = config.connect(NoTls).await?;
-    tokio::spawn(async move {
-        connection.await.ok();
-    });
-    Ok(client)
 }
 
 /// Sixteen random hex digits.

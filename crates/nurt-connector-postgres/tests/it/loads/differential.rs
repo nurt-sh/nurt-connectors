@@ -487,10 +487,12 @@ fn sqlite_rows(path: &Path, table: &str, columns: &[(&str, LogicalType)]) -> Vec
     meant
 }
 
-/// The destination this one is compared with, and how its tables are read.
+/// The destination this one is compared with, and how its tables are read, with the database it
+/// loads, which goes as this does.
 struct Compared {
     postgres: Box<dyn Destination>,
     admin: tokio_postgres::Client,
+    _database: Database,
 }
 
 /// Commits case `number`'s commits to a SQLite database at `path` and to Postgres alike,
@@ -578,6 +580,7 @@ fn the_same_commits_land_the_same_rows_in_sqlite_and_postgres() {
         Compared {
             postgres,
             admin: database.admin().await,
+            _database: database,
         }
     });
     let directory = tempfile::tempdir().expect("a temporary directory");

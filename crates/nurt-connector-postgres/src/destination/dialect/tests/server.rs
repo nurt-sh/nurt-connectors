@@ -14,13 +14,14 @@ use crate::JsonColumn;
 use crate::connect::tests::server as connect_server;
 
 /// A database of its own, as the role a destination logs in as, and a superuser's client of it for
-/// the setup a destination's role cannot make.
-async fn fixture() -> Option<(Client, Client)> {
+/// the setup a destination's role cannot make, with the database, which goes as it does.
+async fn fixture() -> Option<(Client, Client, Database)> {
     let server = Server::shared().await?;
     let database: Database = server.database().await;
     Some((
         connect_server::connected(&database).await,
         database.admin().await,
+        database,
     ))
 }
 
@@ -60,7 +61,7 @@ fn decimal(precision: u8, scale: u8) -> LogicalType {
 
 #[tokio::test]
 async fn the_catalog_is_created() {
-    let Some((client, admin)) = fixture().await else {
+    let Some((client, admin, _database)) = fixture().await else {
         return;
     };
     let planner = SqlPlanner::try_new(Postgres::default()).expect("a planner");
@@ -120,7 +121,7 @@ fn native_types() -> Vec<LogicalType> {
 
 #[tokio::test]
 async fn columns_are_listed_as_declared() {
-    let Some((client, admin)) = fixture().await else {
+    let Some((client, admin, _database)) = fixture().await else {
         return;
     };
     let types = native_types();
@@ -172,7 +173,7 @@ async fn columns_are_listed_as_declared() {
 
 #[tokio::test]
 async fn a_table_lists_its_columns_whatever_kind_it_is() {
-    let Some((client, admin)) = fixture().await else {
+    let Some((client, admin, _database)) = fixture().await else {
         return;
     };
     let dialect = Postgres::default();
@@ -208,7 +209,7 @@ async fn a_table_lists_its_columns_whatever_kind_it_is() {
 
 #[tokio::test]
 async fn a_name_resolves_to_whatever_holds_it() {
-    let Some((client, admin)) = fixture().await else {
+    let Some((client, admin, _database)) = fixture().await else {
         return;
     };
     let dialect = Postgres::default();
@@ -257,7 +258,7 @@ async fn a_name_resolves_to_whatever_holds_it() {
 
 #[tokio::test]
 async fn odd_names_are_quoted_whole() {
-    let Some((client, _)) = fixture().await else {
+    let Some((client, _, _database)) = fixture().await else {
         return;
     };
     let dialect = Postgres::default();
@@ -365,7 +366,7 @@ const PAIRS: [(&str, &str); 10] = [
 
 #[tokio::test]
 async fn a_widen_keeps_every_value() {
-    let Some((client, admin)) = fixture().await else {
+    let Some((client, admin, _database)) = fixture().await else {
         return;
     };
     let dialect = Postgres::default();
@@ -421,7 +422,7 @@ async fn a_widen_keeps_every_value() {
 
 #[tokio::test]
 async fn the_array_type_made_beside_a_table_does_not_take_its_name() {
-    let Some((client, _)) = fixture().await else {
+    let Some((client, _, _database)) = fixture().await else {
         return;
     };
     let dialect = Postgres::default();
@@ -442,7 +443,7 @@ async fn the_array_type_made_beside_a_table_does_not_take_its_name() {
 
 #[tokio::test]
 async fn the_tables_without_an_identity_are_those_of_the_schema_with_no_key_or_one_given() {
-    let Some((client, admin)) = fixture().await else {
+    let Some((client, admin, _database)) = fixture().await else {
         return;
     };
     admin
