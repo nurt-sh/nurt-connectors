@@ -1,8 +1,8 @@
 # Postgres
 
 The user's guide of the Postgres connector: its id is `sh.nurt.postgres`, and its crate and the
-binary a host spawns or reaches are `nurt-connector-postgres`. It is a destination today; the
-source, which reads tables in full, incrementally and by change data capture, is still to come.
+binary a host spawns or reaches are `nurt-connector-postgres`. It is a destination. Its source,
+which is to read tables in full, incrementally and by change data capture, is to come.
 
 | Page | What it says |
 |---|---|

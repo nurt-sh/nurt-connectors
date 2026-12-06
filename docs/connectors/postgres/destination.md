@@ -34,9 +34,9 @@ GRANT USAGE, CREATE ON SCHEMA loads TO nurt_loader;
 
 - **No superuser**, no `REPLICATION`, no ownership of the schema or of anything the destination
   did not create. It owns the tables it creates and changes only those: a table its pipeline did
-  not create is never loaded into. A pipeline's open gives its tables a replica identity where a
-  database made before holds them without one ([publications](#publications)), which takes their
-  owner: a table of the pipeline's whose ownership was moved to another role fails that open as
+  not create is never loaded into. A pipeline's open gives a replica identity to each of its
+  tables that has none ([publications](#publications)), which takes the table's owner: a table of
+  the pipeline's whose ownership was moved to another role fails that open as
   `permission_denied`.
 - **`CONNECT`** is every role's by default; the grant matters where it was revoked from `PUBLIC`.
 - **The schema `public`** takes the same grants: `GRANT USAGE, CREATE ON SCHEMA public TO
@@ -65,7 +65,7 @@ within one transaction it rolls back:
   updates, or `publication_needs_identity` ([publications](#publications)).
 
 A pipeline's `open` starts the same way, so `check` and `open` refuse alike. An open also gives
-the tables of its pipeline a database made before a replica identity, and refuses, as
+each table of its pipeline that has no replica identity one, and refuses, as
 `identity_pending`, a table of the destination's own of its pipeline that it could not give one
 to while a publication of its deletes takes it, which `check`, making nothing, leaves to the
 open. `check` knows no stream's write mode, so a table that merges into a publication is checked
@@ -104,9 +104,11 @@ then every table's owner record and columns, then its publish, state and receipt
 bound before any of them is sent, and where the server refuses one, the statements after it meet
 the transaction it aborted: the error told is the first in the order sent, as that statement's
 own. Every `COMMIT` is sent alone, once every answer before it is read. Once its
-connection keeps its statements, a flush takes six round trips, and a commit that drops, swaps
-and abandons nothing at most six, however many tables it publishes; abandoned segments, a swap
-and a drop each read what they change, in round trips of their own.
+connection keeps its statements, a flush whose batches share their columns takes six round
+trips, and at least two more for each further run of batches of other columns, which a `COPY` of
+its own stages; a commit that drops, swaps and abandons nothing takes at most six, however many
+tables it publishes; abandoned segments, a swap and a drop each read what they change, in round
+trips of their own.
 
 Connect to the server directly, or through a pooler in session mode. A pooler in transaction
 mode, such as PgBouncer's `pool_mode = transaction` or a managed service's pooled endpoint, is not
@@ -308,11 +310,11 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
   Deleting a million rows of about 100 bytes logged about 62 MB more and took 0.2 to 0.3 s more
   on Postgres 18 ([the engine's ADR 0028](https://github.com/nurt-sh/nurt/blob/3d41d961c38069e7d31e0c6f911f9f43dda3f923/docs/adr/0028-portable-sqlgen.md)). A key the destination added instead would cost
   every load at every `wal_level`.
-- **A database loaded before is given them at the next open.** A table the destination created
-  before it gave each one an identity keeps the default, which is none for a table with no key,
-  until a session of its pipeline opens. The open first reads the tables of the schema without
-  an identity, in one query that waits for no lock; where it finds any, it gives `FULL` to each
-  table of its pipeline that has the default identity and no primary key, and then to
+- **A table without its identity is given it at the next open.** A table of the destination's
+  with the default identity and no primary key has none until a session of its pipeline opens.
+  The open first reads the tables of the schema without an identity, in one query that waits for
+  no lock; where it finds any, it gives `FULL` to each table of its pipeline that has the default
+  identity and no primary key, and then to
   `_nurt_segments`, in a transaction of its own before the session's, and goes on without
   waiting for any: changing a table's identity takes a lock that waits for every reader of the
   table, as a report's query is, and for every flush, so a table another session holds is left
@@ -501,8 +503,8 @@ types refuse is then refused before it is sent.
   history, stages and publishes; a merged change stream is held to fewer, 829 or 826, as
   [above](#what-each-write-mode-makes). A wider table fails where its staging is created or gains
   columns, refused by Postgres as an `Internal` error with no code: `54011: tables can have at
-  most 1600 columns`. This is a known limit of the engine, which does not yet refuse such a table
-  before then, as it does a change stream's merge.
+  most 1600 columns`. The engine does not refuse such a table before then, as it refuses a change
+  stream's merge: a known limit of the engine.
 - **A row** holds at most 1,000,000,000 bytes of text and bytes, short of Postgres's own limit of
   a row. A `jsonb` value counts by its text, and Postgres's form of it can be larger, so a row
   near the bound can still pass Postgres's limit, which it refuses as an internal error, `XX000`.
