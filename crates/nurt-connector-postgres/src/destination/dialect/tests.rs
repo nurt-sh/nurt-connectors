@@ -10,7 +10,7 @@ use nurt_connector::{
 };
 use proptest::prelude::*;
 
-use super::Postgres;
+use super::{CURRENT_SCHEMA, Postgres};
 use crate::JsonColumn;
 
 fn dialects() -> [Postgres; 2] {
@@ -437,6 +437,22 @@ fn a_staging_table_is_emptied_under_a_lock_that_never_waits() {
         dialect.lock_alone("\"_nurt_staging__t\"").as_deref(),
         Some("LOCK TABLE \"_nurt_staging__t\" IN ACCESS EXCLUSIVE MODE NOWAIT")
     );
+}
+
+#[test]
+fn the_indexes_to_retire_are_read_from_the_catalog_alone_by_their_first_column() {
+    let dialect = Postgres::default();
+    let led = dialect
+        .indexes_led_by("_nurt_pipeline")
+        .expect("a query of the indexes led by a column");
+    // It binds nothing, so it is sent as a simple query beside the tables without an identity.
+    assert_eq!(led.params, []);
+    assert!(led.sql.contains("'_nurt_pipeline'"), "{}", led.sql);
+    assert!(led.sql.contains("indkey[0]"), "{}", led.sql);
+    assert!(led.sql.contains(CURRENT_SCHEMA), "{}", led.sql);
+    // A quote in the column ends no literal.
+    let quoted = dialect.indexes_led_by("a'b").expect("a query");
+    assert!(quoted.sql.contains("'a''b'"), "{}", quoted.sql);
 }
 
 #[test]
