@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nurt_connector::sqlgen::{
-    self, Column, Publish, SqlDialect as _, SqlPlanner, SqlValue, Staged, Standing,
+    self, Column, Publish, SqlDialect as _, SqlPlanner, SqlValue, Staged, Standing, Statement,
 };
 use nurt_connector::{
     CommitMeta, ConnectorError, Epoch, Fence, GenerationId, PipelineId, Receipt, Result,
@@ -25,7 +25,7 @@ use super::{Columns, pipeline_lock, schema_lock};
 use checked::{Checks, Counted};
 #[cfg(test)]
 pub(super) use clear::EMPTIES_FROM;
-use clear::{Clearing, Staging, abandoned, forgotten};
+use clear::{Clearing, SCANS_RESTORED, Staging, abandoned, forgotten, in_order};
 use tables::{drop_tables, finish};
 
 /// `pipeline`'s fence row: its epoch and the receipt of its last commit that landed, read under
@@ -279,7 +279,13 @@ async fn publish<'t>(
         let names: Vec<&str> = names.into_iter().flatten().map(String::as_str).collect();
         let columns = [columns.as_slice(), staged_columns.as_slice()];
         let plan = planner.publish(&table, staged, columns, &names, epoch, &meta.segments)?;
-        counted.extend(planned(&mut flight, planner, staged, &read.target, plan));
+        // An append into a staging that holds only its rows reads them in their order.
+        let ordered = match (plan.appends, unclaimed.get(&staged.name)) {
+            (Some(_), Some(rows)) => in_order(planner, &table, rows, epoch, meta)?,
+            _ => None,
+        };
+        let target = (read.target.as_str(), ordered);
+        counted.extend(planned(&mut flight, planner, staged, target, plan));
         // A table's staging is cleared from the witness its first publish took.
         if let Some(rows) = unclaimed.remove(&staged.name) {
             let cleared = Staging {
@@ -298,17 +304,23 @@ async fn publish<'t>(
     })
 }
 
-/// Adds `plan`, the publish of `staged` into its table, `target`, to `flight`; returns, where it
-/// appends, its count, with the read of whether `target` inserts otherwise sent once it inserted.
+/// Adds `plan`, the publish of `staged` into its table, `target`, to `flight`, after `ordered`,
+/// which readies an append to read its staging in order, where there is one, and scans restored
+/// after it; returns, where it appends, its count, with the read of whether `target` inserts
+/// otherwise sent once it inserted.
 fn planned(
     flight: &mut Flight,
     planner: &SqlPlanner<Postgres>,
     staged: &Staged,
-    target: &str,
+    (target, ordered): (&str, Option<Statement>),
     plan: Publish,
 ) -> Option<Counted> {
+    let restored = ordered.map(|ordered| flight.run_kept(ordered));
     let mut statements = plan.statements.into_iter();
     let first = statements.next().map(|statement| flight.run(statement));
+    if restored.is_some() {
+        flight.simple(SCANS_RESTORED.to_owned(), "restoring index scans");
+    }
     for statement in statements {
         flight.run(statement);
     }

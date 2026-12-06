@@ -194,6 +194,39 @@ async fn a_commit_alone_in_its_staging_empties_it() {
 }
 
 #[tokio::test]
+async fn a_lone_append_reads_its_staging_in_order_and_a_later_publish_by_its_index() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut committing = Committing::new(postgres).await;
+    let (a, b) = (table("a"), table("b"));
+    for appended in [&a, &b] {
+        committing.create(appended, &Kind::Append.columns()).await;
+    }
+    // What each append's insert runs under: a trigger once a statement, which changes no count.
+    execute(
+        &committing.database,
+        "CREATE TABLE seen (appended text, indexed text, bitmapped text); \
+         GRANT INSERT ON seen TO PUBLIC; \
+         CREATE FUNCTION seen() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         INSERT INTO seen VALUES (TG_TABLE_NAME, current_setting('enable_indexscan'), \
+         current_setting('enable_bitmapscan')); RETURN NULL; END $$; \
+         CREATE TRIGGER seen AFTER INSERT ON a FOR EACH STATEMENT EXECUTE FUNCTION seen(); \
+         CREATE TRIGGER seen AFTER INSERT ON b FOR EACH STATEMENT EXECUTE FUNCTION seen()",
+    )
+    .await;
+    // `a` alone in its staging; `b` with a segment staged after the commit's.
+    committing.stage(&a, 1, Kind::Append.rows(0..ROWS)).await;
+    committing.stage(&b, 1, Kind::Append.rows(0..ROWS)).await;
+    committing.stage(&b, 2, Kind::Append.rows(ROWS..2 * ROWS)).await;
+    committing.publish(&[1]).await;
+    let seen = committing
+        .rows("SELECT row(appended, indexed, bitmapped)::text FROM seen ORDER BY appended")
+        .await;
+    assert_eq!(seen, ["(a,off,off)", "(b,on,on)"]);
+}
+
+#[tokio::test]
 async fn a_commit_that_abandons_a_segment_empties_a_staging_holding_its_rows_alone() {
     let Some(postgres) = Postgres::shared().await else {
         return;
