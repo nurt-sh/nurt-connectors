@@ -6,9 +6,12 @@ use std::sync::Arc;
 
 use arrow_array::{ArrayRef, BinaryArray, Int8Array, Int64Array, RecordBatch, StringArray};
 use connectors_testkit::Postgres;
-use nurt_connector::{ChangeColumns, ChangeOp, Deletion, LogicalType, TableRef};
+use nurt_connector::{
+    ChangeColumns, ChangeOp, ConnectorErrorKind, Deletion, LogicalType, TableRef,
+};
 
-use super::{Committing, batch, keyed, table};
+use super::{Committing, batch, execute, keyed, refused, set, table};
+use crate::config;
 
 /// The rows a segment of these tests stages: as many as a staging alone in a commit must hold to
 /// be emptied rather than deleted from.
@@ -121,6 +124,13 @@ async fn staged(committing: &Committing, segments: &[u64]) -> Vec<i64> {
     held
 }
 
+/// The file the staging of `t` holds its rows in, which emptying it replaces and deleting from it
+/// keeps.
+async fn filenode(committing: &Committing) -> String {
+    let sql = "SELECT pg_relation_filenode('\"_nurt_staging__t\"')::text";
+    committing.rows(sql).await.remove(0)
+}
+
 #[tokio::test]
 async fn a_commit_keeps_the_segments_staged_after_it() {
     let Some(postgres) = Postgres::shared().await else {
@@ -132,16 +142,22 @@ async fn a_commit_keeps_the_segments_staged_after_it() {
         committing.create(&t, &kind.columns()).await;
         committing.stage(&t, 1, kind.rows(0..ROWS)).await;
         committing.stage(&t, 2, kind.rows(ROWS..2 * ROWS)).await;
+        let staging = filenode(&committing).await;
         let first = committing.publish(&[1]).await;
         assert_eq!(i64::try_from(first.rows), Ok(ROWS), "{kind:?}");
         assert_eq!(counted(&committing, "SELECT count(*) FROM t").await, ROWS);
-        // Only the segment staged after it, whole.
+        // Only the segment staged after it, whole, deleted around.
         assert_eq!(
             staged(&committing, &[2]).await,
             [ROWS, ROWS],
             "{kind:?}: the staging after the first commit"
         );
         assert_eq!(committing.recorded().await, ["(2,t)"], "{kind:?}");
+        assert_eq!(
+            filenode(&committing).await,
+            staging,
+            "{kind:?}: deleted from"
+        );
         committing.publish(&[2]).await;
         let published = "SELECT count(DISTINCT id) FROM t WHERE id >= 0 AND id < 20000";
         assert_eq!(counted(&committing, published).await, 2 * ROWS, "{kind:?}");
@@ -152,5 +168,175 @@ async fn a_commit_keeps_the_segments_staged_after_it() {
         );
         assert_eq!(staged(&committing, &[]).await, [0], "{kind:?}");
         assert!(committing.recorded().await.is_empty(), "{kind:?}");
+        // The second commit, alone in its staging, empties it.
+        assert_ne!(filenode(&committing).await, staging, "{kind:?}: emptied");
+    }
+}
+
+#[tokio::test]
+async fn a_commit_alone_in_its_staging_empties_it() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    for kind in KINDS {
+        let mut committing = Committing::new(postgres).await;
+        let t = kind.table("t");
+        committing.create(&t, &kind.columns()).await;
+        committing.stage(&t, 1, kind.rows(0..ROWS)).await;
+        let staging = filenode(&committing).await;
+        let receipt = committing.publish(&[1]).await;
+        assert_eq!(i64::try_from(receipt.rows), Ok(ROWS), "{kind:?}");
+        assert_eq!(counted(&committing, "SELECT count(*) FROM t").await, ROWS);
+        assert_eq!(staged(&committing, &[]).await, [0], "{kind:?}");
+        assert_ne!(filenode(&committing).await, staging, "{kind:?}: emptied");
+        assert!(committing.recorded().await.is_empty(), "{kind:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_commit_that_abandons_a_segment_empties_a_staging_holding_its_rows_alone() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut committing = Committing::new(postgres).await;
+    let t = table("t");
+    committing.create(&t, &Kind::Append.columns()).await;
+    committing.stage(&t, 1, Kind::Append.rows(0..ROWS)).await;
+    committing
+        .stage(&t, 2, Kind::Append.rows(ROWS..2 * ROWS))
+        .await;
+    let staging = filenode(&committing).await;
+    let mut meta = committing.meta(&[1]);
+    meta.abandoned = set(&[2]);
+    let receipt = committing.commit(&meta).await.expect("the commit lands");
+    assert_eq!(i64::try_from(receipt.rows), Ok(ROWS));
+    assert_eq!(counted(&committing, "SELECT count(*) FROM t").await, ROWS);
+    assert_eq!(staged(&committing, &[]).await, [0]);
+    assert_ne!(filenode(&committing).await, staging, "emptied");
+    assert!(committing.recorded().await.is_empty(), "both forgotten");
+}
+
+#[tokio::test]
+async fn a_keyed_commit_whose_staged_row_went_missing_lands_nothing() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let keyed = [Kind::Merge, Kind::HardChanges, Kind::SoftChanges];
+    for (kind, ahead) in keyed
+        .into_iter()
+        .flat_map(|kind| [(kind, false), (kind, true)])
+    {
+        let mut committing = Committing::new(postgres).await;
+        let t = kind.table("t");
+        committing.create(&t, &kind.columns()).await;
+        committing.stage(&t, 1, kind.rows(0..ROWS)).await;
+        // A segment staged ahead keeps the staging from being emptied.
+        if ahead {
+            committing.stage(&t, 2, kind.rows(ROWS..2 * ROWS)).await;
+        }
+        let missing = "DELETE FROM \"_nurt_staging__t\" WHERE id = 7";
+        execute(&committing.database, missing).await;
+        let staging = filenode(&committing).await;
+        let error = refused(committing.commit(&committing.meta(&[1])).await);
+        assert_eq!(
+            error.kind(),
+            ConnectorErrorKind::Internal,
+            "{kind:?} {error}"
+        );
+        let refusal = if ahead {
+            format!("the commit deleted {} staged rows", ROWS - 1)
+        } else {
+            "its staging holds fewer rows than the commit's segments recorded".to_owned()
+        };
+        assert!(error.to_string().contains(&refusal), "{kind:?}: {error}");
+        assert_eq!(counted(&committing, "SELECT count(*) FROM t").await, 0);
+        assert_eq!(filenode(&committing).await, staging, "{kind:?}");
+        assert_eq!(committing.reopen().await.landed, None, "{kind:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_keyed_staging_holding_a_row_no_record_names_is_deleted_from_rather_than_emptied() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut committing = Committing::new(postgres).await;
+    let t = Kind::Merge.table("t");
+    committing.create(&t, &Kind::Merge.columns()).await;
+    committing.stage(&t, 1, Kind::Merge.rows(0..ROWS)).await;
+    // A row an older session staged, whose record is gone: nothing publishes it.
+    execute(
+        &committing.database,
+        "INSERT INTO \"_nurt_staging__t\" (\"_nurt_pipeline\", \"_nurt_epoch\", \
+         \"_nurt_segment\", \"_nurt_generation\", id, name, seq) \
+         VALUES ('stray', 1, 1, NULL, -1, 'stray', '\\x00')",
+    )
+    .await;
+    let staging = filenode(&committing).await;
+    committing.publish(&[1]).await;
+    assert_eq!(counted(&committing, "SELECT count(*) FROM t").await, ROWS);
+    assert_eq!(staged(&committing, &[]).await, [1], "the stray row stays");
+    assert_eq!(filenode(&committing).await, staging, "deleted from");
+}
+
+#[tokio::test]
+async fn a_role_without_truncate_deletes_instead() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut committing = Committing::new(postgres).await;
+    let t = table("t");
+    committing.create(&t, &Kind::Append.columns()).await;
+    committing.stage(&t, 1, Kind::Append.rows(0..ROWS)).await;
+    // The staging's owner, the destination's role, no longer holds TRUNCATE on it.
+    execute(
+        &committing.database,
+        "DO $$ BEGIN EXECUTE format('REVOKE TRUNCATE ON %I FROM %I', '_nurt_staging__t', \
+         (SELECT tableowner FROM pg_tables WHERE tablename = '_nurt_staging__t')); END $$",
+    )
+    .await;
+    let staging = filenode(&committing).await;
+    let receipt = committing.publish(&[1]).await;
+    assert_eq!(i64::try_from(receipt.rows), Ok(ROWS));
+    assert_eq!(counted(&committing, "SELECT count(*) FROM t").await, ROWS);
+    assert_eq!(staged(&committing, &[]).await, [0]);
+    assert_eq!(filenode(&committing).await, staging, "deleted from");
+    assert!(committing.recorded().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_commit_clears_at_read_committed_whatever_the_databases_default() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    for default in ["repeatable read", "serializable"] {
+        let database = postgres.database().await;
+        let alter = format!(
+            "ALTER DATABASE \"{}\" SET default_transaction_isolation TO '{default}'",
+            database.name
+        );
+        execute(&database, &alter).await;
+        let mut committing = Committing::with(database.clone(), config(&database)).await;
+        let isolation = committing.rows("SHOW default_transaction_isolation").await;
+        assert_eq!(isolation, [default]);
+        let t = table("t");
+        committing.create(&t, &Kind::Append.columns()).await;
+        // What the commit's transaction runs at, as its insert sees it: a trigger once a
+        // statement, which changes no count, so the staging is still emptied.
+        execute(
+            &database,
+            "CREATE TABLE seen (isolation text); GRANT INSERT ON seen TO PUBLIC; \
+             CREATE FUNCTION seen() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+             INSERT INTO seen VALUES (current_setting('transaction_isolation')); RETURN NULL; \
+             END $$; \
+             CREATE TRIGGER seen AFTER INSERT ON t FOR EACH STATEMENT EXECUTE FUNCTION seen()",
+        )
+        .await;
+        committing.stage(&t, 1, Kind::Append.rows(0..ROWS)).await;
+        let staging = filenode(&committing).await;
+        committing.publish(&[1]).await;
+        let seen = committing.rows("SELECT isolation FROM seen").await;
+        assert_eq!(seen, ["read committed"], "under a default of {default}");
+        assert_ne!(filenode(&committing).await, staging, "emptied, {default}");
     }
 }

@@ -13,7 +13,9 @@
 //! it, so each load commits exactly where it says: each batch a segment, an append's batches of 10k
 //! rows, the merge's of 50k; `once` writes every batch, flushes once and commits once, `10000`
 //! flushes and commits after each batch. A load is timed from its session's open to its last
-//! commit's answer, the table's creation included where it appends; a baseline from its
+//! commit's answer, the table's creation included where it appends, and its parts apart: the
+//! setup, to its table writer's open, its writes and flushes, and its commits, each from its call
+//! to its answer; a baseline from its
 //! transaction's start to its commit's answer, its table made before it, and its bytes encoded once
 //! before any run, both outside its time. Both reach the server in the clear, and where
 //! `NURT_BENCH_DELAY_US` is set, through the testkit's proxy, which holds each message for that
@@ -97,7 +99,12 @@
 //! memory the server's container held in any sample, read every 10 ms from its cgroup on the host
 //! while the run loaded; how often the container met its memory limit while the case ran; and this
 //! process's peak resident set since its case began. Each destination case reads the definitions
-//! of its staging table's indexes, which the record names beside its figures. Run once as a test,
+//! of its staging table's indexes, which the record names beside its figures, and how each run's
+//! commits cleared their staging tables: emptied, or deleted from and why, as each commit tells
+//! it at debug level, which the bench's process counts; where a lock of a staging was refused,
+//! beside it, how many vacuums and analyzes autovacuum made of a staging as the run loaded, as
+//! the run's checks read them, since each holds a lock that refuses it. A run whose clears fell
+//! back is read apart. Run once as a test,
 //! `parallel/tables/1` also prints Postgres's plan of its commit's publish, and fails where it
 //! plans a `Gather`. A run fails, loudly, where the container's memory limit killed a process of
 //! the server's since its case began. Timed, a run also fails where the server held more than half
@@ -141,6 +148,8 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "destination/cleared.rs"]
+mod cleared;
 #[path = "destination/loads.rs"]
 mod loads;
 #[path = "destination/memory.rs"]
@@ -164,6 +173,7 @@ use nurt_connector::{ChangeOp, DELETED_AT_COLUMN, LogicalType};
 use tokio::runtime::Runtime;
 use tokio_postgres::Client;
 
+use cleared::Clears;
 use loads::{
     Commits, PIPELINE, STAGING, bare_copy, bare_table, bare_upsert, count, declared, fill, landed,
     load, settle,
@@ -374,6 +384,11 @@ struct Run {
     /// The most the server's container held in any sample while it loaded; none where it was not
     /// sampled.
     held: Option<u64>,
+    /// How its commits cleared their staging tables.
+    clears: Clears,
+    /// The vacuums and analyzes autovacuum made of a staging table while it loaded, those it had
+    /// begun as the run's checks read them among them.
+    vacuumed: i64,
 }
 
 /// What a case held of memory once its last run was done.
@@ -727,6 +742,11 @@ impl Lab {
         println!("{name}: {}", readings(read, peaks, self.limit()));
         if let Some(index) = self.indexes.get(&case) {
             println!("{name}: its staging table's indexes: {index}");
+        }
+        // A run whose clears fell back is read apart, so each run's are told.
+        let cleared: Vec<String> = runs.iter().map(|run| cleared(*run)).collect();
+        if runs.iter().any(|run| run.clears != Clears::default()) {
+            println!("{name}: its runs' clears: {}", cleared.join("; "));
         }
     }
 
@@ -1123,6 +1143,17 @@ async fn written(admin: &Client, major: u32) -> (i64, i64) {
     (row.get(0), row.get(1))
 }
 
+/// How `run`'s commits cleared their staging tables, and, where a lock of one was refused,
+/// whether autovacuum vacuumed or analyzed a staging as it ran, which holds a lock that refuses
+/// it.
+fn cleared(run: Run) -> String {
+    if run.clears.locked() {
+        format!("{} (autovacuum of a staging: {})", run.clears, run.vacuumed)
+    } else {
+        run.clears.to_string()
+    }
+}
+
 /// One run of `case`, loading `data` into a copy of `start`, checked once it is done; how long its
 /// load took, and what was read beside it, the server's memory from `memory` where it is given;
 /// and the definitions of the indexes of the staging table it staged into, where it staged.
@@ -1151,7 +1182,10 @@ async fn run(
     let before = written(&admin, postgres.major()).await;
     let cpu = cpu_time();
     let sampling = memory.map(Sampling::start);
+    let told = Clears::told();
     let (took, phases) = loaded(&through, case, data).await;
+    let clears = Clears::told().since(told);
+    let vacuumed = vacuumed(&admin).await;
     drop(proxy);
     let held = match sampling {
         Some(sampling) => sampling.stop().await,
@@ -1175,8 +1209,27 @@ async fn run(
         checkpoints: after.1 - before.1,
         cpu,
         held,
+        clears,
+        vacuumed,
     };
     (run, index)
+}
+
+/// The vacuums and analyzes autovacuum made of the destination's staging tables in the database
+/// `admin` reaches, those under way among them: the run's database is a copy of its start, which
+/// counts none.
+async fn vacuumed(admin: &Client) -> i64 {
+    let made = "SELECT (SELECT coalesce(sum(autovacuum_count + autoanalyze_count), 0) \
+        FROM pg_stat_all_tables WHERE relname LIKE '\\_nurt\\_staging\\_\\_%')::bigint \
+        + (SELECT count(*) FROM pg_stat_progress_vacuum p JOIN pg_class c ON c.oid = p.relid \
+        WHERE p.datname = current_database() AND c.relname LIKE '\\_nurt\\_staging\\_\\_%') \
+        + (SELECT count(*) FROM pg_stat_progress_analyze p JOIN pg_class c ON c.oid = p.relid \
+        WHERE p.datname = current_database() AND c.relname LIKE '\\_nurt\\_staging\\_\\_%')";
+    admin
+        .query_one(made, &[])
+        .await
+        .expect("the staging's vacuums read")
+        .get(0)
 }
 
 /// The definitions of the indexes of the first staging table of the destination's in the database
@@ -1198,7 +1251,7 @@ async fn loaded(database: &Database, case: Case, data: &Data) -> (Duration, Opti
     match (case, data) {
         (Case::Append(commits), Data::Batches(batches)) => {
             let created = (&table(Written::Appended), Some(&schema(Written::Appended)));
-            let took = load(database, created, batches, RUN_SEGMENTS, commits).await;
+            let (took, phases) = load(database, created, batches, RUN_SEGMENTS, commits).await;
             let every = match commits {
                 Commits::Once => batches.len(),
                 Commits::Every(every) => every,
@@ -1211,17 +1264,18 @@ async fn loaded(database: &Database, case: Case, data: &Data) -> (Duration, Opti
             );
             let landed = landed(database, PIPELINE).await;
             assert_eq!(landed, expected, "the commits of {case:?}");
-            (took, None)
+            (took, Some(phases))
         }
         (Case::Merge, Data::Batches(batches)) => {
             let merged = (&table(Written::Merged), None);
-            let took = load(database, merged, batches, RUN_SEGMENTS, Commits::Once).await;
-            (took, None)
+            let (took, phases) = load(database, merged, batches, RUN_SEGMENTS, Commits::Once).await;
+            (took, Some(phases))
         }
         (Case::Changes(deletes), Data::Batches(batches)) => {
             let changed = (&table(Written::Changed(deletes)), None);
-            let took = load(database, changed, batches, RUN_SEGMENTS, Commits::Once).await;
-            (took, None)
+            let loaded = load(database, changed, batches, RUN_SEGMENTS, Commits::Once).await;
+            let (took, phases) = loaded;
+            (took, Some(phases))
         }
         (Case::Copy, Data::Copy(data)) => {
             let took = bare_copy(database, data, &stored(Written::Appended)).await;
@@ -1295,6 +1349,7 @@ async fn check(database: &Database, case: Case) {
 }
 
 fn main() {
+    cleared::count();
     let mut criterion = Criterion::default().configure_from_args();
     let mut lab = Lab::new();
     let mut group = criterion.benchmark_group("destination");

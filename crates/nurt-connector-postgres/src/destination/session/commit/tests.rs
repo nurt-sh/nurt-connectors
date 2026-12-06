@@ -1,9 +1,67 @@
 mod server;
 
 use nurt_connector::sqlgen::SqlValue;
-use nurt_connector::{ConnectorErrorKind, GenerationId};
+use nurt_connector::{ConnectorError, ConnectorErrorKind, GenerationId};
 
+use super::clear::{Cleared, EMPTIES_FROM, empties, held_elsewhere};
 use super::staged_segment;
+use crate::connect::{LOCK_TIMEOUT, PERMISSION_DENIED};
+use crate::destination::database::Refused;
+
+#[test]
+fn only_a_lock_another_session_holds_lets_a_commit_delete_instead() {
+    let refused = |place, kind, code: Option<&'static str>| {
+        let error = ConnectorError::new(kind, "refused");
+        let error = match code {
+            Some(code) => error.with_code(code),
+            None => error,
+        };
+        Refused { place, error }
+    };
+    let held = refused(4, ConnectorErrorKind::Transient, Some(LOCK_TIMEOUT));
+    assert!(held_elsewhere(&held, 4));
+    // The same refusal of another statement of the flight is that statement's.
+    assert!(!held_elsewhere(&held, 3));
+    // A refusal of the lock but a held lock's ends the commit: a permission's, a cancel's.
+    let denied = refused(4, ConnectorErrorKind::Config, Some(PERMISSION_DENIED));
+    assert!(!held_elsewhere(&denied, 4));
+    let cancelled = refused(4, ConnectorErrorKind::Transient, Some("statement_timeout"));
+    assert!(!held_elsewhere(&cancelled, 4));
+    let uncoded = refused(4, ConnectorErrorKind::Internal, None);
+    assert!(!held_elsewhere(&uncoded, 4));
+}
+
+#[test]
+fn a_staging_is_emptied_from_its_threshold_on() {
+    assert!(!empties(0));
+    assert!(!empties(EMPTIES_FROM - 1));
+    assert!(empties(EMPTIES_FROM));
+    assert!(empties(u64::MAX));
+}
+
+#[test]
+fn each_clear_is_told_by_a_word_of_its_own() {
+    let cleared = [
+        Cleared::Emptied,
+        Cleared::Few,
+        Cleared::Uncounted,
+        Cleared::Others,
+        Cleared::Locked,
+        Cleared::Decided,
+        Cleared::Refused,
+    ];
+    let told = cleared.map(Cleared::told);
+    let words = [
+        "emptied",
+        "few",
+        "uncounted",
+        "others",
+        "locked",
+        "decided",
+        "refused",
+    ];
+    assert_eq!(told, words);
+}
 
 fn text(value: &str) -> SqlValue {
     SqlValue::Text(value.to_owned())

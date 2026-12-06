@@ -232,7 +232,6 @@ async fn granted(tx: &Tx<'_>, dialect: &Postgres, schema: &str) -> Result<()> {
 /// let go of here.
 fn refused_by(tx: Tx<'_>) -> Option<String> {
     let refused = tx.refused_with(&SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE);
-    let refused = refused.map(str::to_owned);
     drop(tx);
     refused
 }
