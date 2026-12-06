@@ -54,15 +54,21 @@ fn for_publication(error: &Error, named: &[&str]) {
         (ErrorKind::Config, Some(PUBLICATION_NEEDS_IDENTITY)),
         "{error}"
     );
+    let message = chained(error);
+    for name in named {
+        assert!(message.contains(name), "{name}: {message}");
+    }
+}
+
+/// `error` and its sources, each after the error it caused.
+fn chained(error: &Error) -> String {
     let mut message = error.to_string();
     let mut cause = error.source();
     while let Some(inner) = cause {
         message = format!("{message}: {inner}");
         cause = inner.source();
     }
-    for name in named {
-        assert!(message.contains(name), "{name}: {message}");
-    }
+    message
 }
 
 /// The run of the pipeline `merged` that merges the generator's table `keyed` under `seed`.
@@ -478,6 +484,30 @@ async fn a_table_of_the_destination_s_a_user_took_the_identity_of_is_refused() {
         execute(&database, give).await;
         succeeded(append(&host, &database).await);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_publication_of_some_columns_of_a_merged_table_is_refused_by_postgres_as_42p10() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let host = host();
+    succeeded(merge(&host, &database, 5).await);
+    // All of the table's columns are its identity, which a list of some of them does not cover.
+    execute(
+        &database,
+        "CREATE PUBLICATION listed FOR TABLE keyed (id) WITH (publish = 'delete')",
+    )
+    .await;
+    let outcome = merge(&host, &database, 6).await;
+    assert_eq!(outcome.status(), RunStatus::Failed);
+    let error = outcome.error.as_ref().expect("the run is refused");
+    assert!(chained(error).contains("42P10"), "{}", chained(error));
+    assert_eq!(
+        generated_rows(&database, "keyed").await,
+        generated(5, 0..300)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

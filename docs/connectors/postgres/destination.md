@@ -382,7 +382,11 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
 - **What still fails untyped.** A refusal with `55000` stays an `Internal` error where the
   statement it refused deletes from or updates no table of the destination's that lacks an
   identity under a publication of that change, as where a user's trigger raises it as rows are
-  inserted, or where the read that would tell it fails.
+  inserted, or where the read that would tell it fails. Nor does the destination model a
+  publication's column list: every column of a table it creates is its identity, which a list
+  must cover, so under a publication of only some of a merged table's columns Postgres refuses
+  each of the merge's deletes with `42P10`, an `Internal` error, as Postgres 15 and 19 were seen
+  to. Publish all of a merged table's columns, or none of it.
 
 ## What each write mode makes
 

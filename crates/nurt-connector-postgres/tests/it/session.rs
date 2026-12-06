@@ -304,13 +304,20 @@ const IDENTIFY_SEGMENTS: &str = "ALTER TABLE \"public\".\"_nurt_segments\" REPLI
 /// Publications `check` and `open` are held to, each by what it takes, the statements that make
 /// it once the catalog stands, and what its refusal tells the operator to do, or none where a run
 /// can write under it.
-const PUBLICATIONS: [(&str, &str, Option<&str>); 14] = [
-    // A fence row is updated at every open and commit, and `_nurt_segments` never is.
+const PUBLICATIONS: [(&str, &str, Option<&str>); 15] = [
+    // A fence row is updated at every open and commit, a registration as a generation is readied,
+    // and `_nurt_segments` never is.
     (
         "the fence rows a user took the identity of, under a publication of updates",
         "ALTER TABLE _nurt_epochs REPLICA IDENTITY NOTHING; \
          CREATE PUBLICATION p FOR TABLE _nurt_epochs WITH (publish = 'update')",
         Some("ALTER TABLE \"public\".\"_nurt_epochs\" REPLICA IDENTITY FULL"),
+    ),
+    (
+        "the registrations a user took the identity of, under a publication of updates",
+        "ALTER TABLE _nurt_tables REPLICA IDENTITY NOTHING; \
+         CREATE PUBLICATION p FOR TABLE _nurt_tables WITH (publish = 'update')",
+        Some("ALTER TABLE \"public\".\"_nurt_tables\" REPLICA IDENTITY FULL"),
     ),
     (
         "a table of the destination's own a user took the identity of, under a publication of \

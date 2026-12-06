@@ -320,7 +320,14 @@ fn an_open_dropped_at_any_wait_leaves_the_next_to_give_identities_and_load() {
         async |(database, destination), ended| reopened(database, destination, ended).await,
     );
     println!("an open was cut at each of {points} waits");
+    assert!(points >= OPEN_WAITS, "an open was cut at {points} waits");
 }
+
+/// The fewest waits an open of a database made before makes, well under its round trips: its
+/// login and its session's settings, the read of the tables without an identity, the migration's
+/// transaction with its reads and a batch for each of the three tables, and the open's own
+/// transaction.
+const OPEN_WAITS: usize = 40;
 
 /// A commit dropped while its publish's statements are being prepared leaves them on the server,
 /// under names no statement it keeps records: the session's next transaction lets go of every
