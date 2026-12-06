@@ -14,12 +14,24 @@ vocabulary and the definition of done, which `just lint` enforces in part.
 - `just engine <args>` runs the engine's `xtask` from the pinned commit, checked out into
   `target/engine`. That directory is the engine's, not this repository's: do not edit it.
 - Run `just ready` before you push: everything CI runs (`just ci`) and mutation testing of your
-  change. A mutant counts as caught only where a test of its code failed. The first failure ends
-  a mutant's tests, and a server that fails, out of shared memory or connections or refusing the
-  testkit's own connections and setup, fails every test after it. So where a mutant's log, or the
-  baseline's, shows such a failure, `just mutants-diff` and `just mutants` fail and name the logs
-  (`untested` in the `justfile`), and the run is not evidence: find the server's cause, and run
-  it again.
+  change. A mutant counts as caught only where a test of its code failed, and the first failure
+  ends a mutant's tests. So `just mutants-diff` and `just mutants` fail, naming what they read
+  (`scripts/untested.sh`), where:
+  - a mutant's log, or the baseline's, holds a phrase of the testkit's own failure to reach its
+    server or make a database ("connecting to the Postgres server failed", "connecting to the
+    database failed", "setting up a test database failed", "reading the server's version
+    failed", "making a role of the testkit failed"), the server's words for running out of
+    shared memory or connections, or for a crash ("could not resize shared memory segment", "out
+    of shared memory", "too many clients already", "crash of another server process"), or the
+    cancellation harness's for a wait no run reached ("which must be cut");
+  - the server's own log for the run, read from its container, holds "terminated by signal",
+    "could not resize shared memory segment", "out of shared memory", "too many clients
+    already", "No space left on device" or "in recovery mode";
+  - the run left no baseline log, a log cannot be read, or the recipe started no server whose
+    log it can read, as where `NURT_TEST_POSTGRES_URL` names one.
+
+  The run is then not evidence: find the cause, and run it again. `just untested-check` checks
+  the scans.
 - Integration tests need a container runtime. A test that needs a database skips where none can
   start, unless `NURT_REQUIRE_POSTGRES=1` makes it fail. A test that spawns a binary in the
   sandbox skips where none can be made, unless `NURT_REQUIRE_SANDBOX=1` makes it fail. The check

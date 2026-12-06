@@ -20,6 +20,24 @@ at that commit, and applies here as it does there. This file holds what is this 
   `just pins`, `just test`, `just bench-check`, `just certify`, `just shipped`, `just examples`
   and `just coverage`), and mutation testing of your change, which CI does not repeat.
   Nightly runs the mutants of the whole destination, in shards, and opens an issue on a red night.
+  A mutant counts as caught only where a test of its code failed, and the first failure ends a
+  mutant's tests. So `just mutants-diff` and `just mutants` fail, naming what they read
+  (`scripts/untested.sh`), where:
+  - a mutant's log, or the baseline's, holds a phrase of the testkit's own failure to reach its
+    server or make a database ("connecting to the Postgres server failed", "connecting to the
+    database failed", "setting up a test database failed", "reading the server's version
+    failed", "making a role of the testkit failed"), the server's words for running out of
+    shared memory or connections, or for a crash ("could not resize shared memory segment", "out
+    of shared memory", "too many clients already", "crash of another server process"), or the
+    cancellation harness's for a wait no run reached ("which must be cut");
+  - the server's own log for the run, read from its container, holds "terminated by signal",
+    "could not resize shared memory segment", "out of shared memory", "too many clients
+    already", "No space left on device" or "in recovery mode";
+  - the run left no baseline log, a log cannot be read, or the recipe started no server whose
+    log it can read, as where `NURT_TEST_POSTGRES_URL` names one.
+
+  The run is then not evidence: find the cause, and run it again. `just untested-check` checks
+  the scans.
 - Variables steer the tests that need more than a build. `NURT_REQUIRE_POSTGRES=1` and
   `NURT_REQUIRE_SANDBOX=1` make a test fail, not skip, where no database or sandbox can be had.
   `NURT_CHECK_SHIPPED=1` runs the check of the shipped binary, which builds a release.
@@ -28,7 +46,9 @@ at that commit, and applies here as it does there. This file holds what is this 
   server of its own whose tables sit on a small tmpfs. `NURT_POSTGRES_VERSION` picks the server's
   major. Each server the testkit starts has a memory limit of 6 GiB, swap included, so a runaway
   statement is killed in its container, with the size of its tmpfs on top for a server on one;
-  `NURT_TEST_POSTGRES_MEMORY`, such as `8g`, stands in for the 6 GiB. A backend killed at the
+  `NURT_TEST_POSTGRES_MEMORY`, such as `8g`, stands in for the 6 GiB. Its `/dev/shm` holds
+  1 GiB, or a quarter of the limit where that is less, and each test's database is dropped as
+  the test ends, so a server one long run reuses does not fill it. A backend killed at the
   limit while its server runs on shows as a lost connection, of every session of the server at
   once; the testkit names the limit only where a server ends, or does not answer, as it starts.
   `docker inspect`'s `State.OOMKilled`, or the `oom_kill` count in the `memory.events` of the

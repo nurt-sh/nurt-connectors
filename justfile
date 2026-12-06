@@ -16,23 +16,6 @@ mutant_test_limit := '''
     fi
 '''
 
-# What fails a mutation run where the server failed under a mutant's tests: the testkit's own
-# connections or setup refused, or the server out of shared memory or connections. cargo-mutants
-# counts such a mutant caught, though no test of its code may have run: the first failure ends a
-# mutant's tests (nextest's `mutants` profile), and a server that fails, fails every test after.
-# `untested <directory>` names each log, the baseline's or a mutant's, that shows such a failure,
-# and fails where one does
-untested_kills := '''
-    untested() {
-        local logs
-        if logs=$(grep -l -E "connecting to the Postgres server failed|connecting to the database failed|setting up a test database failed|could not resize shared memory segment|out of shared memory|too many clients already|insufficient_resources" "$1"/mutants.out/log/*.log); then
-            echo "the server failed under these runs, so their mutants were never tested:" >&2
-            echo "$logs" >&2
-            return 1
-        fi
-    }
-'''
-
 # List the recipes
 default:
     @just --list
@@ -67,7 +50,15 @@ checks: locked style-check compose-check
     RUSTFLAGS="-D warnings" cargo hack check --workspace --each-feature --no-dev-deps
     actionlint
     shellcheck .github/sandbox.sh
-    shellcheck --shell=bash scripts/postgres-server.sh
+    shellcheck --shell=bash scripts/postgres-server.sh scripts/untested.sh
+    shellcheck -x scripts/untested-check.sh
+    just untested-check
+
+# Check the mutation recipes' scans (scripts/untested.sh): each fails on a log holding any one of
+# its phrases, on a run whose logs cannot be read and on a server's log that is missing, and
+# passes on clean ones
+untested-check:
+    bash scripts/untested-check.sh
 
 # Check that each action is pinned to the commit of the version beside it; GITHUB_TOKEN, where
 # set, keeps the lookups within GitHub's rate limit. CI runs this in a job of its own, the only
@@ -361,7 +352,8 @@ coverage:
 # (.config/nextest.toml), which bounds each test and leaves the fault tests (`faults::`) out,
 # whose 200,000-row loads would make each mutant's run long: the paths they load keep their own
 # tests, `commit::faults::` and `writer::faults::`, which run. `test` and CI run the fault tests,
-# and nightly repeats them
+# and nightly repeats them. A mutant that a failure not its own counted caught fails the run, as
+# scripts/untested.sh tells it from the run's logs and the server's
 mutants-diff base="main" jobs="4":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -372,19 +364,24 @@ mutants-diff base="main" jobs="4":
         git diff --no-index --src-prefix=a/ --dst-prefix=b/ /dev/null "$file" >> target/mutants.diff || true
     done
     {{ mutant_test_limit }}
-    {{ untested_kills }}
+    source scripts/untested.sh
     source scripts/postgres-server.sh
     failed=0
     for dir in crates/*/; do
         crate=$(basename "$dir")
         grep -q "^+++ b/crates/$crate/" target/mutants.diff || continue
+        # A crate whose changes hold no mutant leaves no logs; one an earlier run left is not this one's
+        rm -rf "target/mutants/$crate/mutants.out"
         CARGO_INCREMENTAL=1 cargo mutants --package "$crate" \
             --in-diff target/mutants.diff -j {{ jobs }} --output "target/mutants/$crate" \
             -- --profile mutants --no-tests pass || failed=1
-        if [[ -d "target/mutants/$crate/mutants.out/log" ]]; then
+        if [[ -d "target/mutants/$crate/mutants.out" ]]; then
             untested "target/mutants/$crate" || failed=1
         fi
     done
+    if ! { server_log target/mutants/server.log && untested_server target/mutants/server.log; }; then
+        failed=1
+    fi
     exit "$failed"
 
 # Mutation testing of a crate, whole, against the tests of its own package, as `mutants-diff`
@@ -395,12 +392,17 @@ mutants crate *args:
     set -euo pipefail
     [[ -d "crates/{{ crate }}" ]] || { echo "{{ crate }} is not a crate of this workspace" >&2; exit 2; }
     {{ mutant_test_limit }}
-    {{ untested_kills }}
+    source scripts/untested.sh
     source scripts/postgres-server.sh
     failed=0
+    rm -rf "target/mutants/{{ crate }}/mutants.out"
     CARGO_INCREMENTAL=1 cargo mutants --package "{{ crate }}" --output "target/mutants/{{ crate }}" {{ args }} \
         -- --profile mutants --no-tests pass || failed=1
     untested "target/mutants/{{ crate }}" || failed=1
+    server="target/mutants/{{ crate }}/server.log"
+    if ! { server_log "$server" && untested_server "$server"; }; then
+        failed=1
+    fi
     exit "$failed"
 
 # Everything the pull-request workflow runs
