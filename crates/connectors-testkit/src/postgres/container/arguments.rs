@@ -2,6 +2,18 @@
 
 use super::{Container, LABEL, Launching, Purpose, START_SCRIPT, TMPFS_DIRECTORY, TMPFS_MOUNT};
 
+/// Bytes: the most of `/dev/shm` a server's container holds, 1 GiB, or a quarter of its memory
+/// limit where that is less.
+///
+/// Postgres keeps its dynamic shared memory there: the cumulative statistics of every table of
+/// every database, and what a parallel query shares. The runtime's default of 64 MiB filled on a
+/// server one long run reused, at about two thousand databases (`53100`, "could not resize shared
+/// memory segment"), and failed every test after. Each test's database is dropped as the test
+/// ends, so their statistics no longer pile up; this is the room left for those of the tests that
+/// run at once and their parallel queries. The pages count against the memory limit as they are
+/// written, so it is kept to a quarter of it.
+const SHM_BYTES: u64 = 1 << 30;
+
 /// The arguments the runtime's `run` starts the container with, publishing the server on `port`;
 /// the container takes the superuser's password from the runtime's own `POSTGRES_PASSWORD`.
 pub(super) fn run_arguments(
@@ -13,6 +25,7 @@ pub(super) fn run_arguments(
     let publish = format!("127.0.0.1:{port}:5432");
     let label = format!("{LABEL}={}", launching.owner);
     let memory = launching.memory.to_string();
+    let shm = SHM_BYTES.min(launching.memory / 4).to_string();
     let mut arguments: Vec<&str> = vec![
         // Without `--rm`, so a container that ends while it starts keeps what it wrote until it
         // is removed, as `remove`, the watchdog and the sweep remove it.
@@ -35,6 +48,8 @@ pub(super) fn run_arguments(
         memory.as_str(),
         "--memory-swap",
         memory.as_str(),
+        "--shm-size",
+        shm.as_str(),
     ];
     let volume = container
         .volume()

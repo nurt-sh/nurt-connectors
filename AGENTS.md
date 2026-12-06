@@ -25,7 +25,9 @@ vocabulary and the definition of done, which `just lint` enforces in part.
   `NURT_TEST_POSTGRES_TMPFS=1` asks. `NURT_POSTGRES_VERSION` picks the server's major. Each
   server the testkit starts has a memory limit of 6 GiB, swap included, so a runaway statement is
   killed in its container, with the size of its tmpfs on top for a server on one;
-  `NURT_TEST_POSTGRES_MEMORY`, such as `8g`, stands in for the 6 GiB. A backend killed at the
+  `NURT_TEST_POSTGRES_MEMORY`, such as `8g`, stands in for the 6 GiB. Its `/dev/shm` holds
+  1 GiB, or a quarter of the limit where that is less, and each test's database is dropped as
+  the test ends, so a server one long run reuses does not fill it. A backend killed at the
   limit while its server runs on shows as a lost connection, of every session of the server at
   once; the testkit names the limit only where a server ends, or does not answer, as it starts.
   `docker inspect`'s `State.OOMKilled`, or the `oom_kill` count in the `memory.events` of the

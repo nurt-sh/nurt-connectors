@@ -116,6 +116,19 @@ fn an_asked_memory_limit_holds_for_every_purpose_with_a_tmpfs_on_top() {
 }
 
 #[test]
+fn shared_memory_is_a_gibibyte_or_a_quarter_of_a_smaller_memory_limit() {
+    let shm = |asked| -> u64 {
+        option(&arguments(Purpose::Test, asked), "--shm-size")
+            .parse()
+            .expect("the size is a number of bytes")
+    };
+    assert_eq!(
+        [shm(None), shm(Some(8 * GIB)), shm(Some(2 * GIB))],
+        [GIB, GIB, GIB / 2]
+    );
+}
+
+#[test]
 fn a_tmpfs_that_takes_the_limit_past_every_size_is_refused() {
     let error = Purpose::Tmpfs { bytes: u64::MAX }
         .memory(None)
