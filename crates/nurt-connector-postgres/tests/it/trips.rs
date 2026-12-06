@@ -51,12 +51,13 @@ const FLUSH: Counts = Counts {
 /// It is `START`, then at once the commit made durable, the pipeline's lock, and the fence row and
 /// what was staged read, then at once the table's owner and name read and both column lists read,
 /// then the publish's statement and its staging's delete prepared for this commit, then at once
-/// those two, the segments forgotten and the receipt landed, then `COMMIT`. Every statement but
-/// the publish's, the delete, `START`, `COMMIT` and the commit made durable is kept prepared on
-/// its connection.
+/// the publish, the read of whether its table inserts otherwise, which tells whether its count is
+/// checked, the delete, the segments forgotten and the receipt landed, then `COMMIT`. Every
+/// statement but the publish's, the delete, `START`, `COMMIT` and the commit made durable is kept
+/// prepared on its connection.
 const COMMIT: Counts = Counts {
     trips: 6,
-    statements: 13,
+    statements: 14,
     parses: 2,
 };
 
@@ -206,7 +207,7 @@ async fn a_flush_and_a_commit_take_their_round_trips() {
 /// prepare flight and run in its last: no round trip more.
 const STATEFUL_COMMIT: Counts = Counts {
     trips: 6,
-    statements: 15,
+    statements: 16,
     parses: 4,
 };
 
