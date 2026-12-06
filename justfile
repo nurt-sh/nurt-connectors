@@ -395,6 +395,9 @@ mutants crate *args:
     source scripts/untested.sh
     source scripts/postgres-server.sh
     failed=0
+    # cargo-mutants makes its output's directory but not that directory's parent, which a fresh
+    # checkout lacks
+    mkdir -p "target/mutants/{{ crate }}"
     rm -rf "target/mutants/{{ crate }}/mutants.out"
     CARGO_INCREMENTAL=1 cargo mutants --package "{{ crate }}" --output "target/mutants/{{ crate }}" {{ args }} \
         -- --profile mutants --no-tests pass || failed=1
