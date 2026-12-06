@@ -1,12 +1,24 @@
-//! The connector's tests that go through its public surface, as the engine does, against a real
-//! server.
+//! The connector's tests that go through its public surface, its binaries among it, as the engine
+//! does, against a real server.
 
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "certify")]
 mod certify;
 mod commit;
+mod faults;
+mod loads;
+mod placements;
+// The secret scan spawns a binary that panics, built with `panicking` alone.
+#[cfg(feature = "panicking")]
+mod secrets;
 mod session;
+mod shipped;
+mod soak;
+mod trips;
+// The certify binary, which certification over the wire reaches, is built with `certify` alone.
+#[cfg(feature = "certify")]
+mod wire;
 mod writer;
 
 use std::fs;
@@ -24,5 +36,18 @@ fn config(database: &Database) -> Value {
         "user": database.user,
         "password": database.password,
         "tls": { "ca": fs::read_to_string(&database.ca).expect("the CA file") },
+    })
+}
+
+/// The configuration of a destination that reaches `database` in the clear, as a proxy reads it.
+fn plain(database: &Database) -> Value {
+    json!({
+        "host": database.host,
+        "port": database.port,
+        "database": database.name,
+        "user": database.user,
+        "password": database.password,
+        "tls": { "mode": "disable" },
+        "allow_plaintext": true,
     })
 }

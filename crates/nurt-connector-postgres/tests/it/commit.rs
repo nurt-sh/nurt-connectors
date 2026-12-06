@@ -3,6 +3,10 @@
 mod faults;
 mod locks;
 mod merges;
+mod publications;
+mod refusals;
+mod stale;
+mod widths;
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -161,19 +165,23 @@ async fn open(destination: &dyn Destination, pipeline: &str) -> OpenedSession {
         .expect("an open session")
 }
 
-/// Creates `table` with `columns`, every one nullable, in `opened`'s session.
-async fn create(opened: &mut OpenedSession, table: &TableRef, columns: &[(&str, LogicalType)]) {
+/// The change creating `table` with `columns`, every one nullable.
+fn creating(table: &TableRef, columns: &[(&str, LogicalType)]) -> TableChange {
     let fields = columns
         .iter()
         .map(|(name, logical)| Field::new(*name, logical.clone(), true))
         .collect();
-    let change = TableChange::Create {
+    TableChange::Create {
         table: table.clone(),
         schema: TableSchema::new(fields).expect("a schema"),
-    };
+    }
+}
+
+/// Creates `table` with `columns`, every one nullable, in `opened`'s session.
+async fn create(opened: &mut OpenedSession, table: &TableRef, columns: &[(&str, LogicalType)]) {
     opened
         .session
-        .apply_schema(&change)
+        .apply_schema(&creating(table, columns))
         .await
         .expect("the table is created");
 }
@@ -617,29 +625,76 @@ async fn a_commit_is_durable_whatever_the_servers_default() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
+    // Each default, and what a commit runs under: `on` where the default waits for less, and a
+    // default that waits for more, until a standby applies the commit, kept.
+    let defaults = [
+        ("off", "on"),
+        ("local", "on"),
+        ("remote_write", "on"),
+        ("on", "on"),
+        ("remote_apply", "remote_apply"),
+    ];
+    for (default, committed) in defaults {
+        let database = postgres.database().await;
+        execute(
+            &database,
+            &format!(
+                "ALTER DATABASE \"{}\" SET synchronous_commit TO {default}",
+                database.name
+            ),
+        )
+        .await;
+        let mut committing = Committing::with(database.clone(), config(&database)).await;
+        assert_eq!(committing.rows("SHOW synchronous_commit").await, [default]);
+        let t = table("t");
+        committing.create(&t, &NAMED).await;
+        committing.stage(&t, 1, named(&[1])).await;
+        // What the commit's transaction runs under, as each row it publishes sees it.
+        execute(
+            &database,
+            "CREATE TABLE seen (setting text); GRANT INSERT ON seen TO PUBLIC; \
+             CREATE FUNCTION seen() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+             INSERT INTO seen VALUES (current_setting('synchronous_commit')); RETURN NEW; END $$; \
+             CREATE TRIGGER seen BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION seen()",
+        )
+        .await;
+        committing.publish(&[1]).await;
+        let seen = committing.rows("SELECT setting FROM seen").await;
+        assert_eq!(seen, [committed], "under a default of {default}");
+    }
+}
+
+#[tokio::test]
+async fn staging_and_a_commit_run_without_jit_whatever_the_servers_default() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
     let database = postgres.database().await;
     execute(
         &database,
-        &format!(
-            "ALTER DATABASE \"{}\" SET synchronous_commit TO off",
-            database.name
-        ),
+        &format!("ALTER DATABASE \"{}\" SET jit TO on", database.name),
     )
     .await;
     let mut committing = Committing::with(database.clone(), config(&database)).await;
-    assert_eq!(committing.rows("SHOW synchronous_commit").await, ["off"]);
+    assert_eq!(committing.rows("SHOW jit").await, ["on"]);
     let t = table("t");
     committing.create(&t, &NAMED).await;
-    committing.stage(&t, 1, named(&[1])).await;
-    // What the commit's transaction runs under, as each row it publishes sees it.
+    // What a table writer's `COPY` and the commit's transaction run under, as each row they
+    // write sees it.
     execute(
         &database,
-        "CREATE TABLE seen (setting text); GRANT INSERT ON seen TO PUBLIC; \
+        "CREATE TABLE seen (written text, setting text); GRANT INSERT ON seen TO PUBLIC; \
          CREATE FUNCTION seen() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
-         INSERT INTO seen VALUES (current_setting('synchronous_commit')); RETURN NEW; END $$; \
+         INSERT INTO seen VALUES (TG_TABLE_NAME, current_setting('jit')); RETURN NEW; END $$; \
+         CREATE TRIGGER seen BEFORE INSERT ON _nurt_staging__t \
+         FOR EACH ROW EXECUTE FUNCTION seen(); \
          CREATE TRIGGER seen BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION seen()",
     )
     .await;
+    committing.stage(&t, 1, named(&[1])).await;
     committing.publish(&[1]).await;
-    assert_eq!(committing.rows("SELECT setting FROM seen").await, ["on"]);
+    let seen = committing
+        .rows("SELECT row(written, setting)::text FROM seen ORDER BY written")
+        .await;
+    assert_eq!(seen, ["(_nurt_staging__t,off)", "(t,off)"]);
 }

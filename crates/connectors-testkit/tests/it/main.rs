@@ -2,5 +2,6 @@
 
 #![forbid(unsafe_code)]
 
+mod certificates;
 mod postgres;
 mod proxy;

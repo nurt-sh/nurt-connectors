@@ -15,14 +15,14 @@ use nurt_connector::sqlgen::{
     self, BulkStage, Column, Owned, SqlDialect as _, SqlPlanner, SqlValue, Statement,
 };
 use nurt_connector::{COLUMN_MISSING, Epoch, PipelineId, SegmentId};
-use tokio_postgres::Transaction;
-use tokio_postgres::error::Severity;
+use tokio_postgres::error::{Severity, SqlState};
 
-use super::super::database::{columns, run, run_all};
+use super::super::database::{Flight, Tx, columns, copy_in, listed, run_all};
 use super::super::dialect::Postgres;
-use super::owners::{changed, derived, distinct, owned};
+use super::owners::{changed, derived, distinct};
+use super::publications::identified;
 use super::{Written, begin};
-use crate::connect::{Pool, failed};
+use crate::connect::{Pool, commit, failed};
 use crate::types::{self, COPY_HEADER, COPY_TRAILER, Native, TYPE_UNSTORABLE, encode, storable};
 
 /// The most bytes one message of `COPY` data carries; a flush holds at most one, and one slice of
@@ -32,16 +32,21 @@ const CHUNK: usize = 1 << 20;
 /// The fields every staged row starts with: pipeline, epoch, segment and generation.
 const LEADING_FIELDS: u16 = 4;
 
-/// Readies `table`, which its pipeline created, for a table writer of `pipeline`'s session: readies
-/// a change stream's tables, checks that it holds its merge key, and creates the generation table
-/// it fills where that is missing; returns its witness, which [`index`] takes.
+/// The code of a table no pipeline owns, as the engine's planner refuses one.
+const TABLE_UNOWNED: &str = "table_unowned";
+
+/// Readies `table`, which its pipeline created in `schema`, for a table writer of `pipeline`'s
+/// session: readies a change stream's tables, checks that it holds its merge key, creates the
+/// generation table it fills where that is missing, and refuses it where it merges into a table a
+/// publication needs a replica identity of; returns its witness, which [`index`] takes.
 ///
 /// Each statement creates or adds only what is missing, so on a table readied before it changes
 /// nothing and waits for no flush. It may change the schema, so the caller holds the schema's
 /// lock.
 pub(super) async fn ready<'t>(
-    tx: &'t Transaction<'_>,
+    tx: &'t Tx<'_>,
     planner: &SqlPlanner<Postgres>,
+    schema: &str,
     pipeline: &PipelineId,
     epoch: Epoch,
     table: &TableRef,
@@ -63,8 +68,13 @@ pub(super) async fn ready<'t>(
     }
     if table.generation.is_some() && target.is_empty() {
         distinct(tx, planner, table).await?;
-        run_all(tx, &planner.generation(&table_owner, table, &base)?).await?;
+        run_all(
+            tx,
+            &planner.generation(&table_owner, table, [&target, &base])?,
+        )
+        .await?;
     }
+    identified(tx, planner, schema, table).await?;
     Ok(table_owner)
 }
 
@@ -75,7 +85,7 @@ pub(super) async fn ready<'t>(
 /// Its statements lock the staging table against every flush of it in flight, even where an
 /// index exists, so a session runs them once a table.
 pub(super) async fn index(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     table_owner: &Owned<'_>,
     table: &TableRef,
@@ -150,14 +160,19 @@ impl TableWriter for PostgresWriter {
         }
         // A connection that fails is dropped, not released, which ends it.
         let mut client = self.pool.get().await?;
-        let tx = begin(&mut client).await?;
+        let ticket = client.ticket();
+        let (connection, kept) = client.split();
+        let tx = begin(connection, kept).await?;
         let stats = stage(&tx, self).await?;
         self.unanswered = true;
-        if let Err(error) = tx.commit().await {
-            // A commit the server answered with an error rolled back.
-            self.unanswered = unanswered(&error);
-            return Err(failed("committing staged rows")(error));
-        }
+        let committed = match commit(tx.into_transaction(), ticket).await {
+            Ok(committed) => committed,
+            Err(error) => {
+                // A commit the server answered with an error rolled back.
+                self.unanswered = unanswered(&error);
+                return Err(failed("committing staged rows")(error));
+            }
+        };
         // What the commit staged leaves the buffer before anything else awaits, so a flush
         // cancelled from here on stages none of it again.
         self.unanswered = false;
@@ -166,7 +181,7 @@ impl TableWriter for PostgresWriter {
             let names = fields.map(|field| field.name().clone());
             self.written.note(&self.table, segment, names);
         }
-        client.release().await;
+        client.release(committed);
         Ok(stats)
     }
 }
@@ -183,10 +198,63 @@ struct Prepared {
     leading: Bytes,
 }
 
+/// Takes the lock a `COPY` into `table`'s staging table takes, then reads its owner record and
+/// the columns of the table and of its staging table, at once: the table may have been dropped,
+/// and claimed by another pipeline, since the table writer opened, and neither commits once the
+/// lock is held.
+///
+/// A staging table that is gone is refused as a table no pipeline owns.
+async fn locked<'t>(
+    tx: &'t Tx<'_>,
+    planner: &SqlPlanner<Postgres>,
+    pipeline: &PipelineId,
+    table: &TableRef,
+) -> Result<Locked<'t>> {
+    let name = Arc::clone(&table.name);
+    let gone = move |_| {
+        ConnectorError::config(format!(
+            "table {name}: its staging table is gone, as where the table was dropped since the \
+             table writer opened"
+        ))
+        .with_code(TABLE_UNOWNED)
+    };
+    let dialect = planner.dialect();
+    let (target, staging) = (planner.target(table), planner.staging_table(&table.name));
+    let check = planner.check(&table.name)?;
+    let mut reading = Flight::default();
+    reading.answered_kept(
+        copy_lock(*dialect, &staging),
+        SqlState::UNDEFINED_TABLE,
+        gone,
+    );
+    let owner = reading.query(check.owner().clone());
+    let resolved = reading.query(check.resolved().clone());
+    let columns = reading.query(dialect.columns_of([&target, &staging]));
+    let mut read = reading.send(tx).await?;
+    let (owner, resolved) = (read.rows(owner), read.rows(resolved));
+    let staging_owner = check.answered(tx, &owner, &resolved)?.owned(pipeline)?;
+    let [target_columns, staging_columns] = listed([&target, &staging], &read.rows(columns))?;
+    Ok(Locked {
+        owned: staging_owner,
+        target: target_columns,
+        staging: staging_columns,
+    })
+}
+
+/// What a flush read once it took its staging table's lock.
+struct Locked<'t> {
+    /// The witness that the pipeline owns the table.
+    owned: Owned<'t>,
+    /// The table's columns.
+    target: Vec<Column>,
+    /// The columns of its staging table.
+    staging: Vec<Column>,
+}
+
 /// Stages `writer`'s batches in `tx`: refuses them all, before anything is sent, where one is
 /// refused, then copies each run of batches of the same columns in one `COPY`, and records each
-/// batch's segment.
-async fn stage(tx: &Transaction<'_>, writer: &PostgresWriter) -> Result<WriteStats> {
+/// batch's segment as the last `COPY` ends.
+async fn stage(tx: &Tx<'_>, writer: &PostgresWriter) -> Result<WriteStats> {
     let PostgresWriter {
         planner,
         pipeline,
@@ -195,22 +263,16 @@ async fn stage(tx: &Transaction<'_>, writer: &PostgresWriter) -> Result<WriteSta
         ..
     } = writer;
     let dialect = planner.dialect();
-    // The table may have been dropped and claimed by another pipeline since the table writer
-    // opened.
-    let staging_owner = owned(tx, planner, pipeline, &table.name).await?;
-    let staging_table = planner.staging_table(&table.name);
-    run(tx, &copy_lock(*dialect, &staging_table)).await?;
-    let target = columns(tx, dialect, &planner.target(table)).await?;
-    let staging = columns(tx, dialect, &staging_table).await?;
+    let read = locked(tx, planner, pipeline, table).await?;
     let mut prepared = Vec::with_capacity(writer.buffered.len());
     for (segment, batch) in &writer.buffered {
-        let batch = sqlgen::staged_batch(batch, table, &target)?;
+        let batch = sqlgen::staged_batch(batch, table, &read.target)?;
         let schema = batch.schema();
         let fields = schema.fields().iter();
         let names: Vec<&str> = fields.map(|field| field.name().as_str()).collect();
-        let bulk = planner.stage_bulk(&staging_owner, table, *epoch, *segment, &names)?;
-        let [stored, staged] = natives(table, [&target, &staging], &names)?;
-        storable(&batch, &stored)?;
+        let bulk = planner.stage_bulk(&read.owned, table, *epoch, *segment, &names)?;
+        let [stored, staged] = natives(table, [&read.target, &read.staging], &names)?;
+        storable(&batch, &stored).map_err(|refusal| in_table(table, &refusal))?;
         let leading = leading(&bulk.leading)?;
         prepared.push(Prepared {
             segment: *segment,
@@ -222,23 +284,31 @@ async fn stage(tx: &Transaction<'_>, writer: &PostgresWriter) -> Result<WriteSta
     }
     let copying = failed("staging rows by COPY");
     let mut sizes = Vec::with_capacity(prepared.len());
-    for run in prepared.chunk_by(|one, next| one.bulk.columns == next.bulk.columns) {
-        let sink = tx
-            .copy_in(&copy_statement(*dialect, &run[0].bulk))
-            .await
-            .map_err(&copying)?;
+    let mut stats = WriteStats::default();
+    let mut runs = prepared
+        .chunk_by(|one, next| one.bulk.columns == next.bulk.columns)
+        .peekable();
+    while let Some(run) = runs.next() {
+        let sink = copy_in(tx, &copy_statement(*dialect, &run[0].bulk)).await?;
         let mut sink = pin!(sink);
         sizes.extend(send(sink.as_mut(), run, &copying).await?);
-        sink.finish().await.map_err(&copying)?;
-    }
-    let mut stats = WriteStats::default();
-    for (staged, bytes) in prepared.iter().zip(sizes) {
-        let rows = count(staged.batch.num_rows());
-        let record =
-            planner.record_segment(&staging_owner, table, *epoch, staged.segment, [rows, bytes])?;
-        run(tx, &record).await?;
-        stats.rows += rows;
-        stats.bytes += bytes;
+        if runs.peek().is_some() {
+            sink.finish().await.map_err(&copying)?;
+            continue;
+        }
+        // The last `COPY` ends, and every batch's segment is recorded, at once.
+        let mut recording = Flight::default();
+        for (staged, &bytes) in prepared.iter().zip(&sizes) {
+            let rows = count(staged.batch.num_rows());
+            let segment = staged.segment;
+            let record =
+                planner.record_segment(&read.owned, table, *epoch, segment, [rows, bytes])?;
+            recording.run_kept(record);
+            stats.rows += rows;
+            stats.bytes += bytes;
+        }
+        let ending = async { sink.as_mut().finish().await.map_err(&copying) };
+        recording.send_after(tx, ending).await?;
     }
     Ok(stats)
 }
@@ -287,6 +357,15 @@ fn natives(
     Ok([stored, staged])
 }
 
+/// `refusal`, of a batch of `table`, naming the table, of the kind and with the code it had.
+fn in_table(table: &TableRef, refusal: &ConnectorError) -> ConnectorError {
+    let named = ConnectorError::new(refusal.kind(), format!("table {}: {refusal}", table.name));
+    match refusal.code() {
+        Some(code) => named.with_code(code),
+        None => named,
+    }
+}
+
 /// The type `column` of `table` is declared as, where the destination writes it.
 fn native(table: &TableRef, column: &Column) -> Result<Native> {
     types::declared(&column.declared).ok_or_else(|| {
@@ -326,8 +405,9 @@ fn leading(leading: &[SqlValue; 4]) -> Result<Bytes> {
     Ok(fields.freeze())
 }
 
-/// The statement taking the lock a `COPY` into `table` takes, which a flush takes before it reads
-/// the columns, so a schema change in flight commits first.
+/// The statement taking the lock a `COPY` into `table` takes, which a flush takes first, before it
+/// reads the table's owner record and columns, so a schema change or a drop in flight commits
+/// first.
 fn copy_lock(dialect: Postgres, table: &str) -> Statement {
     Statement {
         sql: format!("LOCK TABLE {} IN ROW EXCLUSIVE MODE", dialect.quote(table)),

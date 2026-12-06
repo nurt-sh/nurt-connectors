@@ -12,7 +12,7 @@ use std::sync::Arc;
 use arrow_array::{Array as _, ArrayRef, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use bytes::{Bytes, BytesMut};
-use connectors_testkit::Postgres as Server;
+use connectors_testkit::{Database, Postgres as Server};
 use futures_util::{SinkExt as _, StreamExt as _};
 use nurt_connector::{DecimalType, LogicalType};
 use nurt_testkit::drawn::{Encoding, Shape};
@@ -34,13 +34,14 @@ fn runtime() -> Runtime {
         .expect("a runtime")
 }
 
-/// A connection of a fresh database's destination role, with [`SETTINGS`], and the server's major.
-async fn client() -> Option<(Client, u32)> {
+/// A connection of a fresh database's destination role, with [`SETTINGS`], the server's major,
+/// and the database, which goes as it does.
+async fn client() -> Option<(Client, u32, Database)> {
     let server = Server::shared().await?;
     let database = server.database().await;
     let client = connected(&database).await;
     client.batch_execute(SETTINGS).await.expect("the settings");
-    Some((client, server.major()))
+    Some((client, server.major(), database))
 }
 
 /// Starts a transaction holding an empty table `t` of a `bigint` column `n`, then `v` of `native`,

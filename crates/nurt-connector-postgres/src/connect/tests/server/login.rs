@@ -7,6 +7,25 @@ use serde_json::json;
 use super::{configuration, dial, trusting};
 use crate::ConnectionConfig;
 
+/// A login that must bind to the TLS channel logs in, which it does only with
+/// `SCRAM-SHA-256-PLUS` and the channel's binding passed up through the stream that watches the
+/// login.
+#[tokio::test]
+async fn a_login_bound_to_the_tls_channel_logs_in() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let verified = trusting(&database);
+    for tls in [verified, json!({ "mode": "require" })] {
+        let mut config = configuration(&database, "localhost", &tls);
+        config.login.channel_binding = crate::ChannelBinding::Require;
+        let client = dial(&config).await.expect("a login bound to the channel");
+        let row = client.query_one("SELECT 1", &[]).await.expect("an answer");
+        assert_eq!(row.get::<_, i32>(0), 1, "{tls}");
+    }
+}
+
 #[tokio::test]
 async fn a_wrong_password_is_an_auth_error_that_does_not_quote_it() {
     let Some(postgres) = Postgres::shared().await else {
@@ -24,6 +43,49 @@ async fn a_wrong_password_is_an_auth_error_that_does_not_quote_it() {
         assert!(!text.contains("wr@ng"), "{text}");
         assert!(!text.contains(&database.user), "{text}");
         assert!(!text.contains(&database.name), "{text}");
+    }
+}
+
+/// A login the server refuses after the password, as the role may not connect to the database or
+/// holds as many connections as it may, is said by its condition: the server's words name the
+/// role or the database.
+#[tokio::test]
+async fn a_login_refused_after_the_password_names_no_role_and_no_database() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let (name, user) = (&database.name, &database.user);
+    let config = configuration(&database, "localhost", &trusting(&database));
+    let admin = database.admin().await;
+    for (refusal, restored, kind, code) in [
+        (
+            format!("REVOKE CONNECT ON DATABASE \"{name}\" FROM \"{user}\""),
+            format!("GRANT CONNECT ON DATABASE \"{name}\" TO \"{user}\""),
+            ConnectorErrorKind::Config,
+            "permission_denied",
+        ),
+        (
+            format!("ALTER ROLE \"{user}\" CONNECTION LIMIT 0"),
+            format!("ALTER ROLE \"{user}\" CONNECTION LIMIT -1"),
+            ConnectorErrorKind::Transient,
+            "too_many_connections",
+        ),
+    ] {
+        admin
+            .batch_execute(&refusal)
+            .await
+            .expect("the role is refused");
+        let error = dial(&config).await.expect_err("a refused login");
+        admin
+            .batch_execute(&restored)
+            .await
+            .expect("the role is restored");
+        assert_eq!((error.kind(), error.code()), (kind, Some(code)), "{error}");
+        for text in [error.to_string(), format!("{error:?}")] {
+            assert!(!text.contains(user.as_str()), "{text}");
+            assert!(!text.contains(name.as_str()), "{text}");
+        }
     }
 }
 

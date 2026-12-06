@@ -1,0 +1,32 @@
+# Postgres
+
+The user's guide of the Postgres connector: its id is `sh.nurt.postgres`, and its crate and the
+binary a host spawns or reaches are `nurt-connector-postgres`. It is a destination today; the
+source, which reads tables in full, incrementally and by change data capture, is still to come.
+
+| Page | What it says |
+|---|---|
+| [The destination](destination.md) | Setting up the database and its role, with the exact grants; every configuration field; the tables it keeps; what each write mode makes; its errors, limits and placements |
+| [Types](types.md) | What each logical type lands as, the widenings it makes in place, and the values it refuses, with their codes |
+
+To see it load, run the example [`postgres-load`](../../../examples/rust/postgres-load): the
+reference generator's rows loaded into a Postgres in a container, once in each write mode.
+
+## In brief
+
+- **Postgres 15 to 19,** on Linux and macOS, reached with `tokio-postgres` over rustls: no
+  OpenSSL and no libpq.
+- **Safe by default.** TLS is `verify-full` unless the configuration says otherwise, and the clear
+  only with `allow_plaintext`; the login is `SCRAM-SHA-256`, MD5 and clear-text passwords only
+  where allowed by name; secrets reach it only as references its host resolves, and no error, log
+  line or report holds one, or any part of a connection string.
+- **Least privilege.** The role needs `CONNECT` on the database and `USAGE` and `CREATE` on one
+  schema, which `check` verifies, naming the grant that is missing.
+- **Exact.** Every value lands as itself or is refused with a typed error naming its column and
+  never itself.
+- **Exactly once.** Each commit is one transaction, fenced by the pipeline's epoch, so a retried
+  or racing run lands each row once.
+- **Every write mode:** `append`, `replace`, `merge` and `history`, and change streams merged
+  with hard, soft or ignored deletes, or kept as a log.
+- **Every placement:** in process, spawned in the sandbox or trusted, and remote over mutual TLS,
+  each certified.

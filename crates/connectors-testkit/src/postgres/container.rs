@@ -1,33 +1,50 @@
 //! The container a Postgres server of the testkit runs in: finding a runtime, starting it, waiting
-//! for the server and removing it.
+//! for the server and removing it, with the named volume a bench server keeps its data on.
 
 use std::{
     env,
     ffi::{OsStr, OsString},
     fs::{self, DirBuilder},
     net::TcpListener,
-    os::unix::{fs::DirBuilderExt as _, process::CommandExt as _},
-    path::{Path, PathBuf},
+    os::unix::fs::DirBuilderExt as _,
+    path::PathBuf,
     process::{self, Stdio},
     time::Duration,
 };
 
-use tokio::{
-    process::Command,
-    time::{self, Instant},
-};
+use tokio::{process::Command, time};
 
+use self::arguments::run_arguments;
+use self::cleanup::{sweep, watch};
+use self::memory::requested_memory;
+use self::ready::wait_ready;
 use super::{
-    Credentials, Failure, Target, URL_VARIABLE, connect,
+    ClientCertificate, Credentials, Failure, Target, URL_VARIABLE,
     error::{CommandError, SetupError},
     tls, token,
 };
 
+mod arguments;
+mod cgroup;
+mod cleanup;
+mod memory;
+mod ready;
 #[cfg(test)]
 mod tests;
 
 const RUNTIME_VARIABLE: &str = "NURT_CONTAINER_RUNTIME";
 pub(super) const VERSION_VARIABLE: &str = "NURT_POSTGRES_VERSION";
+/// The CPUs a bench server's container runs on, as a CPU list such as `4-15`; every CPU where it
+/// is not set.
+const SERVER_CORES_VARIABLE: &str = "NURT_BENCH_SERVER_CORES";
+/// The memory limit of every server's container, such as `8g`, in place of its purpose's own.
+///
+/// A backend the kernel kills at the limit while its server runs on shows as a lost connection,
+/// and the server ends every other session with it as it recovers; the testkit names the limit
+/// only where a container ends, or its server does not answer, as it starts. `docker inspect`'s
+/// `State.OOMKilled` says a process of a container was killed (Podman's only of the container's
+/// own), as does the `oom_kill` count in the `memory.events` of the container's cgroup.
+pub(super) const MEMORY_VARIABLE: &str = "NURT_TEST_POSTGRES_MEMORY";
 
 const DEFAULT_MAJOR: u32 = 18;
 
@@ -73,18 +90,43 @@ const START_ATTEMPTS: u32 = 3;
 
 /// Runs as root, so it can read the mounted directory, which only its owner may enter, and hand
 /// the files to the `postgres` user, which refuses a key it does not own; then it becomes the
-/// image's own entrypoint.
+/// image's own entrypoint, the settings of the server's [`Purpose`] following as its arguments.
 const START_SCRIPT: &str = "install -m 600 -o postgres -g postgres /testkit/server.key /tmp/server.key \
     && install -m 644 -o postgres -g postgres /testkit/server.pem /tmp/server.pem \
+    && install -m 644 -o postgres -g postgres /testkit/ca.pem /tmp/ca.pem \
     && install -m 644 -o postgres -g postgres /testkit/pg_hba.conf /tmp/pg_hba.conf \
     && exec docker-entrypoint.sh postgres -c listen_addresses=* -c ssl=on \
     -c ssl_cert_file=/tmp/server.pem -c ssl_key_file=/tmp/server.key \
-    -c hba_file=/tmp/pg_hba.conf -c fsync=off -c max_connections=500";
+    -c hba_file=/tmp/pg_hba.conf \"$@\"";
+
+/// What a test server runs with beyond its image's defaults: nothing synced to disk, which no
+/// test's assertion depends on, and connections enough for every test of a run at once.
+const TEST_SETTINGS: [&str; 2] = ["fsync=off", "max_connections=500"];
+
+/// What a server that asks for clients' certificates runs with: a test server's settings, and the
+/// testkit's CA, which a client's certificate must chain to.
+const CERTIFICATE_SETTINGS: [&str; 3] = [
+    "fsync=off",
+    "max_connections=500",
+    "ssl_ca_file=/tmp/ca.pem",
+];
+
+/// What a server on a tmpfs runs with: a test server's settings, and no autovacuum, so what a load
+/// takes of the tmpfs does not hang on when a vacuum runs.
+const TMPFS_SETTINGS: [&str; 3] = ["fsync=off", "max_connections=500", "autovacuum=off"];
+
+/// Where a server's tmpfs is mounted, and the directory on it that its tablespace keeps its files
+/// in: the `postgres` user's, as a tablespace's directory must be its server's user's, where the
+/// tmpfs itself is root's.
+const TMPFS_MOUNT: &str = "/nurt-tmpfs";
+pub(super) const TMPFS_DIRECTORY: &str = "/nurt-tmpfs/tablespace";
 
 /// The roles whose members the server asks for an MD5 digest and for the password in the clear,
 /// where its default is `scram-sha-256`.
 pub(super) const MD5_GROUP: &str = "nurt_testkit_md5";
 pub(super) const PASSWORD_GROUP: &str = "nurt_testkit_password";
+/// The role whose members the server asks over TLS for a certificate in place of a password.
+pub(super) const CERTIFICATE_GROUP: &str = "nurt_testkit_certificate";
 
 /// One `host` line covers connections with TLS and without, which tests of both rely on.
 ///
@@ -92,12 +134,36 @@ pub(super) const PASSWORD_GROUP: &str = "nurt_testkit_password";
 const PG_HBA: &str = "local all all trust\n\
     host all +nurt_testkit_md5 all md5\n\
     host all +nurt_testkit_password all password\n\
+    hostssl all +nurt_testkit_certificate all cert\n\
     host all all all scram-sha-256\n";
 
-/// Waits for the owning process to end, then removes what it left: its containers and its files.
-const WATCHDOG: &str = r#"while kill -0 "$1" 2>/dev/null; do sleep 1; done
-for id in $("$2" ps -aq --filter "label=$3"); do "$2" rm -f -v "$id" >/dev/null 2>&1; done
-rm -rf "$4""#;
+/// What a server is started for, which decides its settings and where its data lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    /// Tests: nothing synced to disk, its data in the container, gone with it.
+    Test,
+    /// Tests that fill a disk: as [`Test`](Self::Test), with a tmpfs of `bytes` bytes mounted for
+    /// a tablespace, and no autovacuum.
+    Tmpfs { bytes: u64 },
+    /// Tests of a client's certificate: as [`Test`](Self::Test), and the server asks each client
+    /// over TLS for a certificate, and refuses one its CA did not sign.
+    Certificates,
+    /// Benches: synced to disk as the bench settings say, its data on a named volume on the
+    /// host's disk, on the CPUs `NURT_BENCH_SERVER_CORES` lists where it is set.
+    Bench,
+}
+
+impl Purpose {
+    /// The settings the server runs with beyond its image's defaults, each `name=value`.
+    fn settings(self) -> &'static [&'static str] {
+        match self {
+            Self::Test => &TEST_SETTINGS,
+            Self::Tmpfs { .. } => &TMPFS_SETTINGS,
+            Self::Certificates => &CERTIFICATE_SETTINGS,
+            Self::Bench => &crate::bench::SETTINGS,
+        }
+    }
+}
 
 /// A container the testkit started.
 #[derive(Debug)]
@@ -105,10 +171,13 @@ pub(super) struct Container {
     runtime: OsString,
     name: String,
     directory: PathBuf,
+    /// The named volume its data is on, which outlives the container until it is removed.
+    volume: Option<String>,
 }
 
 impl Container {
-    /// Stops the container and starts it again, keeping its data, and waits for the server.
+    /// Stops the container and starts it again, keeping its data but what a tmpfs held, and waits
+    /// for the server.
     pub(super) async fn restart(&self, target: &Target) {
         run(&self.runtime, &["restart", "--time", "30", &self.name])
             .await
@@ -118,12 +187,34 @@ impl Container {
             .expect("the server did not come back");
     }
 
-    /// Removes the container and its files.
+    /// Removes the container, then its named volume, which no container then holds, and its
+    /// files.
     pub(super) async fn remove(&self) {
         run(&self.runtime, &["rm", "--force", "--volumes", &self.name])
             .await
             .ok();
+        if let Some(volume) = &self.volume {
+            run(&self.runtime, &["volume", "rm", "--force", volume])
+                .await
+                .ok();
+        }
         fs::remove_dir_all(&self.directory).ok();
+    }
+
+    /// The named volume the server's data is on, where it has one.
+    pub(super) fn volume(&self) -> Option<&str> {
+        self.volume.as_deref()
+    }
+
+    /// A certificate for the client `name`, which the CA of the server's certificate signed.
+    pub(super) fn client(&self, name: &str) -> ClientCertificate {
+        tls::client(&self.directory, name)
+    }
+
+    /// What the container's runtime prints, run with `arguments`; none where it fails.
+    #[cfg(test)]
+    pub(super) async fn ask(&self, arguments: &[&str]) -> Option<String> {
+        run(&self.runtime, arguments).await.ok()
     }
 }
 
@@ -158,7 +249,9 @@ fn image(major: u32) -> Result<String, SetupError> {
     Ok(format!("docker.io/library/postgres:{major}@{digest}"))
 }
 
-fn requested_major() -> Result<u32, SetupError> {
+/// The major `NURT_POSTGRES_VERSION` names, 18 where it names none: the major of the image a
+/// container is started from, which its server must be.
+pub(super) fn requested_major() -> Result<u32, SetupError> {
     match env::var(VERSION_VARIABLE) {
         Ok(text) => text
             .trim()
@@ -168,8 +261,40 @@ fn requested_major() -> Result<u32, SetupError> {
     }
 }
 
-pub(super) async fn start(runtime: OsString) -> Result<(Target, Container), SetupError> {
-    let image = image(requested_major()?)?;
+/// Refuses a server of the major `served` where the testkit asked for `asked`.
+pub(super) fn as_asked(asked: u32, served: u32) -> Result<(), SetupError> {
+    if asked == served {
+        Ok(())
+    } else {
+        Err(SetupError::WrongMajor { asked, served })
+    }
+}
+
+/// Where the image keeps its data: the directory its image declares a volume, which a named
+/// volume mounted there takes the place of.
+///
+/// From 18 on, the images declare the directory above the data, which each keeps under its major's
+/// own.
+fn data_directory(major: u32) -> &'static str {
+    if major >= 18 {
+        "/var/lib/postgresql"
+    } else {
+        "/var/lib/postgresql/data"
+    }
+}
+
+/// Starts a server for `purpose` in a container of `runtime`'s, and waits until it answers.
+pub(super) async fn start(
+    runtime: OsString,
+    purpose: Purpose,
+) -> Result<(Target, Container), SetupError> {
+    let major = requested_major()?;
+    let image = image(major)?;
+    let memory = purpose.memory(requested_memory()?)?;
+    let cores = match purpose {
+        Purpose::Bench => env::var(SERVER_CORES_VARIABLE).ok(),
+        Purpose::Test | Purpose::Tmpfs { .. } | Purpose::Certificates => None,
+    };
     let owner = process::id();
     sweep(&runtime).await;
 
@@ -189,11 +314,24 @@ pub(super) async fn start(runtime: OsString) -> Result<(Target, Container), Setu
     let name = format!("{NAME_PREFIX}{owner}-{}", token());
     let container = Container {
         runtime,
+        volume: (purpose == Purpose::Bench).then(|| name.clone()),
         name,
         directory,
     };
+    let launching = Launching {
+        image,
+        owner,
+        purpose,
+        settings: purpose.settings(),
+        data: data_directory(major),
+        memory,
+        cores,
+    };
     let started = match watch(&container, owner) {
-        Ok(()) => launch(&container, &image, owner, files.ca).await,
+        Ok(()) => match create_volume(&container, owner).await {
+            Ok(()) => launch(&container, &launching, files.ca).await,
+            Err(reason) => Err(reason),
+        },
         Err(reason) => Err(reason),
     };
     match started {
@@ -219,17 +357,47 @@ fn private_directory() -> Result<PathBuf, SetupError> {
     Ok(path)
 }
 
+/// What a container is started from, by whom and for what.
+struct Launching {
+    image: String,
+    owner: u32,
+    purpose: Purpose,
+    /// The settings the server runs with beyond its image's defaults, its purpose's.
+    settings: &'static [&'static str],
+    /// Where its image keeps the server's data.
+    data: &'static str,
+    /// The memory limit of its container, in bytes.
+    memory: u64,
+    /// The CPUs its container runs on, as a CPU list; every CPU where none is given.
+    cores: Option<String>,
+}
+
+/// Creates the container's named volume, where it has one, labelled with its owner so the
+/// watchdog and a later sweep find it.
+async fn create_volume(container: &Container, owner: u32) -> Result<(), SetupError> {
+    let Some(volume) = container.volume() else {
+        return Ok(());
+    };
+    let label = format!("{LABEL}={owner}");
+    run(
+        &container.runtime,
+        &["volume", "create", "--label", &label, volume],
+    )
+    .await
+    .map(drop)
+    .map_err(SetupError::Volume)
+}
+
 async fn launch(
     container: &Container,
-    image: &str,
-    owner: u32,
+    launching: &Launching,
     ca: PathBuf,
 ) -> Result<Target, SetupError> {
     let password = token();
     let mut attempt = 1;
     let port = loop {
         let port = free_port()?;
-        match run_container(container, image, port, &password, owner).await {
+        match run_container(container, launching, port, &password).await {
             Ok(()) => break port,
             Err(reason) if attempt < START_ATTEMPTS && is_port_clash(&reason.to_string()) => {
                 attempt += 1;
@@ -255,34 +423,13 @@ async fn launch(
 
 async fn run_container(
     container: &Container,
-    image: &str,
+    launching: &Launching,
     port: u16,
     password: &str,
-    owner: u32,
 ) -> Result<(), CommandError> {
-    let mount = format!("{}:/testkit:ro,z", container.directory.display());
-    let publish = format!("127.0.0.1:{port}:5432");
-    let label = format!("{LABEL}={owner}");
     let mut command = Command::new(&container.runtime);
     command
-        .args([
-            "run",
-            "--detach",
-            "--rm",
-            "--name",
-            &container.name,
-            "--label",
-            &label,
-        ])
-        .args([
-            "--publish",
-            &publish,
-            "--volume",
-            &mount,
-            "--env",
-            "POSTGRES_PASSWORD",
-        ])
-        .args(["--entrypoint", "sh", image, "-c", START_SCRIPT])
+        .args(run_arguments(container, launching, port))
         .env("POSTGRES_PASSWORD", password);
     output(command, PULL_LIMIT).await.map(drop)
 }
@@ -302,107 +449,6 @@ fn free_port() -> Result<u16, SetupError> {
         .and_then(|listener| listener.local_addr())
         .map(|address| address.port())
         .map_err(SetupError::FreePort)
-}
-
-/// Starts a process that removes the container and the files once this one has ended, however it
-/// ended.
-///
-/// It is in a process group of its own, so an interrupt of the terminal's does not reach it.
-fn watch(container: &Container, owner: u32) -> Result<(), SetupError> {
-    process::Command::new("sh")
-        .args(["-c", WATCHDOG, "sh", &owner.to_string()])
-        .arg(&container.runtime)
-        .arg(format!("{LABEL}={owner}"))
-        .arg(&container.directory)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .map(drop)
-        .map_err(SetupError::Watchdog)
-}
-
-/// Removes the containers of processes that are gone, which their own cleanup did not.
-async fn sweep(runtime: &OsStr) {
-    let filter = format!("label={LABEL}");
-    let Ok(listing) = run(
-        runtime,
-        &[
-            "ps",
-            "--all",
-            "--filter",
-            &filter,
-            "--format",
-            "{{.ID}} {{.Names}}",
-        ],
-    )
-    .await
-    else {
-        return;
-    };
-    for line in listing.lines() {
-        let Some((id, name)) = line.split_once(' ') else {
-            continue;
-        };
-        let Some(owner) = owner_of(name) else {
-            continue;
-        };
-        if owner == process::id() || is_alive(owner).await {
-            continue;
-        }
-        run(runtime, &["rm", "--force", "--volumes", id]).await.ok();
-    }
-}
-
-/// The process a container's name says started it.
-fn owner_of(name: &str) -> Option<u32> {
-    let (owner, _) = name.strip_prefix(NAME_PREFIX)?.split_once('-')?;
-    owner.parse().ok()
-}
-
-/// Whether the process is running.
-///
-/// Where that cannot be told, it is: a container is never removed on a guess.
-async fn is_alive(owner: u32) -> bool {
-    if Path::new("/proc/self").exists() {
-        return Path::new(&format!("/proc/{owner}")).exists();
-    }
-    let status = Command::new("sh")
-        .args(["-c", "kill -0 \"$1\"", "sh", &owner.to_string()])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .status()
-        .await;
-    status.map_or(true, |status| status.success())
-}
-
-/// Waits until the server answers on its port, which it does only after the image has set it up.
-async fn wait_ready(target: &Target, container: &Container) -> Result<(), SetupError> {
-    let deadline = Instant::now() + READY_LIMIT;
-    loop {
-        let attempt = time::timeout(ATTEMPT_LIMIT, connect(target, "postgres")).await;
-        let reason = match attempt {
-            Ok(Ok(_)) => return Ok(()),
-            Ok(Err(error)) => error.to_string(),
-            Err(_) => format!("no answer in {ATTEMPT_LIMIT:?}"),
-        };
-        if Instant::now() >= deadline {
-            let logs = run(
-                &container.runtime,
-                &["logs", "--tail", "30", &container.name],
-            )
-            .await
-            .unwrap_or_default();
-            return Err(SetupError::NotReady {
-                limit: READY_LIMIT,
-                last: reason,
-                logs,
-            });
-        }
-        time::sleep(Duration::from_millis(250)).await;
-    }
 }
 
 /// Runs the runtime with `arguments`; its standard output, or its standard error where it fails.

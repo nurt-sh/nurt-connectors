@@ -297,6 +297,192 @@ async fn check_passes_exactly_when_open_does() {
     }
 }
 
+/// What the refusal of a publication of `_nurt_segments` without an identity tells the operator to
+/// do.
+const IDENTIFY_SEGMENTS: &str = "ALTER TABLE \"public\".\"_nurt_segments\" REPLICA IDENTITY FULL";
+
+/// Publications `check` and `open` are held to, each by what it takes, the statements that make
+/// it once the catalog stands, and what its refusal tells the operator to do, or none where a run
+/// can write under it.
+const PUBLICATIONS: [(&str, &str, Option<&str>); 15] = [
+    // A fence row is updated at every open and commit, a registration as a generation is readied,
+    // and `_nurt_segments` never is.
+    (
+        "the fence rows a user took the identity of, under a publication of updates",
+        "ALTER TABLE _nurt_epochs REPLICA IDENTITY NOTHING; \
+         CREATE PUBLICATION p FOR TABLE _nurt_epochs WITH (publish = 'update')",
+        Some("ALTER TABLE \"public\".\"_nurt_epochs\" REPLICA IDENTITY FULL"),
+    ),
+    (
+        "the registrations a user took the identity of, under a publication of updates",
+        "ALTER TABLE _nurt_tables REPLICA IDENTITY NOTHING; \
+         CREATE PUBLICATION p FOR TABLE _nurt_tables WITH (publish = 'update')",
+        Some("ALTER TABLE \"public\".\"_nurt_tables\" REPLICA IDENTITY FULL"),
+    ),
+    (
+        "a table of the destination's own a user took the identity of, under a publication of \
+         updates",
+        "ALTER TABLE _nurt_segments REPLICA IDENTITY NOTHING; \
+         CREATE PUBLICATION p FOR TABLE _nurt_segments WITH (publish = 'update')",
+        None,
+    ),
+    ("every table", "CREATE PUBLICATION p FOR ALL TABLES", None),
+    (
+        "the schema",
+        "CREATE PUBLICATION p FOR TABLES IN SCHEMA public",
+        None,
+    ),
+    (
+        "every table, one of the destination's own a user took the identity of",
+        "ALTER TABLE _nurt_segments REPLICA IDENTITY NOTHING; \
+         CREATE PUBLICATION p FOR ALL TABLES",
+        Some(IDENTIFY_SEGMENTS),
+    ),
+    (
+        "the schema, one of the destination's own a user took the identity of",
+        "ALTER TABLE _nurt_segments REPLICA IDENTITY NOTHING; \
+         CREATE PUBLICATION p FOR TABLES IN SCHEMA public",
+        Some(IDENTIFY_SEGMENTS),
+    ),
+    (
+        "a table of the destination's own a user took the identity of",
+        "ALTER TABLE _nurt_segments REPLICA IDENTITY NOTHING; \
+         CREATE PUBLICATION p FOR TABLE _nurt_segments",
+        Some(IDENTIFY_SEGMENTS),
+    ),
+    (
+        "every table, but no delete",
+        "CREATE PUBLICATION p FOR ALL TABLES WITH (publish = 'insert, update, truncate')",
+        None,
+    ),
+    (
+        "another schema",
+        "CREATE SCHEMA other; CREATE PUBLICATION p FOR TABLES IN SCHEMA other",
+        None,
+    ),
+    (
+        "a table of the destination's own identified by all its columns",
+        "ALTER TABLE _nurt_segments REPLICA IDENTITY FULL; \
+         CREATE PUBLICATION p FOR TABLE _nurt_segments",
+        None,
+    ),
+    (
+        "a table of the destination's own identified by its key",
+        "CREATE PUBLICATION p FOR TABLE _nurt_epochs",
+        None,
+    ),
+    (
+        "a table of the destination's own identified by an index",
+        "ALTER TABLE _nurt_epochs REPLICA IDENTITY USING INDEX _nurt_epochs_pkey; \
+         CREATE PUBLICATION p FOR TABLE _nurt_epochs",
+        None,
+    ),
+    (
+        "a table of the destination's own identified by nothing",
+        "ALTER TABLE _nurt_epochs REPLICA IDENTITY NOTHING; \
+         CREATE PUBLICATION p FOR TABLE _nurt_epochs",
+        Some("ALTER TABLE \"public\".\"_nurt_epochs\" REPLICA IDENTITY FULL"),
+    ),
+    // Postgres takes no key it checks only as a transaction ends for an identity, and an open
+    // gives none to a table with a key.
+    (
+        "a table of the destination's own whose key is deferred",
+        "ALTER TABLE _nurt_segments ADD COLUMN probe bigint GENERATED ALWAYS AS IDENTITY \
+         PRIMARY KEY DEFERRABLE; \
+         ALTER TABLE _nurt_segments REPLICA IDENTITY DEFAULT; \
+         CREATE PUBLICATION p FOR TABLE _nurt_segments",
+        Some(IDENTIFY_SEGMENTS),
+    ),
+];
+
+#[tokio::test]
+async fn check_and_open_refuse_a_published_table_a_user_took_the_identity_of() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    for (name, publication, remedy) in PUBLICATIONS {
+        let database = postgres.database().await;
+        let destination = connected(&database).await;
+        opened(&*destination, "published").await;
+        execute(&database, publication).await;
+        let checked = destination.check().await;
+        let reopened = open(&*destination, "published").await;
+        assert_eq!(checked.is_err(), remedy.is_some(), "{name}: {checked:?}");
+        assert_eq!(
+            reopened.is_err(),
+            remedy.is_some(),
+            "{name}: check and open disagree"
+        );
+        if let (Err(checked), Err(reopened), Some(remedy)) = (checked, reopened, remedy) {
+            assert_eq!(checked.kind(), ConnectorErrorKind::Config, "{name}");
+            assert_eq!(checked.code(), Some("publication_needs_identity"), "{name}");
+            assert_eq!(checked.code(), reopened.code(), "{name}");
+            let message = checked.to_string();
+            assert!(message.contains("\"p\""), "{name}: {message}");
+            assert!(message.contains(remedy), "{name}: {message}");
+        }
+    }
+}
+
+/// The statements of the user's guide that make the destination's role, from its first SQL
+/// block, each without its `;`.
+fn guide_grants() -> Vec<String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/connectors/postgres/destination.md");
+    let guide = std::fs::read_to_string(&path).expect("the guide's page of the destination");
+    let block = guide
+        .split("```sql\n")
+        .nth(1)
+        .and_then(|rest| rest.split("```").next())
+        .expect("the guide shows its grants in a SQL block");
+    block
+        .split(';')
+        .map(str::trim)
+        .filter(|statement| !statement.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn the_guides_grants_are_what_check_needs() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    // The testkit's database grants `PUBLIC` nothing, so the role holds what the guide grants.
+    let database = postgres.database().await;
+    let role = format!("{}_guide", database.user);
+    let grants: Vec<String> = guide_grants()
+        .iter()
+        .map(|statement| {
+            statement
+                .replace("nurt_loader", &role)
+                .replace("analytics", &database.name)
+        })
+        .collect();
+    let (last, first) = grants.split_last().expect("the guide grants something");
+    for statement in first {
+        execute(&database, statement).await;
+    }
+    let mut configured = config(&database);
+    configured["user"] = json!(role);
+    configured["password"] = json!("a password of its own");
+    configured["schema"] = json!("loads");
+    let error = connect(configured.clone())
+        .await
+        .expect("a destination")
+        .check()
+        .await
+        .expect_err("a role without the guide's last grant fails");
+    assert_eq!(error.code(), Some("permission_denied"), "{error}");
+    execute(&database, last).await;
+    let destination = connect(configured).await.expect("a destination");
+    destination
+        .check()
+        .await
+        .expect("a role with the guide's grants passes");
+    opened(&*destination, "guided").await;
+}
+
 /// A column of every type the destination stores, and the type Postgres declares it with.
 fn every_type() -> Vec<(&'static str, LogicalType, &'static str)> {
     let micro = TimeUnit::Microsecond;

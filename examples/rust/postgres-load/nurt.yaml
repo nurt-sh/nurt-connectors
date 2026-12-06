@@ -1,0 +1,33 @@
+# The reference generator's rows loaded into Postgres four times, once in each write mode, each
+# stream into a table of its name. The connection string comes from the environment, which the
+# host allows by name. This example's README says how `nurt run` runs it.
+version: 1
+pipeline: postgres-load
+source:
+  connector: sh.nurt.generator
+  config:
+    seed: 7
+    streams:
+      - { name: appended, rows: 1000, partitions: 4 }
+      - { name: replaced, rows: 1000, partitions: 4 }
+      - { name: merged, rows: 1000, partitions: 4 }
+      - { name: versioned, rows: 1000, partitions: 4 }
+destination:
+  connector: sh.nurt.postgres
+  # The server compose.yaml starts has no certificate and listens on this machine alone, so the
+  # connection is in the clear, which the connector refuses unless allow_plaintext says so.
+  # Against any other server, leave tls at its default, verify-full.
+  config:
+    dsn: "${env:POSTGRES_LOAD_DSN}"
+    tls: { mode: disable }
+    allow_plaintext: true
+  access: { network: true }
+streams:
+  - name: appended
+    write: append
+  - name: replaced
+    write: replace
+  - name: merged
+    write: { merge: { key: [id] } }
+  - name: versioned
+    write: { history: { key: [id] } }

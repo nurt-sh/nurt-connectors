@@ -7,6 +7,10 @@
 //! and the condition's name, with the identifiers of the schema objects the server names in
 //! fields of their own. The `DETAIL`, `HINT` and `WHERE` fields are never kept, and no driver
 //! error is attached as a cause, since its `Debug` holds them.
+//!
+//! A server's refusal of a login is worded with the role or the database the connection logs in
+//! as, parts of a connection string, whatever its class: it is described by its `SQLSTATE` and
+//! condition alone ([`Failure::Refused`]).
 
 use std::{error::Error as _, io};
 
@@ -27,6 +31,13 @@ pub(crate) const DISK_FULL: &str = "disk_full";
 pub(crate) const TOO_MANY_CONNECTIONS: &str = "too_many_connections";
 /// The code of a statement that ran longer than the session allows.
 pub(crate) const STATEMENT_TIMEOUT: &str = "statement_timeout";
+/// The code of a statement sent into a transaction an earlier error aborted, which a new
+/// transaction runs again.
+pub(crate) const TRANSACTION_ABORTED: &str = "transaction_aborted";
+/// The code of a statement its connection kept prepared that no longer fits what it was prepared
+/// against, as where a table of the destination's catalog was altered from outside: a new attempt
+/// prepares it again.
+pub(crate) const STATEMENT_STALE: &str = "statement_stale";
 /// The code of a login the server refused.
 pub(crate) const LOGIN_FAILED: &str = "login_failed";
 /// The code of a server that asked for a way of logging in the configuration does not allow.
@@ -35,31 +46,40 @@ pub(crate) const LOGIN_METHOD_REFUSED: &str = "login_method_refused";
 pub(crate) const PERMISSION_DENIED: &str = "permission_denied";
 /// The code of a server whose database stores text in an encoding other than UTF-8.
 pub(crate) const SERVER_ENCODING_UNSUPPORTED: &str = "server_encoding_unsupported";
+/// The code of a session whose bare names reach a schema other than the configured one.
+pub(crate) const SEARCH_PATH_OVERRIDDEN: &str = "search_path_overridden";
 /// The code of a database that does not exist.
 pub(crate) const DATABASE_MISSING: &str = "database_missing";
 /// The code of a schema that does not exist.
 pub(crate) const SCHEMA_MISSING: &str = "schema_missing";
 /// The code of a value the server refused, or a constraint it broke.
 pub(crate) const VALUE_REFUSED: &str = "value_refused";
+/// The code of a server that takes no write, as a standby does until it is promoted.
+pub(crate) const SERVER_READ_ONLY: &str = "server_read_only";
+/// The code of a table that a view or another object depends on, which the statement would drop.
+pub(crate) const TABLE_HAS_DEPENDENTS: &str = "table_has_dependents";
 /// The code of a server certificate that does not verify.
 pub(crate) const TLS_UNTRUSTED: &str = "tls_untrusted";
 /// The code of a server that offers no TLS where the configuration requires it.
 pub(crate) const TLS_UNAVAILABLE: &str = "tls_unavailable";
-/// The code of a TLS handshake the server ended for a reason that is not its certificate: it
-/// asks for a client certificate the configuration lacks, or shares no protocol version.
+/// The code of a TLS handshake that failed for a reason other than the server's certificate: the
+/// server refused the client's certificate, or shares no protocol version with the connector.
+///
+/// A server that asks for a certificate and is given none does not fail the handshake for it: it
+/// refuses the login where its `pg_hba.conf` needs one, `login_failed`.
 pub(crate) const TLS_HANDSHAKE_FAILED: &str = "tls_handshake_failed";
 
 /// The classes of `SQLSTATE` whose message text is kept: connection and feature conditions, the
 /// violations of constraints (their values are in `DETAIL`, which is dropped), transaction
-/// states and aborts, syntax and access rule violations, resource limits and operator
-/// interventions, and system errors.
-const TEXT_CLASSES: [&str; 11] = [
-    "08", "0A", "23", "25", "40", "42", "53", "54", "55", "57", "58",
+/// states, the objects that depend on another, aborts, syntax and access rule violations,
+/// resource limits and operator interventions, and system errors.
+const TEXT_CLASSES: [&str; 12] = [
+    "08", "0A", "23", "25", "2B", "40", "42", "53", "54", "55", "57", "58",
 ];
 
 /// The names of the conditions most often met, by `SQLSTATE`; a class's own name stands for the
 /// others.
-const CONDITIONS: [(&str, &str); 14] = [
+const CONDITIONS: [(&str, &str); 22] = [
     ("22001", "string_data_right_truncation"),
     ("22003", "numeric_value_out_of_range"),
     ("22007", "invalid_datetime_format"),
@@ -68,23 +88,41 @@ const CONDITIONS: [(&str, &str); 14] = [
     ("22021", "character_not_in_repertoire"),
     ("22P02", "invalid_text_representation"),
     ("22P05", "untranslatable_character"),
+    ("25006", "read_only_sql_transaction"),
+    ("26000", "invalid_sql_statement_name"),
     ("28000", "invalid_authorization_specification"),
     ("28P01", "invalid_password"),
+    ("2BP01", "dependent_objects_still_exist"),
     ("3D000", "invalid_catalog_name"),
     ("3F000", "invalid_schema_name"),
+    (INSUFFICIENT_PRIVILEGE, "insufficient_privilege"),
+    ("53300", "too_many_connections"),
+    ("54000", "program_limit_exceeded"),
+    ("55000", "object_not_in_prerequisite_state"),
+    ("57P03", "cannot_connect_now"),
     ("P0001", "raise_exception"),
     ("XX000", "internal_error"),
 ];
 
 /// The names of the classes.
-const CLASSES: [(&str, &str); 6] = [
+const CLASSES: [(&str, &str); 12] = [
+    ("08", "connection_exception"),
+    ("0A", "feature_not_supported"),
     ("22", "data_exception"),
     ("28", "invalid_authorization_specification"),
     ("3D", "invalid_catalog_name"),
     ("3F", "invalid_schema_name"),
+    ("42", "syntax_error_or_access_rule_violation"),
+    ("53", "insufficient_resources"),
+    ("55", "object_not_in_prerequisite_state"),
+    ("57", "operator_intervention"),
     ("P0", "plpgsql_error"),
     ("XX", "internal_error"),
 ];
+
+/// The `SQLSTATE` of a privilege the role lacks: at a login, `CONNECT` on the database, which
+/// every login needs.
+const INSUFFICIENT_PRIVILEGE: &str = "42501";
 
 /// The schema objects a server names in fields of their own, which hold identifiers and no value.
 #[derive(Clone, Copy, Debug, Default)]
@@ -105,6 +143,10 @@ pub(super) enum Failure<'a> {
         message: &'a str,
         objects: Objects<'a>,
     },
+    /// The server refused a login with an error of this `SQLSTATE`: its words name the role or
+    /// the database the connection logs in as (`too many connections for role "…"`, `permission
+    /// denied for database "…"`), which are parts of a connection string, and are never read.
+    Refused(&'a str),
     /// The connection ended, or could not be used: an I/O error, or the driver's report that it
     /// is closed.
     ///
@@ -140,6 +182,37 @@ pub(crate) fn failed(what: &'static str) -> impl Fn(Error) -> ConnectorError {
     }
 }
 
+/// Whether a statement its connection kept prepared, refused with `sqlstate`, was refused for
+/// what it was prepared against rather than for what it was asked: its rows' types are no longer
+/// those it was prepared with (`0A000`), it is gone (`26000`), or the types its values were bound
+/// as no longer fit the columns they go into, a data exception (class `22`) or `42804`, since a
+/// statement kept prepared binds only the connector's own values, which fit the types they were
+/// prepared for.
+pub(crate) fn stale(sqlstate: &str) -> bool {
+    matches!(sqlstate, "0A000" | "26000" | "42804") || class(sqlstate) == "22"
+}
+
+/// `error`, the refusal of a statement its connection kept prepared that [`stale`] says is no
+/// longer fit, as the connector's error for `what` was being done: `Transient`, coded
+/// `statement_stale`, its text as [`failed`] keeps it.
+pub(crate) fn failed_stale(what: &'static str) -> impl Fn(Error) -> ConnectorError {
+    move |error| stale_from(&failed(what)(error))
+}
+
+/// `failed`, a server's refusal of a statement its connection kept prepared, as a stale
+/// statement's error.
+pub(super) fn stale_from(failed: &ConnectorError) -> ConnectorError {
+    ConnectorError::new(
+        ConnectorErrorKind::Transient,
+        format!(
+            "{failed}: the statement was kept prepared on its connection, and no longer fits what \
+             it was prepared against, as where a table of the destination's catalog was altered; \
+             it is prepared again"
+        ),
+    )
+    .with_code(STATEMENT_STALE)
+}
+
 /// Whether `error` is the connection's: the driver's report that it is closed, or an I/O error.
 pub(super) fn lost(error: &Error) -> bool {
     error.is_closed()
@@ -167,11 +240,18 @@ fn kind_and_code(sqlstate: &str) -> (ConnectorErrorKind, Option<&'static str>) {
         ("53100", _) => (Transient, Some(DISK_FULL)),
         ("53300", _) => (Transient, Some(TOO_MANY_CONNECTIONS)),
         ("57014", _) => (Transient, Some(STATEMENT_TIMEOUT)),
+        // An earlier error is classified where it arrives, so this comes only where the driver
+        // lost that error: the transaction is dead, and a new attempt runs it again.
+        ("25P02", _) => (Transient, Some(TRANSACTION_ABORTED)),
+        ("25006", _) => (Transient, Some(SERVER_READ_ONLY)),
         (_, "28") => (Auth, Some(LOGIN_FAILED)),
-        ("42501", _) => (Config, Some(PERMISSION_DENIED)),
+        (INSUFFICIENT_PRIVILEGE, _) => (Config, Some(PERMISSION_DENIED)),
         ("3D000", _) => (Config, Some(DATABASE_MISSING)),
         ("3F000", _) => (Config, Some(SCHEMA_MISSING)),
-        (_, "22" | "23") => (Data, Some(VALUE_REFUSED)),
+        ("2BP01", _) => (Config, Some(TABLE_HAS_DEPENDENTS)),
+        // A value past a limit of Postgres's own, such as a key longer than an index's row;
+        // the rest of class 54 is what statements and schemas shape, not values.
+        ("54000", _) | (_, "22" | "23") => (Data, Some(VALUE_REFUSED)),
         _ => (Internal, None),
     }
 }
@@ -214,6 +294,19 @@ pub(super) fn classify(what: &str, failure: Failure<'_>) -> ConnectorError {
                     condition(sqlstate),
                     named_objects(objects)
                 )
+            };
+            (kind, code, text)
+        }
+        Failure::Refused(sqlstate) => {
+            let (kind, code) = kind_and_code(sqlstate);
+            let said = format!("{what}: {sqlstate} {}", condition(sqlstate));
+            let text = if sqlstate == INSUFFICIENT_PRIVILEGE {
+                format!(
+                    "{said}: the role the connection logs in as lacks CONNECT on the database: \
+                     GRANT CONNECT ON DATABASE to it"
+                )
+            } else {
+                said
             };
             (kind, code, text)
         }

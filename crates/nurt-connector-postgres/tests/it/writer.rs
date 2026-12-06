@@ -354,6 +354,12 @@ async fn a_flush_stages_all_of_its_batches_or_none() {
     let error = refused(writer.flush().await);
     assert_eq!(error.kind(), ConnectorErrorKind::Data);
     assert_eq!(error.code(), Some("text_unstorable"));
+    assert!(
+        error
+            .to_string()
+            .starts_with("table t: column \"name\", row 0: "),
+        "{error}"
+    );
     assert_eq!(loading.staged_count("t").await, 0);
     assert!(loading.recorded().await.is_empty());
 }
@@ -649,6 +655,110 @@ async fn a_table_another_pipeline_owns_has_no_writer() {
     };
     assert_eq!(error.kind(), ConnectorErrorKind::Config);
     assert_eq!(error.code(), Some("table_owned"));
+}
+
+#[tokio::test]
+async fn a_merged_table_a_publication_takes_without_an_identity_has_no_writer() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut loading = Loading::new(postgres, |_| {}).await;
+    let mut keyed = table("keyed");
+    keyed.merge = Some(MergeKey {
+        columns: vec!["id".into()],
+        seq: "seq".into(),
+        root: None,
+        changes: None,
+        history: None,
+    });
+    let columns = [("id", LogicalType::Int32), ("seq", LogicalType::Binary)];
+    loading.create(&keyed, &columns).await;
+    drop(loading.writer(&keyed).await);
+    let admin = loading.database.admin().await;
+    // Made after the session opened: the table has the identity of one a database made before
+    // holds, which the next open gives it one in place of, so it is refused as retryable.
+    admin
+        .batch_execute(
+            "ALTER TABLE keyed REPLICA IDENTITY DEFAULT; \
+             CREATE PUBLICATION named FOR TABLE keyed WITH (publish = 'delete')",
+        )
+        .await
+        .expect("the publication is made");
+    let Err(pending) = loading.opened.session.writer(&keyed).await else {
+        panic!("the table is published without an identity");
+    };
+    assert_eq!(
+        (pending.kind(), pending.code()),
+        (ConnectorErrorKind::Transient, Some("identity_pending")),
+        "{pending}"
+    );
+    // With the statement that gives it one now, which waits for the lock where an open does not.
+    let remedy = "ALTER TABLE \"public\".\"keyed\" REPLICA IDENTITY FULL";
+    for named in ["\"named\"", remedy] {
+        assert!(pending.to_string().contains(named), "{named}: {pending}");
+    }
+    // One a user took is refused for good, with the statement that gives it one.
+    admin
+        .batch_execute("ALTER TABLE keyed REPLICA IDENTITY NOTHING")
+        .await
+        .expect("the identity is taken");
+    let Err(taken) = loading.opened.session.writer(&keyed).await else {
+        panic!("the table is published without an identity");
+    };
+    assert_eq!(
+        (taken.kind(), taken.code()),
+        (
+            ConnectorErrorKind::Config,
+            Some("publication_needs_identity")
+        ),
+        "{taken}"
+    );
+    let statement = "ALTER TABLE \"public\".\"keyed\" REPLICA IDENTITY FULL";
+    assert!(taken.to_string().contains(statement), "{taken}");
+}
+
+#[tokio::test]
+async fn a_merged_table_made_again_as_partitioned_is_refused_for_good() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut loading = Loading::new(postgres, |_| {}).await;
+    let mut keyed = table("keyed");
+    keyed.merge = Some(MergeKey {
+        columns: vec!["id".into()],
+        seq: "seq".into(),
+        root: None,
+        changes: None,
+        history: None,
+    });
+    let columns = [("id", LogicalType::Int32), ("seq", LogicalType::Binary)];
+    loading.create(&keyed, &columns).await;
+    drop(loading.writer(&keyed).await);
+    // A user made it again, partitioned, with the default identity and no key, which no open
+    // gives an identity: only an ordinary table is given one.
+    loading
+        .database
+        .admin()
+        .await
+        .batch_execute(
+            "CREATE TABLE parted (LIKE keyed) PARTITION BY RANGE (id); \
+             DROP TABLE keyed; \
+             ALTER TABLE parted RENAME TO keyed; \
+             CREATE PUBLICATION named FOR TABLE keyed WITH (publish = 'delete')",
+        )
+        .await
+        .expect("the table is made again");
+    let Err(refused) = loading.opened.session.writer(&keyed).await else {
+        panic!("the table is published without an identity");
+    };
+    assert_eq!(
+        (refused.kind(), refused.code()),
+        (
+            ConnectorErrorKind::Config,
+            Some("publication_needs_identity")
+        ),
+        "{refused}"
+    );
 }
 
 #[tokio::test]

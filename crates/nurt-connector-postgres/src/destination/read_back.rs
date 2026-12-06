@@ -18,10 +18,10 @@ use nurt_connector::sqlgen::{Column, SqlDialect as _, SqlPlanner};
 use nurt_connector::{ConnectorError, ConnectorErrorKind, PublishedRows, Result};
 use tokio_postgres::IsolationLevel;
 
-use super::database::columns;
+use super::database::{Tx, columns};
 use super::dialect::Postgres;
 use super::session::owners;
-use crate::connect::{Dialer, Purpose, failed};
+use crate::connect::{Dialer, Purpose, Statements, failed};
 use crate::types::{Decoder, Native, declared};
 
 /// The most rows a batch read back holds.
@@ -43,12 +43,14 @@ pub(super) async fn published(
 ) -> Result<()> {
     planner.named(table)?;
     let mut client = dialer.dial(&reading(schema)).await?;
-    let tx = client
+    let transaction = client
         .build_transaction()
         .isolation_level(IsolationLevel::RepeatableRead)
         .start()
         .await
         .map_err(failed("starting a read"))?;
+    let kept = Statements::default();
+    let tx = Tx::new(transaction, &kept);
     let Some(name) = owners::published(&tx, planner, table).await? else {
         return Ok(());
     };

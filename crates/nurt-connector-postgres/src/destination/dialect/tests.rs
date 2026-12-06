@@ -38,8 +38,10 @@ fn the_dialect_says_how_postgres_writes() {
     assert!(dialect.transactional_ddl());
     assert_eq!(dialect.max_identifier(), Some(63));
     assert_eq!(dialect.max_params(), 65_535);
+    assert_eq!(dialect.max_columns(), 1_664);
     assert_eq!(dialect.value_at(), ValueAt::NthValue);
     // What the dialect leaves to the planner's defaults.
+    assert_eq!(dialect.max_windows(), Some(64));
     assert_eq!(dialect.quote("a\"b"), "\"a\"\"b\"");
     assert_eq!(dialect.folds("MixedCase"), "MixedCase");
     assert_eq!(dialect.lock_clause(), " FOR UPDATE");
@@ -349,8 +351,13 @@ fn only_exact_widenings_are_planned() {
 #[test]
 fn a_name_under_pg_is_reserved() {
     let dialect = Postgres::default();
-    for name in ["pg_", "pg_x", "pg_catalog", "PG_x", "Pg_x", "pG_X", "pg_é"] {
+    for name in ["pg_", "pg_x", "pg_catalog", "pg_é"] {
         assert!(dialect.reserves_table(name), "{name}");
+    }
+    // Postgres's own relations are named in lower case, and a quoted name compares with its case,
+    // as the engine compares the prefix it escapes.
+    for name in ["PG_x", "Pg_x", "pG_X", "PG_Accounts"] {
+        assert!(!dialect.reserves_table(name), "{name}");
     }
     // Postgres cuts a name past 63 bytes, so two such names may be one.
     assert!(!dialect.reserves_table(&"a".repeat(63)));
@@ -393,5 +400,42 @@ fn the_catalog_queries_bind_names_and_qualify_every_object() {
             assert!(sql.contains("$1"), "{sql}");
             assert!(!sql.contains("$2"), "{sql}");
         }
+        let both = dialect.columns_of([name, "other"]);
+        let bound = [name, "other"].map(|bound| SqlValue::Text(bound.to_owned()));
+        assert_eq!(both.params, bound);
+        assert_carries_no_chosen_text(&both.sql, name);
+        assert!(
+            both.sql.contains("$1") && both.sql.contains("$2"),
+            "{both:?}"
+        );
+        assert!(!both.sql.contains("$3"), "{both:?}");
     }
+}
+
+#[test]
+fn a_table_the_planner_creates_takes_all_its_columns_as_its_identity() {
+    let dialect = Postgres::default();
+    // The table as the planner names it, quoted or not.
+    assert_eq!(
+        dialect.identify("\"a\"\"b\"").as_deref(),
+        Some("ALTER TABLE \"a\"\"b\" REPLICA IDENTITY FULL")
+    );
+    assert_eq!(
+        dialect.identify("_nurt_segments").as_deref(),
+        Some("ALTER TABLE _nurt_segments REPLICA IDENTITY FULL")
+    );
+}
+
+#[test]
+fn the_tables_without_an_identity_are_read_from_the_catalog_alone() {
+    let unidentified = Postgres::default()
+        .unidentified()
+        .expect("a query of the tables without an identity");
+    assert_eq!(unidentified.params, []);
+    assert_carries_no_chosen_text(&unidentified.sql, "_nurt_segments");
+    assert!(
+        !unidentified.sql.contains("pg_publication"),
+        "{}",
+        unidentified.sql
+    );
 }

@@ -1,8 +1,21 @@
+# Both phases of a mutant's run, the build and the tests, build under the `mutants` profile, where
+# a flag after `--` would reach the tests' alone and have each mutant compile twice. That is
+# cargo's profile; nextest's of the same name, which bounds each test and leaves the fault tests
+# out, is named after `--` by the recipes.
+test_tool = "nextest"
+profile = "mutants"
 # The testkit is test infrastructure, as the engine's `nurt-sim` is, and not code that ships. Run
 # against the one server `just mutants-diff` starts, its own start-up, clean-up and refusals are
 # never reached, and a mutant that has `Postgres::shared` find no server makes every test that
 # needs one return early and pass: there is no behaviour the tests could hold it to.
-exclude_globs = ["crates/connectors-testkit/**"]
+#
+# So is the panicking binary, which only the secret scan spawns, to make a connector panic: its
+# destination is the shipped one, which the tests hold, and a mutant of its wrapper, as a check
+# that answers success without asking, changes what the scan reads, not what a connector does.
+exclude_globs = [
+  "crates/connectors-testkit/**",
+  "crates/nurt-connector-postgres/tests/bin/panicking.rs",
+]
 # Every feature, as `just test` builds: code behind one, as the read-back behind `certify`, is
 # mutated whatever the build, and a mutant in code the build left out would pass every test.
 all_features = true

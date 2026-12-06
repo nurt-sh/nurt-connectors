@@ -14,13 +14,14 @@ use crate::JsonColumn;
 use crate::connect::tests::server as connect_server;
 
 /// A database of its own, as the role a destination logs in as, and a superuser's client of it for
-/// the setup a destination's role cannot make.
-async fn fixture() -> Option<(Client, Client)> {
+/// the setup a destination's role cannot make, with the database, which goes as it does.
+async fn fixture() -> Option<(Client, Client, Database)> {
     let server = Server::shared().await?;
     let database: Database = server.database().await;
     Some((
         connect_server::connected(&database).await,
         database.admin().await,
+        database,
     ))
 }
 
@@ -60,14 +61,13 @@ fn decimal(precision: u8, scale: u8) -> LogicalType {
 
 #[tokio::test]
 async fn the_catalog_is_created() {
-    let Some((client, admin)) = fixture().await else {
+    let Some((client, admin, _database)) = fixture().await else {
         return;
     };
     let planner = SqlPlanner::try_new(Postgres::default()).expect("a planner");
-    let bootstrap = planner.bootstrap();
-    run_all(&client, &bootstrap).await;
-    // Again, as every open of a pipeline runs it.
-    run_all(&client, &bootstrap).await;
+    run_all(&client, &planner.bootstrap(&[])).await;
+    // Again, as every open of a pipeline runs it, told the catalog stands.
+    run_all(&client, &planner.bootstrap(&planner.catalog())).await;
     let found = admin
         .query(
             "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = 'public' \
@@ -121,7 +121,7 @@ fn native_types() -> Vec<LogicalType> {
 
 #[tokio::test]
 async fn columns_are_listed_as_declared() {
-    let Some((client, admin)) = fixture().await else {
+    let Some((client, admin, _database)) = fixture().await else {
         return;
     };
     let types = native_types();
@@ -173,7 +173,7 @@ async fn columns_are_listed_as_declared() {
 
 #[tokio::test]
 async fn a_table_lists_its_columns_whatever_kind_it_is() {
-    let Some((client, admin)) = fixture().await else {
+    let Some((client, admin, _database)) = fixture().await else {
         return;
     };
     let dialect = Postgres::default();
@@ -209,7 +209,7 @@ async fn a_table_lists_its_columns_whatever_kind_it_is() {
 
 #[tokio::test]
 async fn a_name_resolves_to_whatever_holds_it() {
-    let Some((client, admin)) = fixture().await else {
+    let Some((client, admin, _database)) = fixture().await else {
         return;
     };
     let dialect = Postgres::default();
@@ -258,7 +258,7 @@ async fn a_name_resolves_to_whatever_holds_it() {
 
 #[tokio::test]
 async fn odd_names_are_quoted_whole() {
-    let Some((client, _)) = fixture().await else {
+    let Some((client, _, _database)) = fixture().await else {
         return;
     };
     let dialect = Postgres::default();
@@ -366,7 +366,7 @@ const PAIRS: [(&str, &str); 10] = [
 
 #[tokio::test]
 async fn a_widen_keeps_every_value() {
-    let Some((client, admin)) = fixture().await else {
+    let Some((client, admin, _database)) = fixture().await else {
         return;
     };
     let dialect = Postgres::default();
@@ -422,7 +422,7 @@ async fn a_widen_keeps_every_value() {
 
 #[tokio::test]
 async fn the_array_type_made_beside_a_table_does_not_take_its_name() {
-    let Some((client, _)) = fixture().await else {
+    let Some((client, _, _database)) = fixture().await else {
         return;
     };
     let dialect = Postgres::default();
@@ -439,4 +439,49 @@ async fn the_array_type_made_beside_a_table_does_not_take_its_name() {
         .expect("a table of the array type's name");
     assert_eq!(answers(&client, &dialect.resolves("_x")).await, [["_x"]]);
     assert_eq!(answers(&client, &dialect.resolves("x")).await, [["x"]]);
+}
+
+#[tokio::test]
+async fn the_tables_without_an_identity_are_those_of_the_schema_with_no_key_or_one_given() {
+    let Some((client, admin, _database)) = fixture().await else {
+        return;
+    };
+    admin
+        .batch_execute(
+            "CREATE TABLE keyless (id bigint NOT NULL); \
+             CREATE TABLE \"Odd name\" (id bigint); \
+             CREATE TABLE keyed (id bigint PRIMARY KEY); \
+             CREATE TABLE whole (id bigint); \
+             ALTER TABLE whole REPLICA IDENTITY FULL; \
+             CREATE TABLE nothing (id bigint); \
+             ALTER TABLE nothing REPLICA IDENTITY NOTHING; \
+             CREATE TABLE indexed (id bigint NOT NULL); \
+             CREATE UNIQUE INDEX indexed_id ON indexed (id); \
+             ALTER TABLE indexed REPLICA IDENTITY USING INDEX indexed_id; \
+             CREATE VIEW viewed AS SELECT id FROM keyless; \
+             CREATE MATERIALIZED VIEW materialized AS SELECT id FROM keyless; \
+             CREATE TABLE parted (id bigint) PARTITION BY RANGE (id); \
+             CREATE SEQUENCE sequenced; \
+             CREATE SCHEMA other; \
+             CREATE TABLE other.elsewhere (id bigint)",
+        )
+        .await
+        .expect("the setup");
+    let unidentified = Postgres::default()
+        .unidentified()
+        .expect("a query of the tables without an identity");
+    // Each a name, as text.
+    let mut found = answers(&client, &unidentified).await;
+    found.sort();
+    assert_eq!(found, [["Odd name"], ["keyless"]]);
+    // A table given an identity is none of them.
+    admin
+        .batch_execute(
+            "ALTER TABLE keyless REPLICA IDENTITY FULL; \
+             ALTER TABLE \"Odd name\" ADD PRIMARY KEY (id)",
+        )
+        .await
+        .expect("both are given an identity");
+    let found = answers(&client, &unidentified).await;
+    assert!(found.is_empty(), "{found:?}");
 }

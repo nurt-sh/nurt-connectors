@@ -9,6 +9,8 @@ use super::{
     fixtures::{KEYED, ORDERS, database, generation, key, table},
     session::Session,
 };
+use crate::connect::Statements;
+use crate::destination::database::Tx;
 
 const KEYED_NAMES: [&str; 3] = ["id", "name", "seq"];
 
@@ -177,8 +179,13 @@ async fn abandoned(session: &mut Session, orders: &nurt_connector::TableRef) {
 async fn released(database: &Database) {
     let mut session = Session::open(database, "mine").await;
     let staging = session.staging("orders");
-    let tx = session.client.transaction().await.expect("a transaction");
-    tx.batch_execute(&format!("DROP TABLE {staging}"))
+    let kept = Statements::default();
+    let tx = Tx::new(
+        session.client.transaction().await.expect("a transaction"),
+        &kept,
+    );
+    tx.transaction()
+        .batch_execute(&format!("DROP TABLE {staging}"))
         .await
         .expect("a drop");
     tx.commit().await.expect("the drop commits");
@@ -233,6 +240,14 @@ async fn dropped(database: &Database, theirs: &mut Session) {
     let (tombstones, generation_table) = tables_beside_their_tables(&mut owner).await;
     assert!(owner.exists(&tombstones).await);
     assert!(owner.exists(&generation_table).await);
+    // A generation no row reached was never made: finishing it empties the table it replaces,
+    // and its tombstones, each by a delete with no condition.
+    let mut emptied = owner.meta(&[]);
+    emptied.finish_generations = vec![(table("ledger", None).path, GenerationId(9))];
+    owner.commit(&emptied).await;
+    assert!(owner.select("SELECT id FROM ledger").await.is_empty());
+    let buried = format!("SELECT 1 FROM \"{tombstones}\"");
+    assert!(owner.select(&buried).await.is_empty());
     let mut meta = owner.meta(&[]);
     meta.drop_tables = vec!["ledger".into(), "sets".into()];
     owner.commit(&meta).await;

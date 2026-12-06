@@ -248,6 +248,7 @@ no history. In addition:
 
 Google's rule is to use the codebase's framework. In nurt that is `#[test]` and
 `#[tokio::test(start_paused = true)]` for anything that waits, `proptest` for law-like code,
-`nurt_sim::for_each_seed` for simulation, `nurt_testkit::cancel::at_every_point` for cancellation,
-and `insta` for output a person reads, all run under nextest (CONTRIBUTING.md § Tests). Tests may
+`nurt_sim::for_each_seed` for simulation, `nurt_testkit::cancel::at_every_point` for cancellation
+(`at_every_wait`, on the real clock, where the call waits on a peer off its runtime), and `insta`
+for output a person reads, all run under nextest (CONTRIBUTING.md § Tests). Tests may
 `unwrap` and print (`clippy.toml`).

@@ -1,4 +1,5 @@
-//! What the fuzz targets reach: binary `COPY` decoding and the configuration's resolution.
+//! What the fuzz targets reach: binary `COPY` decoding, the configuration's resolution and the
+//! login inspector.
 //!
 //! Built only with the `fuzzing` feature, and not a surface to rely on.
 
@@ -13,6 +14,7 @@ use bytes::Bytes;
 use nurt_connector::ConnectorError;
 
 use crate::ConnectionConfig;
+use crate::connect::login::{Allowed, Follower, Method, Progress, Stop};
 use crate::types;
 
 /// A column type Postgres stores, as `format_type` prints it.
@@ -61,4 +63,59 @@ impl Decoder {
 /// Resolves `config` to the connection it names, which is not shown: only whether it does.
 pub fn resolve(config: &ConnectionConfig) -> Result<(), ConnectorError> {
     config.resolved().map(|_target| ())
+}
+
+/// What the inspector of a login answers after some of the server's bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// The login has not ended.
+    Following,
+    /// `AuthenticationOk` went by.
+    Done,
+    /// The server asked for cleartext, which is not allowed: the connection ends.
+    CleartextRefused,
+    /// The server asked for MD5, which is not allowed: the connection ends.
+    Md5Refused,
+    /// The server's messages are not the protocol's: the connection ends.
+    Malformed,
+}
+
+impl Verdict {
+    /// Whether the connection ended.
+    pub fn ends_the_connection(self) -> bool {
+        !matches!(self, Self::Following | Self::Done)
+    }
+}
+
+/// The inspector that follows the server's side of a login, as the stream wrapper runs it.
+#[derive(Debug)]
+pub struct Inspector {
+    follower: Follower,
+    allowed: Allowed,
+}
+
+impl Inspector {
+    /// An inspector under what the configuration allows.
+    pub fn new(cleartext: bool, md5: bool) -> Self {
+        Self {
+            follower: Follower::default(),
+            allowed: Allowed { cleartext, md5 },
+        }
+    }
+
+    /// Takes the next bytes the server sent.
+    pub fn follow(&mut self, bytes: &[u8]) -> Verdict {
+        match self.follower.follow(bytes, self.allowed) {
+            Ok(Progress::Following) => Verdict::Following,
+            Ok(Progress::Done) => Verdict::Done,
+            Err(Stop::Refused(Method::Cleartext)) => Verdict::CleartextRefused,
+            Err(Stop::Refused(Method::Md5)) => Verdict::Md5Refused,
+            Err(Stop::Malformed) => Verdict::Malformed,
+        }
+    }
+
+    /// Whether the server has asked for a password, in any way.
+    pub fn asked_for_password(&self) -> bool {
+        self.follower.asked_for_password()
+    }
 }

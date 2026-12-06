@@ -1,0 +1,812 @@
+//! The secret scan: a password, a whole `dsn` and a client key planted at every boundary the
+//! destination fails or reports at, and none of them, nor the `dsn`'s user, host or database, in
+//! anything the connector or the engine says there, in any form the engine's own scan looks for.
+//!
+//! The forms are the engine's: `nurt_testkit::secrets::{forms, leaks}`, public, reused as they
+//! are. Each value is planted twice: by a reference the host resolves, as an operator plants a
+//! secret, and written out, where nothing knows it is one and nothing scrubs it, so what is found
+//! is what was said. What is read at each boundary: the error, as `Display` and `Debug` down its
+//! causes and as its report in JSON; a run's report in JSON and its events, a line of JSON each;
+//! a certification's report, plain and in JSON; and everything the process traces at every level
+//! and logs, the driver's log among it, from the scan's start to its end, which holds what a host
+//! logs of a spawned connector's standard error: a binary of the tests' own, which panics once
+//! its session is open, is spawned so that its panic, written there, is heard and read.
+
+mod panicking;
+mod planted;
+mod sink;
+
+use std::env;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use connectors_testkit::{Cut, Database, Postgres, Proxy};
+use nurt::{
+    Commit, Connector, Event, EventKind, Host, Outcome, Pipeline, PipelineBuilder, Retry,
+    RunStatus, Side, Stream, WriteMode,
+};
+use nurt_certify::{Target, Unprobed, Verdict};
+use nurt_connector::{ConnectorId, Role};
+use nurt_connector_postgres::PostgresDestination;
+use nurt_connector_reference::GeneratorSource;
+use nurt_testkit::secrets::{forms, leaks};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use self::panicking::Panicking;
+use self::planted::{Plant, Planted, Scanned};
+use self::sink::{Heard, Watched};
+use super::loads::{generator, within};
+
+/// The id the destination answers to, in process and from its binary.
+const ID: &str = "sh.nurt.postgres";
+
+/// The shipped binary, as the test build builds it.
+const SHIPPED: &str = env!("CARGO_BIN_EXE_nurt-connector-postgres");
+
+/// The binary that panics once its session is open, built with the `panicking` feature alone.
+const PANICKING: &str = env!("CARGO_BIN_EXE_nurt-connector-postgres-panicking");
+
+/// What starts the panicking binary's panic, as the binary writes it: text found nowhere else,
+/// which the scan must hear its host log, so it is seen to read a connector's standard error.
+const SPAWNED_PANIC: &str = "canary-spawned-panic-said-4c8e";
+
+/// How long the drain of a spawned connector's standard error is given, once the connector has
+/// ended, to read the pipe's end and log what was left in it.
+///
+/// A wait in place of a signal: the host says nothing once it has drained a connector's
+/// standard error, so a leak written as a connector exits and logged after this would be missed.
+/// The engine is to say when it has drained one (engine issue pending), and this wait then waits
+/// for that.
+const DRAINED: Duration = Duration::from_millis(200);
+
+/// A schema of text found nowhere else, which the connector names on purpose where it is
+/// missing: the scan must find it where it is said, so it is seen to look there.
+const SCHEMA: &str = "canary_schema_5e2b";
+
+/// The pipeline's name, of text found nowhere else, which every event of a run and the engine's
+/// span of a run name on purpose: the scan must find it where it is said, so it is seen to look
+/// there.
+const PIPELINE: &str = "canary-pipeline-3b9d";
+
+/// The seed of the generated rows.
+const SEED: u64 = 17;
+
+/// Both ways a value is planted.
+const PLANTS: [Plant; 2] = [Plant::Referenced, Plant::WrittenOut];
+
+/// What one boundary said: each text, by where it was said, and what the process traced and
+/// logged as it was crossed.
+struct Said {
+    boundary: String,
+    texts: Vec<(&'static str, String)>,
+    heard: Heard,
+}
+
+impl Said {
+    /// The text said at `place`.
+    fn at(&self, place: &str) -> &str {
+        let found = self.texts.iter().find(|(at, _)| *at == place);
+        found.map_or("", |(_, text)| text)
+    }
+}
+
+/// Every text `error` holds, its own and each cause's, as `Display` and `Debug`; and its report
+/// as JSON.
+fn error_texts(error: &nurt::Error) -> Vec<(&'static str, String)> {
+    let mut chain = format!("{error} {error:?}");
+    let mut cause = std::error::Error::source(error);
+    while let Some(error) = cause {
+        write!(chain, " {error} {error:?}").expect("a string takes what is written");
+        cause = error.source();
+    }
+    let report = serde_json::to_string(&error.report()).expect("an error's report serializes");
+    vec![("error", chain), ("error report", report)]
+}
+
+/// What a run said: its error, its report as JSON and in `Debug`, and each event it `told` as a
+/// line of JSON.
+fn run_texts(outcome: &Outcome, told: &[Event]) -> Vec<(&'static str, String)> {
+    let mut texts = outcome.error.as_ref().map(error_texts).unwrap_or_default();
+    let report = serde_json::to_string(&outcome.report).expect("a report serializes");
+    texts.push(("report", report));
+    texts.push(("report in Debug", format!("{:?}", outcome.report)));
+    let mut events = String::new();
+    for event in told {
+        let line = serde_json::to_string(event).expect("an event serializes");
+        writeln!(events, "{line}").expect("a string takes what is written");
+    }
+    texts.push(("events", events));
+    texts
+}
+
+/// A host running the generator and the destination in process, the destination with a panic
+/// injected beside it, resolving references from the planted store.
+fn in_process(planted: &Planted) -> Host {
+    Host::new()
+        .source::<GeneratorSource>()
+        .destination::<PostgresDestination>()
+        .destination::<Panicking>()
+        .secret_store(planted.vault())
+}
+
+/// A directory holding the binary `built` alone, under the name a host finds it by, `name`: no
+/// process but those the scan spawns runs from it.
+fn found(built: &str, name: &str) -> TempDir {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    std::fs::copy(built, directory.path().join(name)).expect("the binary is copied");
+    directory
+}
+
+/// Whether a process runs a binary from one of `directories`: any process, as Linux's `/proc`
+/// lists them, whoever started it.
+#[cfg(target_os = "linux")]
+fn running_from(directories: &[&Path]) -> bool {
+    let processes = std::fs::read_dir("/proc").expect("the system lists its processes");
+    processes.flatten().any(|process| {
+        let binary = std::fs::read_link(process.path().join("exe"));
+        binary.is_ok_and(|binary| directories.iter().any(|dir| binary.starts_with(dir)))
+    })
+}
+
+/// Whether a connector this process spawned has not been seen to end, as its host lists them:
+/// where no `/proc` lists every process, the scan sees only those the host and certification
+/// spawned, each through `nurt_host`, which are every one it spawns, and not where they run from.
+#[cfg(not(target_os = "linux"))]
+fn running_from(_: &[&Path]) -> bool {
+    !nurt_host::spawned().is_empty()
+}
+
+/// What was heard once every connector the scan spawned from `directories` has ended and its
+/// standard error was drained: what a connector writes as it exits is heard there.
+async fn after_every_boundary(directories: &[&Path]) -> Said {
+    for _ in 0..1_000 {
+        if !running_from(directories) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        !running_from(directories),
+        "a spawned connector outlives the scan"
+    );
+    tokio::time::sleep(DRAINED).await;
+    Said {
+        boundary: "after every boundary, every spawned connector ended".to_owned(),
+        texts: Vec::new(),
+        heard: sink::finish(),
+    }
+}
+
+/// A host running the generator in process and spawning a binary from `found`, trusted,
+/// resolving references from the planted store.
+fn spawning(planted: &Planted, found: &Path) -> Host {
+    Host::new()
+        .source::<GeneratorSource>()
+        .trust_binaries()
+        .connectors(found)
+        .secret_store(planted.vault())
+}
+
+/// A pipeline of `rows` generated rows merged into the destination `id` configured by `config`.
+fn merging(id: &str, config: Value, rows: u64) -> PipelineBuilder {
+    let destination = Side::new(Connector::new(id)).config(config);
+    Pipeline::builder(PIPELINE, generator(SEED, &[("events", rows)]), destination)
+        .stream(Stream::new("events").write(WriteMode::merge(["id"])))
+}
+
+/// Builds a pipeline into `config` on `host`, which fails, coded `code`, as its destination is
+/// placed or checked: what it said.
+async fn failed(host: &Host, boundary: String, config: Value, code: &str) -> Said {
+    let (built, heard) = sink::hearing(within(merging(ID, config, 10).build(host))).await;
+    let Err(error) = built else {
+        panic!("{boundary}: the pipeline builds");
+    };
+    assert_eq!(error.connector_code(), Some(code), "{boundary}: {error}");
+    Said {
+        boundary,
+        texts: error_texts(&error),
+        heard,
+    }
+}
+
+/// Builds `builder` on `host` and runs it to its end, telling `told` each event as it comes:
+/// how it ended, and every event.
+async fn ran(
+    host: &Host,
+    builder: PipelineBuilder,
+    mut told: impl FnMut(&Event),
+) -> (Outcome, Vec<Event>) {
+    let pipeline = within(builder.build(host))
+        .await
+        .expect("the pipeline builds");
+    let running = pipeline.start();
+    let mut events = running.events();
+    let telling = async {
+        let mut all = Vec::new();
+        while let Some(event) = events.next().await {
+            let event = event.expect("no event is missed");
+            told(&event);
+            all.push(event);
+        }
+        all
+    };
+    tokio::join!(within(running), telling)
+}
+
+/// A refusal of a configuration: what it refuses, the code it is refused with, and the
+/// configuration.
+type Refusal = (&'static str, &'static str, Value);
+
+/// The configuration by the planted `dsn` named `dsn`, its `field` set to `value`.
+fn by(planted: &Planted, plant: Plant, dsn: &str, (field, value): (&str, Value)) -> Value {
+    let mut config = planted.by_dsn(dsn, plant);
+    config[field] = value;
+    config
+}
+
+/// Each refusal the connector makes of a configuration it read, of how it reaches the server and
+/// where, its values planted as `plant` puts them.
+fn refusals(planted: &Planted, plant: Plant) -> Vec<Refusal> {
+    let secret = |name: &str| planted.secret(name, plant);
+    let tls = |mode: &str| ("tls", planted.tls(mode, plant));
+    let mut fields = planted.by_fields(plant);
+    fields["dsn"] = secret("dsn");
+    let mut material = by(planted, plant, "dsn", tls("disable"));
+    material["allow_plaintext"] = json!(true);
+    let no_host = json!({ "user": planted.user, "password": secret("password") });
+    let ambiguous = "connection_ambiguous";
+    let mut refusals = vec![
+        ("a dsn beside fields", ambiguous, fields),
+        (
+            "a dsn weaker than tls.mode",
+            ambiguous,
+            by(planted, plant, "dsn_weak", tls("verify-full")),
+        ),
+        (
+            "a CA that require ignores",
+            ambiguous,
+            by(planted, plant, "dsn", tls("require")),
+        ),
+        ("TLS material without TLS", ambiguous, material),
+        ("no host", "connection_missing", no_host),
+        (
+            "a reserved schema",
+            "schema_reserved",
+            by(planted, plant, "dsn", ("schema", json!("pg_canary"))),
+        ),
+    ];
+    refusals.extend(tls_refusals(planted, plant));
+    for name in [
+        "dsn_scheme",
+        "dsn_parameter",
+        "dsn_sslmode",
+        "dsn_fragment",
+        "dsn_hostless",
+        "dsn_slash",
+        "dsn_port",
+        "dsn_escape",
+    ] {
+        refusals.push((name, "dsn_invalid", planted.by_dsn(name, plant)));
+    }
+    refusals
+}
+
+/// Each refusal the connector makes of a configuration's TLS, its values planted as `plant` puts
+/// them.
+fn tls_refusals(planted: &Planted, plant: Plant) -> Vec<Refusal> {
+    let tls = |value: Value| by(planted, plant, "dsn", ("tls", value));
+    let keyed = |key: &str| {
+        let mut keyed = planted.tls("verify-ca", plant);
+        keyed["client_key"] = planted.secret(key, plant);
+        tls(keyed)
+    };
+    let unkeyed = json!({ "client_key": planted.secret("key", plant) });
+    let invalid = "tls_material_invalid";
+    vec![
+        (
+            "plaintext not allowed",
+            "plaintext_refused",
+            tls(json!({ "mode": "disable" })),
+        ),
+        (
+            "a key without its certificate",
+            "client_identity_incomplete",
+            tls(unkeyed),
+        ),
+        ("a key that is not PEM", invalid, keyed("key_unended")),
+        ("a key that is no key", invalid, keyed("key_garbled")),
+    ]
+}
+
+/// Each configuration the engine refuses as it reads it for the connector, a planted value where
+/// a field holds what is not its type: words of the engine's, whose values serde quotes.
+fn misread(planted: &Planted, plant: Plant) -> Vec<Refusal> {
+    let password = planted.secret("password", plant);
+    let dsn = planted.secret("dsn", plant);
+    let fields = [
+        ("a port of text", "port", password.clone()),
+        ("a TLS mode of no name", "tls", json!({ "mode": password })),
+        (
+            "a timeout of no duration",
+            "timeouts",
+            json!({ "connect": password }),
+        ),
+        (
+            "a channel binding of no name",
+            "login",
+            json!({ "channel_binding": password }),
+        ),
+        ("a JSON column of no type", "json", password.clone()),
+        ("writers of text", "writers", password.clone()),
+        ("plaintext of text", "allow_plaintext", password.clone()),
+        ("a field of no name", "passwd", password),
+        ("a dsn in a list", "dsn", json!([dsn])),
+        ("a dsn in an object", "dsn", json!({ "value": dsn })),
+        ("TLS of text", "tls", planted.secret("key", plant)),
+    ];
+    let misread = fields.into_iter().map(|(what, field, value)| {
+        let mut config = planted.by_dsn("dsn", plant);
+        config[field] = value;
+        (what, "config_invalid", config)
+    });
+    misread.collect()
+}
+
+/// Every refusal of a configuration, in process and spawned, each way a value is planted.
+async fn refused(planted: &Planted, hosts: &[(&str, Host)]) -> Vec<Said> {
+    let mut said = Vec::new();
+    for (placed, host) in hosts {
+        for plant in PLANTS {
+            let all = refusals(planted, plant).into_iter();
+            for (refusal, code, config) in all.chain(misread(planted, plant)) {
+                let boundary = format!("a configuration refused, {refusal}, {placed}, {plant:?}");
+                said.push(failed(host, boundary, config, code).await);
+            }
+        }
+    }
+    said
+}
+
+/// The login the server refuses, the role's password not the planted one: by the `dsn` and by
+/// fields, in process and spawned.
+async fn login_failed(planted: &Planted, hosts: &[(&str, Host)]) -> Vec<Said> {
+    let mut said = Vec::new();
+    for (placed, host) in hosts {
+        for plant in PLANTS {
+            for (by, config) in [
+                ("by the dsn", planted.by_dsn("dsn", plant)),
+                ("by fields", planted.by_fields(plant)),
+            ] {
+                let boundary = format!("a failed login {by}, {placed}, {plant:?}");
+                said.push(failed(host, boundary, config, "login_failed").await);
+            }
+        }
+    }
+    said
+}
+
+/// A TLS handshake that fails, the server's certificate not for the planted host, and checks
+/// that fail once logged in: a schema that is missing, named in what is said as the connector
+/// names it, and one the role may not create in.
+async fn checks_failed(planted: &Planted, host: &Host) -> Vec<Said> {
+    let mut said = Vec::new();
+    for plant in PLANTS {
+        let tls = planted.tls("verify-full", plant);
+        let untrusted = json!({ "dsn": planted.secret("dsn", plant), "tls": tls });
+        let schema = |name: &str| {
+            let mut config = planted.by_dsn("dsn", plant);
+            config["schema"] = json!(name);
+            config
+        };
+        for (boundary, config, code) in [
+            ("a TLS failure", untrusted, "tls_untrusted"),
+            (
+                "a check of a missing schema",
+                schema(SCHEMA),
+                "schema_missing",
+            ),
+            (
+                "a check of a schema the role may not create in",
+                schema(planted.locked),
+                "permission_denied",
+            ),
+        ] {
+            let boundary = format!("{boundary}, in process, {plant:?}");
+            said.push(failed(host, boundary, config, code).await);
+        }
+    }
+    let missing = said
+        .iter()
+        .filter(|said| said.boundary.contains("missing schema"));
+    for said in missing {
+        let boundary = &said.boundary;
+        for place in ["error", "error report"] {
+            assert!(
+                said.at(place).contains(SCHEMA),
+                "{boundary}: the scan reads no {place}"
+            );
+        }
+        let heard = said
+            .heard
+            .found
+            .iter()
+            .any(|(name, _)| name == "the schema");
+        assert!(heard, "{boundary}: the scan hears no log");
+    }
+    said
+}
+
+/// A check that fails as the role may not connect to the database, which the server words with
+/// the database's name.
+async fn unconnectable(planted: &Planted, host: &Host) -> Vec<Said> {
+    let mut said = Vec::new();
+    for plant in PLANTS {
+        let boundary = format!("a check of a database the role may not connect to, {plant:?}");
+        let config = planted.by_dsn("dsn", plant);
+        said.push(failed(host, boundary, config, "permission_denied").await);
+    }
+    said
+}
+
+/// A check that fails as the role holds as many connections as it may, which the server words
+/// with the role's name.
+async fn limited(planted: &Planted, host: &Host) -> Vec<Said> {
+    let mut said = Vec::new();
+    for plant in PLANTS {
+        let boundary = format!("a check of a role at its connection limit, in process, {plant:?}");
+        let config = planted.by_dsn("dsn", plant);
+        said.push(failed(host, boundary, config, "too_many_connections").await);
+    }
+    said
+}
+
+/// A certification of the shipped binary at `shipped`, spawned trusted, whose every clause fails
+/// as the role holds as many connections as it may: its report, plain and in JSON.
+///
+/// A certification sends its configuration as it is given, resolving no reference: the values
+/// are written out.
+async fn certified(planted: &Planted, shipped: &Path) -> Said {
+    let id = ConnectorId::parse(ID).expect("a connector id");
+    let target = Target::trusted_binary(id, shipped);
+    let config = planted.by_dsn("dsn", Plant::WrittenOut);
+    let certifying = nurt_certify::certify_destination(&target, config, &Unprobed);
+    let (report, heard) = sink::hearing(within(certifying)).await;
+    assert_eq!(report.verdict(), Verdict::Failed, "{report}");
+    let held = target.held(Role::Destination);
+    let plain = nurt_certify::plain(&report, &held);
+    // Failed by the connector, at the server: not refused before it was reached.
+    assert!(plain.contains("too_many_connections"), "{plain}");
+    let json = nurt_certify::json(&report, &held).to_string();
+    Said {
+        boundary: "a certification report, spawned, WrittenOut".to_owned(),
+        texts: vec![
+            ("certification report", plain),
+            ("certification report in JSON", json),
+            ("certification report in Debug", format!("{report:?}")),
+        ],
+        heard,
+    }
+}
+
+/// A run cut short mid-load: through the proxy, whose connections are cut once the table is
+/// created, at the first `COMMIT`, or inside the first flight of a commit, as it makes the commit
+/// durable; with one attempt, so the run fails.
+async fn cut(planted: &Planted, proxy: &Proxy, host: &Host) -> Vec<Said> {
+    let mut said = Vec::new();
+    let cuts = [
+        ("at a COMMIT", "COMMIT"),
+        ("inside a flight", "SELECT pg_catalog.set_config"),
+    ];
+    for (plant, (place, query)) in PLANTS
+        .into_iter()
+        .flat_map(|plant| cuts.map(|cut| (plant, cut)))
+    {
+        let builder = merging(ID, planted.through_the_proxy(plant), 100_000)
+            .commit(Commit::new().rows(10_000))
+            .retry(Retry::new().max_attempts(1));
+        let mut armed = None;
+        let arming = |event: &Event| {
+            if armed.is_none() && matches!(event.kind, EventKind::SchemaChanged { .. }) {
+                armed = Some(proxy.cut_when(Cut::Before(query)));
+            }
+        };
+        let ((outcome, told), heard) = sink::hearing(ran(host, builder, arming)).await;
+        let boundary = format!("a run cut mid-load {place}, in process, {plant:?}");
+        let fired = armed.is_some_and(|armed| armed.fired());
+        assert!(fired, "{boundary}: the cut never fell");
+        assert_eq!(outcome.status(), RunStatus::Failed, "{boundary}");
+        let error = outcome.error.as_ref().expect("a failed run has an error");
+        assert_eq!(
+            error.connector_code(),
+            Some("connection_lost"),
+            "{boundary}: {error}"
+        );
+        let texts = run_texts(&outcome, &told);
+        said.push(Said {
+            boundary,
+            texts,
+            heard,
+        });
+    }
+    said
+}
+
+/// A run, in process, as each plant configures it, whose destination meets a statement it kept
+/// prepared that a change of its catalog left stale.
+///
+/// Once the run has created its table, the type of the owner record's pipeline is changed, which
+/// its connection's kept owner read returns; the run tries again, and lands.
+async fn staled(planted: &Planted, database: &Database, host: &Host) -> Vec<Said> {
+    let mut said = Vec::new();
+    // Each run creates a table of its own, and changes the type its kept read was prepared with.
+    let runs = PLANTS
+        .into_iter()
+        .zip([("staled_one", "varchar(200)"), ("staled_two", "text")]);
+    for (plant, (stream, declared)) in runs {
+        let destination = Side::new(Connector::new(ID)).config(planted.through_the_proxy(plant));
+        let builder =
+            Pipeline::builder(PIPELINE, generator(SEED, &[(stream, 100_000)]), destination)
+                .stream(Stream::new(stream).write(WriteMode::merge(["id"])))
+                .commit(Commit::new().rows(10_000));
+        let alter = format!("ALTER TABLE _nurt_owners ALTER COLUMN pipeline TYPE {declared}");
+        let mut altering = None;
+        let arming = |event: &Event| {
+            if altering.is_none() && matches!(event.kind, EventKind::SchemaChanged { .. }) {
+                let (database, alter) = (database.clone(), alter.clone());
+                altering = Some(tokio::spawn(async move {
+                    let admin = database.admin().await;
+                    admin.batch_execute(&alter).await
+                }));
+            }
+        };
+        let ((outcome, told), heard) = sink::hearing(ran(host, builder, arming)).await;
+        let boundary = format!("a run whose kept statement went stale, in process, {plant:?}");
+        let altered = altering.expect("the run created its table").await;
+        altered
+            .expect("the task ends")
+            .expect("the catalog's column is altered");
+        assert_eq!(outcome.status(), RunStatus::Succeeded, "{boundary}");
+        let stale = told.iter().any(|event| match &event.kind {
+            EventKind::Retrying { error, .. } => {
+                error.connector_code.as_deref() == Some("statement_stale")
+            }
+            _ => false,
+        });
+        let attempts = outcome.report.attempts.iter();
+        let failed_stale = attempts
+            .filter_map(|attempt| attempt.error.as_ref())
+            .any(|error| error.connector_code.as_deref() == Some("statement_stale"));
+        assert!(stale || failed_stale, "{boundary}: no statement went stale");
+        let texts = run_texts(&outcome, &told);
+        said.push(Said {
+            boundary,
+            texts,
+            heard,
+        });
+    }
+    said
+}
+
+/// A run whose destination, configured by fields, panics once its session is open, saying all it
+/// was configured with and all it holds.
+async fn panicked(planted: &Planted, host: &Host) -> Vec<Said> {
+    let mut said = Vec::new();
+    for plant in PLANTS {
+        let builder = merging(panicking::ID, planted.by_fields(plant), 100)
+            .retry(Retry::new().max_attempts(1));
+        let ((outcome, told), heard) = sink::hearing(ran(host, builder, |_| {})).await;
+        let boundary = format!("a panic injected in the connector, in process, {plant:?}");
+        assert_eq!(outcome.status(), RunStatus::Failed, "{boundary}");
+        let said_it = Said {
+            boundary,
+            texts: run_texts(&outcome, &told),
+            heard,
+        };
+        let boundary = &said_it.boundary;
+        for place in ["error", "error report", "report"] {
+            let text = said_it.at(place);
+            assert!(
+                text.contains(panicking::SAID),
+                "{boundary}: the {place} does not say the panic: {text}"
+            );
+        }
+        let events = said_it.at("events");
+        assert!(
+            events.contains(PIPELINE),
+            "{boundary}: the scan reads no event"
+        );
+        said.push(said_it);
+    }
+    said
+}
+
+/// A merge the shipped binary, spawned, loads.
+///
+/// No driver runs in this process then, so what names the pipeline there is the engine's
+/// `tracing`: its run's span.
+async fn spawned_load(planted: &Planted, host: &Host) -> Vec<Said> {
+    let mut said = Vec::new();
+    for plant in PLANTS {
+        let builder = merging(ID, planted.by_dsn("dsn", plant), 1_000);
+        let ((outcome, told), heard) = sink::hearing(ran(host, builder, |_| {})).await;
+        let boundary = format!("a load, spawned, {plant:?}");
+        assert_eq!(
+            outcome.status(),
+            RunStatus::Succeeded,
+            "{boundary}: {:?}",
+            outcome.error
+        );
+        let traced = heard
+            .found
+            .iter()
+            .any(|(name, record)| name == "the pipeline" && record.starts_with("span "));
+        assert!(traced, "{boundary}: the scan hears no trace");
+        said.push(Said {
+            boundary,
+            texts: run_texts(&outcome, &told),
+            heard,
+        });
+    }
+    said
+}
+
+/// A run of the panicking binary, spawned, configured by fields: its panic, which the binary's
+/// panic hook writes to its standard error, is heard as its host logs that, and its run's error
+/// says it.
+async fn spawned_panic(planted: &Planted, host: &Host) -> Vec<Said> {
+    let mut said = Vec::new();
+    for plant in PLANTS {
+        let builder = merging(panicking::ID, planted.by_fields(plant), 100)
+            .retry(Retry::new().max_attempts(1));
+        let running = async {
+            let ran = ran(host, builder, |_| {}).await;
+            (
+                ran,
+                sink::heard("the spawned panic", "a connector wrote output").await,
+            )
+        };
+        let (((outcome, told), written), heard) = sink::hearing(running).await;
+        let boundary = format!("a panic of the connector, spawned, {plant:?}");
+        assert_eq!(outcome.status(), RunStatus::Failed, "{boundary}");
+        assert!(written, "{boundary}: the scan hears no standard error");
+        let said_it = Said {
+            boundary,
+            texts: run_texts(&outcome, &told),
+            heard,
+        };
+        let error = said_it.at("error");
+        let boundary = &said_it.boundary;
+        assert!(error.contains(SPAWNED_PANIC), "{boundary}: {error}");
+        said.push(said_it);
+    }
+    said
+}
+
+/// What the sink watches for: each scanned value in every form the engine's scan looks for, and
+/// the texts said on purpose that show it hears.
+fn watched(values: &[Scanned]) -> Vec<Watched> {
+    let mut watched: Vec<Watched> = values
+        .iter()
+        .map(|(name, value)| Watched {
+            name: name.clone(),
+            forms: forms(value),
+        })
+        .collect();
+    for (name, marker) in [
+        ("the schema", SCHEMA),
+        ("the panic", panicking::SAID),
+        ("the pipeline", PIPELINE),
+        ("the spawned panic", SPAWNED_PANIC),
+    ] {
+        let forms = vec![marker.to_owned()];
+        watched.push(Watched {
+            name: name.to_owned(),
+            forms,
+        });
+    }
+    watched
+}
+
+/// Each planted value `said` holds, in any form, wherever it was said.
+fn leaked(said: &[Said], values: &[Scanned]) -> Vec<String> {
+    let mut leaked = Vec::new();
+    for said in said {
+        let boundary = &said.boundary;
+        for (place, text) in &said.texts {
+            for (name, value) in values {
+                let found = leaks(text, [value.as_str()]);
+                if !found.is_empty() {
+                    leaked.push(format!(
+                        "{boundary}, {place}: the {name} as {found:?}: {text}"
+                    ));
+                }
+            }
+        }
+        let secrets = values.iter().map(|(name, _)| name);
+        for (name, record) in &said.heard.found {
+            if secrets.clone().any(|secret| secret == name) {
+                leaked.push(format!(
+                    "{boundary}, traced or logged: the {name}: {record}"
+                ));
+            }
+        }
+    }
+    leaked
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_secret_leaves_the_connector() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let proxy = Proxy::before(&database).await;
+    let planted = match Planted::new(&database, &proxy).await {
+        Ok(planted) => planted,
+        Err(unbound) => {
+            // As a server that cannot run fails the test where one is required.
+            let required = env::var("NURT_REQUIRE_POSTGRES").is_ok_and(|required| required == "1");
+            assert!(
+                !required,
+                "NURT_REQUIRE_POSTGRES=1, and the scan cannot plant its host: {unbound}"
+            );
+            eprintln!(
+                "skipped, the scan plants a host of the loopback other than 127.0.0.1, which \
+                 cannot be listened on here: {unbound}"
+            );
+            return;
+        }
+    };
+    let values = planted.values();
+    sink::install(watched(&values));
+    let shipped = found(SHIPPED, "nurt-connector-postgres");
+    let panicking = found(PANICKING, "nurt-connector-postgres-panicking");
+    let hosts = [
+        ("in process", in_process(&planted)),
+        ("spawned", spawning(&planted, shipped.path())),
+    ];
+    let shipped_binary = shipped.path().join("nurt-connector-postgres");
+    let mut said = boundaries(&planted, &database, &proxy, &hosts, &shipped_binary).await;
+    said.extend(spawned_panic(&planted, &spawning(&planted, panicking.path())).await);
+    let directories = [shipped.path(), panicking.path()]
+        .map(|directory| std::fs::canonicalize(directory).expect("a directory of the scan's"));
+    let directories: Vec<&Path> = directories.iter().map(PathBuf::as_path).collect();
+    said.push(after_every_boundary(&directories).await);
+    let leaked = leaked(&said, &values);
+    assert!(
+        leaked.is_empty(),
+        "{} leaks:\n{}",
+        leaked.len(),
+        leaked.join("\n")
+    );
+}
+
+/// Every boundary but the panicking binary's, the role set up for each as it needs; the shipped
+/// binary certified at `shipped`.
+async fn boundaries(
+    planted: &Planted,
+    database: &Database,
+    proxy: &Proxy,
+    hosts: &[(&str, Host)],
+    shipped: &Path,
+) -> Vec<Said> {
+    let (in_process, spawned) = (&hosts[0].1, &hosts[1].1);
+    let mut said = refused(planted, hosts).await;
+    said.extend(login_failed(planted, hosts).await);
+    planted.role(database, -1).await;
+    said.extend(checks_failed(planted, in_process).await);
+    planted.connect(database, false).await;
+    said.extend(unconnectable(planted, in_process).await);
+    planted.connect(database, true).await;
+    planted.role(database, 0).await;
+    said.extend(limited(planted, in_process).await);
+    said.push(certified(planted, shipped).await);
+    planted.role(database, -1).await;
+    said.extend(cut(planted, proxy, in_process).await);
+    said.extend(staled(planted, database, in_process).await);
+    said.extend(panicked(planted, in_process).await);
+    said.extend(spawned_load(planted, spawned).await);
+    said
+}

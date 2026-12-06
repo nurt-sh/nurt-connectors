@@ -12,12 +12,43 @@ publish = false
 workspace = true
 
 [features]
+# What the benches reach: rows as one binary COPY in the destination's encoding, which their bare
+# baselines send, through `bench`. A build without it holds none of that.
+bench = []
 # What the fuzz targets in `fuzz/` reach: the COPY decoder and the configuration's resolution,
 # through `fuzzing`. A build without it holds none of that.
 fuzzing = []
 # The destination reading back what it published, which certification compares with what was
 # committed. The shipped binary leaves it out.
 certify = ["nurt-connector/certify"]
+# A binary that serves the destination and panics once a session is open, which the secret scan
+# spawns to read what a host hears of a connector's panic. The shipped binary leaves it out.
+panicking = []
+
+# What a host spawns or reaches: the connector, served, and nothing else.
+[[bin]]
+name = "nurt-connector-postgres"
+
+# The same, its destination reading back what it published, for certification over the wire. A
+# build that does not ask for `certify` does not build it.
+[[bin]]
+name = "nurt-connector-postgres-certify"
+required-features = ["certify"]
+
+# The destination's appends, merge and changes, and its appends in shares at once, each beside its
+# bare baseline: `just bench destination` times them, and `just bench-check` runs each once as a
+# test.
+[[bench]]
+name = "destination"
+harness = false
+required-features = ["bench"]
+
+# The destination, panicking once a session is open, for the secret scan: test code, which lives
+# with the tests. A build that does not ask for `panicking` does not build it.
+[[bin]]
+name = "nurt-connector-postgres-panicking"
+path = "tests/bin/panicking.rs"
+required-features = ["panicking"]
 
 [dependencies]
 arrow-array.workspace = true # the batch a table writer is given
@@ -26,8 +57,9 @@ arrow-schema.workspace = true # a batch's column types and fields
 bytes.workspace = true # a blob's bytes, and the buffer a value is encoded into
 futures-util.workspace = true # the sink a COPY's data is sent into, and the tests' reads out of one
 nurt-connector = { workspace = true, features = [
+  "serve",
   "sqlgen",
-] } # `Secret` and `ConnectorError`, and the SQL planner whose dialect this crate writes
+] } # `Secret` and `ConnectorError`, the SQL planner whose dialect this crate writes, and `Served`, which the binaries serve the connector through
 parking_lot.workspace = true # the pool's idle list
 percent-encoding.workspace = true # a connection string's escaped user, password and database
 postgres-protocol.workspace = true # the binary forms of the types binary COPY carries
@@ -44,17 +76,28 @@ tokio = { workspace = true, features = [
 ] } # sockets, the connection's driver task, its timeout and the pool's places
 tokio-postgres.workspace = true # the client, over a stream this crate opens
 tokio-postgres-rustls.workspace = true # the TLS handshake over that stream
+tracing.workspace = true # says at debug that a server cannot check a session's client; the secret scan hears every span and event through it
 url.workspace = true # parses a connection string
 
 [dev-dependencies]
-connectors-testkit = { path = "../connectors-testkit" } # a real server for the tests that dial
+connectors-testkit = { path = "../connectors-testkit" } # a real server for the tests that dial, and the benches' own
+criterion.workspace = true # times the benches, and runs each once as a test
 nurt-connector = { workspace = true, features = [
   "strategy",
   "testing",
 ] } # draws the logical types the type table is tested over, and certifies the destination
-nurt-testkit.workspace = true # drawn batches of every type and encoding, and what their values mean
-proptest.workspace = true # the type table's property test
-rcgen.workspace = true # a CA the server does not use, for the tests of an untrusted certificate
+nurt = { workspace = true, features = [
+  "remote",
+] } # runs pipelines into the destination, in process, spawned and listening, as an embedder does
+nurt-certify.workspace = true # certifies the binaries spawned and listening, reading back through them
+nurt-connector-reference.workspace = true # the sources the pipelines load from, and the SQLite destination the differential test holds the dialect to
+nurt-host.workspace = true # whether the sandbox a host spawns the binary in can be made here
+nurt-testkit.workspace = true # drawn batches of every type and encoding, what their values mean, and a listening binary's certificates
+proptest.workspace = true # the type table's and the differential test's properties
+rcgen.workspace = true # a CA the server does not use, for the tests of an untrusted certificate, and the client key the secret scan plants
+rusqlite.workspace = true # reads the SQLite destination's tables by SQL, its tombstones among them
+tempfile.workspace = true # a test's SQLite databases and source files, and the directory a spawned binary is found in
+log.workspace = true # hears the driver's log, for the secret scan
 serde_json.workspace = true # the configuration as JSON, and its schema
 tokio = { workspace = true, features = [
   "io-util",

@@ -4,8 +4,9 @@
 //! The destination and the sources dial only through this.
 
 mod errors;
-mod login;
+pub(crate) mod login;
 mod pool;
+mod statements;
 #[cfg(test)]
 pub(crate) mod tests;
 mod tls;
@@ -20,6 +21,7 @@ use tokio::{
     net::TcpStream,
     time,
 };
+use tokio_postgres::error::SqlState;
 use tokio_postgres::{
     Client, Connection, NoTls,
     config::{ChannelBinding, SslMode},
@@ -36,8 +38,11 @@ use crate::{
     ConnectionConfig, Timeouts,
     config::{CONNECTION_MISSING, Target},
 };
-pub(crate) use errors::{PERMISSION_DENIED, SCHEMA_MISSING, failed};
-pub(crate) use pool::Pool;
+pub(crate) use errors::{
+    LOCK_TIMEOUT, PERMISSION_DENIED, SCHEMA_MISSING, failed, failed_stale, stale,
+};
+pub(crate) use pool::{Pool, commit};
+pub(crate) use statements::Statements;
 
 /// What a connection is for, which decides its session settings.
 #[derive(Clone, Debug)]
@@ -99,12 +104,8 @@ impl Dialer {
                 .batch_execute(&settings(purpose, &self.timeouts))
                 .await
                 .map_err(failed("setting up the session"))?;
-            let encoding: String = client
-                .query_one("SHOW server_encoding", &[])
-                .await
-                .map_err(failed("reading the server's encoding"))?
-                .get(0);
-            utf8(&encoding)?;
+            check_client(&client, CLIENT_CHECK_MILLISECONDS).await?;
+            verify(&client, &purpose.search_path).await?;
             Ok(client)
         };
         time::timeout(self.timeouts.connect, dialed)
@@ -213,8 +214,9 @@ where
     });
 }
 
-/// `error`, which ended a login, as the connector's: a login method refused, a certificate that does not verify, a
-/// server with no TLS, a login that did not complete, or as `failed` has it.
+/// `error`, which ended a login, as the connector's: a login method refused, a certificate that
+/// does not verify, a handshake the server ended, a server with no TLS, a login that did not
+/// complete, or as `failed` has it.
 fn refused(error: tokio_postgres::Error, watch: &Watch) -> ConnectorError {
     match watch.stopped() {
         Some(Stop::Refused(method)) => {
@@ -235,24 +237,8 @@ fn refused(error: tokio_postgres::Error, watch: &Watch) -> ConnectorError {
         }
         None => {}
     }
-    match tls::cause(&error) {
-        Some(Cause::Certificate) => {
-            return ConnectorError::config("connecting: the server's certificate does not verify")
-                .with_code(errors::TLS_UNTRUSTED);
-        }
-        Some(Cause::Protocol) => {
-            return ConnectorError::config(
-                "connecting: the server ended the TLS handshake, for a reason other than its certificate",
-            )
-            .with_code(errors::TLS_HANDSHAKE_FAILED);
-        }
-        Some(Cause::Io) => {
-            return classify(
-                "connecting",
-                Failure::Lost("the connection failed during the TLS handshake"),
-            );
-        }
-        None => {}
+    if let Some(cause) = tls::cause(&error) {
+        return handshake_failed(cause);
     }
     if tls::unavailable(&error) {
         return ConnectorError::config(
@@ -260,9 +246,13 @@ fn refused(error: tokio_postgres::Error, watch: &Watch) -> ConnectorError {
         )
         .with_code(errors::TLS_UNAVAILABLE);
     }
+    // The server refused the login, in words that name the role or the database.
+    if let Some(db) = error.as_db_error() {
+        return classify("connecting", Failure::Refused(db.code().code()));
+    }
     // The driver refused the login itself, which it does where the server asked for a password
     // the configuration lacks, or proved it does not know the password given: the login failed.
-    if error.as_db_error().is_none() && !errors::lost(&error) && watch.asked_for_password() {
+    if !errors::lost(&error) && watch.asked_for_password() {
         return ConnectorError::new(
             ConnectorErrorKind::Auth,
             "connecting: the login did not complete",
@@ -270,6 +260,63 @@ fn refused(error: tokio_postgres::Error, watch: &Watch) -> ConnectorError {
         .with_code(errors::LOGIN_FAILED);
     }
     failed("connecting")(error)
+}
+
+/// Refuses a session `client` holds whose database does not store text as UTF-8, or whose bare
+/// names reach a schema other than `schema`.
+async fn verify(client: &Client, schema: &str) -> Result<()> {
+    let session = client
+        .query_one(
+            "SELECT pg_catalog.current_setting('server_encoding'), \
+             pg_catalog.current_schema()::text",
+            &[],
+        )
+        .await
+        .map_err(failed("reading the session's settings"))?;
+    utf8(session.get(0))?;
+    reaches(session.get(1), schema)
+}
+
+/// Refuses a session whose bare names reach `current`, a schema other than `schema`, which the
+/// session set: behind a pooler in transaction mode, a transaction runs on whichever server
+/// connection is free, where neither the session's `search_path` nor its other settings are.
+///
+/// A session that reaches no schema, `schema` missing or the role not granted its use, is left
+/// to `check` and `open`, which name the schema or the grant.
+fn reaches(current: Option<&str>, schema: &str) -> Result<()> {
+    match current {
+        Some(current) if current != schema => Err(ConnectorError::config(
+            "the session's bare names reach a schema other than the configured one, as they do \
+             behind a pooler in transaction mode, which the destination does not support: \
+             connect to the server directly, or through a pooler in session mode",
+        )
+        .with_code(errors::SEARCH_PATH_OVERRIDDEN)),
+        _ => Ok(()),
+    }
+}
+
+/// A login's TLS handshake that failed for `cause`, as the connector's error.
+fn handshake_failed(cause: Cause) -> ConnectorError {
+    match cause {
+        Cause::Certificate => {
+            ConnectorError::config("connecting: the server's certificate does not verify")
+                .with_code(errors::TLS_UNTRUSTED)
+        }
+        Cause::Alert(alert) => ConnectorError::config(format!(
+            "connecting: the server ended the TLS handshake with the alert {alert:?}: it refused \
+             the client's certificate, or shares no protocol version with the connector"
+        ))
+        .with_code(errors::TLS_HANDSHAKE_FAILED),
+        Cause::Protocol => ConnectorError::config(
+            "connecting: the TLS handshake failed, for a reason other than the server's \
+             certificate",
+        )
+        .with_code(errors::TLS_HANDSHAKE_FAILED),
+        Cause::Io => classify(
+            "connecting",
+            Failure::Lost("the connection failed during the TLS handshake"),
+        ),
+    }
 }
 
 /// Whether text is stored in `encoding` as the connector reads it: a name of at most 63 bytes
@@ -284,7 +331,40 @@ fn utf8(encoding: &str) -> Result<()> {
     .with_code(errors::SERVER_ENCODING_UNSUPPORTED))
 }
 
+/// How often, in milliseconds, the server checks while a statement runs that the session's client
+/// is still there: a backend whose client was killed ends at the next check, and the locks it
+/// holds with it, where it would otherwise run its statement to the end, holding the pipeline's
+/// lock.
+const CLIENT_CHECK_MILLISECONDS: i64 = 5_000;
+
+/// Has the server check the session's client every `milliseconds` while a statement runs, where
+/// it can: a server whose platform cannot tell that a connection closed refuses the setting as
+/// `invalid_parameter_value`, and the session goes on without it.
+async fn check_client(client: &Client, milliseconds: i64) -> Result<()> {
+    let statement = format!("SET client_connection_check_interval TO {milliseconds}");
+    match client.batch_execute(&statement).await {
+        Ok(()) => Ok(()),
+        Err(error) if unchecked(error.code()) => {
+            tracing::debug!(
+                "the server does not check a session's client while a statement runs, so a \
+                 statement whose connector was killed runs to its end"
+            );
+            Ok(())
+        }
+        Err(error) => Err(failed("setting up the session")(error)),
+    }
+}
+
+/// Whether the server answered the setting of its client check with `code` as a server answers
+/// that cannot make the check, which the session goes on without.
+fn unchecked(code: Option<&SqlState>) -> bool {
+    code == Some(&SqlState::INVALID_PARAMETER_VALUE)
+}
+
 /// The statements that set a session as `purpose` says, sent in one batch.
+///
+/// JIT is off: it compiles a statement over a wide table into hundreds of functions, whose
+/// memory a backend can run out of, for statements that gain little from it.
 fn settings(purpose: &Purpose, timeouts: &Timeouts) -> String {
     let milliseconds = |duration: Duration| {
         duration
@@ -304,7 +384,8 @@ fn settings(purpose: &Purpose, timeouts: &Timeouts) -> String {
          SET TimeZone TO 'UTC'; \
          SET DateStyle TO 'ISO'; \
          SET IntervalStyle TO 'iso_8601'; \
-         SET extra_float_digits TO 3",
+         SET extra_float_digits TO 3; \
+         SET jit TO off",
         schema = quoted(&purpose.search_path),
         name = purpose.application_name.replace('\'', "''"),
         statement = milliseconds(timeouts.statement),

@@ -1,28 +1,40 @@
-//! What a commit's transaction does: reading the fence row, then publishing, swapping
-//! generations in, and dropping tables, each table checked against its owner record first.
+//! What a commit's transaction does: reading the fence row, then reading every table it publishes
+//! at once, analyzing the staging of what merges, publishing, swapping generations in, and
+//! dropping tables, each table checked against its owner record before anything of it is locked
+//! or changed.
 
 #[cfg(test)]
 mod tests;
 
-use nurt_connector::sqlgen::{self, Owned, SqlPlanner, SqlValue, Staged};
-use nurt_connector::{
-    CommitMeta, ConnectorError, Epoch, Fence, GenerationId, PipelineId, Result, SegmentSet,
-};
-use tokio_postgres::Transaction;
+use std::collections::BTreeSet;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::super::database::{columns, integer, query, run, run_all, text};
+use nurt_connector::sqlgen::{
+    self, Column, Owned, SqlDialect as _, SqlPlanner, SqlValue, Staged, Standing,
+};
+use nurt_connector::{
+    CommitMeta, ConnectorError, Epoch, Fence, GenerationId, PipelineId, Receipt, Result, SegmentSet,
+};
+
+use super::super::database::{
+    Flight, Tx, columns, integer, listed, query, run, run_all, run_kept, text,
+};
 use super::super::dialect::Postgres;
-use super::Columns;
 use super::owners::{owned, standing};
+use super::{Columns, pipeline_lock, schema_lock};
 
 /// `pipeline`'s fence row: its epoch and the receipt of its last commit that landed, read under
 /// the transaction's row lock.
 pub(super) async fn fence(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
 ) -> Result<Fence> {
-    let rows = query(tx, &planner.fence(pipeline)).await?;
+    fence_of(pipeline, &query(tx, &planner.fence(pipeline)).await?)
+}
+
+/// `pipeline`'s fence row, as `rows`, what [`SqlPlanner::fence`] returned, hold it.
+fn fence_of(pipeline: &PipelineId, rows: &[Vec<SqlValue>]) -> Result<Fence> {
     let Some(row) = rows.first() else {
         return Err(ConnectorError::internal(format!(
             "pipeline {pipeline} has no fence row"
@@ -54,34 +66,154 @@ pub(super) async fn fence(
     Ok(Fence { epoch, landed })
 }
 
-/// Publishes what this session staged in `meta`'s segments into each table its pipeline owns,
-/// the child tables that follow a staged root included, its rows of each table with the columns
-/// `noted` holds for it; returns the rows and bytes published.
-pub(super) async fn publish(
-    tx: &Transaction<'_>,
+/// The statement that has a commit's transaction answered only once Postgres says it is durable,
+/// as `synchronous_commit` `on` has it, where the server's own setting waits for less; one that
+/// waits for more, until a standby applies the commit, is kept.
+const DURABLE: &str = "SELECT pg_catalog.set_config('synchronous_commit', 'on', true) \
+                       WHERE pg_catalog.current_setting('synchronous_commit') \
+                       IN ('off', 'local', 'remote_write')";
+
+/// Decides `meta` in `tx` by the fence row of `pipeline`'s session at `epoch` in `schema`, and
+/// applies it where it did not land, with the columns `noted` holds: the receipt, and the tables
+/// it changed where it applied.
+pub(super) async fn committed(
+    tx: &Tx<'_>,
+    planner: &SqlPlanner<Postgres>,
+    (schema, pipeline, epoch): (&str, &PipelineId, Epoch),
+    (meta, noted): (&CommitMeta, &Columns),
+) -> Result<(Receipt, Option<Vec<String>>)> {
+    // A commit that drops or swaps tables changes the schema, so it takes the schema's lock too,
+    // as every change of the schema does.
+    let changes_schema = !meta.drop_tables.is_empty() || !meta.finish_generations.is_empty();
+    // The commit made durable, its locks taken, and its fence row and what it staged read, at
+    // once, in that order.
+    let mut opening = Flight::default();
+    opening.simple(DURABLE.to_owned(), "making a commit durable");
+    opening.run_kept(pipeline_lock(schema, pipeline));
+    if changes_schema {
+        opening.run_kept(schema_lock(schema));
+    }
+    let fenced = opening.query(planner.fence(pipeline));
+    // More segments than one statement names are refused as the commit publishes them.
+    let staged = planner.staged(pipeline, epoch, &meta.segments);
+    let staged_at = staged
+        .as_ref()
+        .ok()
+        .map(|staged| opening.query(staged.clone()));
+    let mut opened = opening.send(tx).await?;
+    if let Some(landed) = fence_of(pipeline, &opened.rows(fenced))?.decide(meta)? {
+        return Ok((landed, None));
+    }
+    if meta.key.epoch != epoch {
+        return Err(ConnectorError::fenced(format!(
+            "a session of epoch {epoch} cannot apply {}",
+            meta.key
+        )));
+    }
+    let staged = match staged_at {
+        Some(place) => opened.rows(place),
+        None => query(tx, &staged?).await?,
+    };
+    let Applied { receipt, changed } =
+        apply(tx, planner, (pipeline, epoch), (meta, noted), &staged).await?;
+    Ok((receipt, Some(changed)))
+}
+
+/// What applying a commit did.
+struct Applied {
+    receipt: Receipt,
+    /// The names of the tables it swapped or dropped.
+    changed: Vec<String>,
+}
+
+/// Applies the commit `meta` in `tx`: publishes what this session staged in its segments, which
+/// `staged`, the rows of [`SqlPlanner::staged`], lists, with the columns `noted` holds, removes
+/// what it abandoned, swaps generations in, drops tables, writes its state and lands it.
+///
+/// Abandoned segments, swaps and drops each read what they change: where the commit has any, what
+/// comes before them is sent first, and what ends the commit after them.
+async fn apply(
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     (pipeline, epoch): (&PipelineId, Epoch),
-    meta: &CommitMeta,
-    noted: &Columns,
-) -> Result<(u64, u64)> {
+    (meta, noted): (&CommitMeta, &Columns),
+    staged: &[Vec<SqlValue>],
+) -> Result<Applied> {
+    let published = publish(tx, planner, (pipeline, epoch), (meta, noted), staged);
+    let Published {
+        rows,
+        bytes,
+        mut flight,
+    } = published.await?;
+    let mut changed = Vec::new();
+    let changes_schema = !meta.drop_tables.is_empty() || !meta.finish_generations.is_empty();
+    if !meta.abandoned.is_empty() || changes_schema {
+        flight.send(tx).await?;
+        abandon(tx, planner, (pipeline, epoch), &meta.abandoned).await?;
+        changed = finish(tx, planner, pipeline, meta).await?;
+        changed.extend(drop_tables(tx, planner, pipeline, meta).await?);
+        flight = Flight::default();
+    }
+    // A state record is the source's, so each is prepared for this commit, with the publish's.
+    for state in planner.state_changes(pipeline, &meta.state_delta) {
+        flight.run(state);
+    }
+    let committed_at = sqlgen::micros(SystemTime::now());
+    let receipt = Receipt {
+        key: meta.key,
+        committed_at: UNIX_EPOCH + Duration::from_micros(committed_at),
+        rows,
+        bytes,
+    };
+    flight.run_kept(planner.land(pipeline, &receipt));
+    flight.send(tx).await?;
+    Ok(Applied { receipt, changed })
+}
+
+/// What a commit publishes: the rows and bytes of its segments, and the statements that publish
+/// them, which the commit sends with those it ends with.
+struct Published {
+    rows: u64,
+    bytes: u64,
+    /// The analyses of the staging of what merges, the publish of each table, then the segments
+    /// forgotten.
+    flight: Flight,
+}
+
+/// The statements that publish what this session staged in `meta`'s segments, which `staged`, the
+/// rows of [`SqlPlanner::staged`], lists, into each table its pipeline owns, the child tables that
+/// follow a staged root included, its rows of each table with the columns `noted` holds for it.
+///
+/// Every table's owner record, name and columns are read at once, and checked, before any of
+/// them is locked or changed: an `ANALYZE` or the preparation of a publish locks the table it
+/// names.
+async fn publish(
+    tx: &Tx<'_>,
+    planner: &SqlPlanner<Postgres>,
+    (pipeline, epoch): (&PipelineId, Epoch),
+    (meta, noted): (&CommitMeta, &Columns),
+    staged: &[Vec<SqlValue>],
+) -> Result<Published> {
     let (mut rows, mut bytes) = (0, 0);
-    let mut staged = Vec::new();
-    for row in query(tx, &planner.staged(pipeline, epoch, &meta.segments)?).await? {
-        let (table, size) = staged_segment(&row)?;
+    let mut tables = Vec::new();
+    for row in staged {
+        let (table, size) = staged_segment(row)?;
         rows += table.rows;
         bytes += size;
-        staged.push(table);
+        tables.push(table);
     }
-    let written: Vec<String> = staged.iter().map(|staged| staged.name.clone()).collect();
-    for staged in planner.publishing(staged, &meta.child_tables) {
-        let target = match staged.generation {
-            Some(generation) => planner.generation_table(&staged.name, generation),
-            None => staged.name.clone(),
-        };
-        let standing = standing(tx, planner, &staged.name).await?;
-        let stage = planner.staging_table(&staged.name);
-        let staged_columns = columns(tx, planner.dialect(), &stage).await?;
-        let columns = columns(tx, planner.dialect(), &target).await?;
+    let written: Vec<String> = tables.iter().map(|staged| staged.name.clone()).collect();
+    let merging = tables.iter().filter(|staged| staged.merge.is_some());
+    let merging: BTreeSet<String> = merging.map(|staged| staged.name.clone()).collect();
+    let publishing = planner.publishing(tables, &meta.child_tables);
+    let reads = read(tx, planner, &publishing).await?;
+    let mut flight = Flight::default();
+    for analysis in analyses(tx, planner, pipeline, (&merging, &publishing), &reads)? {
+        flight.simple(analysis, "running a statement");
+    }
+    for (staged, read) in publishing.iter().zip(&reads) {
+        let standing = read.standing(tx, planner, &staged.name)?;
+        let [staged_columns, columns] = &read.columns;
         // A child table the commit names that no row has reached is not created yet: it holds
         // no children to replace.
         let unreached = columns.is_empty() && standing.unowned();
@@ -92,19 +224,121 @@ pub(super) async fn publish(
         let staging = (staged.name.clone(), staged.generation);
         let names = noted.get(&staging).into_iter().flatten();
         let names: Vec<&str> = names.map(String::as_str).collect();
-        let tables = [columns.as_slice(), staged_columns.as_slice()];
-        let plan = planner.publish(&table, &staged, tables, &names, epoch, &meta.segments)?;
-        run_all(tx, &plan).await?;
+        let columns = [columns.as_slice(), staged_columns.as_slice()];
+        let plan = planner.publish(&table, staged, columns, &names, epoch, &meta.segments)?;
+        for statement in plan {
+            flight.run(statement);
+        }
     }
-    run(tx, &planner.forget(pipeline, epoch, &meta.segments)?).await?;
-    abandon(tx, planner, (pipeline, epoch), &meta.abandoned).await?;
-    Ok((rows, bytes))
+    flight.run_kept(planner.forget(pipeline, epoch, &meta.segments)?);
+    Ok(Published {
+        rows,
+        bytes,
+        flight,
+    })
+}
+
+/// What a commit reads of a table it publishes: who owns it and what the database takes its name
+/// for, and the columns of its staging table and of the table it publishes into.
+#[derive(Debug)]
+pub(super) struct Read {
+    owner: Vec<Vec<SqlValue>>,
+    resolved: Vec<Vec<SqlValue>>,
+    /// The columns of the staging table, then those of the table published into.
+    pub(super) columns: [Vec<Column>; 2],
+}
+
+impl Read {
+    /// How the table `name`, which this read, stands in `tx`.
+    pub(super) fn standing<'t>(
+        &self,
+        tx: &'t Tx<'_>,
+        planner: &SqlPlanner<Postgres>,
+        name: &str,
+    ) -> Result<Standing<'t>> {
+        planner
+            .check(name)?
+            .answered(tx, &self.owner, &self.resolved)
+    }
+}
+
+/// What publishing each of `publishing` reads of its table, read at once.
+pub(super) async fn read(
+    tx: &Tx<'_>,
+    planner: &SqlPlanner<Postgres>,
+    publishing: &[Staged],
+) -> Result<Vec<Read>> {
+    let mut reading = Flight::default();
+    let mut places = Vec::with_capacity(publishing.len());
+    for staged in publishing {
+        let check = planner.check(&staged.name)?;
+        let target = match staged.generation {
+            Some(generation) => planner.generation_table(&staged.name, generation),
+            None => staged.name.clone(),
+        };
+        let tables = [planner.staging_table(&staged.name), target];
+        let owner = reading.query(check.owner().clone());
+        let resolved = reading.query(check.resolved().clone());
+        let columns = reading.query(planner.dialect().columns_of([&tables[0], &tables[1]]));
+        places.push((tables, [owner, resolved, columns]));
+    }
+    let mut answers = reading.send(tx).await?;
+    places
+        .into_iter()
+        .map(|([staging, target], [owner, resolved, columns])| {
+            Ok(Read {
+                owner: answers.rows(owner),
+                resolved: answers.rows(resolved),
+                columns: listed([&staging, &target], &answers.rows(columns))?,
+            })
+        })
+        .collect()
+}
+
+/// The `ANALYZE` of the staging table of each table of `merging` that `publishing` publishes,
+/// which `reads` read, so the planner knows the rows the commit staged there before anything is
+/// published.
+///
+/// Statistics taken before the rows were staged say nothing of them: without these the planner
+/// takes the commit's rows for one, and plans a merge that reads its staging whole for each row it
+/// replaces. A child table, which publishes before its root, reads its root's staging too. An
+/// append reads its staged rows once, whatever the planner takes them for.
+///
+/// `ANALYZE` locks the table it reads, so only a staging table that `pipeline` owns the table of,
+/// and that has columns, is analyzed: the publish that follows refuses the others, as a table
+/// another pipeline owns or one with nothing staged to publish.
+pub(super) fn analyses(
+    tx: &Tx<'_>,
+    planner: &SqlPlanner<Postgres>,
+    pipeline: &PipelineId,
+    (merging, publishing): (&BTreeSet<String>, &[Staged]),
+    reads: &[Read],
+) -> Result<Vec<String>> {
+    let mut analyses = Vec::new();
+    for name in merging {
+        let read = publishing
+            .iter()
+            .zip(reads)
+            .find(|(staged, _)| staged.name == *name);
+        let Some((_, read)) = read else {
+            continue;
+        };
+        if read.standing(tx, planner, name)?.owned(pipeline).is_err() {
+            continue;
+        }
+        if read.columns[0].is_empty() {
+            continue;
+        }
+        let staging = planner.staging_table(name);
+        analyses.push(format!("ANALYZE {}", planner.dialect().quote(&staging)));
+    }
+    Ok(analyses)
 }
 
 /// Removes what this session staged in `abandoned`, segments the load abandoned, which nothing
 /// publishes.
 async fn abandon(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     (pipeline, epoch): (&PipelineId, Epoch),
     abandoned: &SegmentSet,
@@ -118,7 +352,7 @@ async fn abandon(
         let statement = planner.abandon(&table, &staged, (pipeline, epoch), abandoned)?;
         run(tx, &statement).await?;
     }
-    run(tx, &planner.forget(pipeline, epoch, abandoned)?).await?;
+    run_kept(tx, &planner.forget(pipeline, epoch, abandoned)?).await?;
     Ok(())
 }
 
@@ -151,8 +385,8 @@ fn staged_segment(row: &[SqlValue]) -> Result<(Staged, u64)> {
 ///
 /// A path the pipeline registered no table for names a table it never created, which has no
 /// generation to swap in.
-pub(super) async fn finish(
-    tx: &Transaction<'_>,
+async fn finish(
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
     meta: &CommitMeta,
@@ -173,8 +407,8 @@ pub(super) async fn finish(
 /// Drops each table `meta` drops, and returns the names of those it dropped.
 ///
 /// One that no pipeline owns and that does not exist was dropped by an earlier try of the commit.
-pub(super) async fn drop_tables(
-    tx: &Transaction<'_>,
+async fn drop_tables(
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
     meta: &CommitMeta,
@@ -197,7 +431,7 @@ pub(super) async fn drop_tables(
 
 /// The generation tables of the table `name`, with their generations.
 async fn generation_tables(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     name: &str,
 ) -> Result<Vec<(String, GenerationId)>> {
@@ -216,7 +450,7 @@ async fn generation_tables(
 
 /// Swaps `generation` in as `table`.
 async fn swap(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     table: &Owned<'_>,
     generation: GenerationId,

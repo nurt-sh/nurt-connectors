@@ -5,8 +5,8 @@ use std::{error::Error, fmt, future::Future, io, pin::Pin, sync::Arc};
 
 use nurt_connector::{ConnectorError, Secret};
 use rustls::{
-    CertificateError, ClientConfig, DigitallySignedStruct, Error as RustlsError, RootCertStore,
-    SignatureScheme,
+    AlertDescription, CertificateError, ClientConfig, DigitallySignedStruct, Error as RustlsError,
+    RootCertStore, SignatureScheme,
     client::{
         WebPkiServerVerifier,
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
@@ -45,8 +45,10 @@ pub(super) type Stream =
 pub(super) enum Cause {
     /// The server's certificate does not verify.
     Certificate,
-    /// The server ended the handshake for another reason of TLS's: it asks for a client
-    /// certificate there is none of, or shares no protocol version.
+    /// The server ended the handshake with an alert: it refused the client's certificate, or
+    /// shares no protocol version with it.
+    Alert(AlertDescription),
+    /// The handshake failed for another reason of TLS's: the server's messages are not TLS's.
     Protocol,
     /// The connection failed under the handshake.
     Io,
@@ -62,7 +64,8 @@ impl fmt::Display for Refused {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self.cause {
             Cause::Certificate => "the server's certificate does not verify",
-            Cause::Protocol => "the TLS handshake was ended",
+            Cause::Alert(_) => "the server ended the TLS handshake with an alert",
+            Cause::Protocol => "the TLS handshake failed",
             Cause::Io => "the connection failed during the TLS handshake",
         })
     }
@@ -90,6 +93,7 @@ impl TlsConnect<TcpStream> for Secured {
                 .map_err(|error| Refused {
                     cause: match rustls_error(&error) {
                         Some(RustlsError::InvalidCertificate(_)) => Cause::Certificate,
+                        Some(RustlsError::AlertReceived(alert)) => Cause::Alert(*alert),
                         Some(_) => Cause::Protocol,
                         None => Cause::Io,
                     },
@@ -308,12 +312,20 @@ impl ServerCertVerifier for AnyCertificate {
     }
 }
 
-/// Why the handshake `error` ended failed, where it did.
+/// Why the handshake of the login `error` ended failed, where it did.
+///
+/// Under TLS 1.3 the server checks the client's certificate once the client's side of the
+/// handshake is done, so a server that refuses it says so in an alert the login's first read
+/// meets: the handshake's failure all the same, not a connection lost.
 pub(super) fn cause(error: &tokio_postgres::Error) -> Option<Cause> {
     let mut cause = error.source();
     while let Some(next) = cause {
         if let Some(refused) = next.downcast_ref::<Refused>() {
             return Some(refused.cause);
+        }
+        let alerted = next.downcast_ref::<io::Error>().and_then(rustls_error);
+        if let Some(RustlsError::AlertReceived(alert)) = alerted {
+            return Some(Cause::Alert(*alert));
         }
         cause = next.source();
     }

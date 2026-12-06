@@ -6,10 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use nurt_connector::sqlgen::{self, Column, Owned, SqlPlanner, SqlValue, Staged, Standing};
 use nurt_connector::sqlgen::{Statement, merge_key};
 use nurt_connector::{CommitMeta, Epoch, Fence, GenerationId, PipelineId, SegmentSet, TableRef};
-use tokio_postgres::Transaction;
 
-use crate::destination::database::{columns, integer, query, run, text};
+use crate::destination::database::{Tx, columns, integer, query, run, text};
 use crate::destination::dialect::Postgres;
+use crate::destination::session::{Change, Changed, changed_by};
 
 /// The columns a table's rows were staged with, by table and generation.
 pub(super) type Noted = BTreeMap<(String, Option<GenerationId>), BTreeSet<String>>;
@@ -32,17 +32,134 @@ pub(super) fn shown(rows: &[Vec<SqlValue>]) -> Vec<String> {
         .collect()
 }
 
-/// Runs `statements`, naming the statement the database refuses.
-pub(super) async fn execute(tx: &Transaction<'_>, statements: &[Statement]) {
+/// Runs `statements`, naming the statement the database refuses, each once [`read_as_planned`]
+/// checked it.
+pub(super) async fn execute(tx: &Tx<'_>, statements: &[Statement]) {
     for statement in statements {
+        read_as_planned(tx, statement).await;
         if let Err(error) = run(tx, statement).await {
             panic!("{error:?}\n{}", statement.sql);
         }
     }
 }
 
+/// Asserts that the table `statement` deletes from or updates, and how, as `EXPLAIN` shows that
+/// the database plans it, is what [`changed_by`], which tells a refusal of it, reads from how it
+/// begins; a statement `EXPLAIN` does not take changes no row.
+///
+/// Every statement of the planner's that the harness runs passes here, so a shape of statement the
+/// classifier would not read fails the test that plans it.
+async fn read_as_planned(tx: &Tx<'_>, statement: &Statement) {
+    let read = changed_by(Postgres::default(), &statement.sql);
+    if !changes_rows(&statement.sql) {
+        assert_eq!(read, None, "{}", statement.sql);
+        return;
+    }
+    let explained = Statement {
+        sql: format!("EXPLAIN (COSTS OFF) {}", statement.sql),
+        params: statement.params.clone(),
+    };
+    let planned = modified(&answers(tx, &explained).await);
+    let read: Vec<Changed> = read.into_iter().collect();
+    assert_eq!(planned, read, "{}", statement.sql);
+}
+
+#[test]
+fn a_statement_in_any_case_or_behind_a_comment_or_parenthesis_is_explained() {
+    for sql in [
+        "DELETE FROM t",
+        "delete from t",
+        " Update t SET a = 1",
+        "WITH d AS (DELETE FROM t RETURNING 1) SELECT 1",
+        "(SELECT 1)",
+        "-- a note\nDELETE FROM t",
+        "/* a note */ UPDATE t SET a = 1",
+    ] {
+        assert!(changes_rows(sql), "{sql}");
+    }
+    for sql in [
+        "SELECT 1 FROM t FOR UPDATE",
+        "CREATE TABLE t (a int)",
+        "ANALYZE t",
+    ] {
+        assert!(!changes_rows(sql), "{sql}");
+    }
+}
+
+/// Whether `sql` may change rows, and so is one `EXPLAIN` takes: its first word, in any case, is
+/// one that does, or it starts with a parenthesis or a comment, which may hide one.
+fn changes_rows(sql: &str) -> bool {
+    let text = sql.trim_start();
+    if text.starts_with('(') || text.starts_with("--") || text.starts_with("/*") {
+        return true;
+    }
+    let first = text
+        .split(|character: char| !character.is_ascii_alphabetic())
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    matches!(
+        first.as_str(),
+        "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "WITH"
+    )
+}
+
+/// Each table a plan, the lines of `EXPLAIN`, deletes from or updates, and how: a delete, an
+/// update, or an insert whose conflicts update the rows they meet.
+fn modified(lines: &[Vec<SqlValue>]) -> Vec<Changed> {
+    let mut modified = Vec::new();
+    let mut inserting = None;
+    for line in lines {
+        let [SqlValue::Text(line)] = &line[..] else {
+            panic!("a line of a plan is text: {line:?}");
+        };
+        let node = line.trim_start().trim_start_matches("->").trim_start();
+        let changed = |table: &str, change| Changed {
+            table: relation(table),
+            change,
+        };
+        if let Some(table) = node.strip_prefix("Delete on ") {
+            modified.push(changed(table, Change::Delete));
+        } else if let Some(table) = node.strip_prefix("Update on ") {
+            modified.push(changed(table, Change::Update));
+        } else if let Some(table) = node.strip_prefix("Insert on ") {
+            inserting = Some(relation(table));
+        } else if node == "Conflict Resolution: UPDATE" {
+            let table = inserting.take().expect("a conflict is an insert's");
+            modified.push(Changed {
+                table,
+                change: Change::Update,
+            });
+        } else {
+            assert!(!node.starts_with("Merge on "), "a merge: {line}");
+        }
+    }
+    modified
+}
+
+/// The table `named`, what a line of a plan holds after its operation, starts with: quoted where
+/// its name needs it, then any alias.
+fn relation(named: &str) -> String {
+    let Some(quoted) = named.strip_prefix('"') else {
+        let name = named.split_whitespace().next().unwrap_or_default();
+        return name.to_owned();
+    };
+    let mut name = String::new();
+    let mut characters = quoted.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character == '"' {
+            if characters.peek() != Some(&'"') {
+                break;
+            }
+            characters.next();
+        }
+        name.push(character);
+    }
+    name
+}
+
 /// The rows `statement` answers, naming it where the database refuses it.
-pub(super) async fn answers(tx: &Transaction<'_>, statement: &Statement) -> Vec<Vec<SqlValue>> {
+pub(super) async fn answers(tx: &Tx<'_>, statement: &Statement) -> Vec<Vec<SqlValue>> {
     match query(tx, statement).await {
         Ok(rows) => rows,
         Err(error) => panic!("{error:?}\n{}", statement.sql),
@@ -50,7 +167,7 @@ pub(super) async fn answers(tx: &Transaction<'_>, statement: &Statement) -> Vec<
 }
 
 pub(super) async fn described(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     name: &str,
 ) -> Vec<Column> {
@@ -61,7 +178,7 @@ pub(super) async fn described(
 
 /// How the table `name` stands in `tx`: who owns it and what the database takes its name for.
 pub(super) async fn standing<'t>(
-    tx: &'t Transaction<'_>,
+    tx: &'t Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     name: &str,
 ) -> Standing<'t> {
@@ -72,7 +189,7 @@ pub(super) async fn standing<'t>(
 }
 
 pub(super) async fn owned<'t>(
-    tx: &'t Transaction<'_>,
+    tx: &'t Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
     name: &str,
@@ -84,22 +201,14 @@ pub(super) async fn owned<'t>(
 }
 
 /// Refuses a database that takes the name of a table derived from `table` for another table.
-pub(super) async fn derived(
-    tx: &Transaction<'_>,
-    planner: &SqlPlanner<Postgres>,
-    table: &TableRef,
-) {
+pub(super) async fn derived(tx: &Tx<'_>, planner: &SqlPlanner<Postgres>, table: &TableRef) {
     for name in planner.derived(table) {
         let found = answers(tx, &planner.resolves(&name)).await;
         planner.exact(&name, &found).expect("a free name");
     }
 }
 
-pub(super) async fn distinct(
-    tx: &Transaction<'_>,
-    planner: &SqlPlanner<Postgres>,
-    table: &TableRef,
-) {
+pub(super) async fn distinct(tx: &Tx<'_>, planner: &SqlPlanner<Postgres>, table: &TableRef) {
     let owned: Vec<String> = answers(tx, &planner.owned_tables())
         .await
         .iter()
@@ -121,7 +230,7 @@ pub(super) async fn distinct(
 }
 
 pub(super) async fn fence(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
 ) -> Fence {
@@ -176,7 +285,7 @@ pub(super) fn staged_segment(row: &[SqlValue]) -> (Staged, u64) {
 
 /// Publishes what the session staged in `meta`'s segments; returns the rows and bytes.
 pub(super) async fn publish(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     (pipeline, epoch): (&PipelineId, Epoch),
     meta: &CommitMeta,
@@ -225,7 +334,7 @@ pub(super) async fn publish(
 
 /// Removes what the session staged in `abandoned`.
 pub(super) async fn abandon(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     (pipeline, epoch): (&PipelineId, Epoch),
     abandoned: &SegmentSet,
@@ -250,7 +359,7 @@ pub(super) async fn abandon(
 
 /// The generation tables of `name`, with their generations.
 pub(super) async fn generation_tables(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     name: &str,
 ) -> Vec<(String, GenerationId)> {
@@ -269,7 +378,7 @@ pub(super) async fn generation_tables(
 
 /// Swaps in each generation `meta` finishes.
 pub(super) async fn finish(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
     meta: &CommitMeta,
@@ -296,7 +405,7 @@ pub(super) async fn finish(
 
 /// Drops each table `meta` drops.
 pub(super) async fn drop_tables(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
     meta: &CommitMeta,

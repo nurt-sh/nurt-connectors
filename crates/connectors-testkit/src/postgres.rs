@@ -1,29 +1,37 @@
-//! A Postgres server tests share: a container the testkit starts, or one it is told of.
+//! A Postgres server tests share, a container the testkit starts or one it is told of, and one a
+//! test or a bench starts for itself alone.
 
 use std::{
     collections::hash_map::RandomState,
-    env,
-    ffi::OsString,
-    fmt,
+    env, fmt,
     hash::BuildHasher as _,
     path::{Path, PathBuf},
     process,
+    sync::Arc,
 };
 
 use tokio::sync::OnceCell;
-use tokio_postgres::{Client, Config, NoTls, config::Host};
+use tokio_postgres::Client;
 
-use self::container::{Container, find_runtime, start};
-use self::error::SetupError;
+pub use self::certificates::ClientCertificate;
+pub(crate) use self::container::Purpose;
+use self::container::{Container, as_asked, find_runtime, requested_major, start};
+use self::dropping::Dropping;
+use self::error::{SetupError, quoted, told};
+use self::target::{Credentials, Target, attached, connect};
 pub use self::{
     error::Refused,
-    proxy::{Cut, Proxy},
+    proxy::{Armed, Counts, Cut, Held, Proxy},
 };
 
+mod certificates;
 mod container;
+mod dropping;
 mod error;
 mod proxy;
+mod target;
 mod tls;
+mod tmpfs;
 
 #[cfg(test)]
 mod tests;
@@ -37,7 +45,7 @@ const REQUIRE_VARIABLE: &str = "NURT_REQUIRE_POSTGRES";
 /// test that follows.
 static SHARED: OnceCell<Result<Postgres, Failure>> = OnceCell::const_new();
 
-/// A running Postgres server tests share.
+/// A running Postgres server, which the tests of a process share or a test holds alone.
 ///
 /// The server speaks TLS and plain connections on one port. Its certificate is for the name
 /// `localhost` alone, so a client dialing `127.0.0.1` with verification on is refused.
@@ -46,6 +54,8 @@ pub struct Postgres {
     target: Target,
     major: u32,
     container: Option<Container>,
+    /// Whether each database the server makes keeps its tables on its tmpfs.
+    on_tmpfs: bool,
 }
 
 /// The way a server asks a role to log in, where it is not its default, `scram-sha-256`.
@@ -55,6 +65,10 @@ pub enum Login {
     Md5,
     /// The password itself, in the clear.
     Password,
+    /// Over TLS, a certificate for the role's name that the server's CA signed, in place of a
+    /// password, which only a server [asking for certificates](Postgres::asking_for_certificates)
+    /// can check.
+    Certificate,
 }
 
 impl Login {
@@ -63,11 +77,15 @@ impl Login {
         match self {
             Self::Md5 => container::MD5_GROUP,
             Self::Password => container::PASSWORD_GROUP,
+            Self::Certificate => container::CERTIFICATE_GROUP,
         }
     }
 }
 
 /// One database of a [`Postgres`] and how to reach it.
+///
+/// The database is dropped as its last clone is, as a test that made it ends, so a server that
+/// many runs reuse does not keep every database each made.
 #[derive(Clone)]
 pub struct Database {
     /// The host to dial.
@@ -83,22 +101,8 @@ pub struct Database {
     /// The CA that signed the server's certificate, as a PEM file.
     pub ca: PathBuf,
     superuser: Credentials,
-}
-
-#[derive(Clone)]
-struct Credentials {
-    user: String,
-    password: String,
-}
-
-impl fmt::Debug for Credentials {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Credentials")
-            .field("user", &self.user)
-            .field("password", &"<redacted>")
-            .finish()
-    }
+    /// What drops the database, which every clone holds.
+    dropping: Arc<Dropping>,
 }
 
 impl fmt::Debug for Database {
@@ -112,17 +116,8 @@ impl fmt::Debug for Database {
             .field("password", &"<redacted>")
             .field("ca", &self.ca)
             .field("superuser", &self.superuser)
-            .finish()
+            .finish_non_exhaustive()
     }
-}
-
-/// How to reach a server as its superuser.
-#[derive(Debug, Clone)]
-struct Target {
-    host: String,
-    port: u16,
-    superuser: Credentials,
-    ca: PathBuf,
 }
 
 /// Why there is no server to share.
@@ -143,15 +138,32 @@ impl Postgres {
     pub async fn shared() -> Option<&'static Self> {
         match SHARED.get_or_init(open).await {
             Ok(postgres) => Some(postgres),
-            Err(Failure::Unavailable(reason)) => {
-                assert!(
-                    env::var(REQUIRE_VARIABLE).as_deref() != Ok("1"),
-                    "{REQUIRE_VARIABLE}=1 and no Postgres can run: {reason}"
-                );
-                say(&format!("skipped, no Postgres can run: {reason}"));
+            Err(failure) => {
+                missing(failure);
                 None
             }
-            Err(Failure::Broken(reason)) => panic!("{reason}"),
+        }
+    }
+
+    /// A server of the caller's own, which the testkit starts whatever `NURT_TEST_POSTGRES_URL`
+    /// says, so a test may [`restart`](Self::restart) it without disturbing another's; `None`
+    /// where none can run.
+    ///
+    /// Its major is what `NURT_POSTGRES_VERSION` names, 18 where it names none, whatever server
+    /// `NURT_TEST_POSTGRES_URL` names. Its container is removed by [`remove`](Self::remove), or
+    /// when the process that started it ends.
+    ///
+    /// # Panics
+    ///
+    /// Where `NURT_REQUIRE_POSTGRES=1` and no server can run, and where a server that should
+    /// start does not.
+    pub async fn dedicated() -> Option<Self> {
+        match started(Purpose::Test).await {
+            Ok(postgres) => Some(postgres),
+            Err(failure) => {
+                missing(&failure);
+                None
+            }
         }
     }
 
@@ -181,6 +193,9 @@ impl Postgres {
 
     /// A new, empty database with a role of its own that holds only what a destination needs:
     /// `CONNECT`, and `USAGE` and `CREATE` on schema `public`.
+    ///
+    /// On a server [on a tmpfs](Self::on_tmpfs), the database keeps its tables on the tmpfs, and
+    /// the role may create them there.
     ///
     /// # Panics
     ///
@@ -216,39 +231,38 @@ impl Postgres {
                 login.group()
             ),
         };
+        let mut parts = self.target.parts(&name);
+        parts.extend(quoted(&create));
         if login == Some(Login::Md5) {
             maintenance
                 .batch_execute("SET password_encryption = 'md5'")
                 .await
-                .map_err(|error| Refused::of(&error))?;
+                .map_err(|error| Refused::of(&error, &parts))?;
         }
         let created = maintenance.batch_execute(&create).await;
         if login == Some(Login::Md5) {
-            maintenance
-                .batch_execute("RESET password_encryption")
-                .await
-                .expect("resetting the password encryption failed");
+            let reset = maintenance.batch_execute("RESET password_encryption").await;
+            reset.unwrap_or_else(|error| {
+                let told = told(&error, &parts);
+                panic!("resetting the password encryption failed: {told}")
+            });
         }
         if let Err(error) = created {
-            return Err(Refused::of(&error));
+            return Err(Refused::of(&error, &parts));
         }
-        setup(&maintenance, &format!("CREATE DATABASE \"{name}\"")).await;
-        setup(
-            &maintenance,
-            &format!("REVOKE ALL ON DATABASE \"{name}\" FROM PUBLIC"),
-        )
-        .await;
-        setup(
-            &maintenance,
-            &format!("GRANT CONNECT ON DATABASE \"{name}\" TO \"{user}\""),
-        )
-        .await;
+        let target = &self.target;
+        setup(&maintenance, target, &format!("CREATE DATABASE \"{name}\"")).await;
+        let revoke = format!("REVOKE ALL ON DATABASE \"{name}\" FROM PUBLIC");
+        setup(&maintenance, target, &revoke).await;
+        let grant = format!("GRANT CONNECT ON DATABASE \"{name}\" TO \"{user}\"");
+        setup(&maintenance, target, &grant).await;
         let own = self.superuser_client(&name).await;
-        setup(
-            &own,
-            &format!("GRANT USAGE, CREATE ON SCHEMA public TO \"{user}\""),
-        )
-        .await;
+        let granted = format!("GRANT USAGE, CREATE ON SCHEMA public TO \"{user}\"");
+        setup(&own, target, &granted).await;
+        if self.on_tmpfs {
+            tmpfs::kept(&maintenance, target, &name, &user).await;
+        }
+        let dropping = Dropping::of(&self.target, &name);
         Ok(Database {
             host: self.target.host.clone(),
             port: self.target.port,
@@ -257,6 +271,7 @@ impl Postgres {
             password,
             ca: self.target.ca.clone(),
             superuser: self.target.superuser.clone(),
+            dropping,
         })
     }
 
@@ -267,14 +282,17 @@ impl Postgres {
     /// Where the server cannot be reached.
     pub async fn terminate(&self, database: &Database) {
         let maintenance = self.superuser_client("postgres").await;
-        maintenance
+        let ended = maintenance
             .query(
                 "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity \
                  WHERE datname = $1 AND pid <> pg_backend_pid()",
                 &[&database.name],
             )
-            .await
-            .expect("ending the connections of a database failed");
+            .await;
+        ended.unwrap_or_else(|error| {
+            let told = told(&error, &self.target.parts(&database.name));
+            panic!("ending the connections of a database failed: {told}")
+        });
     }
 
     /// Whether the testkit started this server, and so can restart it.
@@ -307,10 +325,32 @@ impl Postgres {
         }
     }
 
-    async fn superuser_client(&self, database: &str) -> Client {
+    /// The named volume the server's data is on, where the testkit started it with one.
+    #[cfg(test)]
+    pub(crate) fn volume(&self) -> Option<&str> {
+        self.container.as_ref().and_then(Container::volume)
+    }
+
+    /// What the runtime of the server's container prints, run with `arguments`; none where it
+    /// fails, or where the testkit did not start the server.
+    #[cfg(test)]
+    pub(crate) async fn ask_runtime(&self, arguments: &[&str]) -> Option<String> {
+        self.container.as_ref()?.ask(arguments).await
+    }
+
+    pub(crate) async fn superuser_client(&self, database: &str) -> Client {
         connect(&self.target, database)
             .await
-            .unwrap_or_else(|error| panic!("connecting to the Postgres server failed: {error}"))
+            .unwrap_or_else(|error| {
+                let told = told(&error, &self.target.parts(database));
+                panic!("connecting to the Postgres server failed: {told}")
+            })
+    }
+
+    /// Runs `statement`, a step of a test database's setup, on `client`, this server's
+    /// superuser's, as [`setup`] does.
+    pub(crate) async fn setup(&self, client: &Client, statement: &str) {
+        setup(client, &self.target, statement).await;
     }
 }
 
@@ -329,19 +369,61 @@ impl Database {
             superuser: self.superuser.clone(),
             ca: self.ca.clone(),
         };
-        connect(&target, &self.name)
-            .await
-            .unwrap_or_else(|error| panic!("connecting to the database failed: {error}"))
+        connect(&target, &self.name).await.unwrap_or_else(|error| {
+            let mut parts = target.parts(&self.name);
+            parts.push(self.user.clone());
+            let told = told(&error, &parts);
+            panic!("connecting to the database failed: {told}")
+        })
+    }
+
+    /// This database's role, server and CA, for the database named `name`, which is dropped as
+    /// the last clone of what this returns is.
+    pub(crate) fn named(&self, name: String) -> Self {
+        let dropping = Dropping::of(&self.dropping.target, &name);
+        Self {
+            name,
+            dropping,
+            ..self.clone()
+        }
     }
 }
 
-async fn setup(client: &Client, statement: &str) {
+/// Runs `statement`, a step of a test database's setup, on `client`, a superuser's of the server
+/// `target` reaches.
+///
+/// # Panics
+///
+/// Where the server refuses it, with its `SQLSTATE` and message, leaving out the parts of the
+/// target and the names and the password the statement quotes.
+async fn setup(client: &Client, target: &Target, statement: &str) {
     client
         .batch_execute(statement)
         .await
-        .unwrap_or_else(|error| panic!("setting up a test database failed: {error}"));
+        .unwrap_or_else(|error| {
+            let mut parts = target.parts("");
+            parts.extend(quoted(statement));
+            let told = told(&error, &parts);
+            panic!("setting up a test database failed: {told}")
+        });
 }
 
+/// Says why a test has no server and returns, where none can run and none is required; panics
+/// where one is required, or should have run.
+pub(crate) fn missing(failure: &Failure) {
+    match failure {
+        Failure::Unavailable(reason) => {
+            assert!(
+                env::var(REQUIRE_VARIABLE).as_deref() != Ok("1"),
+                "{REQUIRE_VARIABLE}=1 and no Postgres can run: {reason}"
+            );
+            say(&format!("skipped, no Postgres can run: {reason}"));
+        }
+        Failure::Broken(reason) => panic!("{reason}"),
+    }
+}
+
+/// The server `NURT_TEST_POSTGRES_URL` names, or else one the testkit starts.
 async fn open() -> Result<Postgres, Failure> {
     let (target, container) = if let Ok(url) = env::var(URL_VARIABLE) {
         (
@@ -350,11 +432,36 @@ async fn open() -> Result<Postgres, Failure> {
         )
     } else {
         let runtime = find_runtime().await?;
-        let (target, container) = start(runtime).await.map_err(Failure::Broken)?;
+        let (target, container) = start(runtime, Purpose::Test)
+            .await
+            .map_err(Failure::Broken)?;
         (target, Some(container))
     };
+    prepared(target, container).await
+}
+
+/// A server the testkit starts for `purpose`, whatever `NURT_TEST_POSTGRES_URL` says, with its
+/// tablespace on the tmpfs where `purpose` gives it one.
+pub(crate) async fn started(purpose: Purpose) -> Result<Postgres, Failure> {
+    let runtime = find_runtime().await?;
+    let (target, container) = start(runtime, purpose).await.map_err(Failure::Broken)?;
+    let mut postgres = prepared(target, Some(container)).await?;
+    if let Purpose::Tmpfs { .. } = purpose {
+        tmpfs::tablespace(&mut postgres).await?;
+    }
+    Ok(postgres)
+}
+
+/// The server `target` reaches, which `container` holds where the testkit started it, once its
+/// major version is read, and found to be the major asked for where the testkit started it, and
+/// the roles of [`Login`] are made.
+///
+/// A container whose server is of another major is removed: the table of images names the wrong
+/// image for the major asked for.
+async fn prepared(target: Target, container: Option<Container>) -> Result<Postgres, Failure> {
     let broken = |what: &'static str, source: tokio_postgres::Error| {
-        Failure::Broken(SetupError::Server { what, source })
+        let told = told(&source, &target.parts("postgres"));
+        Failure::Broken(SetupError::Server { what, told })
     };
     let client = connect(&target, "postgres")
         .await
@@ -368,9 +475,19 @@ async fn open() -> Result<Postgres, Failure> {
         .map_err(|error| broken("reading the server's version", error))?;
     let major: i32 = row.get(0);
     let major = u32::try_from(major).expect("a server version is positive");
+    if let Some(container) = &container
+        && let Err(refused) = requested_major().and_then(|asked| as_asked(asked, major))
+    {
+        container.remove().await;
+        return Err(Failure::Broken(refused));
+    }
     // The roles whose members log in the ways of `Login`; a server not started by the testkit
     // has no `pg_hba.conf` lines for them, which only a test of `database_with` would find.
-    for group in [container::MD5_GROUP, container::PASSWORD_GROUP] {
+    for group in [
+        container::MD5_GROUP,
+        container::PASSWORD_GROUP,
+        container::CERTIFICATE_GROUP,
+    ] {
         client
             .batch_execute(&format!(
                 "DO $$ BEGIN CREATE ROLE {group} NOLOGIN; \
@@ -383,59 +500,12 @@ async fn open() -> Result<Postgres, Failure> {
         target,
         major,
         container,
+        on_tmpfs: false,
     })
-}
-
-/// The server `NURT_TEST_POSTGRES_URL` names.
-///
-/// It never prints the URL, which holds a password.
-fn attached(url: &str, ca: Option<OsString>) -> Result<Target, SetupError> {
-    let Some(ca) = ca else {
-        return Err(SetupError::NoCa);
-    };
-    let ca = PathBuf::from(ca);
-    if !ca.is_file() {
-        return Err(SetupError::CaNotFile { path: ca });
-    }
-    let config: Config = url
-        .parse()
-        .map_err(|source| SetupError::NotAUrl { source })?;
-    let Some(Host::Tcp(host)) = config.get_hosts().first() else {
-        return Err(SetupError::NoHost);
-    };
-    let port = config.get_ports().first().copied().unwrap_or(5432);
-    let user = config.get_user().ok_or(SetupError::NoUser)?;
-    let password = config.get_password().map_or_else(String::new, |bytes| {
-        String::from_utf8_lossy(bytes).into_owned()
-    });
-    Ok(Target {
-        host: host.clone(),
-        port,
-        superuser: Credentials {
-            user: user.to_owned(),
-            password,
-        },
-        ca,
-    })
-}
-
-async fn connect(target: &Target, database: &str) -> Result<Client, tokio_postgres::Error> {
-    let mut config = Config::new();
-    config
-        .host(&target.host)
-        .port(target.port)
-        .user(&target.superuser.user)
-        .password(&target.superuser.password)
-        .dbname(database);
-    let (client, connection) = config.connect(NoTls).await?;
-    tokio::spawn(async move {
-        connection.await.ok();
-    });
-    Ok(client)
 }
 
 /// Sixteen random hex digits.
-fn token() -> String {
+pub(crate) fn token() -> String {
     format!("{:016x}", RandomState::new().hash_one(process::id()))
 }
 

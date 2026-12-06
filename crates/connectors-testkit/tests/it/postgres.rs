@@ -50,11 +50,8 @@ fn certificates(pem: &[u8]) -> Vec<rustls::pki_types::CertificateDer<'static>> {
         .collect()
 }
 
-#[tokio::test]
-async fn the_server_is_the_version_asked_for() {
-    let Some(postgres) = Postgres::shared().await else {
-        return;
-    };
+/// The major the server `postgres` says it is, asked over SQL.
+async fn served(postgres: &Postgres) -> u32 {
     let database = postgres.database().await;
     let admin = database.admin().await;
     let row = admin
@@ -63,9 +60,58 @@ async fn the_server_is_the_version_asked_for() {
             &[],
         )
         .await
-        .unwrap();
-    let major: i32 = row.get(0);
-    assert_eq!(u32::try_from(major).unwrap(), postgres.major());
+        .expect("the server says its version");
+    u32::try_from(row.get::<_, i32>(0)).expect("a server version is positive")
+}
+
+#[tokio::test]
+async fn the_server_is_the_version_asked_for() {
+    let named: Option<u32> = std::env::var("NURT_POSTGRES_VERSION")
+        .ok()
+        .map(|major| major.trim().parse().expect("a major version"));
+    // A server the testkit starts is of the major the variable names, 18 where it names none.
+    let Some(dedicated) = Postgres::dedicated().await else {
+        return;
+    };
+    let started = (dedicated.major(), served(&dedicated).await);
+    dedicated.remove().await;
+    let asked = named.unwrap_or(18);
+    assert_eq!(started, (asked, asked), "the server started, as it says");
+    // The run's shared server, which each CI job starts as the variable says, is that major too.
+    if let Some(named) = named {
+        let shared = Postgres::shared().await.expect("a server, as one started");
+        let shared = (shared.major(), served(shared).await);
+        assert_eq!(shared, (named, named), "the shared server, as it says");
+    }
+}
+
+#[tokio::test]
+async fn a_database_is_dropped_as_its_last_clone_is() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let looking = postgres.database().await;
+    let admin = looking.admin().await;
+    let database = postgres.database().await;
+    let name = database.name.clone();
+    let counted = async || -> i64 {
+        admin
+            .query_one(
+                "SELECT count(*) FROM pg_database WHERE datname = $1",
+                &[&name],
+            )
+            .await
+            .expect("the databases are counted")
+            .get(0)
+    };
+    let clone = database.clone();
+    drop(database);
+    assert_eq!(counted().await, 1, "a clone holds the database");
+    let connected = connect_plain(&clone).await;
+    drop(clone);
+    assert_eq!(counted().await, 0, "the last clone dropped it");
+    let ended = connected.simple_query("SELECT 1").await;
+    assert!(ended.is_err(), "its connections ended with it");
 }
 
 #[tokio::test]
@@ -198,12 +244,10 @@ async fn terminate_ends_other_connections() {
 
 #[tokio::test]
 async fn restart_keeps_the_data() {
-    let Some(postgres) = Postgres::shared().await else {
+    let Some(postgres) = Postgres::dedicated().await else {
         return;
     };
-    if !postgres.restartable() {
-        return;
-    }
+    assert!(postgres.restartable());
     let database = postgres.database().await;
     database
         .admin()
@@ -219,6 +263,44 @@ async fn restart_keeps_the_data() {
         .await
         .unwrap();
     assert_eq!(row.get::<_, i32>(0), 1);
+    postgres.remove().await;
+}
+
+#[tokio::test]
+async fn a_database_on_a_tmpfs_fills_it_until_its_tables_move_off() {
+    // Eight MiB, and sixteen thousand rows of a kilobyte each, about twice what fits.
+    let Some(postgres) = Postgres::on_tmpfs(8 << 20).await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let admin = database.admin().await;
+    let autovacuum: String = admin
+        .query_one("SHOW autovacuum", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(autovacuum, "off");
+    let client = connect_plain(&database).await;
+    client
+        .batch_execute("CREATE TABLE filled (filler text)")
+        .await
+        .unwrap();
+    let tablespace = "SELECT t.spcname FROM pg_class c JOIN pg_tablespace t \
+                      ON t.oid = c.reltablespace WHERE c.relname = 'filled'";
+    let on: String = admin.query_one(tablespace, &[]).await.unwrap().get(0);
+    assert_eq!(on, "nurt_tmpfs");
+    let filling = "INSERT INTO filled SELECT repeat('x', 1000) FROM generate_series(1, 16000)";
+    let refused = client.batch_execute(filling).await.unwrap_err();
+    assert_eq!(refused.code(), Some(&SqlState::DISK_FULL), "{refused}");
+    postgres.off_tmpfs(&database).await;
+    assert!(admin.query_opt(tablespace, &[]).await.unwrap().is_none());
+    client.batch_execute(filling).await.unwrap();
+    let count = client
+        .query_one("SELECT count(*) FROM filled", &[])
+        .await
+        .unwrap();
+    assert_eq!(count.get::<_, i64>(0), 16_000);
+    postgres.remove().await;
 }
 
 #[tokio::test]

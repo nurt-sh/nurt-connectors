@@ -1,3 +1,5 @@
+mod server;
+
 use nurt_connector::sqlgen::SqlValue;
 use nurt_connector::{ConnectorErrorKind, GenerationId};
 

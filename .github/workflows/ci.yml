@@ -23,6 +23,10 @@ env:
   # mise installs a tool only as mise.lock holds it: its version, download and checksum.
   MISE_LOCKED: "1"
 
+# Each job that runs this workspace's tests runs nextest's `ci` profile (.config/nextest.toml),
+# which lets a failure leave the rest of the run to finish and ends a hung test: `--profile ci`
+# where the recipe hands its arguments to nextest, NEXTEST_PROFILE where cargo-llvm-cov reads
+# `--profile` as its own. The examples are a workspace of their own, without that file.
 jobs:
   lint:
     strategy:
@@ -95,8 +99,10 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
 
   # Linux runs the tests against a Postgres in a container, the default major on `main` and the
-  # oldest and newest supported on a pull request; the tests fail where it cannot start. macOS runs
-  # those that need no server: the integration tests return early there.
+  # oldest and newest supported on a pull request, and in the sandbox nurt ships; the tests fail
+  # where either cannot be had. macOS runs no test that needs a server: its runners have no
+  # container runtime, so the integration tests return early there, and a defect that shows only
+  # on macOS, in code a server test reaches, is one no job here finds.
   test:
     strategy:
       fail-fast: false
@@ -106,6 +112,7 @@ jobs:
     env:
       NURT_POSTGRES_VERSION: ${{ matrix.postgres }}
       NURT_REQUIRE_POSTGRES: ${{ startsWith(matrix.os, 'ubuntu') && '1' || '' }}
+      NURT_REQUIRE_SANDBOX: ${{ startsWith(matrix.os, 'ubuntu') && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -121,10 +128,43 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: just test
+      # A test that needs the sandbox fails where none can be made, rather than skip.
+      - name: Make a sandbox available
+        if: runner.os == 'Linux'
+        timeout-minutes: 15
+        run: ./.github/sandbox.sh
+      - run: just test --profile ci
 
-  # The destination certified in process against a Postgres in a container, at the majors the
-  # `test` job runs on Linux; the certification fails where the server cannot start.
+  # Each case of every bench run once, as a test, against a Postgres in a container at the default
+  # major, so a bench that breaks fails the pull request; it fails where the server cannot start.
+  bench-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      NURT_POSTGRES_VERSION: "18"
+      NURT_REQUIRE_POSTGRES: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just aqua:nextest-rs/nextest/cargo-nextest
+          cache_key_prefix: mise-v1-bench-check
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: just bench-check --profile ci
+
+  # The destination certified against a Postgres in a container, at the majors the `test` job runs
+  # on Linux, in its three placements: in process, and its binaries spawned in the sandbox nurt
+  # ships and listening over mutual TLS; the certification fails where the server cannot start or
+  # no sandbox can be made. Then the shipped binary, built as a release builds it, is checked to
+  # hold no surface of a test or of certification.
   certify:
     strategy:
       fail-fast: false
@@ -150,17 +190,27 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: just certify
+      - name: Make a sandbox available
+        timeout-minutes: 15
+        run: ./.github/sandbox.sh
+      # A test that needs the sandbox fails where none can be made, rather than skip.
+      - run: just certify --profile ci
+        env:
+          NURT_REQUIRE_SANDBOX: "1"
+      - run: just shipped --profile ci
 
   # The line and branch coverage of the code that ships, the integration tests among those that
-  # run, against a Postgres in a container at the default major; it fails where the server cannot
-  # start, and where either total falls below its limit.
+  # run, against a Postgres in a container at the default major and in the sandbox nurt ships, so
+  # that the tests that spawn a binary run rather than skip. What such a binary runs is not
+  # counted: in the sandbox it can write no coverage profile the run reads. It fails where the
+  # server cannot start or no sandbox can be made, and where either total falls below its limit.
   coverage:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       NURT_POSTGRES_VERSION: "18"
       NURT_REQUIRE_POSTGRES: "1"
+      NURT_REQUIRE_SANDBOX: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -176,4 +226,37 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Make a sandbox available
+        timeout-minutes: 15
+        run: ./.github/sandbox.sh
+      # cargo-llvm-cov's own `--profile` names a build profile, so nextest's is chosen by the
+      # environment.
       - run: just coverage
+        env:
+          NEXTEST_PROFILE: ci
+
+  # The examples, a workspace of their own: formatted, linted and tested, each example run against
+  # a Postgres in a container at the default major; it fails where the server cannot start. `lint`
+  # checks their lockfile with every workspace's.
+  examples:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      NURT_POSTGRES_VERSION: "18"
+      NURT_REQUIRE_POSTGRES: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just aqua:nextest-rs/nextest/cargo-nextest
+          cache_key_prefix: mise-v1-examples
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: just examples

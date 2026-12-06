@@ -13,14 +13,18 @@ license = "Apache-2.0"
 repository = "https://github.com/nurt-sh/nurt-connectors"
 
 [workspace.dependencies]
-# The engine, at one commit named here and nowhere else: `just engine` reads it from this table,
-# and a change of pin changes every line below and STYLE.md together.
-nurt-connector = { git = "https://github.com/nurt-sh/nurt", rev = "d1ef9c1ca49b44a108d3faf10b47a4538abb726e" }           # the connector contract: the traits a connector implements, and `Served`, which serves it
-nurt = { git = "https://github.com/nurt-sh/nurt", rev = "d1ef9c1ca49b44a108d3faf10b47a4538abb726e" }                     # the facade, which tests run a pipeline through
-nurt-certify = { git = "https://github.com/nurt-sh/nurt", rev = "d1ef9c1ca49b44a108d3faf10b47a4538abb726e" }             # certification as a library, which each connector's certification tests run
-nurt-host = { git = "https://github.com/nurt-sh/nurt", rev = "d1ef9c1ca49b44a108d3faf10b47a4538abb726e" }                # the host that spawns a connector or reaches it over TLS, for tests
-nurt-connector-reference = { git = "https://github.com/nurt-sh/nurt", rev = "d1ef9c1ca49b44a108d3faf10b47a4538abb726e" } # the reference connectors, which tests pair with a connector under test
-nurt-testkit = { git = "https://github.com/nurt-sh/nurt", rev = "d1ef9c1ca49b44a108d3faf10b47a4538abb726e" }             # drawn data and the value model, for tests
+# The engine, at one commit named here once for this repository's workspaces, the fuzzing crate's
+# through its path dependency: `just engine` reads it from this table. The examples are a
+# workspace of their own, as a user's project is, and name the engine themselves at this commit,
+# which their build holds equal. A change of pin changes every line below, the examples' naming,
+# STYLE.md and the documents' `nurt-sh/nurt/blob/<commit>` links together, in one commit:
+# `just style-check` fails while any of them names another.
+nurt-connector = { git = "https://github.com/nurt-sh/nurt", rev = "3d41d961c38069e7d31e0c6f911f9f43dda3f923" }           # the connector contract: the traits a connector implements, and `Served`, which serves it
+nurt = { git = "https://github.com/nurt-sh/nurt", rev = "3d41d961c38069e7d31e0c6f911f9f43dda3f923" }                     # the facade, which tests run a pipeline through
+nurt-certify = { git = "https://github.com/nurt-sh/nurt", rev = "3d41d961c38069e7d31e0c6f911f9f43dda3f923" }             # certification as a library, which each connector's certification tests run
+nurt-host = { git = "https://github.com/nurt-sh/nurt", rev = "3d41d961c38069e7d31e0c6f911f9f43dda3f923" }                # the host that spawns a connector or reaches it over TLS, for tests
+nurt-connector-reference = { git = "https://github.com/nurt-sh/nurt", rev = "3d41d961c38069e7d31e0c6f911f9f43dda3f923" } # the reference connectors, which tests pair with a connector under test
+nurt-testkit = { git = "https://github.com/nurt-sh/nurt", rev = "3d41d961c38069e7d31e0c6f911f9f43dda3f923" }             # drawn data and the value model, for tests
 
 # What the testkit, the connector's dialing and the tests that use them build on.
 tokio = { version = "1.53.3", default-features = false } # async runtime: the container CLI's child processes, the waits for a server, the connector's sockets, timeouts and pool, and the tests' tasks
@@ -48,6 +52,19 @@ futures-util = { version = "0.3.34", default-features = false, features = [
 
 # What the connector's tests are drawn from.
 proptest = "1.11.0" # property tests of the type table, over the logical types the SDK's strategies draw
+rusqlite = { version = "0.41.1", default-features = false, features = [
+  "bundled",
+] } # reads by SQL the tables the engine's SQLite destination keeps, in the differential test: its tombstones too, which its read-back refuses
+tempfile = "3.27.0" # the directories a test's SQLite databases, files and copied binaries live in, removed with it
+tracing = { version = "0.1.44", default-features = false, features = [
+  "std",
+] } # the subscriber the secret scan hears every span and event of the engine and the connector with
+log = "0.4.35" # the logger the secret scan hears the driver's log with
+
+# What the connector's benches are timed with, as the engine's are.
+criterion = { version = "0.8.2", default-features = false, features = [
+  "cargo_bench_support",
+] } # the benches' runs, timed, and run once each as a test
 
 # What the connector's destination takes batches in.
 arrow-array = { version = "59.2", default-features = false } # the batch a table writer is given, which the SDK's trait names
@@ -103,6 +120,18 @@ debug = "line-tables-only"
 # without line tables, they leave every test binary less to link.
 [profile.dev.package."*"]
 debug = false
+
+# A spawned connector's digest hashes its binary, which a debug build makes tens of megabytes;
+# optimised, the tests that spawn connectors hash it in a fraction of a second, not seconds.
+[profile.dev.package.sha2]
+opt-level = 3
+
+# Shipped binaries and benchmarks build alike, so a benchmark measures what ships, as the engine's
+# do: fat LTO and one codegen unit inline the encoder's per-value loops across crates. Cargo
+# applies only the root package's profiles, so these are the ones every build here takes.
+[profile.release]
+lto = "fat"
+codegen-units = 1
 
 # Mutation testing: each mutant rebuilds and relinks the test binaries, which debug info only
 # slows, and incremental builds keep each job's rebuild to the crate the mutant is in.

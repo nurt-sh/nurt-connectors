@@ -6,7 +6,8 @@ on:
   workflow_dispatch:
 
 # Every job's token can read the repository and nothing else, and no step has it in its
-# environment.
+# environment, but the report's: its token reads nothing of the repository, may read the run's
+# jobs and write issues, and its one step holds it.
 permissions:
   contents: read
 
@@ -23,15 +24,144 @@ env:
   # mise installs a tool only as mise.lock holds it: its version, download and checksum.
   MISE_LOCKED: "1"
 
+# Each job that runs this workspace's tests runs nextest's `ci` profile (.config/nextest.toml), as
+# CI's do, but the mutants', which run its `mutants` profile.
 jobs:
-  # Each target for twenty minutes, from the corpus it keeps and the seeds in fuzz/seeds.
+  # An advisory published since the last change reaches no pull request: every lockfile is checked
+  # each night.
+  advisories:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just cargo-deny
+          cache_key_prefix: mise-v1-deny
+      - run: just deny
+
+  # Every major the connector supports, 15 to 19, runs the tests and the certification: a pull
+  # request runs the oldest and the newest, and `main` the default. The newest also runs the two
+  # tests of a server on a tmpfs, once, since a read on it writes; `faults` runs them at the
+  # default.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ["15", "16", "17", "18", "19"]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      NURT_POSTGRES_VERSION: ${{ matrix.postgres }}
+      NURT_REQUIRE_POSTGRES: "1"
+      NURT_TEST_POSTGRES_TMPFS: ${{ matrix.postgres == '19' && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just aqua:nextest-rs/nextest/cargo-nextest
+          cache_key_prefix: mise-v1-test
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Make a sandbox available
+        timeout-minutes: 15
+        run: ./.github/sandbox.sh
+      # A test that needs the sandbox fails where none can be made, rather than skip.
+      - run: just test --profile ci
+        env:
+          NURT_REQUIRE_SANDBOX: "1"
+      - run: just certify --profile ci
+        env:
+          NURT_REQUIRE_SANDBOX: "1"
+
+  # The fault tests, 200,000-row loads under cut connections, restarts, a killed connector and a
+  # full disk, twenty times over at the default major, each time against the one server the
+  # recipe starts, and stopping at the first failure. A fault that lands at a moment of a commit
+  # the first run missed is the finding this repetition is for: it lies in the connector's own
+  # timing, which no major changes, so the other majors run these tests once, in `test`. The two
+  # tests of a server on a tmpfs, the disk that fills and the testkit's own, are those `test`
+  # skips below the newest major: they run here, and the killed connector runs in the sandbox nurt
+  # ships.
+  faults:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      NURT_POSTGRES_VERSION: "18"
+      NURT_REQUIRE_POSTGRES: "1"
+      NURT_REQUIRE_SANDBOX: "1"
+      NURT_TEST_POSTGRES_TMPFS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just aqua:nextest-rs/nextest/cargo-nextest
+          cache_key_prefix: mise-v1-test
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Make a sandbox available
+        timeout-minutes: 15
+        run: ./.github/sandbox.sh
+      - run: just faults 20 --profile ci
+
+  # An hour of one pipeline following a growing log into an append table and a merge table, at
+  # the default major: what grows with each commit, as the destination's connections do, shows
+  # only over time. The build has a limit of its own, so a slow build fails as itself rather than
+  # cutting the soak short; the soak's limit holds its hour, its stop and its read of the tables.
+  soak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      NURT_POSTGRES_VERSION: "18"
+      NURT_REQUIRE_POSTGRES: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just aqua:nextest-rs/nextest/cargo-nextest
+          cache_key_prefix: mise-v1-test
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: just soak-build
+        timeout-minutes: 20
+      - run: just --no-deps soak 3600 --profile ci
+        timeout-minutes: 70
+
+  # Each target for twenty minutes, from the seeds in fuzz/seeds: a run keeps no corpus and uploads
+  # no crash, so a finding is read from the job's log.
   fuzz:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        target: [postgres_copy_decode, postgres_config]
+        target: [postgres_copy_decode, postgres_config, postgres_login]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,3 +175,98 @@ jobs:
           install_args: --locked just github:rust-fuzz/cargo-fuzz
           cache_key_prefix: mise-v2-fuzz
       - run: just fuzz ${{ matrix.target }} 1200
+
+  # The full mutation pass over the destination, every night: its mutants against its own tests,
+  # the integration tests among them, against a Postgres in a container at the default major and,
+  # where a test spawns a binary, in the sandbox nurt ships. A change's mutants run before it
+  # merges (`just ready`), which nothing enforces, so a survivor that reached `main` is found here.
+  # The mutants are cut into eight shards, which run at once, each of about a hundred; a shard cut
+  # off at its limit reports none of its mutants, so the limit is well above a shard's run. The
+  # fault tests are left out of each mutant's run, as `just mutants-diff` leaves them out: the
+  # paths they load keep tests that run. A second connector adds its own crate to this matrix.
+  mutants:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [nurt-connector-postgres]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    env:
+      NURT_POSTGRES_VERSION: "18"
+      NURT_REQUIRE_POSTGRES: "1"
+      NURT_REQUIRE_SANDBOX: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just github:sourcefrog/cargo-mutants aqua:nextest-rs/nextest/cargo-nextest aqua:rui314/mold
+          cache_key_prefix: mise-v1-mutants
+      - name: Make a sandbox available
+        timeout-minutes: 15
+        run: ./.github/sandbox.sh
+      # Each mutant at once copies the tree and builds it whole, more than the runner leaves free
+      # on the disk `/tmp` lies on; the toolchains no step uses give it back.
+      - name: Free the disk the mutants' builds take
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h / /tmp
+      # Two mutants at once on four cores, each tested on two threads, and linked by mold.
+      - run: just mutants "${{ matrix.crate }}" --shard "${{ matrix.shard }}/8" -j 2
+        env:
+          NEXTEST_TEST_THREADS: "2"
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
+
+  # A red scheduled night, the newest, opens the issue that tracks red nights, labelled
+  # `nightly`, or comments on it where it is open, naming the run and its failed jobs. An older
+  # night, or a re-run of one, leaves the issue alone, and so does a green night: the pull request
+  # that fixes the red night closes the issue by naming it. The job's token alone may write issues
+  # and read the run's jobs, and it runs nothing of the repository's: the runner image's GitHub
+  # CLI. `needs` lists every job of the workflow.
+  report:
+    needs: [advisories, test, faults, soak, fuzz, mutants]
+    if: ${{ !cancelled() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - run: |
+          red=""
+          for result in $RESULTS; do [[ $result == success ]] || red=1; done
+          [[ -n $red ]] || exit 0
+          newest=$(gh run list --workflow nightly.yml --event schedule --limit 1 --json number \
+            --jq '.[0].number')
+          (( RUN_NUMBER >= newest )) || exit 0
+          title="The nightly run fails"
+          label="nightly"
+          # Creates the label, or sets it as it is where it is there already.
+          gh label create "$label" --force --color b60205 --description "A scheduled nightly run failed"
+          # The open issues' list, unlike a search, holds an issue opened a moment ago.
+          open=$(gh api "repos/${GH_REPO}/issues?state=open&labels=${label}&per_page=100" --jq \
+            "map(select(.pull_request == null and .user.login == \"github-actions[bot]\" and .title == \"$title\")) | first | .number // empty")
+          failed=$(gh run view "$RUN_ID" --json jobs --jq \
+            '[.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .name] | join(", ")' \
+            || true)
+          said="[Run ${RUN_NUMBER}](${RUN_URL}) of ${SHA} fails: ${failed:-see the run}."
+          if [[ -n $open ]]; then
+            gh issue comment "$open" --body "$said"
+          else
+            kept="A green night leaves it open: the pull request that fixes the red night closes it, by \"Closes\" and this issue's number; a red night a re-run turns green is closed by hand, with a link to the green run."
+            gh issue create --title "$title" --label "$label" --body "$said $kept"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}

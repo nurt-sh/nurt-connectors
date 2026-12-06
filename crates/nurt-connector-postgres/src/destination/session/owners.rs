@@ -3,15 +3,14 @@
 
 use nurt_connector::sqlgen::{Owned, SqlPlanner, Standing};
 use nurt_connector::{ConnectorError, Epoch, PipelineId, Result, TableRef};
-use tokio_postgres::Transaction;
 
-use super::super::database::{columns, query, run_all, text};
+use super::super::database::{Tx, columns, query, run_all, text};
 use super::super::dialect::Postgres;
 use super::commit::fence;
 
 /// How the table `name` stands in `tx`: who owns it and what the database takes its name for.
 pub(super) async fn standing<'t>(
-    tx: &'t Transaction<'_>,
+    tx: &'t Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     name: &str,
 ) -> Result<Standing<'t>> {
@@ -28,7 +27,7 @@ pub(super) async fn standing<'t>(
 /// transaction, and a read creates nothing.
 #[cfg(feature = "certify")]
 pub(in crate::destination) async fn published(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     name: &str,
 ) -> Result<Option<String>> {
@@ -49,7 +48,7 @@ pub(in crate::destination) async fn published(
 /// The table `name` as `pipeline`'s session may change it: refused under a name the destination
 /// keeps, without an owner record, or as `table_owned` where another pipeline owns it.
 pub(super) async fn owned<'t>(
-    tx: &'t Transaction<'_>,
+    tx: &'t Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
     name: &str,
@@ -62,7 +61,7 @@ pub(super) async fn owned<'t>(
 /// A session a newer one fenced is refused as fenced where no pipeline owns the table: a drop
 /// may have released it from that session.
 pub(super) async fn changed<'t>(
-    tx: &'t Transaction<'_>,
+    tx: &'t Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
     epoch: Epoch,
@@ -77,7 +76,7 @@ pub(super) async fn changed<'t>(
 
 /// Whether a session of `pipeline` newer than `epoch` opened, as its fence row says.
 async fn fenced_since(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
     epoch: Epoch,
@@ -96,7 +95,7 @@ fn fenced(pipeline: &PipelineId, epoch: Epoch) -> ConnectorError {
 /// it; a claim by a session a newer one fenced is refused as fenced, since a drop may have
 /// released the table from it.
 pub(super) async fn created<'t>(
-    tx: &'t Transaction<'_>,
+    tx: &'t Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
     epoch: Epoch,
@@ -115,7 +114,7 @@ pub(super) async fn created<'t>(
 /// Refuses `table` where the database takes the name of a table derived from it for a table
 /// named otherwise.
 pub(super) async fn derived(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     table: &TableRef,
 ) -> Result<()> {
@@ -125,12 +124,21 @@ pub(super) async fn derived(
     Ok(())
 }
 
-/// Refuses a database that takes the name of a catalog table for a table named otherwise.
-pub(super) async fn catalog(tx: &Transaction<'_>, planner: &SqlPlanner<Postgres>) -> Result<()> {
+/// The catalog tables the database holds; a database that takes the name of a catalog table for a
+/// table named otherwise is refused.
+pub(super) async fn catalog(
+    tx: &Tx<'_>,
+    planner: &SqlPlanner<Postgres>,
+) -> Result<Vec<&'static str>> {
+    let mut standing = Vec::new();
     for name in planner.catalog() {
-        planner.exact(name, &query(tx, &planner.resolves(name)).await?)?;
+        let resolved = query(tx, &planner.resolves(name)).await?;
+        planner.exact(name, &resolved)?;
+        if !resolved.is_empty() {
+            standing.push(name);
+        }
     }
-    Ok(())
+    Ok(standing)
 }
 
 /// Removes what sessions of `pipeline` older than `epoch` staged in the tables it owns, and
@@ -138,7 +146,7 @@ pub(super) async fn catalog(tx: &Transaction<'_>, planner: &SqlPlanner<Postgres>
 ///
 /// The caller holds the schema's lock, so no other discard releases a record meanwhile.
 pub(super) async fn discard(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
     epoch: Epoch,
@@ -162,7 +170,7 @@ pub(super) async fn discard(
 
 /// Refuses `table` where another table's derived tables or indexes would take a name of its own.
 pub(super) async fn distinct(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     table: &TableRef,
 ) -> Result<()> {

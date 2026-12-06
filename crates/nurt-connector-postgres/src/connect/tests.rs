@@ -40,6 +40,21 @@ fn the_sqlstate_map() {
         ("22P02", Data, Some("value_refused")),
         ("23505", Data, Some("value_refused")),
         ("23502", Data, Some("value_refused")),
+        // A value past a limit of Postgres's own, as a key past an index's row size: the state
+        // alone, since the rest of its class is what statements and schemas shape.
+        ("54000", Data, Some("value_refused")),
+        ("54001", Internal, None),
+        ("54011", Internal, None),
+        ("54023", Internal, None),
+        // A server that takes no write, as a standby does until it is promoted.
+        ("25006", Transient, Some("server_read_only")),
+        // A statement sent into a transaction an earlier error aborted, which the driver lost.
+        ("25P02", Transient, Some("transaction_aborted")),
+        ("25001", Internal, None),
+        // A table a view or another object of the reader's depends on, which a swap or a drop
+        // would take from under it.
+        ("2BP01", Config, Some("table_has_dependents")),
+        ("2B000", Internal, None),
         ("42P01", Internal, None),
         ("40002", Internal, None),
         ("57P04", Internal, None),
@@ -51,6 +66,60 @@ fn the_sqlstate_map() {
         let error = classify("running a statement", server(sqlstate, "the text"));
         assert_eq!(error.kind(), kind, "{sqlstate}");
         assert_eq!(error.code(), code, "{sqlstate}");
+    }
+}
+
+/// A statement its connection kept prepared, refused for what it was prepared against, is stale.
+///
+/// A new attempt prepares it again: a value of the connector's own refused by a type it was bound
+/// as, rows of types it was not prepared with, a statement that is gone. Every other refusal is
+/// what it would be of a statement prepared for its one use.
+#[test]
+fn a_kept_statement_refused_for_what_it_was_prepared_against_is_stale() {
+    use super::errors::{stale, stale_from};
+
+    for (sqlstate, is_stale) in [
+        ("0A000", true),
+        ("26000", true),
+        ("42804", true),
+        ("22003", true),
+        ("22P02", true),
+        ("22001", true),
+        ("22999", true),
+        ("25P02", false),
+        ("42P01", false),
+        ("42703", false),
+        ("23505", false),
+        ("40001", false),
+        ("55P03", false),
+        ("57014", false),
+        ("08006", false),
+        ("0B000", false),
+        ("XX000", false),
+    ] {
+        assert_eq!(stale(sqlstate), is_stale, "{sqlstate}");
+        if !is_stale {
+            continue;
+        }
+        // A data exception's words may quote a value, and are dropped as every such refusal's
+        // are; the other classes' words name objects and conditions.
+        let said = if sqlstate.starts_with("22") {
+            "out of range: \"nurt-secret-value\""
+        } else {
+            "the server's own text"
+        };
+        let refused = classify("running a statement", server(sqlstate, said));
+        let error = stale_from(&refused);
+        assert_eq!(error.kind(), Transient, "{sqlstate}");
+        assert_eq!(error.code(), Some("statement_stale"), "{sqlstate}");
+        assert!(
+            error.to_string().starts_with(&refused.to_string()),
+            "{error}"
+        );
+        assert!(
+            !format!("{error:?}").contains("nurt-secret-value"),
+            "{error:?}"
+        );
     }
 }
 
@@ -90,8 +159,8 @@ fn a_message_starts_with_what_was_done() {
 #[test]
 fn the_text_of_a_class_that_names_no_value_is_kept() {
     for sqlstate in [
-        "08006", "0A000", "23505", "25P02", "40001", "42P01", "53100", "54000", "55P03", "57014",
-        "58030",
+        "08006", "0A000", "23505", "25P02", "2BP01", "40001", "42P01", "53100", "54000", "55P03",
+        "57014", "58030",
     ] {
         let error = classify("running", server(sqlstate, "the server's own text"));
         assert_eq!(
@@ -107,6 +176,7 @@ fn the_text_of_any_other_class_is_not() {
         ("22P02", "invalid_text_representation"),
         ("22003", "numeric_value_out_of_range"),
         ("22999", "data_exception"),
+        ("26000", "invalid_sql_statement_name"),
         ("28P01", "invalid_password"),
         ("28000", "invalid_authorization_specification"),
         ("3D000", "invalid_catalog_name"),
@@ -126,6 +196,74 @@ fn the_text_of_any_other_class_is_not() {
             format!("running: {sqlstate} {condition}")
         );
         assert!(!format!("{error:?}").contains("nurt-secret-value"));
+    }
+}
+
+/// A server words its refusal of a login with the role or the database the connection logs in
+/// as, which are parts of a connection string: only the condition is told, and the grant a role
+/// lacks to connect.
+#[test]
+fn a_refused_login_is_told_by_its_condition_alone() {
+    for (sqlstate, kind, code, said) in [
+        (
+            "53300",
+            Transient,
+            Some("too_many_connections"),
+            "53300 too_many_connections",
+        ),
+        (
+            "55000",
+            Internal,
+            None,
+            "55000 object_not_in_prerequisite_state",
+        ),
+        (
+            "57P03",
+            Transient,
+            Some("connection_lost"),
+            "57P03 cannot_connect_now",
+        ),
+        (
+            "08P01",
+            Transient,
+            Some("connection_lost"),
+            "08P01 connection_exception",
+        ),
+        (
+            "28P01",
+            Auth,
+            Some("login_failed"),
+            "28P01 invalid_password",
+        ),
+        (
+            "42501",
+            Config,
+            Some("permission_denied"),
+            "42501 insufficient_privilege: the role the connection logs in as lacks CONNECT on \
+             the database: GRANT CONNECT ON DATABASE to it",
+        ),
+    ] {
+        let error = classify("connecting", Failure::Refused(sqlstate));
+        assert_eq!(error.to_string(), format!("connecting: {said}"));
+        assert_eq!(error.kind(), kind, "{sqlstate}");
+        assert_eq!(error.code(), code, "{sqlstate}");
+    }
+}
+
+/// The conditions of a value past a limit, a server that takes no write and a table others
+/// depend on are named where their text is not kept.
+#[test]
+fn a_limit_a_standby_and_a_dependent_are_named() {
+    for (sqlstate, condition) in [
+        ("25006", "read_only_sql_transaction"),
+        ("2BP01", "dependent_objects_still_exist"),
+        ("54000", "program_limit_exceeded"),
+    ] {
+        let error = classify("connecting", Failure::Refused(sqlstate));
+        assert_eq!(
+            error.to_string(),
+            format!("connecting: {sqlstate} {condition}")
+        );
     }
 }
 
@@ -235,6 +373,32 @@ async fn a_server_that_cannot_be_reached_is_a_lost_connection() {
         error.to_string(),
         "connecting: the server could not be reached"
     );
+}
+
+/// A backend whose client is gone ends at its next check, and with it the locks it holds, where
+/// it would otherwise run its statement to the end.
+#[test]
+fn a_session_has_its_client_checked_every_five_seconds() {
+    assert_eq!(super::CLIENT_CHECK_MILLISECONDS, 5_000);
+}
+
+/// The server that cannot check a session's client refuses the setting as one that cannot be
+/// made, and the session goes on without it; any other refusal of it, or a lost connection,
+/// fails the dial.
+#[test]
+fn a_server_that_cannot_check_the_client_is_gone_on_without() {
+    use tokio_postgres::error::SqlState;
+
+    assert!(super::unchecked(Some(&SqlState::INVALID_PARAMETER_VALUE)));
+    for code in [
+        SqlState::UNDEFINED_OBJECT,
+        SqlState::INSUFFICIENT_PRIVILEGE,
+        SqlState::ADMIN_SHUTDOWN,
+        SqlState::QUERY_CANCELED,
+    ] {
+        assert!(!super::unchecked(Some(&code)), "{code:?}");
+    }
+    assert!(!super::unchecked(None));
 }
 
 #[test]

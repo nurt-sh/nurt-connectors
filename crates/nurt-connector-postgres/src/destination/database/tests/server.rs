@@ -1,19 +1,25 @@
 //! The helpers run against a server: the testkit's, which these skip where none can run.
 
+mod flights;
+mod kept;
+
 use bytes::Bytes;
-use connectors_testkit::Postgres as Server;
+use connectors_testkit::{Database, Postgres as Server};
 use nurt_connector::ConnectorErrorKind;
 use nurt_connector::sqlgen::{Column, SqlValue, Statement};
 use tokio_postgres::Client;
 
-use super::super::{columns, query, run, run_all};
+use super::super::{columns, listed, query, run, run_all};
 use crate::JsonColumn;
+use crate::connect::Statements;
 use crate::connect::tests::server as connect_server;
+use crate::destination::database::Tx;
 use crate::destination::dialect::Postgres;
 
-async fn client() -> Option<Client> {
+/// A connection of a database of its own, with the database, which goes as it does.
+async fn client() -> Option<(Client, Database)> {
     let database = Server::shared().await?.database().await;
-    Some(connect_server::connected(&database).await)
+    Some((connect_server::connected(&database).await, database))
 }
 
 fn statement(sql: &str, params: Vec<SqlValue>) -> Statement {
@@ -37,14 +43,15 @@ async fn selected(
     ty: &str,
     value: &SqlValue,
 ) -> nurt_connector::Result<Vec<Vec<SqlValue>>> {
-    let tx = client.transaction().await.expect("a transaction");
+    let kept = Statements::default();
+    let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
     let sql = format!("SELECT $1::{ty}");
     query(&tx, &statement(&sql, vec![value.clone()])).await
 }
 
 #[tokio::test]
 async fn a_value_binds_as_its_placeholders_type() {
-    let Some(mut client) = client().await else {
+    let Some((mut client, _database)) = client().await else {
         return;
     };
     let integer = SqlValue::Integer(-42);
@@ -97,10 +104,11 @@ async fn a_value_binds_as_its_placeholders_type() {
 
 #[tokio::test]
 async fn a_value_binds_into_a_typed_column() {
-    let Some(mut client) = client().await else {
+    let Some((mut client, _database)) = client().await else {
         return;
     };
-    let tx = client.transaction().await.expect("a transaction");
+    let kept = Statements::default();
+    let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
     run(
         &tx,
         &statement(
@@ -142,7 +150,7 @@ async fn a_value_binds_into_a_typed_column() {
 
 #[tokio::test]
 async fn a_value_of_another_type_is_an_internal_error() {
-    let Some(mut client) = client().await else {
+    let Some((mut client, _database)) = client().await else {
         return;
     };
     let secret = text("secret-value");
@@ -155,7 +163,8 @@ async fn a_value_of_another_type_is_an_internal_error() {
         ("text", blob(b"x"), "blob"),
         ("timestamptz", secret.clone(), "text"),
     ] {
-        let tx = client.transaction().await.expect("a transaction");
+        let kept = Statements::default();
+        let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
         let sql = format!("SELECT $1::{ty}");
         let error = run(&tx, &statement(&sql, vec![value])).await.unwrap_err();
         let message = error.to_string();
@@ -168,10 +177,11 @@ async fn a_value_of_another_type_is_an_internal_error() {
 
 #[tokio::test]
 async fn too_few_or_too_many_values_is_an_internal_error() {
-    let Some(mut client) = client().await else {
+    let Some((mut client, _database)) = client().await else {
         return;
     };
-    let tx = client.transaction().await.expect("a transaction");
+    let kept = Statements::default();
+    let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
     for params in [vec![], vec![SqlValue::Integer(1), SqlValue::Integer(2)]] {
         let error = run(&tx, &statement("SELECT $1::int4", params))
             .await
@@ -182,10 +192,11 @@ async fn too_few_or_too_many_values_is_an_internal_error() {
 
 #[tokio::test]
 async fn an_integer_out_of_the_columns_range_is_refused() {
-    let Some(mut client) = client().await else {
+    let Some((mut client, _database)) = client().await else {
         return;
     };
-    let tx = client.transaction().await.expect("a transaction");
+    let kept = Statements::default();
+    let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
     run(
         &tx,
         &statement("CREATE TABLE small (a int2, b int4)", vec![]),
@@ -209,10 +220,11 @@ async fn an_integer_out_of_the_columns_range_is_refused() {
 
 #[tokio::test]
 async fn rows_read_back_as_sql_values() {
-    let Some(mut client) = client().await else {
+    let Some((mut client, _database)) = client().await else {
         return;
     };
-    let tx = client.transaction().await.expect("a transaction");
+    let kept = Statements::default();
+    let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
     let rows = query(
         &tx,
         &statement(
@@ -263,7 +275,7 @@ async fn rows_read_back_as_sql_values() {
 
 #[tokio::test]
 async fn a_column_outside_the_list_is_not_read() {
-    let Some(mut client) = client().await else {
+    let Some((mut client, _database)) = client().await else {
         return;
     };
     for (select, named) in [
@@ -275,7 +287,8 @@ async fn a_column_outside_the_list_is_not_read() {
         ("(99999999999999999999)::numeric", "numeric"),
         ("'NaN'::numeric", "numeric"),
     ] {
-        let tx = client.transaction().await.expect("a transaction");
+        let kept = Statements::default();
+        let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
         let error = query(&tx, &statement(&format!("SELECT {select}"), vec![]))
             .await
             .unwrap_err();
@@ -293,10 +306,11 @@ async fn a_column_outside_the_list_is_not_read() {
 
 #[tokio::test]
 async fn statements_run_in_order_and_repeat() {
-    let Some(mut client) = client().await else {
+    let Some((mut client, _database)) = client().await else {
         return;
     };
-    let tx = client.transaction().await.expect("a transaction");
+    let kept = Statements::default();
+    let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
     let insert = |value| {
         statement(
             "INSERT INTO ordered VALUES ($1)",
@@ -335,10 +349,11 @@ async fn statements_run_in_order_and_repeat() {
 
 #[tokio::test]
 async fn a_server_error_keeps_no_value() {
-    let Some(mut client) = client().await else {
+    let Some((mut client, _database)) = client().await else {
         return;
     };
-    let tx = client.transaction().await.expect("a transaction");
+    let kept = Statements::default();
+    let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
     run(
         &tx,
         &statement("CREATE TABLE unique_text (a text PRIMARY KEY)", vec![]),
@@ -359,7 +374,9 @@ async fn a_server_error_keeps_no_value() {
     assert!(!error.to_string().contains("secret-value"), "{error}");
     drop(tx);
 
-    let tx = client.transaction().await.expect("a transaction");
+    let kept = Statements::default();
+
+    let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
     let error = run(&tx, &statement("SELECT FROM FROM", vec![]))
         .await
         .unwrap_err();
@@ -374,11 +391,12 @@ async fn a_server_error_keeps_no_value() {
 
 #[tokio::test]
 async fn the_columns_of_a_table_are_listed_as_declared() {
-    let Some(mut client) = client().await else {
+    let Some((mut client, _database)) = client().await else {
         return;
     };
     let dialect = Postgres::new(JsonColumn::Jsonb);
-    let tx = client.transaction().await.expect("a transaction");
+    let kept = Statements::default();
+    let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
     assert!(columns(&tx, &dialect, "listed").await.unwrap().is_empty());
     run(
         &tx,
@@ -395,4 +413,42 @@ async fn the_columns_of_a_table_are_listed_as_declared() {
             declared: declared.to_owned(),
         });
     assert_eq!(columns(&tx, &dialect, "listed").await.unwrap(), expected);
+}
+
+/// The columns of several tables read at once are those each table's own read lists: of both
+/// tables, of one where the other is missing, of none, and of one table named twice.
+#[tokio::test]
+async fn the_columns_of_tables_read_at_once_are_each_tables_own() {
+    let Some((mut client, _database)) = client().await else {
+        return;
+    };
+    let dialect = Postgres::new(JsonColumn::Jsonb);
+    let kept = Statements::default();
+    let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
+    tx.transaction()
+        .batch_execute(
+            "CREATE TABLE \"events\" (id int8, \"B c\" numeric(10, 2)); \
+         CREATE TABLE \"_nurt_staging__events\" (_nurt_pipeline text, id int8); \
+         CREATE TABLE \"_nurt_g7__events\" (id int8, d text)",
+        )
+        .await
+        .expect("the tables are created");
+    let staging = "_nurt_staging__events";
+    for tables in [
+        ["events", staging],
+        [staging, "events"],
+        ["events", "_nurt_g7__events"],
+        ["events", "missing"],
+        ["missing", "events"],
+        ["missing", "gone"],
+        ["events", "events"],
+    ] {
+        let [first, second] = tables;
+        let each = [
+            columns(&tx, &dialect, first).await.unwrap(),
+            columns(&tx, &dialect, second).await.unwrap(),
+        ];
+        let read = query(&tx, &dialect.columns_of(tables)).await.unwrap();
+        assert_eq!(listed(tables, &read).unwrap(), each, "{tables:?}");
+    }
 }

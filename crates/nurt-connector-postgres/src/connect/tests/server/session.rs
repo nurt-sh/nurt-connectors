@@ -4,7 +4,7 @@ use connectors_testkit::Postgres;
 use nurt_connector::ConnectorErrorKind;
 
 use super::{configuration, dial, purpose, trusting};
-use crate::connect::{Dialer, Purpose};
+use crate::connect::{Dialer, Purpose, check_client, verify};
 
 #[tokio::test]
 async fn a_database_that_is_not_utf8_is_refused() {
@@ -68,6 +68,11 @@ async fn a_session_is_set_as_its_purpose_says() {
     assert_eq!(show(&reading, "DateStyle").await, "ISO, MDY");
     assert_eq!(show(&reading, "IntervalStyle").await, "iso_8601");
     assert_eq!(show(&reading, "extra_float_digits").await, "3");
+    assert_eq!(show(&reading, "jit").await, "off");
+    assert_eq!(
+        show(&reading, "client_connection_check_interval").await,
+        "5s"
+    );
     let writing = dialer.dial(&purpose(false)).await.expect("a connection");
     assert_eq!(show(&writing, "default_transaction_read_only").await, "off");
     // A schema's name is quoted: a name with a quote or a comma is one schema.
@@ -134,6 +139,97 @@ async fn a_server_message_that_quotes_a_value_is_not_kept() {
         .map_err(crate::connect::errors::failed("running"))
         .expect_err("a table that is not there");
     assert!(error.to_string().contains("no_such_table"), "{error}");
+}
+
+/// A server that refuses the client check as one that cannot make it is gone on with, the check
+/// not made, as it is refused here for a value out of its range.
+///
+/// A connection that is lost fails it.
+#[tokio::test]
+async fn a_client_check_the_server_refuses_is_gone_on_without() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let client = dial(&configuration(&database, "localhost", &trusting(&database)))
+        .await
+        .expect("a connection");
+    check_client(&client, -1)
+        .await
+        .expect("a check the server refuses as invalid");
+    assert_eq!(
+        show(&client, "client_connection_check_interval").await,
+        "5s",
+        "the refused setting changed the check"
+    );
+    postgres.terminate(&database).await;
+    let error = check_client(&client, 5_000)
+        .await
+        .expect_err("a connection that is gone");
+    assert_eq!(error.kind(), ConnectorErrorKind::Transient, "{error}");
+    assert_eq!(error.code(), Some("connection_lost"), "{error}");
+}
+
+/// A session whose bare names reach a schema other than the configured one, as a transaction
+/// behind a pooler in transaction mode may, on a server connection the session's settings never
+/// reached, is refused.
+///
+/// One that reaches none, its schema missing or not granted, is left to `check` and `open`,
+/// which name the schema or the grant.
+#[tokio::test]
+async fn a_session_that_reaches_another_schema_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let client = dial(&configuration(&database, "localhost", &trusting(&database)))
+        .await
+        .expect("a connection");
+    verify(&client, "public")
+        .await
+        .expect("the configured schema");
+    client
+        .batch_execute("SET search_path TO pg_catalog")
+        .await
+        .expect("another schema");
+    let error = verify(&client, "public")
+        .await
+        .expect_err("a session that reaches another schema");
+    assert_eq!(error.kind(), ConnectorErrorKind::Config);
+    assert_eq!(error.code(), Some("search_path_overridden"));
+    assert!(!error.to_string().contains("pg_catalog"), "{error}");
+    assert!(!error.to_string().contains("public"), "{error}");
+    client
+        .batch_execute("SET search_path TO nurt_no_such_schema")
+        .await
+        .expect("a schema that is not there");
+    verify(&client, "nurt_no_such_schema")
+        .await
+        .expect("a missing schema, which check names");
+}
+
+/// A write the server takes in no transaction, as a standby takes none until it is promoted, is
+/// tried again.
+#[tokio::test]
+async fn a_write_a_server_does_not_take_is_tried_again() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let client = dial(&configuration(&database, "localhost", &trusting(&database)))
+        .await
+        .expect("a connection");
+    let error = client
+        .batch_execute("BEGIN READ ONLY; CREATE TABLE t (id int)")
+        .await
+        .map_err(crate::connect::errors::failed("creating"))
+        .expect_err("a write in a read-only transaction");
+    assert_eq!(error.kind(), ConnectorErrorKind::Transient);
+    assert_eq!(error.code(), Some("server_read_only"));
+    assert!(
+        error.to_string().starts_with("creating: 25006: "),
+        "{error}"
+    );
 }
 
 #[tokio::test]

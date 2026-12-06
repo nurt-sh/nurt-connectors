@@ -6,29 +6,41 @@
 //! waiting for each other on it is the order of locks [`serialize_pipeline`] documents.
 
 mod commit;
+mod identities;
+mod names;
 pub(super) mod owners;
+mod publications;
 #[cfg(test)]
 mod tests;
 mod writer;
+mod written;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nurt_connector::prelude::*;
-use nurt_connector::sqlgen::{self, SqlPlanner, SqlValue, Statement};
-use nurt_connector::{
-    Epoch, GenerationId, MergeKey, PipelineId, SegmentId, SegmentSet, StateRecord,
-};
-use parking_lot::Mutex;
-use tokio_postgres::{Client, IsolationLevel, Transaction};
+use nurt_connector::sqlgen::{SqlDialect as _, SqlPlanner, SqlValue, Statement};
+use nurt_connector::{Epoch, GenerationId, MergeKey, PipelineId, SCHEMA_CONFLICT, StateRecord};
+use tokio_postgres::error::SqlState;
+use tokio_postgres::{Client, IsolationLevel};
 
-use super::database::{columns, integer, query, run, run_all, text};
+use super::database::{Tx, answered, columns, integer, query, run_all, run_kept, text};
 use super::dialect::Postgres;
-use crate::connect::{PERMISSION_DENIED, Pool, SCHEMA_MISSING, failed};
-use commit::{drop_tables, fence, finish, publish};
+use crate::connect::{PERMISSION_DENIED, Pool, SCHEMA_MISSING, Statements, failed};
+use commit::{committed, fence};
 use owners::{catalog, changed, created, discard, distinct};
+#[cfg(test)]
+pub(super) use publications::{Change, Changed, changed_by};
+use publications::{Exposed, classified, exposed, pending, replicable};
 pub use writer::PostgresWriter;
+use written::{Columns, Written};
+
+/// What the text a schema's lock is taken on starts with, so it is no other program's lock.
+const LOCK_NAMESPACE: &str = "sh.nurt.postgres/";
+
+/// What the text a pipeline's lock is taken on starts with: no schema's lock text starts so, and
+/// a pipeline id holds no `/`, so each text names one pipeline and one schema.
+const PIPELINE_LOCK_NAMESPACE: &str = "sh.nurt.postgres:pipeline/";
 
 /// A [`PostgresDestination`](super::PostgresDestination) session, on a connection of its own.
 ///
@@ -37,6 +49,8 @@ pub use writer::PostgresWriter;
 #[derive(Debug)]
 pub struct PostgresSession {
     client: Client,
+    /// The statements the session's connection keeps prepared.
+    kept: Statements,
     staging: Pool,
     planner: Arc<SqlPlanner<Postgres>>,
     schema: String,
@@ -56,67 +70,47 @@ pub struct PostgresSession {
     indexed: HashSet<Indexed>,
 }
 
-/// What indexing a table reads of it: its name, the generation it fills and how it merges.
-type Indexed = (Arc<str>, Option<GenerationId>, Option<MergeKey>);
-
-/// The columns the session's table writers staged rows with, by segment, then by table and the
-/// generation of it the rows fill.
-///
-/// A commit publishes only what its own session staged, and the catalog records no columns of
-/// it.
-#[derive(Clone, Debug, Default)]
-pub(super) struct Written(Arc<Mutex<BTreeMap<SegmentId, Columns>>>);
-
-/// The columns rows of each table, and of each generation of it, were staged with.
-pub(super) type Columns = BTreeMap<(String, Option<GenerationId>), BTreeSet<String>>;
-
-impl Written {
-    /// Notes that rows of `table` were staged in `segment` with `columns`.
-    pub(super) fn note(
-        &self,
-        table: &TableRef,
-        segment: SegmentId,
-        columns: impl IntoIterator<Item = String>,
-    ) {
-        let staging = (table.name.to_string(), table.generation);
-        let mut noted = self.0.lock();
-        let noted = noted
-            .entry(segment)
-            .or_default()
-            .entry(staging)
-            .or_default();
-        noted.extend(columns);
-    }
-
-    /// The columns noted of each table and generation in `segments`.
-    pub(super) fn of(&self, segments: &SegmentSet) -> Columns {
-        let mut columns = Columns::new();
-        let noted = self.0.lock();
-        for (_, of_segment) in noted.iter().filter(|(id, _)| segments.contains(**id)) {
-            for (staging, names) in of_segment {
-                let held = columns.entry(staging.clone()).or_default();
-                held.extend(names.iter().cloned());
-            }
-        }
-        columns
-    }
-
-    /// Forgets what was noted in `segments`, which a commit published or abandoned.
-    pub(super) fn forget(&self, segments: &SegmentSet) {
-        self.0
-            .lock()
-            .retain(|segment, _| !segments.contains(*segment));
-    }
+/// What indexing a table reads of it.
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct Indexed {
+    /// The table's name.
+    name: Arc<str>,
+    /// The generation of it a table writer fills.
+    generation: Option<GenerationId>,
+    /// How it merges.
+    merge: Option<MergeKey>,
 }
 
-/// A transaction on `client` at `READ COMMITTED`, which a server's default does not decide.
-pub(super) async fn begin(client: &mut Client) -> Result<Transaction<'_>> {
-    client
+/// A transaction on `client` at `READ COMMITTED`, which a server's default does not decide,
+/// beside `kept`, the statements the connection keeps prepared.
+///
+/// A call dropped while it prepared a statement may have left the statement on the server, which
+/// nothing records: the connection then lets go of every statement it holds first, so none is
+/// left behind for good.
+///
+/// `DEALLOCATE ALL` also takes tokio-postgres's own lookups of a type that is not built in
+/// (`typeinfo`, `typeinfo_enum`, `typeinfo_composite`), which it prepares at the first such type
+/// a connection meets and keeps for the client's life: `clear_type_cache` does not reset them,
+/// so a later preparation that met such a type would fail with `26000` for as long as the
+/// connection lives. No
+/// statement the destination prepares meets one: its values are texts, integers and bytes, and
+/// its columns those of its catalog and the server's. One that did would need the connection
+/// ended here instead.
+pub(super) async fn begin<'c>(client: &'c mut Client, kept: &'c Statements) -> Result<Tx<'c>> {
+    if kept.unsettled() {
+        client
+            .batch_execute("DEALLOCATE ALL")
+            .await
+            .map_err(failed("letting go of prepared statements"))?;
+        kept.deallocated();
+    }
+    let transaction = client
         .build_transaction()
         .isolation_level(IsolationLevel::ReadCommitted)
         .start()
         .await
-        .map_err(failed("starting a transaction"))
+        .map_err(failed("starting a transaction"))?;
+    Ok(Tx::new(transaction, kept))
 }
 
 /// Takes the lock of `pipeline`'s sessions in `schema`, which the transaction's end releases, so
@@ -132,59 +126,68 @@ pub(super) async fn begin(client: &mut Client) -> Result<Transaction<'_>> {
 /// serves no pipeline, takes the schema's alone; a flush takes neither, since it changes no
 /// schema and reads no fence row.
 pub(super) async fn serialize_pipeline(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     schema: &str,
     pipeline: &PipelineId,
 ) -> Result<()> {
-    advisory(tx, format!("{PIPELINE_LOCK_NAMESPACE}{pipeline}/{schema}")).await
+    run_kept(tx, &pipeline_lock(schema, pipeline))
+        .await
+        .map(drop)
+}
+
+/// The statement [`serialize_pipeline`] takes `pipeline`'s lock in `schema` with.
+fn pipeline_lock(schema: &str, pipeline: &PipelineId) -> Statement {
+    advisory(format!("{PIPELINE_LOCK_NAMESPACE}{pipeline}/{schema}"))
 }
 
 /// Takes the lock every transaction that changes a table's or the catalog's schema in `schema`
 /// takes, after its pipeline's lock where it takes one, which the transaction's end releases: two
 /// such transactions run one after the other, so neither meets a table or a type the other is
 /// creating.
-pub(super) async fn serialize(tx: &Transaction<'_>, schema: &str) -> Result<()> {
-    advisory(tx, format!("{LOCK_NAMESPACE}{schema}")).await
+pub(super) async fn serialize(tx: &Tx<'_>, schema: &str) -> Result<()> {
+    run_kept(tx, &schema_lock(schema)).await.map(drop)
 }
 
-/// Takes the transaction's advisory lock of the text `key`, which is bound, never written into
-/// the statement.
-async fn advisory(tx: &Transaction<'_>, key: String) -> Result<()> {
-    let lock = Statement {
+/// The statement [`serialize`] takes the lock of `schema` with.
+fn schema_lock(schema: &str) -> Statement {
+    advisory(format!("{LOCK_NAMESPACE}{schema}"))
+}
+
+/// The statement taking the transaction's advisory lock of the text `key`, which is bound, never
+/// written into the statement.
+fn advisory(key: String) -> Statement {
+    Statement {
         sql: "SELECT pg_catalog.pg_advisory_xact_lock(\
               pg_catalog.hashtextextended($1::pg_catalog.text, 0))"
             .to_owned(),
         params: vec![SqlValue::Text(key)],
-    };
-    run(tx, &lock).await.map(drop)
+    }
 }
-
-/// What the text a schema's lock is taken on starts with, so it is no other program's lock.
-const LOCK_NAMESPACE: &str = "sh.nurt.postgres/";
-
-/// What the text a pipeline's lock is taken on starts with: no schema's lock text starts so, and
-/// a pipeline id holds no `/`, so each text names one pipeline and one schema.
-const PIPELINE_LOCK_NAMESPACE: &str = "sh.nurt.postgres:pipeline/";
 
 /// Takes the schema's lock, then refuses a `schema` that is missing, or that the role may not use
 /// or create in, and a database that takes the name of a catalog table for another table; then
-/// creates the catalog's tables where they are missing.
+/// creates the catalog's tables where they are missing, and refuses a schema where a publication
+/// takes what the destination changes in a table of its own whose replica identity a user took;
+/// returns the tables of the schema without an identity that such a publication takes.
 ///
 /// `check` and `open` both start here, so they refuse alike.
 pub(super) async fn prepared(
-    tx: &Transaction<'_>,
+    tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     schema: &str,
-) -> Result<()> {
+) -> Result<Vec<Exposed>> {
     serialize(tx, schema).await?;
-    granted(tx, schema).await?;
-    catalog(tx, planner).await?;
-    run_all(tx, &planner.bootstrap()).await
+    granted(tx, planner.dialect(), schema).await?;
+    let standing = catalog(tx, planner).await?;
+    run_all(tx, &planner.bootstrap(&standing)).await?;
+    let exposed = exposed(tx).await?;
+    replicable(*planner.dialect(), schema, &exposed)?;
+    Ok(exposed)
 }
 
 /// Refuses `schema` where it is missing, or where the role lacks `USAGE` or `CREATE` on it, as a
-/// `Config` error that names the schema and the grant.
-async fn granted(tx: &Transaction<'_>, schema: &str) -> Result<()> {
+/// `Config` error that names the schema and the grant, the schema quoted as `dialect` quotes it.
+async fn granted(tx: &Tx<'_>, dialect: &Postgres, schema: &str) -> Result<()> {
     let privilege = |privilege: &str| {
         format!(
             "CASE WHEN pg_catalog.has_schema_privilege(current_user, _nurt_n.oid, '{privilege}') \
@@ -217,7 +220,7 @@ async fn granted(tx: &Transaction<'_>, schema: &str) -> Result<()> {
             return Err(ConnectorError::config(format!(
                 "the role the connection logs in as lacks {grant} on the schema {schema:?}: \
                  GRANT {grant} ON SCHEMA {} TO it",
-                quoted(schema)
+                dialect.quote(schema)
             ))
             .with_code(PERMISSION_DENIED));
         }
@@ -225,13 +228,40 @@ async fn granted(tx: &Transaction<'_>, schema: &str) -> Result<()> {
     Ok(())
 }
 
-/// `name` as one quoted identifier.
-fn quoted(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
+/// The text of the statement the server refused `tx`'s with `55000`, which ended `tx`, which is
+/// let go of here.
+fn refused_by(tx: Tx<'_>) -> Option<String> {
+    let refused = tx.refused_with(&SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE);
+    let refused = refused.map(str::to_owned);
+    drop(tx);
+    refused
+}
+
+/// Runs `plan`, the statements of `change`, in `tx`.
+///
+/// Postgres refuses to widen a column that a view, a rule, a trigger or a policy reads, as
+/// `feature_not_supported`: that refusal of a widen is a `Data` error coded `schema_conflict`,
+/// which the engine answers by leaving the column as it is.
+async fn applied(tx: &Tx<'_>, change: &TableChange, plan: &[Statement]) -> Result<()> {
+    let TableChange::Widen { table, column, .. } = change else {
+        return run_all(tx, plan).await;
+    };
+    for statement in plan {
+        let conflict = |refused: ConnectorError| {
+            ConnectorError::data(format!(
+                "table {}: column {column} does not widen in place: {refused}",
+                table.name
+            ))
+            .with_code(SCHEMA_CONFLICT)
+        };
+        answered(tx, statement, &SqlState::FEATURE_NOT_SUPPORTED, conflict).await?;
+    }
+    Ok(())
 }
 
 impl PostgresSession {
-    /// Creates the catalog where it is missing, increments `pipeline`'s epoch and reads its last
+    /// Gives the tables of `pipeline` a database made before an identity where it can, then
+    /// creates the catalog where it is missing, increments `pipeline`'s epoch and reads its last
     /// commit that landed, its state and the tables it owns, on `client`, which the session keeps.
     pub(super) async fn open(
         mut client: Client,
@@ -240,9 +270,19 @@ impl PostgresSession {
         schema: &str,
         pipeline: PipelineId,
     ) -> Result<Opened<Self>> {
-        let tx = begin(&mut client).await?;
+        let kept = staging.statements();
+        Box::pin(identities::identify(
+            &mut client,
+            &kept,
+            &planner,
+            schema,
+            &pipeline,
+        ))
+        .await?;
+        let tx = begin(&mut client, &kept).await?;
         serialize_pipeline(&tx, schema, &pipeline).await?;
-        prepared(&tx, &planner, schema).await?;
+        let exposed = prepared(&tx, &planner, schema).await?;
+        Box::pin(pending(&tx, &planner, (schema, &pipeline), &exposed)).await?;
         run_all(&tx, &planner.open(&pipeline)).await?;
         let fence = fence(&tx, &planner, &pipeline).await?;
         let state = query(&tx, &planner.state(&pipeline))
@@ -270,6 +310,7 @@ impl PostgresSession {
         Ok(Opened {
             session: Self {
                 client,
+                kept,
                 staging,
                 planner,
                 schema: schema.to_owned(),
@@ -286,50 +327,87 @@ impl PostgresSession {
     }
 }
 
+impl PostgresSession {
+    /// `failed`, the error a transaction of the session ended with, told as the refusal of a
+    /// table without a replica identity it is where `refused` is the text of the statement the
+    /// server refused with `55000`.
+    async fn told(&mut self, refused: Option<String>, failed: ConnectorError) -> ConnectorError {
+        let Some(refused) = refused else {
+            return failed;
+        };
+        let session = (self.schema.as_str(), &self.pipeline);
+        Box::pin(classified(
+            &mut self.client,
+            &self.kept,
+            &self.planner,
+            session,
+            &refused,
+            failed,
+        ))
+        .await
+    }
+}
+
 impl Session for PostgresSession {
     type Writer = PostgresWriter;
 
     async fn apply_schema(&mut self, change: &TableChange) -> Result<()> {
         let planner = &*self.planner;
-        let tx = begin(&mut self.client).await?;
-        serialize_pipeline(&tx, &self.schema, &self.pipeline).await?;
-        serialize(&tx, &self.schema).await?;
-        let table = change.table();
-        let owned = if matches!(change, TableChange::Create { .. }) {
-            let created = created(&tx, planner, &self.pipeline, self.epoch, table).await?;
-            distinct(&tx, planner, table).await?;
-            created
-        } else {
-            changed(&tx, planner, &self.pipeline, self.epoch, &table.name).await?
+        let tx = begin(&mut self.client, &self.kept).await?;
+        let applying = async {
+            serialize_pipeline(&tx, &self.schema, &self.pipeline).await?;
+            serialize(&tx, &self.schema).await?;
+            let table = change.table();
+            let owned = if matches!(change, TableChange::Create { .. }) {
+                let created = created(&tx, planner, &self.pipeline, self.epoch, table).await?;
+                distinct(&tx, planner, table).await?;
+                created
+            } else {
+                changed(&tx, planner, &self.pipeline, self.epoch, &table.name).await?
+            };
+            let dialect = planner.dialect();
+            let target = columns(&tx, dialect, &planner.target(table)).await?;
+            let staging = columns(&tx, dialect, &planner.staging_table(&table.name)).await?;
+            let tombstones = columns(&tx, dialect, &planner.tombstone_table(&table.name)).await?;
+            let plan = planner.change(&owned, change, [&target, &staging, &tombstones])?;
+            applied(&tx, change, &plan).await
         };
-        let target = columns(&tx, planner.dialect(), &planner.target(table)).await?;
-        let staging = columns(&tx, planner.dialect(), &planner.staging_table(&table.name)).await?;
-        let tombstones = columns(
-            &tx,
-            planner.dialect(),
-            &planner.tombstone_table(&table.name),
-        )
-        .await?;
-        let plan = planner.change(&owned, change, [&target, &staging, &tombstones])?;
-        run_all(&tx, &plan).await?;
+        if let Err(error) = applying.await {
+            let refused = refused_by(tx);
+            return Err(self.told(refused, error).await);
+        }
         tx.commit()
             .await
             .map_err(failed("committing a schema change"))
     }
 
     async fn writer(&mut self, table: &TableRef) -> Result<PostgresWriter> {
-        let tx = begin(&mut self.client).await?;
-        serialize_pipeline(&tx, &self.schema, &self.pipeline).await?;
-        serialize(&tx, &self.schema).await?;
-        let table_owner =
-            writer::ready(&tx, &self.planner, &self.pipeline, self.epoch, table).await?;
-        let indexed = (
-            Arc::clone(&table.name),
-            table.generation,
-            table.merge.clone(),
-        );
-        if !self.indexed.contains(&indexed) {
-            writer::index(&tx, &self.planner, &table_owner, table).await?;
+        let tx = begin(&mut self.client, &self.kept).await?;
+        let indexed = Indexed {
+            name: Arc::clone(&table.name),
+            generation: table.generation,
+            merge: table.merge.clone(),
+        };
+        let readying = async {
+            serialize_pipeline(&tx, &self.schema, &self.pipeline).await?;
+            serialize(&tx, &self.schema).await?;
+            let table_owner = writer::ready(
+                &tx,
+                &self.planner,
+                &self.schema,
+                &self.pipeline,
+                self.epoch,
+                table,
+            )
+            .await?;
+            if self.indexed.contains(&indexed) {
+                return Ok(());
+            }
+            writer::index(&tx, &self.planner, &table_owner, table).await
+        };
+        if let Err(error) = readying.await {
+            let refused = refused_by(tx);
+            return Err(self.told(refused, error).await);
         }
         tx.commit()
             .await
@@ -346,49 +424,35 @@ impl Session for PostgresSession {
     }
 
     async fn discard_staged(&mut self) -> Result<()> {
-        let tx = begin(&mut self.client).await?;
-        serialize_pipeline(&tx, &self.schema, &self.pipeline).await?;
-        serialize(&tx, &self.schema).await?;
-        discard(&tx, &self.planner, &self.pipeline, self.epoch).await?;
+        let tx = begin(&mut self.client, &self.kept).await?;
+        let discarded = async {
+            serialize_pipeline(&tx, &self.schema, &self.pipeline).await?;
+            serialize(&tx, &self.schema).await?;
+            discard(&tx, &self.planner, &self.pipeline, self.epoch).await
+        };
+        if let Err(error) = discarded.await {
+            let refused = refused_by(tx);
+            return Err(self.told(refused, error).await);
+        }
         tx.commit().await.map_err(failed("discarding staging"))
     }
 
     async fn commit(&mut self, meta: &CommitMeta) -> Result<Receipt> {
         let (planner, pipeline, epoch) = (&*self.planner, &self.pipeline, self.epoch);
         let noted = self.written.of(&meta.segments);
-        let tx = begin(&mut self.client).await?;
-        tx.batch_execute("SET LOCAL synchronous_commit TO on")
-            .await
-            .map_err(failed("making a commit durable"))?;
-        serialize_pipeline(&tx, &self.schema, pipeline).await?;
-        // A commit that drops or swaps tables changes the schema, so it takes the schema's lock
-        // too, as every change of the schema does.
-        if !meta.drop_tables.is_empty() || !meta.finish_generations.is_empty() {
-            serialize(&tx, &self.schema).await?;
-        }
-        let decided = fence(&tx, planner, pipeline).await?.decide(meta)?;
-        let (receipt, changed) = if let Some(landed) = decided {
-            (landed, None)
-        } else {
-            if meta.key.epoch != epoch {
-                return Err(ConnectorError::fenced(format!(
-                    "a session of epoch {epoch} cannot apply {}",
-                    meta.key
-                )));
+        let tx = begin(&mut self.client, &self.kept).await?;
+        let applied = committed(
+            &tx,
+            planner,
+            (&self.schema, pipeline, epoch),
+            (meta, &noted),
+        );
+        let (receipt, changed) = match applied.await {
+            Ok(applied) => applied,
+            Err(error) => {
+                let refused = refused_by(tx);
+                return Err(self.told(refused, error).await);
             }
-            let (rows, bytes) = publish(&tx, planner, (pipeline, epoch), meta, &noted).await?;
-            let mut changed = finish(&tx, planner, pipeline, meta).await?;
-            changed.extend(drop_tables(&tx, planner, pipeline, meta).await?);
-            run_all(&tx, &planner.state_changes(pipeline, &meta.state_delta)).await?;
-            let committed_at = sqlgen::micros(SystemTime::now());
-            let receipt = Receipt {
-                key: meta.key,
-                committed_at: UNIX_EPOCH + Duration::from_micros(committed_at),
-                rows,
-                bytes,
-            };
-            run(&tx, &planner.land(pipeline, &receipt)).await?;
-            (receipt, Some(changed))
         };
         tx.commit().await.map_err(failed("committing"))?;
         // A commit answered as landed publishes nothing, so its segments' columns stay noted.
@@ -397,7 +461,7 @@ impl Session for PostgresSession {
                 self.written.forget(segments);
             }
             self.indexed
-                .retain(|(name, ..)| !changed.iter().any(|gone| **gone == **name));
+                .retain(|indexed| !changed.iter().any(|gone| **gone == *indexed.name));
         }
         Ok(receipt)
     }

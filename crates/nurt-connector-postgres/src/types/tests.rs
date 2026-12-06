@@ -1,3 +1,4 @@
+mod guide;
 mod server;
 
 use std::sync::Arc;

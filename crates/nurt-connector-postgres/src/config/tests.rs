@@ -119,7 +119,10 @@ fn tls_material_is_pem() {
         "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n",
         "-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----\n",
         "-----BEGIN CERTIFICATE-----\nA===\n-----END CERTIFICATE-----\n",
-        "junk\n-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+        // Text with no block, or with a line that starts a block and is not one.
+        "# a label, and no certificate\n",
+        "# a label\n-----BEGIN CERTIFICATE\nAAAA\n-----END CERTIFICATE-----\n",
+        "-----END CERTIFICATE-----\n",
     ] {
         refused(
             json!({"host": "h", "tls": {"ca": broken}}),
@@ -146,6 +149,41 @@ fn tls_material_is_pem() {
             .resolved()
             .is_ok()
     );
+}
+
+/// Text outside the blocks explains them, as RFC 7468 allows: a distribution's CA bundle labels
+/// each certificate on a line before it, and `openssl pkcs12` writes its bag's attributes.
+#[test]
+fn pem_may_hold_text_outside_its_blocks() {
+    for ca in [
+        format!("# ISRG Root X1\n{PEM}"),
+        format!("{PEM}# the second\n\n{PEM}"),
+        format!("{PEM}trailing words\n"),
+        format!("subject=CN = a CA\nissuer=CN = a CA\n{PEM}-----END CERTIFICATE-----\n"),
+    ] {
+        config(json!({"host": "h", "tls": {"ca": ca}}))
+            .resolved()
+            .unwrap_or_else(|error| panic!("{error}: {ca}"));
+    }
+    let bagged = format!(
+        "Bag Attributes\n    localKeyID: 01 00 00 00\nKey Attributes: <No Attributes>\n{KEY}"
+    );
+    let cert = format!("Bag Attributes\n    friendlyName: client\n{PEM}");
+    config(json!({"host": "h", "tls": {"client_cert": cert, "client_key": bagged}}))
+        .resolved()
+        .expect("a client identity with its bags' attributes");
+    // Text never stands in for a block: a block is still whole, base64 and of its field's kind.
+    for ca in [
+        format!("# a label\n{KEY}"),
+        format!("{PEM}# a label\n-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n"),
+        format!("{PEM}# a label\n-----BEGIN CERTIFICATE-----\nAAAA\n"),
+    ] {
+        refused(
+            json!({"host": "h", "tls": {"ca": ca}}),
+            TLS_MATERIAL_INVALID,
+            &[],
+        );
+    }
 }
 
 #[test]
@@ -205,7 +243,10 @@ fn a_dsn_may_not_weaken_tls() {
         ("verify-ca", "require"),
     ] {
         let dsn = format!("postgres://h/d?sslmode={sslmode}");
-        let tls = json!({ "mode": mode });
+        let mut tls = json!({ "mode": mode });
+        if mode == "verify-ca" {
+            tls["ca"] = json!(PEM);
+        }
         assert!(
             config(json!({"dsn": dsn, "tls": tls})).resolved().is_ok(),
             "{sslmode} {mode}"
@@ -381,6 +422,24 @@ fn debug_prints_no_secret() {
     );
 }
 
+/// The host, port, database and user are parts of a connection string, which `Debug` names none
+/// of; it shows how the connection is secured and bounded.
+#[test]
+fn debug_prints_no_part_of_a_connection_string() {
+    let config = config(json!({
+        "host": "canary-host", "port": 6543, "database": "canary-database",
+        "user": "canary-user", "timeouts": { "connect": "7s" }
+    }));
+    let shown = format!("{config:?}");
+    for part in ["canary-host", "6543", "canary-database", "canary-user"] {
+        assert!(!shown.contains(part), "{part} in {shown}");
+    }
+    assert!(
+        shown.starts_with("ConnectionConfig {") && shown.contains("connect: 7s"),
+        "{shown}"
+    );
+}
+
 #[test]
 fn the_schema_marks_secrets() {
     let schema = serde_json::to_value(schema_for!(ConnectionConfig)).unwrap();
@@ -499,6 +558,22 @@ fn every_default_in_the_schema_fits_its_schema() {
     }
 }
 
+/// The schema shows the safe defaults a document gets where it names no mode, as the text it
+/// would write.
+#[test]
+fn the_schema_says_the_safe_modes() {
+    let schema = serde_json::to_value(schema_for!(ConnectionConfig)).unwrap();
+    let defs = &schema["$defs"];
+    assert_eq!(
+        defs["TlsConfig"]["properties"]["mode"]["default"],
+        "verify-full"
+    );
+    assert_eq!(
+        defs["Login"]["properties"]["channel_binding"]["default"],
+        "prefer"
+    );
+}
+
 /// The default of the timeout `name`.
 fn duration_of(name: &str) -> Duration {
     let timeouts = Timeouts::default();
@@ -570,6 +645,63 @@ fn a_ca_is_never_silently_unused() {
         config(json!({"host": "h", "tls": {"mode": mode, "ca": PEM}}))
             .resolved()
             .expect("a CA that is used");
+    }
+}
+
+/// The system's roots never stand in for a CA where the server's name is not checked: any of
+/// them signs a certificate for a name its holder controls, which verify-ca would then trust.
+#[test]
+fn verify_ca_needs_a_ca_of_its_own() {
+    refused(
+        json!({"host": "h", "tls": {"mode": "verify-ca"}}),
+        TLS_CA_MISSING,
+        &[],
+    );
+    refused(
+        json!({"dsn": "postgres://u:hunter2@h/d", "tls": {"mode": "verify-ca"}}),
+        TLS_CA_MISSING,
+        &["hunter2", "postgres://"],
+    );
+    let error = config(json!({"host": "h", "tls": {"mode": "verify-ca"}}))
+        .resolved()
+        .expect_err("verify-ca without a CA");
+    assert!(error.to_string().contains("tls.ca"), "{error}");
+    config(json!({"host": "h", "tls": {"mode": "verify-ca", "ca": PEM}}))
+        .resolved()
+        .expect("verify-ca with a CA of its own");
+    config(json!({"host": "h", "tls": {"mode": "verify-full"}}))
+        .resolved()
+        .expect("verify-full checks the name against the system's roots");
+}
+
+/// A login bound to the TLS channel needs one: under `disable`, `require` would fail every login.
+#[test]
+fn a_required_channel_binding_needs_tls() {
+    let plain = |binding: &str| {
+        json!({
+            "host": "h", "allow_plaintext": true, "tls": {"mode": "disable"},
+            "login": {"channel_binding": binding},
+        })
+    };
+    refused(plain("require"), CONNECTION_AMBIGUOUS, &[]);
+    let error = config(plain("require"))
+        .resolved()
+        .expect_err("a binding with no channel");
+    assert!(
+        error.to_string().contains("login.channel_binding"),
+        "{error}"
+    );
+    for binding in ["prefer", "disable"] {
+        config(plain(binding))
+            .resolved()
+            .expect("a binding that does not need a channel");
+    }
+    for mode in ["verify-full", "require"] {
+        config(json!({
+            "host": "h", "tls": {"mode": mode}, "login": {"channel_binding": "require"},
+        }))
+        .resolved()
+        .expect("a binding over TLS");
     }
 }
 

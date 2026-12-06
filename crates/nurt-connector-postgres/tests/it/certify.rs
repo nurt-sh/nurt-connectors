@@ -2,7 +2,8 @@
 //! testkit's server, with what was published read back through the destination's own
 //! read-back.
 
-use connectors_testkit::{Database, Postgres, ReadingProbe};
+use connectors_testkit::certify::ReadingProbe;
+use connectors_testkit::{Database, Postgres};
 use nurt_connector::testing::{Outcome, certify_destination};
 use nurt_connector::{BoxFuture, ConnectorError, Result, TableRef};
 use nurt_connector_postgres::PostgresDestination;
@@ -14,25 +15,29 @@ fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+/// Drops `column` of `table` with `ALTER TABLE … DROP COLUMN` as the superuser of `database`, as
+/// someone outside the pipeline would.
+pub(super) async fn drop_column(database: &Database, table: &TableRef, column: &str) -> Result<()> {
+    let statement = format!(
+        "ALTER TABLE public.{} DROP COLUMN {}",
+        quoted(&table.name),
+        quoted(column)
+    );
+    database
+        .admin()
+        .await
+        .batch_execute(&statement)
+        .await
+        .map_err(|error| ConnectorError::internal(format!("dropping a column: {error}")))
+}
+
 /// A probe of `database` that reads back through the destination's `ReadBack`, and drops a
-/// column with `ALTER TABLE … DROP COLUMN` as the database's superuser.
+/// column as its superuser.
 async fn probe(database: &Database) -> ReadingProbe<PostgresDestination> {
     let superuser = database.clone();
     let drop = move |table: &TableRef, column: &str| -> BoxFuture<'static, Result<()>> {
-        let database = superuser.clone();
-        let statement = format!(
-            "ALTER TABLE public.{} DROP COLUMN {}",
-            quoted(&table.name),
-            quoted(column)
-        );
-        Box::pin(async move {
-            database
-                .admin()
-                .await
-                .batch_execute(&statement)
-                .await
-                .map_err(|error| ConnectorError::internal(format!("dropping a column: {error}")))
-        })
+        let (database, table, column) = (superuser.clone(), table.clone(), column.to_owned());
+        Box::pin(async move { drop_column(&database, &table, &column).await })
     };
     ReadingProbe::connect(config(database), drop)
         .await

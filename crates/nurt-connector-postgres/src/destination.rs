@@ -21,7 +21,7 @@ use nurt_connector::{
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::connect::{Dialer, Pool, Purpose, failed};
+use crate::connect::{Dialer, Pool, Purpose, Statements, failed};
 use crate::types;
 use crate::{ConnectionConfig, JsonColumn};
 use dialect::Postgres;
@@ -102,7 +102,8 @@ impl DestinationConnector for PostgresDestination {
 
     async fn check(&self) -> Result<()> {
         let mut client = self.dialer.dial(&purpose(&self.schema)).await?;
-        let tx = session::begin(&mut client).await?;
+        let kept = Statements::default();
+        let tx = session::begin(&mut client, &kept).await?;
         session::prepared(&tx, &self.planner, &self.schema).await?;
         tx.rollback().await.map_err(failed("ending a check"))
     }
