@@ -87,6 +87,40 @@ async fn past_its_limit_the_statement_used_longest_ago_is_let_go() {
     );
 }
 
+/// A lookup that finds a statement is a use of it: statements found again are let go in the order
+/// they were found, whatever order they were kept in.
+#[tokio::test]
+async fn statements_found_again_are_let_go_in_the_order_they_were_found() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let client = connected(&database).await;
+    let kept = Statements::default();
+    let text = |index: usize| format!("SELECT {index}::int8");
+    for index in 0..KEPT {
+        keep(&client, &kept, &text(index)).await;
+    }
+    // Each is found again, the last kept first, so the last kept was used longest ago.
+    for index in (0..KEPT).rev() {
+        assert!(kept.get(&text(index)).is_some(), "{index}");
+    }
+    for index in KEPT..KEPT + 3 {
+        keep(&client, &kept, &text(index)).await;
+    }
+    assert_eq!(kept.count(), KEPT);
+    for index in [KEPT - 1, KEPT - 2, KEPT - 3] {
+        assert!(
+            kept.get(&text(index)).is_none(),
+            "{index} was found longest ago"
+        );
+    }
+    for index in [0, KEPT - 4, KEPT, KEPT + 2] {
+        assert!(kept.get(&text(index)).is_some(), "{index}");
+    }
+    assert_eq!(prepared_on(&client).await, KEPT);
+}
+
 /// A statement one connection meets stale may be stale on every connection of the destination:
 /// each lets go of what it kept before it next uses a statement, and keeps what it prepares after.
 #[tokio::test]
