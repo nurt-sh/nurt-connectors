@@ -399,9 +399,7 @@ async fn bound<'a>(
         let checked = |prepared: &tokio_postgres::Statement| {
             let values = (fits.check)(prepared).and_then(|()| bind(prepared, &statement.params));
             #[cfg(test)]
-            if values.is_ok() && preparing == Preparing::Kept {
-                tx.kept.note(&statement.sql, &statement.params);
-            }
+            super::noted(tx, statement, preparing, &values);
             values
         };
         let refusal = match checked(&ready.statement) {

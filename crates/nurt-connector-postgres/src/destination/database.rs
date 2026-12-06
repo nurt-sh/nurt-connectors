@@ -359,9 +359,7 @@ async fn bound<'s>(
     let checked = |prepared: &tokio_postgres::Statement| {
         let bound = (fits.check)(prepared).and_then(|()| bind(prepared, &statement.params));
         #[cfg(test)]
-        if bound.is_ok() && preparing == Preparing::Kept {
-            tx.kept.note(&statement.sql, &statement.params);
-        }
+        noted(tx, statement, preparing, &bound);
         bound
     };
     let what = fits.what;
@@ -399,6 +397,15 @@ async fn bound<'s>(
             tx.kept.forget(&statement.sql);
             Err(refusal)
         }
+    }
+}
+
+/// Notes the values `statement`, prepared as `preparing` says, was bound with, where it is kept
+/// prepared and `bound` took them, for a test to read back.
+#[cfg(test)]
+fn noted<T>(tx: &Tx<'_>, statement: &Statement, preparing: Preparing, bound: &Result<T>) {
+    if bound.is_ok() && preparing == Preparing::Kept {
+        tx.kept.note(&statement.sql, &statement.params);
     }
 }
 
