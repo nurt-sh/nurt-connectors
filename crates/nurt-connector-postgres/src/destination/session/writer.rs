@@ -66,13 +66,10 @@ pub(super) async fn ready<'t>(
     if !base.is_empty() {
         planner.merges(table, &base)?;
     }
-    if table.generation.is_some() && target.is_empty() {
+    let generation = planner.generation(&table_owner, table, [&target, &base])?;
+    if !generation.is_empty() {
         distinct(tx, planner, table).await?;
-        run_all(
-            tx,
-            &planner.generation(&table_owner, table, [&target, &base])?,
-        )
-        .await?;
+        run_all(tx, &generation).await?;
     }
     identified(tx, planner, schema, table).await?;
     Ok(table_owner)
