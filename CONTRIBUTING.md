@@ -16,6 +16,10 @@ at that commit, and applies here as it does there. This file holds what is this 
   `fix(postgres): release the connection on a failed commit`. Subjects are imperative,
   lowercase, at most 72 characters. Details go in the body, wrapped at 72.
 - Keep commits small and focused. Every fixed defect gets a regression test in the same change.
+- Docs describe what is, the guides, the blueprint and the perf papers in `docs/perf` among them:
+  how things stand at the commit they are in, not how they came to be. A change that alters what
+  a doc describes rewrites the sections it touches to the new state, and a comparison with an
+  earlier commit, such as a figure before and after, goes in the pull request, not the doc.
 - Run `just ready` before pushing: everything CI runs, which is `just ci` (`just lint`,
   `just pins`, `just test`, `just bench-check`, `just certify`, `just shipped`, `just examples`
   and `just coverage`), and mutation testing of your change, which CI does not repeat.
