@@ -2,6 +2,7 @@
 //! against the rows its segments staged, unless a trigger or a rule of the table it inserts into
 //! may change what an insert counts, then each delete from staging against its records.
 
+use std::collections::BTreeSet;
 use std::mem;
 
 use nurt_connector::{ConnectorError, Result};
@@ -26,7 +27,9 @@ impl Counted {
     /// Refuses the append where `answers` say its insert inserted another count than its
     /// segments staged, and nothing may change what an insert of its table counts, as `Internal`:
     /// the commit lands nothing, since no retry of it in place finds a row its staging lost.
-    fn checked(&self, answers: &mut Answers) -> Result<()> {
+    ///
+    /// Returns whether its count went unchecked, which leaves its staging to be deleted from.
+    fn checked(&self, answers: &mut Answers) -> Result<bool> {
         let inserted = answers.changed(self.inserted);
         let otherwise = match &answers.rows(self.otherwise)[..] {
             [row] => match &row[..] {
@@ -36,7 +39,7 @@ impl Counted {
             _ => return Err(answered_otherwise()),
         };
         if otherwise || inserted == self.appends {
-            return Ok(());
+            return Ok(otherwise);
         }
         Err(ConnectorError::internal(format!(
             "table {}: the commit inserted {inserted} rows where its segments staged {}, as where \
@@ -63,13 +66,18 @@ pub(super) struct Checks {
 impl Checks {
     /// Refuses what `answers`, the answers of the flight these checks are of, say changed other
     /// rows than its records name: each append first, then each delete; leaves none to check.
-    pub(super) fn checked(&mut self, answers: &mut Answers) -> Result<()> {
+    ///
+    /// Returns the tables whose appends' counts it did not check.
+    pub(super) fn checked(&mut self, answers: &mut Answers) -> Result<BTreeSet<String>> {
+        let mut unchecked = BTreeSet::new();
         for counted in mem::take(&mut self.counted) {
-            counted.checked(answers)?;
+            if counted.checked(answers)? {
+                unchecked.insert(counted.table);
+            }
         }
         for deletes in mem::take(&mut self.deleting) {
             deletes.checked(answers)?;
         }
-        Ok(())
+        Ok(unchecked)
     }
 }

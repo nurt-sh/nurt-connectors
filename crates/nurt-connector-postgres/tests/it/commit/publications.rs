@@ -485,3 +485,116 @@ async fn a_refusal_whose_tables_cannot_be_read_stays_postgres_s_own() {
     untold(&refused(committing.commit(&meta).await));
     assert_eq!(identity(&committing, "_nurt_staging__t").await, "d");
 }
+
+/// The rows a load stages where its commit would empty its staging: as many as a staging alone in
+/// a commit must hold to be emptied.
+const ALONE: i64 = 10_000;
+
+/// A batch of [`ALONE`] ids and their names, from `first`.
+fn alone(first: i64) -> arrow_array::RecordBatch {
+    let ids: Vec<i64> = (first..first + ALONE).collect();
+    named(&ids)
+}
+
+#[tokio::test]
+async fn a_55000_after_a_refused_lock_is_told_as_the_refusal_that_ended_the_commit() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut committing = Committing::new(postgres).await;
+    let t = table("t");
+    committing.create(&t, &NAMED).await;
+    committing.stage(&t, 1, alone(0)).await;
+    execute(
+        &committing.database,
+        "ALTER TABLE _nurt_staging__t REPLICA IDENTITY DEFAULT; \
+         CREATE PUBLICATION every FOR ALL TABLES",
+    )
+    .await;
+    // A reader of the staging refuses the commit's lock of it, so the commit deletes from it
+    // instead, which Postgres refuses: the lock's refusal, recovered, is not what is told.
+    let reader = committing.database.admin().await;
+    reader
+        .batch_execute("BEGIN; SELECT count(*) FROM \"_nurt_staging__t\"")
+        .await
+        .expect("the staging is read");
+    let meta = committing.meta(&[1]);
+    let pending = refused(committing.commit(&meta).await);
+    told(
+        &pending,
+        (ConnectorErrorKind::Transient, "identity_pending"),
+    );
+    reader
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("the reader ends");
+}
+
+#[tokio::test]
+async fn a_55000_after_an_emptying_is_told_as_the_refusal_it_is() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut committing = Committing::new(postgres).await;
+    let t = table("t");
+    committing.create(&t, &NAMED).await;
+    committing.stage(&t, 1, alone(0)).await;
+    // The commit empties its staging, then forgets its segment, which Postgres refuses.
+    execute(
+        &committing.database,
+        "ALTER TABLE _nurt_segments REPLICA IDENTITY DEFAULT; \
+         CREATE PUBLICATION every FOR ALL TABLES",
+    )
+    .await;
+    let meta = committing.meta(&[1]);
+    let pending = refused(committing.commit(&meta).await);
+    told(
+        &pending,
+        (ConnectorErrorKind::Transient, "identity_pending"),
+    );
+    assert_eq!(identity(&committing, "_nurt_segments").await, "f");
+    // The emptying rolled back with the commit, so the commit sent again publishes every row.
+    committing
+        .commit(&meta)
+        .await
+        .expect("the commit sent again lands");
+    let published = committing.rows("SELECT count(*)::text FROM t").await;
+    assert_eq!(published, [ALONE.to_string()]);
+    assert_eq!(committing.staged("t").await, 0);
+}
+
+#[tokio::test]
+async fn a_delete_owed_before_another_stagings_lock_is_refused_as_itself() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut committing = Committing::new(postgres).await;
+    let (a, b) = (table("a"), table("b"));
+    committing.create(&a, &NAMED).await;
+    committing.create(&b, &NAMED).await;
+    // `a` has a segment staged after the commit's, so the commit deletes from its staging, in
+    // the flight that then locks the staging of `b`, alone in the commit.
+    committing.stage(&a, 1, alone(0)).await;
+    committing.stage(&a, 2, alone(ALONE)).await;
+    committing.stage(&b, 1, alone(0)).await;
+    execute(
+        &committing.database,
+        "ALTER TABLE _nurt_staging__a REPLICA IDENTITY DEFAULT; \
+         CREATE PUBLICATION every FOR ALL TABLES",
+    )
+    .await;
+    let meta = committing.meta(&[1]);
+    let pending = refused(committing.commit(&meta).await);
+    told(
+        &pending,
+        (ConnectorErrorKind::Transient, "identity_pending"),
+    );
+    assert_eq!(identity(&committing, "_nurt_staging__a").await, "f");
+    committing
+        .commit(&meta)
+        .await
+        .expect("the commit sent again lands");
+    let rows = |table: &str| format!("SELECT count(*)::text FROM {table}");
+    assert_eq!(committing.rows(&rows("a")).await, [ALONE.to_string()]);
+    assert_eq!(committing.rows(&rows("b")).await, [ALONE.to_string()]);
+}

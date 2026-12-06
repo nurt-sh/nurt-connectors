@@ -115,6 +115,10 @@ each is written before any answer is awaited.
 - Nothing that locks or changes a table is sent in the flight of the owner read that authorises
   it. The flush's `LOCK` comes first by design.
 - Abandoned segments, swaps and drops stay sequential.
+- A statement a commit recovers from in a savepoint ends its flight: a staging's lock, with the
+  read under it, since nothing after a refused statement runs until the rollback. The rollback is
+  sent alone, since a flight prepares what it sends before it sends anything, which the aborted
+  transaction refuses ([ADR 0009](0009-a-commit-empties-a-staging-that-holds-only-its-rows.md)).
 
 Kept statements and flights take the cycle from 44 round trips to 12: a flush 6, a commit 6. A
 test pins those counts through a counting proxy.

@@ -20,28 +20,29 @@ mod values;
 
 use std::array;
 use std::error::Error;
-use std::sync::OnceLock;
 
 use bytes::Bytes;
 use nurt_connector::sqlgen::{Column, SqlDialect as _, SqlValue, Statement};
 use nurt_connector::{ConnectorError, Result};
+use parking_lot::Mutex;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::FromSql as _;
 use tokio_postgres::{CopyInSink, Row, Transaction};
 
 use super::dialect::Postgres;
 use crate::connect::{Statements, failed, failed_stale, stale};
-pub(super) use flight::{Answers, Flight};
-pub(super) use simple::{read_simply, simple};
+pub(super) use flight::{Answers, Attempt, Flight, Refused};
+pub(super) use simple::{read_simply, recovered, simple};
 use values::{Bound, Read, bind, refs};
 
 /// A transaction, beside the statements its connection keeps prepared.
 pub(crate) struct Tx<'c> {
     transaction: Transaction<'c>,
     kept: &'c Statements,
-    /// The `SQLSTATE` the server refused the transaction's first refused statement with, which
-    /// ended the transaction, and that statement's text, which holds no value.
-    refused: OnceLock<(SqlState, String)>,
+    /// The `SQLSTATE` the server refused the first statement with that it refused since the
+    /// transaction began, or since a rollback to a savepoint recovered it from a refusal, which
+    /// ended the transaction; and that statement's text, which holds no value.
+    refused: Mutex<Option<(SqlState, String)>>,
 }
 
 impl<'c> Tx<'c> {
@@ -50,24 +51,33 @@ impl<'c> Tx<'c> {
         Self {
             transaction,
             kept,
-            refused: OnceLock::new(),
+            refused: Mutex::new(None),
         }
     }
 
-    /// The text of the first statement of the transaction the server refused, where it refused
-    /// it with `sqlstate`.
-    pub(crate) fn refused_with(&self, sqlstate: &SqlState) -> Option<&str> {
-        let (refused, sql) = self.refused.get()?;
-        (refused == sqlstate).then_some(sql.as_str())
+    /// The text of the statement of the transaction whose refusal ended it, where the server
+    /// refused it with `sqlstate`: never one a rollback to a savepoint recovered from.
+    pub(crate) fn refused_with(&self, sqlstate: &SqlState) -> Option<String> {
+        let noted = self.refused.lock();
+        let (refused, sql) = noted.as_ref()?;
+        (refused == sqlstate).then(|| sql.clone())
     }
 
     /// Notes the `SQLSTATE` of `error`, the server's refusal of the statement `sql` of the
-    /// transaction, where it is the first.
+    /// transaction, where it is the first since the transaction began or last recovered.
     fn note(&self, error: &tokio_postgres::Error, sql: &str) {
         if let Some(sqlstate) = error.code() {
-            self.refused
-                .get_or_init(|| (sqlstate.clone(), sql.to_owned()));
+            let mut noted = self.refused.lock();
+            if noted.is_none() {
+                *noted = Some((sqlstate.clone(), sql.to_owned()));
+            }
         }
+    }
+
+    /// Forgets the refusal noted, which a rollback to a savepoint taken before it recovered the
+    /// transaction from: the transaction goes on, and a later refusal is what ends it.
+    fn recovered(&self) {
+        *self.refused.lock() = None;
     }
 
     /// The transaction, to be committed or rolled back.

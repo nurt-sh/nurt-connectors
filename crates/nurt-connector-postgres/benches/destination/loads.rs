@@ -18,6 +18,7 @@ use nurt_connector_postgres::PostgresDestination;
 use serde_json::json;
 use tokio_postgres::{Client, NoTls, Transaction};
 
+use crate::parallel::Phases;
 use crate::rows::TABLE;
 
 /// The pipeline every session belongs to, but those of several pipelines loading at once.
@@ -125,14 +126,16 @@ impl Session {
 
 /// Loads `batches`, the rows of segments numbered from `first`, into `table` of `database` through
 /// a session of the destination, creating the table first where `schema` gives it, and committing
-/// as `commits` says; how long it took from the session's open to its last commit's answer.
+/// as `commits` says; how long it took from the session's open to its last commit's answer, and
+/// its parts: the setup, from the open to the table writer's, its writes and flushes, and its
+/// commits, each from its call to its answer.
 pub(crate) async fn load(
     database: &Database,
     (table, schema): (&TableRef, Option<&TableSchema>),
     batches: &[RecordBatch],
     first: u64,
     commits: Commits,
-) -> Duration {
+) -> (Duration, Phases) {
     let destination = destination(database).await;
     let every = match commits {
         Commits::Once => batches.len(),
@@ -144,8 +147,13 @@ pub(crate) async fn load(
         session.create(table, schema).await;
     }
     let mut writer = session.writer(table).await;
+    let mut phases = Phases {
+        setup: started.elapsed(),
+        ..Phases::default()
+    };
     let firsts = (first..).step_by(every.max(1));
     for (first, chunk) in firsts.zip(batches.chunks(every.max(1))) {
+        let staging = Instant::now();
         let mut segments = Vec::with_capacity(chunk.len());
         for (segment, batch) in (first..).zip(chunk) {
             let segment = SegmentId(segment);
@@ -156,9 +164,12 @@ pub(crate) async fn load(
             segments.push(segment);
         }
         writer.flush().await.expect("the batches are staged");
+        phases.staging += staging.elapsed();
+        let committing = Instant::now();
         session.commit(segments.into_iter().collect()).await;
+        phases.commit += committing.elapsed();
     }
-    started.elapsed()
+    (started.elapsed(), phases)
 }
 
 /// How many commits of `pipeline` landed in `database`, and the rows the last of them published,

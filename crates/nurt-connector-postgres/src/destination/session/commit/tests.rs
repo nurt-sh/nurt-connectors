@@ -3,7 +3,40 @@ mod server;
 use nurt_connector::sqlgen::SqlValue;
 use nurt_connector::{ConnectorErrorKind, GenerationId};
 
+use super::clear::{Cleared, EMPTIES_FROM, empties};
 use super::staged_segment;
+
+#[test]
+fn a_staging_is_emptied_from_its_threshold_on() {
+    assert!(!empties(0));
+    assert!(!empties(EMPTIES_FROM - 1));
+    assert!(empties(EMPTIES_FROM));
+    assert!(empties(u64::MAX));
+}
+
+#[test]
+fn each_clear_is_told_by_a_word_of_its_own() {
+    let cleared = [
+        Cleared::Emptied,
+        Cleared::Few,
+        Cleared::Uncounted,
+        Cleared::Others,
+        Cleared::Locked,
+        Cleared::Decided,
+        Cleared::Refused,
+    ];
+    let told = cleared.map(Cleared::told);
+    let words = [
+        "emptied",
+        "few",
+        "uncounted",
+        "others",
+        "locked",
+        "decided",
+        "refused",
+    ];
+    assert_eq!(told, words);
+}
 
 fn text(value: &str) -> SqlValue {
     SqlValue::Text(value.to_owned())

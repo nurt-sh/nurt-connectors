@@ -23,7 +23,9 @@ use super::super::database::{Flight, Tx, integer, listed, query, text};
 use super::super::dialect::Postgres;
 use super::{Columns, pipeline_lock, schema_lock};
 use checked::{Checks, Counted};
-use clear::{Staging, abandoned, cleared};
+#[cfg(test)]
+pub(super) use clear::EMPTIES_FROM;
+use clear::{Clearing, Staging, abandoned, forgotten};
 use tables::{drop_tables, finish};
 
 /// `pipeline`'s fence row: its epoch and the receipt of its last commit that landed, read under
@@ -155,8 +157,9 @@ async fn apply(
         counted,
         ..Checks::default()
     };
+    let mut unchecked = BTreeSet::new();
     if !meta.abandoned.is_empty() {
-        checks.checked(&mut flight.send(tx).await?)?;
+        unchecked = checks.checked(&mut flight.send(tx).await?)?;
         flight = Flight::default();
         let abandoned = abandoned(
             tx,
@@ -167,18 +170,8 @@ async fn apply(
         );
         abandoned.await?;
     }
-    checks.deleting = cleared(planner, (pipeline, epoch), meta, staging, &mut flight)?;
-    let mut changed = Vec::new();
-    if !meta.drop_tables.is_empty() || !meta.finish_generations.is_empty() {
-        checks.checked(&mut flight.send(tx).await?)?;
-        changed = finish(tx, planner, pipeline, meta).await?;
-        changed.extend(drop_tables(tx, planner, pipeline, meta).await?);
-        flight = Flight::default();
-    }
-    // A state record is the source's, so each is prepared for this commit, with the publish's.
-    for state in planner.state_changes(pipeline, &meta.state_delta) {
-        flight.run(state);
-    }
+    let clearing = Clearing::planned(planner, epoch, meta, staging, &unchecked)?;
+    let changes_schema = !meta.drop_tables.is_empty() || !meta.finish_generations.is_empty();
     let committed_at = sqlgen::micros(SystemTime::now());
     let receipt = Receipt {
         key: meta.key,
@@ -186,9 +179,40 @@ async fn apply(
         rows,
         bytes,
     };
-    flight.run_kept(planner.land(pipeline, &receipt));
-    checks.checked(&mut flight.send(tx).await?)?;
+    // What ends the clear's last flight: the segments forgotten, then, where the commit changes
+    // no table's schema, its state and its receipt.
+    let tail = |flight: &mut Flight| {
+        forgotten(planner, (pipeline, epoch), meta, flight)?;
+        if !changes_schema {
+            landed(planner, pipeline, meta, &receipt, flight);
+        }
+        Ok(())
+    };
+    clearing.ended(tx, flight, &mut checks, &tail).await?;
+    let mut changed = Vec::new();
+    if changes_schema {
+        changed = finish(tx, planner, pipeline, meta).await?;
+        changed.extend(drop_tables(tx, planner, pipeline, meta).await?);
+        let mut flight = Flight::default();
+        landed(planner, pipeline, meta, &receipt, &mut flight);
+        flight.send(tx).await?;
+    }
     Ok(Applied { receipt, changed })
+}
+
+/// Adds to `flight` the state `meta` changes, each record the source's, so prepared for this
+/// commit, then `receipt` landed as `pipeline`'s.
+fn landed(
+    planner: &SqlPlanner<Postgres>,
+    pipeline: &PipelineId,
+    meta: &CommitMeta,
+    receipt: &Receipt,
+    flight: &mut Flight,
+) {
+    for state in planner.state_changes(pipeline, &meta.state_delta) {
+        flight.run(state);
+    }
+    flight.run_kept(planner.land(pipeline, receipt));
 }
 
 /// What a commit publishes: the rows and bytes of its segments, the statements that publish them,
