@@ -31,7 +31,7 @@ use tokio_postgres::{CopyInSink, Row, Transaction};
 
 use super::dialect::Postgres;
 use crate::connect::{Statements, failed, failed_stale, stale};
-pub(super) use flight::Flight;
+pub(super) use flight::{Answers, Flight};
 pub(super) use simple::{read_simply, simple};
 use values::{Bound, Read, bind, refs};
 

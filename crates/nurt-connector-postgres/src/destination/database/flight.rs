@@ -98,7 +98,18 @@ struct Preparation<'s> {
 
 /// What the statements of a flight answered, each at the place [`Flight`] gave it.
 #[derive(Debug)]
-pub(in crate::destination) struct Answers(Vec<Option<Vec<Vec<SqlValue>>>>);
+pub(in crate::destination) struct Answers(Vec<Answered>);
+
+/// What one statement of a flight answered.
+#[derive(Debug)]
+enum Answered {
+    /// The rows of a read, until they are taken.
+    Rows(Option<Vec<Vec<SqlValue>>>),
+    /// The rows a statement run changed, as the server counts them.
+    Changed(u64),
+    /// A simple query's end, which counts nothing.
+    Done,
+}
 
 impl Answers {
     /// The rows the read at `place` returned.
@@ -107,10 +118,23 @@ impl Answers {
     ///
     /// Where `place` is not a read of the flight, or its rows were taken: a bug of the caller's.
     pub(in crate::destination) fn rows(&mut self, place: usize) -> Vec<Vec<SqlValue>> {
-        self.0
-            .get_mut(place)
-            .and_then(Option::take)
-            .expect("the place of a read of the flight, taken once")
+        match self.0.get_mut(place) {
+            Some(Answered::Rows(rows)) => rows.take(),
+            _ => None,
+        }
+        .expect("the place of a read of the flight, taken once")
+    }
+
+    /// The rows the statement run at `place` changed, as the server counts them.
+    ///
+    /// # Panics
+    ///
+    /// Where `place` is not a statement the flight ran: a bug of the caller's.
+    pub(in crate::destination) fn changed(&self, place: usize) -> u64 {
+        match self.0.get(place) {
+            Some(Answered::Changed(changed)) => *changed,
+            _ => panic!("place {place} is no statement the flight ran"),
+        }
     }
 }
 
@@ -239,18 +263,20 @@ enum Ran {
     Done(Result<(), tokio_postgres::Error>),
 }
 
-/// What `sent`, found as `found` says, answered as it `ran`: its rows, where it is a read, or the
-/// connector's error of its refusal, which `told` makes where it tells it apart.
+/// What `sent`, found as `found` says, answered as it `ran`: its rows, where it is a read, the
+/// rows it changed, where it is run, or the connector's error of its refusal, which `told` makes
+/// where it tells it apart.
 fn answer_of(
     tx: &Tx<'_>,
     sent: &Sent,
     told: Option<Told>,
     found: Option<Found>,
     ran: Ran,
-) -> Result<Option<Vec<Vec<SqlValue>>>> {
+) -> Result<Answered> {
     let refusal = match ran {
-        Ran::Rows(Ok(rows)) => return rows_of(&rows).map(Some),
-        Ran::Changed(Ok(_)) | Ran::Done(Ok(())) => return Ok(None),
+        Ran::Rows(Ok(rows)) => return rows_of(&rows).map(|rows| Answered::Rows(Some(rows))),
+        Ran::Changed(Ok(changed)) => return Ok(Answered::Changed(changed)),
+        Ran::Done(Ok(())) => return Ok(Answered::Done),
         Ran::First(_) => unreachable!("what ends a COPY is answered first"),
         Ran::Rows(Err(error)) | Ran::Changed(Err(error)) | Ran::Done(Err(error)) => error,
     };

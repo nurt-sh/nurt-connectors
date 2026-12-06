@@ -9,7 +9,7 @@ Report vulnerabilities privately through GitHub: open the repository's **Securit
 
 A connector is untrusted code to the engine that runs it: nurt confines a connector, it does not
 vouch for it. The model, and what the engine guarantees whatever a connector sends, is the
-engine's [trust model](https://github.com/nurt-sh/nurt/blob/3d41d961c38069e7d31e0c6f911f9f43dda3f923/SECURITY.md#trust-model),
+engine's [trust model](https://github.com/nurt-sh/nurt/blob/48f716480661ca770b3518cb24734286aad13a2b/SECURITY.md#trust-model),
 at the commit this repository pins.
 
 Within that model, a connector here holds credentials for the system it connects to, and

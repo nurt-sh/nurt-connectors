@@ -50,9 +50,10 @@ const FLUSH: Counts = Counts {
 ///
 /// It is `START`, then at once the commit made durable, the pipeline's lock, and the fence row and
 /// what was staged read, then at once the table's owner and name read and both column lists read,
-/// then the publish's two statements prepared for this commit, then at once those two, the
-/// segments forgotten and the receipt landed, then `COMMIT`. Every statement but the publish's,
-/// `START`, `COMMIT` and the commit made durable is kept prepared on its connection.
+/// then the publish's statement and its staging's delete prepared for this commit, then at once
+/// those two, the segments forgotten and the receipt landed, then `COMMIT`. Every statement but
+/// the publish's, the delete, `START`, `COMMIT` and the commit made durable is kept prepared on
+/// its connection.
 const COMMIT: Counts = Counts {
     trips: 6,
     statements: 13,
@@ -61,10 +62,10 @@ const COMMIT: Counts = Counts {
 
 /// What a merging commit asks of its server.
 ///
-/// It is an appending one's, but that the publish is three statements, deleting the rows the
-/// commit replaces, inserting each id's last row and deleting what was staged, which follow the
-/// `ANALYZE` of the staging table in their flight. The publish's statements are each prepared for
-/// this commit, and `ANALYZE` is a simple query.
+/// It is an appending one's, but that the publish is two statements, deleting the rows the
+/// commit replaces and inserting each id's last row, which follow the `ANALYZE` of the staging
+/// table in their flight, before the delete of what was staged. The publish's statements and the
+/// delete are each prepared for this commit, and `ANALYZE` is a simple query.
 const MERGING_COMMIT: Counts = Counts {
     trips: 6,
     statements: 15,
