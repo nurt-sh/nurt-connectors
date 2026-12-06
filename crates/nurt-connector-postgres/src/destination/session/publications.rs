@@ -215,7 +215,9 @@ pub(super) async fn pending(
 
 /// How to give each of `tables`, of `schema`, its replica identity now, `dialect` quoting the
 /// statements, as a clause of a refusal: unlike an open, which leaves a table in use alone, each
-/// statement waits for its table's lock, which an ordinary autovacuum that holds it gives up.
+/// statement waits for its table's lock, which an ordinary autovacuum that holds it gives up, and
+/// every later reader and writer of the table queues behind it as it waits, so it is run under a
+/// short `lock_timeout`, again until it lands.
 fn by_hand(dialect: Postgres, schema: &str, tables: &[&str]) -> String {
     let mut remedies: Vec<String> = tables
         .iter()
@@ -223,8 +225,9 @@ fn by_hand(dialect: Postgres, schema: &str, tables: &[&str]) -> String {
         .collect();
     remedies.dedup();
     format!(
-        "to give one now, run {}: each waits for its table's lock, which an autovacuum holding it \
-         gives up, but for one that prevents wraparound, which runs to its end",
+        "to give one now, run {} after SET lock_timeout = '1s', again until it lands: each waits \
+         for its table's lock, which an autovacuum holding it gives up, but for one that prevents \
+         wraparound, and every later reader and writer of the table queues behind it as it waits",
         remedies.join("; ")
     )
 }

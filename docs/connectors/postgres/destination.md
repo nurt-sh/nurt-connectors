@@ -323,7 +323,9 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
   vacuumed, most likely. The refusal gives the statement that settles it,
   `ALTER TABLE … REPLICA IDENTITY FULL`: run by hand, it waits for the lock, so an ordinary
   autovacuum gives way to it; one run to prevent transaction ID wraparound does not, and the
-  statement waits for its end. A table a user gave a key, `NOTHING` or an index keeps it, and
+  statement waits for its end. While it waits, every later reader and writer of the table queues
+  behind it, so run it after a short `lock_timeout`, as `SET lock_timeout = '1s'`, and again
+  until it lands. A table a user gave a key, `NOTHING` or an index keeps it, and
   another pipeline's tables are left to its own open. Giving a table its identity takes its
   owner, the destination's role.
 - **What is still refused.** Where a publication takes the deletes of a table of the
