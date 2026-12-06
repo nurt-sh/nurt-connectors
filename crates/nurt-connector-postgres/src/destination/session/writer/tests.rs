@@ -370,3 +370,31 @@ async fn a_whole_chunk_is_sent_before_the_next_slice_is_encoded() {
     let lengths: Vec<usize> = messages.iter().map(Bytes::len).collect();
     assert_eq!(lengths, [CHUNK]);
 }
+
+#[tokio::test]
+async fn a_slice_takes_no_more_rows_than_its_chunk_has_room_for() {
+    // The first row leaves five bytes of the first chunk; the second, of fifteen, is all that room
+    // takes, and fills the chunk; the third is refused as it is encoded.
+    let length = CHUNK - COPY_HEADER.len() - 2 - 4 - 4 - 4 - 5;
+    let rows = batch(vec![
+        (
+            "blob",
+            Arc::new(BinaryArray::from_iter_values([
+                vec![1; length],
+                vec![2],
+                vec![3],
+            ])),
+        ),
+        ("day", Arc::new(Date32Array::from(vec![0, 0, i32::MAX]))),
+    ]);
+    let run = [prepared(rows, vec![Native::Bytea, Native::Date], &[])];
+    let (messages, sizes) = sent(&run).await;
+    let error = sizes.expect_err("the third row is refused");
+    assert_eq!(error.code(), Some("value_out_of_range"));
+    let lengths: Vec<usize> = messages.iter().map(Bytes::len).collect();
+    assert_eq!(
+        lengths,
+        [CHUNK],
+        "the full chunk is sent before the third row is encoded"
+    );
+}
