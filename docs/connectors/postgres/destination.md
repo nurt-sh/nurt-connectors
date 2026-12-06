@@ -35,9 +35,9 @@ GRANT USAGE, CREATE ON SCHEMA loads TO nurt_loader;
 - **No superuser**, no `REPLICATION`, no ownership of the schema or of anything the destination
   did not create. It owns the tables it creates and changes only those: a table its pipeline did
   not create is never loaded into. A pipeline's open gives a replica identity to each of its
-  tables that has none ([publications](#publications)), which takes the table's owner: a table of
-  the pipeline's whose ownership was moved to another role fails that open as
-  `permission_denied`.
+  tables that has the default identity and no primary key ([publications](#publications)), which
+  takes the table's owner: a table of the pipeline's whose ownership was moved to another role
+  fails that open as `permission_denied`.
 - **`CONNECT`** is every role's by default; the grant matters where it was revoked from `PUBLIC`.
 - **The schema `public`** takes the same grants: `GRANT USAGE, CREATE ON SCHEMA public TO
   nurt_loader`. Since Postgres 15 no role but its owner may create in it unless granted.
@@ -64,12 +64,12 @@ within one transaction it rolls back:
   was taken from it, or the updates of `_nurt_epochs` or `_nurt_tables`, which the destination
   updates, or `publication_needs_identity` ([publications](#publications)).
 
-A pipeline's `open` starts the same way, so `check` and `open` refuse alike. An open also gives
-each table of its pipeline that has no replica identity one, and refuses, as
-`identity_pending`, a table of the destination's own of its pipeline that it could not give one
-to while a publication of its deletes takes it, which `check`, making nothing, leaves to the
-open. `check` knows no stream's write mode, so a table that merges into a publication is checked
-as its table writer opens ([publications](#publications)).
+A pipeline's `open` starts the same way, so `check` and `open` refuse alike. An open also gives a
+replica identity to each table of its pipeline that has the default identity and no primary key,
+and refuses, as `identity_pending`, a table of the destination's own of its pipeline that it could
+not give one to while a publication of its deletes takes it, which `check`, making nothing, leaves
+to the open. `check` knows no stream's write mode, so a table that merges into a publication is
+checked as its table writer opens ([publications](#publications)).
 
 ### Connections
 
