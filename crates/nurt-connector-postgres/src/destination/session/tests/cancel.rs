@@ -249,6 +249,10 @@ const FLUSH_WAITS: usize = 6;
 /// A database in which the pipeline `cancelled` created `t` and committed a batch of it, then had
 /// its tables set back to the default identity, as a database made before holds them, and a
 /// destination of it.
+///
+/// Autovacuum is off on those tables. A worker that vacuums or analyzes one, as the commit's
+/// rows invite it to, holds a lock on it, and an open leaves a table in use to a later open: the
+/// next open would leave it without an identity for a reason that is not the cut.
 async fn made_before(server: &Server) -> (Database, PostgresDestination) {
     let database = server.database().await;
     let destination = destination(&database).await;
@@ -257,9 +261,11 @@ async fn made_before(server: &Server) -> (Database, PostgresDestination) {
         .admin()
         .await
         .batch_execute(
-            "ALTER TABLE t REPLICA IDENTITY DEFAULT; \
-             ALTER TABLE _nurt_staging__t REPLICA IDENTITY DEFAULT; \
-             ALTER TABLE _nurt_segments REPLICA IDENTITY DEFAULT",
+            "ALTER TABLE t REPLICA IDENTITY DEFAULT, SET (autovacuum_enabled = false); \
+             ALTER TABLE _nurt_staging__t REPLICA IDENTITY DEFAULT, \
+             SET (autovacuum_enabled = false); \
+             ALTER TABLE _nurt_segments REPLICA IDENTITY DEFAULT, \
+             SET (autovacuum_enabled = false)",
         )
         .await
         .expect("the tables are as a database made before holds them");
