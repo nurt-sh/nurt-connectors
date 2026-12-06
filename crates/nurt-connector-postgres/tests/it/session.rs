@@ -749,6 +749,38 @@ async fn odd_table_names_are_created_or_refused() {
     }
 }
 
+/// A table whose derived tables or indexes would take the names of another owned table's is
+/// refused as `table_name_clash`, and nothing of it is created: the two would publish each other's
+/// rows.
+///
+/// The names a pipeline may give tables never meet so, so the other's owner record is written by
+/// hand, under a name only an operator could give it.
+#[tokio::test]
+async fn a_table_whose_derived_names_another_tables_take_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let destination = connected(&database).await;
+    let mut session = opened(&*destination, "clashing").await;
+    // The key index of the staging of `t` would take the name of this table's key index.
+    execute(
+        &database,
+        "INSERT INTO _nurt_owners (name, pipeline) VALUES ('_nurt_staging__t', 'other')",
+    )
+    .await;
+    let error = refused(
+        session
+            .session
+            .apply_schema(&create("t", &[("id", LogicalType::Int64)]))
+            .await,
+    );
+    assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
+    assert_eq!(error.code(), Some("table_name_clash"));
+    assert!(columns(&database, "t").await.is_empty());
+    assert!(columns(&database, "_nurt_staging__t").await.is_empty());
+}
+
 /// Plants a row staged by `pipeline` at `epoch` in the staging table of `table`.
 async fn plant(database: &Database, table: &str, pipeline: &str, epoch: u64) {
     execute(
