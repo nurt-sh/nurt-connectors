@@ -1,24 +1,127 @@
-# Postgres destination
+# The Postgres destination's performance
 
-The Postgres destination stages a table writer's rows by binary `COPY` into a staging table beside
-the table, and a commit publishes them from there in one transaction with its pipeline's fence
-row. This record keeps what that costs against Postgres doing the same work by hand: a million
-rows appended, at one commit and at a commit every 10 000 rows, beside one binary `COPY` of them;
-a million rows merged by key into a table of a million, beside `INSERT … ON CONFLICT` from a
-staging table; a thousand changes into a change stream's table of a million, which has no
-bare baseline; in [Behind a network's latency](#behind-a-networks-latency), the append that commits
-every 10 000 rows, the merge and the changes again, through a proxy that holds each message as a
-network would; and, in [Loading at once](#loading-at-once), a million rows appended by several
-tables, table writers or pipelines at once, beside as many binary `COPY`s at once.
+How fast the Postgres destination loads rows, beside Postgres doing the same work by hand, and
+where its time goes. Every figure names the commit it was measured at.
+
+## Abstract
+
+The cases load a million rows of ten mixed columns into a Postgres 18 server on the same laptop,
+`fsync` on. The rows are appended at one commit and at a commit every 10 000 rows, beside one
+binary `COPY` of them; merged by key into a table of a million, beside `INSERT … ON CONFLICT` from
+a staging table; and, as a thousand changes, committed into a change stream's table of a million,
+which has no bare baseline. The million rows are also appended by one to eight tables, table
+writers or pipelines at once, beside as many `COPY`s at once. The cases that commit often run
+again behind a proxy that holds each message as a network would.
+
+The figures are of the destination at commit `c48f2c1`, the engine at `bbf19fcfa`: the median of
+three rounds.
+
+| Case | Time a run | Share of its baseline | What it means |
+|---|---|---|---|
+| `append/1000000/once` | 3.120 s | 27 % of a bare `COPY` | Staging writes each row twice, deletes it once and indexes it on the way, so an append moves about a quarter of what `COPY` moves |
+| `append/1000000/10000` | 4.559 s | 19 % | A hundred commits cost 1.4 s more than one, most of it two `COMMIT`s a cycle that each wait for the disk |
+| `merge/1000000` | 6.353 s | 82 % of an upsert | A merge costs about what Postgres's own upsert costs |
+| `changes/1000/hard`, `/soft` | 0.101 s, 0.114 s | | A thousand changes commit into a million rows in a tenth of a second |
+| `parallel/pipelines/4` | 1.573 s | 21 % of four `COPY`s | Four pipelines at once move 636 k rows a second, the most of any case; one pipeline is bounded near 0.8 M by its one commit |
+| `append/1000000/10000` behind 3.5 ms a round trip | 10.003 s | | Each cycle of a flush and a commit pays about 55 ms more, 42 ms of it its 12 round trips |
+
+Both appends miss the plan's bar of half a bare `COPY`; [Limits and open
+questions](#limits-and-open-questions) says why, and what is open. The destination at main gives
+every table it creates a replica identity, which the measured commit did not: no figure here
+measures it ([Method](#method)).
+
+## The system under test
+
+What the destination does, as far as it bears on time. The
+[guide](../connectors/postgres/destination.md) and the decision records hold the rest.
+
+- **Staging by binary `COPY`.** A table writer buffers its batches and stages them at its flush,
+  in one transaction on a connection of the destination's pool, which holds at most `writers`
+  connections, eight by default. The flush locks the staging table, reads the table's owner
+  record and the columns of the table and of its staging table, and checks every value against
+  its column before a byte is sent. It then streams the rows by `COPY … FROM STDIN (FORMAT
+  binary)` into the staging table beside the table, each row led by four fields: the pipeline,
+  epoch, segment and generation that staged it. The encoder writes Arrow's arrays straight into
+  Postgres's binary form, in messages of 1 MiB
+  ([ADR 0005](../adr/0005-staging-by-binary-copy-through-stage-bulk.md)).
+- **The staging table's index.** While a table appends, the engine's planner indexes its staging
+  table by who staged its rows, a B-tree of `(_nurt_pipeline, _nurt_epoch, _nurt_segment)`: every
+  staged row is inserted into it, and a commit finds its rows by it. A dialect cannot choose its
+  kind. A keyed table and its staging are indexed by the key instead. A session makes a table's
+  indexes once ([ADR 0004](../adr/0004-a-session-owns-one-connection-and-writers-share-a-pool.md)).
+- **A commit's statements.** A commit is one transaction on the session's own connection, at
+  `READ COMMITTED`, with `synchronous_commit` at least `on`. It reads the fence row and what the
+  session staged, then each table's owner record and the columns of the table and its staging
+  table, then publishes every table, writes the pipeline's state, forgets its segments and lands
+  its receipt. What publishes a table depends on its write mode:
+  - an append inserts the staged rows into the table by `INSERT … SELECT`, which finds them by
+    the staging index, then deletes them from staging;
+  - a merge deletes the table's rows of each key the commit holds, inserts each key's newest
+    staged row, and deletes the staged rows;
+  - a change stream's commit computes each changed key's row, in one statement that reads the
+    table by key, its tombstones and the staged rows and joins nothing it computes with anything
+    else it computes, and writes it into staging
+    ([the engine's planner](https://github.com/nurt-sh/nurt/blob/3d41d961c38069e7d31e0c6f911f9f43dda3f923/crates/nurt-connector/src/sqlgen/publish/changes.rs)).
+    Where its deletes mark rows, a second statement computes the rows a truncate marks. The
+    statements after them move rows.
+
+  So every row is written twice and deleted once: the staging design of the engine's
+  [ADR 0006](https://github.com/nurt-sh/nurt/blob/3d41d961c38069e7d31e0c6f911f9f43dda3f923/docs/adr/0006-sql-and-file-connectors.md).
+  A commit publishes all its tables in one transaction, on one connection and one backend.
+- **Analyze.** A commit that staged rows into a table that merges runs `ANALYZE` on that table's
+  staging, in its transaction, before it publishes, so Postgres plans the publish from the rows
+  the commit staged ([ADR 0006](../adr/0006-a-merging-commit-analyzes-its-staging.md)). An
+  append's staging is never analyzed: its publish reads the staged rows once, by the index. A
+  change stream's statements after its computation read rows the computation wrote after the
+  analysis.
+- **Statements kept prepared, and sent in flights.** A connection keeps prepared the statements
+  whose text is the same from one use to the next, whose plan reads no statistics and whose
+  values are the destination's own, and runs them by name. A transaction's statements that do not
+  read one another's answers are sent at once, in one round trip
+  ([ADR 0008](../adr/0008-statements-kept-prepared-and-sent-in-flights.md)).
+  - A flush whose batches share their columns takes six round trips: the pool's check of its idle
+    connection; `START`; the lock with the owner and column reads; the `COPY`'s start; its data,
+    its end and each segment's record; and `COMMIT`. Each further run of batches of other
+    columns, staged by a `COPY` of its own, takes at least two more.
+  - A commit that drops, swaps and abandons nothing takes six, however many tables it publishes:
+    `START`; the commit made durable, the pipeline's lock, the fence row and what was staged;
+    every table's owner and columns; the publish's statements prepared; the `ANALYZE` of what
+    merges, the publish, the state, the segments forgotten and the receipt; and `COMMIT`. The
+    `ANALYZE` rides in the publish's round trip.
+  - An open takes 69 round trips on the connection it dials, past its login, its discard of what
+    an older session staged included, for a pipeline that owns three tables.
+
+  A test counts each through a proxy
+  ([`trips.rs`](../../crates/nurt-connector-postgres/tests/it/trips.rs)). No test counts a
+  table writer's open, or a change stream's flush and commit.
+- **JIT off.** Each connection turns Postgres's JIT off
+  ([Connections](../connectors/postgres/destination.md#connections)).
+- **Replica identity.** Every table the destination creates is given `REPLICA IDENTITY FULL` in
+  the transaction that creates it. At `wal_level = replica`, the image's default and the bench
+  server's, that costs nothing. At `logical`, Postgres logs the whole old row of each row deleted
+  from or updated in such a table: each staged row once more, as the commit that publishes it
+  empties staging ([Publications](../connectors/postgres/destination.md#publications)). An open
+  first reads the tables of the schema without an identity, in one query; where there are none,
+  that read is all it does.
 
 ## Method
 
+- **Code.** The figures of [Results](#results), [Loading at once](#loading-at-once) and
+  [Behind a network's latency](#behind-a-networks-latency) are of the destination at `c48f2c1`,
+  the engine at `bbf19fcfa`, measured on 2026-12-05. The profiles of
+  [Where the time goes](#where-the-time-goes) are of `264aa99`, the engine at `d1ef9c1ca`, as that
+  section says. The system above is main's. Against `c48f2c1`, main gives each table it creates
+  its replica identity, and its open reads the tables without one; its engine, at `3d41d961c`,
+  differs from `bbf19fcfa` in giving tables an identity, and in its tests and docs. A flush and a
+  commit send the same statements, in the same round trips, at both. Nothing here measures main's
+  code.
 - **Rows.** The engine's passthrough bench's ten mixed columns, three 64-bit integers, two floats,
   two short strings, a timestamp, a boolean and a 32-bit integer, named, typed and valued as the
   engine's fixtures make them and built through `nurt-testkit`, with the columns the engine adds
   to each row it hands a destination: `_nurt_load_epoch`, `_nurt_loaded_at`, and `_nurt_seq`
   where the table merges. Batches of 10 000 rows for the appends and 50 000 for the merge, each
-  batch a segment, as in the engine's [SQLite record](https://github.com/nurt-sh/nurt/blob/3d41d961c38069e7d31e0c6f911f9f43dda3f923/docs/perf/sqlite.md).
+  batch a segment, as in the engine's
+  [SQLite record](https://github.com/nurt-sh/nurt/blob/3d41d961c38069e7d31e0c6f911f9f43dda3f923/docs/perf/sqlite.md).
 - **Cases.**
 
   | Case | What a run times | Baseline |
@@ -31,28 +134,22 @@ tables, table writers or pipelines at once, beside as many binary `COPY`s at onc
   | `changes/1000/hard`, `changes/1000/soft` | A session opens a table writer, writes one batch of 1 000 changes, flushes once and commits once, into a change stream's table of a million whose deletes remove rows or mark them. Of every ten changes three insert a new id, five update an id the table holds and two delete one, each id changed once, every change flagging no column unchanged | None |
 
 - **Timing.** A case from its session's open to its last commit's answer, which includes, where it
-  appends, the creation of its table, its staging table and the destination's catalog; a baseline
-  from its transaction's start to its commit's answer, its client connected, its table made and
-  its bytes encoded before its timer starts[^table]. The destination's `COPY` carries four more
-  fields a row than the baselines' does: the pipeline, epoch, segment and generation that staged
-  it. Both reach the server in the clear, as the same role; directly, except in
+  appends, the creation of its table, its staging table, its index and the destination's catalog.
+  A baseline from its transaction's start to its commit's answer, its client connected, its table
+  made and its bytes encoded before its timer starts: the table's creation is milliseconds
+  against seconds. The destination's `COPY` carries four more fields a row than the baselines'
+  does. Both reach the server in the clear, as the same role; directly, except in
   [Behind a network's latency](#behind-a-networks-latency).
 - **Preparation.** Each case's start is made once a round, then vacuumed and analyzed as the
   server's superuser (`VACUUM ANALYZE` of its database), and each run loads into a copy of it
   (`CREATE DATABASE … TEMPLATE … STRATEGY FILE_COPY`) after a `CHECKPOINT`. The merge's table is
   the destination's own merge of a million rows into an empty table, in one commit. The changes'
   table is created by the destination, which readies its staging table, its tombstones table and
-  their key indexes, and its million rows, those a merge of their inserts would leave, are copied
-  in bare, not through the destination: a change stream's first load is not what these cases
-  measure (see [Change streams](#change-streams)). So the table a merge or the changes go into
-  holds the statistics autovacuum would take of it, which the destination never takes itself,
-  beside an empty staging table. A commit that merges analyzes its own staging before it
-  publishes ([ADR 0006](../adr/0006-a-merging-commit-analyzes-its-staging.md)), so the merge and
-  the changes are planned from the rows they staged, though a change stream's statements after
-  its computation read rows that computation wrote after the analysis; an append's staging is
-  never analyzed, and its publish reads the staged rows once. Autovacuum runs as the server's
-  defaults have it, on the copies too. The timed run prints this preparation beside the server's
-  settings.
+  their key indexes; its million rows, those a merge of their inserts would leave, are copied in
+  bare, since a change stream's first load is not what these cases measure. So the table a merge
+  or the changes go into holds the statistics autovacuum would take of it, which the destination
+  never takes itself, beside an empty staging table. Autovacuum runs as the server's defaults
+  have it, on the copies too. The timed run prints this preparation beside the server's settings.
 - **Checks.** Every run reads the table back for its rows: 1 000 000 after an append, 1 900 000
   after the merge or the upsert, 1 000 100 after the hard changes, and 1 000 300 after the soft
   ones, 200 of them marked deleted. It counts the rows the load wrote holding their values,
@@ -63,68 +160,48 @@ tables, table writers or pipelines at once, beside as many binary `COPY`s at onc
   image of major 18 by its digest
   `sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328`, with `fsync=on`,
   `synchronous_commit=on` and `shared_buffers=1GB`, and the image's defaults otherwise, its data
-  on a named Docker volume on the host's disk, removed with the server after each round.
+  on a named Docker volume on the host's disk, removed with the server after each round. Its
+  container has a memory limit of 6 GiB.
 - **Machine.** An Intel Core Ultra X7 358H, one thread a core: four performance cores (CPUs 0–3,
   up to 4.7–4.8 GHz), eight efficient cores (4–11, up to 3.7 GHz) and four low-power efficient
   cores (12–15, up to 3.3 GHz, without L3 cache); 31 GiB of memory; an XPG MARS 970 PLUS NVMe disk
   of 2 TB, encrypted by LUKS, with btrfs (`compress=zstd:3`) under Docker's data root and so under
   the server's volume; Linux 7.2.15 (Omarchy); Docker 29.9.2 (overlayfs, cgroup v2); rustc 1.98.1;
-  mains power.
+  mains power. Governor `powersave` with energy preference `balance_performance` on every CPU.
 - **Running.** `just bench destination 0-3 "" 4-11`: the bench's process on the four performance
   cores, as the engine's records run, and the server's container on the eight efficient cores
-  (`--cpuset-cpus 4-11`), the four low-power cores, which have no L3 cache, left to the rest of
-  the machine. Release profile, `lto = "fat"`, `codegen-units = 1`. Criterion, ten samples of one
-  run each after one warm-up run. Three rounds, each started at a one-minute load average under
-  1.0, which the recipe checks; no limit was raised. The run at `c48f2c1` differs in how its
-  rounds started and what they held: a script built the bench before them and started each round
-  only once the one-minute load had stayed under 1.0 for 30 s, and each round ran every case, those
-  of [Loading at once](#loading-at-once) after these. A case's figure in a round is the median of
-  its ten timed runs, which the bench prints, and its share of its baseline is its baseline's
-  median over its own, within the round.
-
-[^table]: The append baseline's plain table is created before its timer starts, where an append's
-    session creates its table, staging table, index and the destination's catalog inside its time:
-    milliseconds against seconds.
+  (`--cpuset-cpus 4-11`), the four low-power cores left to the rest of the machine. Release
+  profile, `lto = "fat"`, `codegen-units = 1`. Criterion, ten samples of one run each after one
+  warm-up run. Three rounds, each running every case, those of [Loading at once](#loading-at-once)
+  after the others, on one server a round. A script outside the repository built the bench before
+  them, and started each round once the one-minute load average had stayed under 1.0 for 30 s;
+  no limit was raised. Every run loads beside the readings [Loading at once](#loading-at-once)
+  names.
+- **Load.** The one-, five- and fifteen-minute load averages were 0.57, 2.65 and 4.58; 0.61, 1.84
+  and 2.89; and 0.80, 1.85 and 2.30 as the three rounds started, and the one-minute 3.04, 2.83 and
+  4.02 as they ended. A load average counts the bench's own work, its server's among it, as it
+  counts other work's, so this paper cannot tell them apart within a round.
+- **Reading.** A case's figure in a round is the median of its ten timed runs, which the bench
+  prints. Its figure here is the median of its three rounds' figures, with their range; its
+  rounds within ±3 % are those within 3 % of that median; its rows a second are a million over
+  that median. Its share of its baseline is its baseline's time over its own within a round: the
+  median and range of the three rounds' shares.
 
 ## Results
 
-The machine above, 2026-12-05, the bench at commit `c48f2c1` (the commit of this record adds
-only the record), the engine at its pin `bbf19fcfa`; governor `powersave` with energy preference
-`balance_performance` on every CPU; the server's container limited to 6 GiB, and every run beside
-the readings [Loading at once](#loading-at-once) names. The one-, five- and fifteen-minute load
-averages were 0.57, 2.65 and 4.58; 0.61, 1.84 and 2.89; and 0.80, 1.85 and 2.30 as the three rounds
-started, and the one-minute 3.04, 2.83 and 4.02 as they ended. A load average counts the bench's
-own work, its server's among it, as it counts other work's, so the record cannot tell them apart
-within a round. The median of the three rounds' figures and their range, how many rounds fall
-within ±3 % of the median, and each case's share of its baseline, its baseline's time over its own
-within a round, with the median and range of the three rounds' shares. Beside them, before: the
-record's figures at the bench's commit `d8cb83c1`, the engine at its pin `d1ef9c1ca`, read the same
-way, from three rounds with no memory limit and no readings beside a run, which started at a
-one-minute load average of 0.47, 0.45 and 0.18.
+The destination at `c48f2c1`, the engine at `bbf19fcfa`, the machine and server above,
+2026-12-05.
 
-Four things changed between the two, none measured apart: the engine's fix of a change stream's
-merge, which the pin's move to `bbf19fcfa` brought (see [Change streams](#change-streams)); JIT,
-turned off in the destination's sessions; the round trips of a flush and a commit, fewer since
-statements are kept prepared and sent in flights
-([ADR 0008](../adr/0008-statements-kept-prepared-and-sent-in-flights.md)); and the testkit's limit
-of 6 GiB on the server's memory, with the readings beside every run.
+| Case | Time a run | Rounds within ±3 % | Rows a second | Share of its baseline |
+|---|---|---|---|---|
+| `append/1000000/once` | 3.120 s (3.020–3.178 s) | 2 of 3 | 321 k | 27.4 % (26.7–28.6 %) |
+| `append/1000000/10000` | 4.559 s (4.217–4.600 s) | 2 of 3 | 219 k | 19.1 % (18.8–19.8 %) |
+| `bare-copy/1000000` | 0.855 s (0.805–0.910 s) | 1 of 3 | 1.17 M | |
+| `merge/1000000` | 6.353 s (6.151–6.463 s) | 2 of 3 | 157 k | 82.1 % (81.0–84.5 %) |
+| `bare-upsert/1000000` | 5.217 s (5.197–5.238 s) | 3 of 3 | 192 k | |
+| `changes/1000/hard` | 0.101 s (0.098–0.145 s) | 2 of 3 | 9.9 k | None |
+| `changes/1000/soft` | 0.114 s (0.111–0.115 s) | 3 of 3 | 8.8 k | None |
 
-| Case | Time a run | Rounds within ±3 % | Rows a second | Share of its baseline | Time a run before | Share before |
-|---|---|---|---|---|---|---|
-| `append/1000000/once` | 3.120 s (3.020–3.178 s) | 2 of 3 | 321 k | 27.4 % (26.7–28.6 %) | 3.234 s (3.044–3.305 s) | 26.1 % (25.9–26.2 %) |
-| `append/1000000/10000` | 4.559 s (4.217–4.600 s) | 2 of 3 | 219 k | 19.1 % (18.8–19.8 %) | 5.411 s (4.828–5.468 s) | 15.9 % (15.5–16.3 %) |
-| `bare-copy/1000000` | 0.855 s (0.805–0.910 s) | 1 of 3 | 1.17 M | | 0.848 s (0.787–0.862 s) | |
-| `merge/1000000` | 6.353 s (6.151–6.463 s) | 2 of 3 | 157 k | 82.1 % (81.0–84.5 %) | 6.516 s (6.302–6.527 s) | 80.2 % (79.9–82.7 %) |
-| `bare-upsert/1000000` | 5.217 s (5.197–5.238 s) | 3 of 3 | 192 k | | 5.215 s (5.211–5.226 s) | |
-| `changes/1000/hard` | 0.101 s (0.098–0.145 s) | 2 of 3 | 9.9 k | None | 22.201 s (22.174–22.228 s) | None |
-| `changes/1000/soft` | 0.114 s (0.111–0.115 s) | 3 of 3 | 8.8 k | None | 0.311 s (0.289–0.312 s) | None |
-
-- **What moved.** The change streams fell the most, `changes/1000/hard` from 22.201 s to 0.101 s
-  ([Change streams](#change-streams)). The append that commits every 10 000 rows ran 0.85 s faster,
-  4.559 s against 5.411 s, the ranges apart, its share up from 15.9 % to 19.1 %: a cycle of a
-  flush and a commit takes 12 round trips where it took 44 (ADR 0008), and JIT is off; which of
-  them gave how much is not measured. The one-commit append and the merge moved within their
-  ranges, 3.120 s against 3.234 s and 6.353 s against 6.516 s; the bare `COPY` and the upsert held.
 - **Six rounds fall outside ±3 %** of their case's median.
   - Round 3's first four cases, both appends, the bare `COPY` and the merge, ran 3.2–7.5 % faster
     than their medians, and criterion flagged each as faster than round 2's at p < 0.05. The
@@ -138,273 +215,114 @@ of 6 GiB on the server's memory, with the readings beside every run.
 - **The changes' runs are skewed.** In every round, criterion's estimate of the mean of
   `changes/1000/soft`'s ten runs, 0.128–0.144 s, lies above their median, 0.111–0.115 s: some runs
   took much longer than the rest. The figure is the median.
-- The merge's ten runs did not fall into two plans: criterion's intervals were 6.29–6.41 s,
-  6.32–6.50 s and 6.09–6.23 s. Its commit analyzes its staging before it publishes, so its plan
-  does not wait on autovacuum.
-- The figures are the efficient cores' server's. An unmeasured run of `bare-copy/1000000`, at
-  `d8cb83c1`, with the server's container on every CPU took 0.55 s, against 0.79–0.86 s then and
-  0.81–0.91 s here.
-- The engine's SQLite destination took 2.74 s, 2.73 s and 12.45 s for the two appends and the
-  merge ([its record](https://github.com/nurt-sh/nurt/blob/3d41d961c38069e7d31e0c6f911f9f43dda3f923/docs/perf/sqlite.md)),
+- **The merge plans alike from run to run.** Its ten runs did not fall into two plans: criterion's
+  intervals were 6.29–6.41 s, 6.32–6.50 s and 6.09–6.23 s. Its commit analyzes its staging before
+  it publishes, so its plan does not wait on autovacuum.
+- **The server runs on the efficient cores.** An unmeasured run of `bare-copy/1000000` at
+  `264aa99`, with the server's container on every CPU, took 0.55 s, against 0.81–0.91 s here.
+- **Beside SQLite.** The engine's SQLite destination took 2.74 s, 2.73 s and 12.45 s for the two
+  appends and the merge
+  ([its record](https://github.com/nurt-sh/nurt/blob/3d41d961c38069e7d31e0c6f911f9f43dda3f923/docs/perf/sqlite.md)),
   in the engine's process on the performance cores at energy preference `performance`, where this
-  record's server ran apart on the efficient cores at `balance_performance`. That record holds no
+  paper's server runs apart on the efficient cores at `balance_performance`. That record holds no
   change stream: nothing of SQLite's stands beside `changes/1000`.
 
-## Reading the figures
+## Where the time goes
 
-The profiles below were taken at `d8cb83c1`, the engine at `d1ef9c1ca`, beside the figures before;
-they were not taken again at `c48f2c1`.
+The profiles were taken at `264aa99`, the engine at `d1ef9c1ca` (run as `d8cb83c`, a commit
+outside main whose bench and destination are `264aa99`'s). Each case was profiled over one to
+five runs with every statement's duration logged (`log_min_duration_statement = 0`, set on the
+bench server once it started) and `perf record` of the bench's process. Each part of the staging
+was also timed alone, by a `COPY` from a file the server reads, on a server started as the
+bench's is ([Reproducing](#reproducing)). Those runs were for the profiles: none is among the
+measured rounds.
 
-Both appends miss the plan's bar of half of their bare `COPY`, at about a quarter and a fifth of it
-(a quarter and a sixth before): the staging design alone holds an append near 40 % of it, by the
-profile runs below, which were not measured, and `sqlgen`'s staging index takes it further below
-that. The merge, at four fifths of its upsert, is no finding, since the plan makes one of a merge
-under a third of its baseline. Where an append's time goes was read from the server: each case
-was profiled over one to five runs with every statement's duration logged
-(`log_min_duration_statement = 0` set on the bench server once it started, `perf record` of the
-bench's process), runs taken for the profile and not measured; and each part of the staging was
-timed alone on a server started as the bench's is, by a `COPY` from a file the server reads, also
-outside the measured rounds.
+That code prepared each statement for its one use, awaited each answer before it sent the next
+statement, and ran with JIT on. The parts below are the server's work of statements main sends
+alike; nothing that rests on round trips, on the CPU between statements or on JIT is taken from
+those profiles.
 
-**`append/1000000/once`, 3.09 s a run in its profile.**
+### An append
+
+**`append/1000000/once`, 3.09 s a run in its profile**, 3.120 s measured at `c48f2c1`.
 
 | Part | A run | Whose |
 |---|---|---|
 | `COPY` of the million rows into the staging table | 1.77 s | |
 | of which the bare `COPY` of the same rows (file `COPY`, 0.72–0.74 s) | 0.73 s | Postgres |
 | of which the four staging fields (file `COPY` without the index, 0.87–0.92 s) | about 0.15 s | the staging design |
-| of which the staging table's index by who staged its rows (file `COPY` with it, 1.68–1.83 s) | about 0.85 s | `sqlgen` |
+| of which the staging table's index by who staged its rows (file `COPY` with it, 1.68–1.83 s) | about 0.85 s | the engine's planner, `sqlgen` |
 | `INSERT … SELECT` of the staged rows into the table | 0.87 s | the staging design, about 0.1 s of it the index's (file probe: 0.78–0.89 s with it, 0.73–0.74 s without) |
 | `DELETE` of them from the staging table | 0.32 s | the staging design |
 | Commits, the catalog, the table's creation | about 0.1 s | |
 | The server waiting on the bench's process between statements | about 0.1 s | the destination |
 
-- The staging design is the engine's, its
-  [ADR 0006](https://github.com/nurt-sh/nurt/blob/3d41d961c38069e7d31e0c6f911f9f43dda3f923/docs/adr/0006-sql-and-file-connectors.md),
-  which this destination stages by ([ADR 0005](../adr/0005-staging-by-binary-copy-through-stage-bulk.md)):
-  a commit publishes what a table writer staged, in its own transaction, so every row is written
-  twice and deleted once. Without the index and with nothing of the destination's own, the parts
-  above still add to about 2.1 s, which puts the append at about 40 % of the bare `COPY`.
-- Copying the staged rows and deleting them in one statement (`WITH moved AS (DELETE … RETURNING
-  …) INSERT … SELECT … FROM moved`) took 1.38–1.49 s against about 1.1 s for the two, so the
-  publish's two statements stay.
-- The bench's process spends at most about 0.2 s of CPU a run (1.33 s over its whole profiled
-  process, rows built and five runs), as much checking that each value is one the table stores
-  (`storable`, a pass over every batch before anything is sent) as encoding it, 18 % of its
-  samples each. The encoding runs while the server copies, and the server is what the `COPY`
-  waits on: the same rows from a file take as long.
+- **The staging design holds an append near 40 % of a bare `COPY`.** A commit publishes what a
+  table writer staged, in its own transaction, so every row is written twice and deleted once.
+  Without the index and with nothing of the destination's own, the parts above still add to about
+  2.1 s, about 40 % of the bare `COPY`. The staging index takes the append from there to about a
+  quarter.
+- **The publish's two statements are the faster form.** Copying the staged rows and deleting them
+  in one statement (`WITH moved AS (DELETE … RETURNING …) INSERT … SELECT … FROM moved`) took
+  1.38–1.49 s, against about 1.1 s for the two.
+- **The server is what the `COPY` waits on.** The bench's process spent at most about 0.2 s of CPU
+  a run (1.33 s over its whole profiled process, rows built and five runs), as much checking that
+  each value is one the table stores (`storable`, a pass over every batch before anything is
+  sent) as encoding it, 18 % of its samples each. The encoding runs while the server copies, and
+  the same rows from a file take as long. At `c48f2c1` the bench took 0.17 s of CPU a run.
 
-**`append/1000000/10000`, 5.01 s a run in its profile.** The same parts, and three more:
+**`append/1000000/10000`** is a hundred cycles of a flush and a commit, each a transaction of
+its own. On the bench's server, whose `synchronous_commit` is `on`, each `COMMIT` waits for its
+WAL to reach the disk. A commit holds itself to that whatever the server's setting; a flush takes
+the server's. In the profile at `264aa99`, a run's 204 `COMMIT`s took 1.24 s, about 6 ms each on
+this disk. At `c48f2c1` the append took 1.44 s more than the one-commit append, about 14.5 ms more
+a cycle, of which the cycle's two `COMMIT`s are about 12 ms. No profile of the measured code
+splits the rest: the cycle's 12 round trips, the reads of each table's owner and columns at every
+flush and commit, each publish's scan of the index, and the bench's CPU, 0.37 s a run against
+0.17 s at one commit. A flush and a commit read the owner and columns again because a table can be
+dropped and claimed by another pipeline, or widened, since its table writer opened.
 
-- Two transactions a commit, the flush's and the commit's, each answered once it is durable, as
-  a flush makes its writes durable in staging: 204 `COMMIT`s a run, 1.24 s, about 6 ms each on
-  this disk.
-- The server waits on the bench's process for 0.78–0.80 s a run, against 0.1 s at one commit.
-  About half of the wait is the CPU of the bench's process, which runs the destination, between
-  statements: its checks, encoding and planning, about 0.4 s a run here against 0.2 s at one
-  commit. The rest holds the round trips, which the profile did not separate: a run sends about
-  2 100 statements, 21 a commit, each prepared, then bound and executed, about 4 200 round trips.
-  A separate `pgbench` probe on this machine timed one statement's round trip at 0.026–0.045 ms
-  through Docker's proxy of the server's published port and 0.012–0.018 ms to the container
-  directly, so the run's trips cost about 0.1–0.2 s here, about 0.1 s of it the proxy's, which is
-  the bench's setup. About 0.2 s of the wait is left that the profile does not account for.
-- The reads of the catalog among the statements, each table's columns and owner read again at
-  every flush and commit, take 0.25 s of the server's time a run. They are read again because a
-  table can be dropped and claimed by another pipeline, or widened, since its writer opened.
-- On a real network, at 0.2–1 ms a round trip, the same 4 200 trips would cost about 0.8–4 s for
-  a million rows committed every 10 000, so how many statements and round trips a commit makes
-  matters more there than this bench shows. The bench now stands a latency in front of its
-  server: see [Behind a network's latency](#behind-a-networks-latency).
-- This was an open finding of the destination's: its CPU between statements, its catalog reads at
-  every flush and commit, and two round trips a statement. Sending each statement in one round
-  trip means binding without the parameter types the server infers, which the destination checks
-  every value against, or keeping prepared statements across the schema changes the destination
-  makes itself; reading the catalog less means knowing a table did not change without reading
-  it. Since, [ADR 0008](../adr/0008-statements-kept-prepared-and-sent-in-flights.md) keeps the
-  statements whose plan reads no statistics prepared on their connection, and sends a
-  transaction's statements that do not read one another's answers at once: a cycle of a flush
-  and a commit takes 12 round trips where it took 44. The catalog is still read at every flush and
-  commit, the columns of a table and of its staging table in one query.
+### A merge
 
-**The engine issue, written and not filed.**
+**`merge/1000000`, 6.34 s a run in its profile**, 6.353 s measured at `c48f2c1`.
 
-> **sqlgen: the staging index of an appending table doubles a one-commit append's staging on
-> Postgres.** `SqlPlanner::staged_index` (`crates/nurt-connector/src/sqlgen/tables.rs` at
-> `d1ef9c1ca`) indexes an appending table's staging by `(_nurt_pipeline, _nurt_epoch,
-> _nurt_segment)`, an index every staged row is inserted into. It is a B-tree because the default
-> of `SqlDialect::create_index` (`crates/nurt-connector/src/sqlgen.rs`), which renders every index
-> the planner makes, names no kind; a dialect that overrides it changes them all, so choosing this
-> index's kind needs a hook of its own.
->
-> On the Postgres destination's bench (a million rows of ten mixed columns, `fsync` on, the server
-> on eight efficient cores of an Intel Core Ultra X7 358H), a one-commit append takes 3.1 s, of
-> which the staging `COPY` takes 1.77 s. Timed apart, by a `COPY` from a file on a server started
-> as the bench's is (the same image, settings and CPUs, its data on a volume of its own), the
-> staged rows took 0.87–0.92 s to copy into the staging table without the index and 1.68–1.83 s
-> with it; the `INSERT … SELECT` and `DELETE` that publish them took 0.78–0.89 s and 0.29–0.34 s
-> with it, 0.73–0.74 s and 0.31 s without, about 0.1 s of the `INSERT` the index's. A BRIN index of
-> the same columns cost 0.96–0.99 s at one commit, but its pages are summarized only by vacuum, so a
-> commit's scan reads every page staged since, and the append that commits every 10 000 rows,
-> which the B-tree serves by finding a commit's rows among the ones earlier commits deleted, was
-> not measured with it. Copying the staged rows and deleting them in one statement (`WITH moved AS
-> (DELETE … RETURNING …) INSERT …`) took 1.38–1.49 s, slower than the two. The engine's SQLite
-> record shows the same kind of cost, its one-commit append a third slower with the index.
->
-> The probe's rows are made in SQL with the bench's values, a million of them as one epoch of 100
-> segments of 10 000 rows, and written once to two binary files, the table's columns alone and
-> with the four staging fields before them. Each variant ran three times by the second script
-> below, its tables made again and a `CHECKPOINT` taken before its `COPY`: the staging table with
-> a B-tree, a BRIN index or none, publishing by `INSERT … SELECT` and `DELETE`, and with a B-tree
-> or a BRIN index, publishing by the one statement. An earlier script, the same way, ran three
-> times more the plain table's `COPY` (`COPY events FROM '/tmp/plain.bin' (FORMAT binary)`) and
-> the staging table's without an index and with the B-tree, publishing by `INSERT … SELECT` and
-> `DELETE`; each range is of every run of its part. The rows, made once as the server's
-> superuser:
->
-> ```sql
-> \set ON_ERROR_STOP on
-> CREATE TABLE src AS SELECT id::bigint AS id, id * 7 AS a, id * 13 AS b, id * 0.5::float8 AS x, id * 1.25::float8 AS y,
->   'user-' || lpad(id::text, 8, '0') AS name, 'city-' || lpad(id::text, 8, '0') AS city,
->   to_timestamp(1790000000) + make_interval(secs => id / 1e6) AS at, id % 3 = 0 AS flag, (id % 1000)::int AS n,
->   1::bigint AS _nurt_load_epoch, to_timestamp(1790000000) AS _nurt_loaded_at
->   FROM generate_series(0::bigint, 999999) AS id;
-> COPY src TO '/tmp/plain.bin' (FORMAT binary);
-> COPY (SELECT 'bench'::text, 2::bigint, 1000 + id / 10000, NULL::bigint, * FROM src ORDER BY id) TO '/tmp/staged.bin' (FORMAT binary);
-> ```
->
-> Each variant, as `psql -v index=btree -v move=false -f index.sql` (`index` left out for none,
-> `move=true` for the one statement):
->
-> ```sql
-> \set ON_ERROR_STOP on
-> \set cols '"id" bigint, "a" bigint, "b" bigint, "x" double precision, "y" double precision, "name" text, "city" text, "at" timestamp with time zone, "flag" boolean, "n" integer, "_nurt_load_epoch" bigint, "_nurt_loaded_at" timestamp with time zone'
-> \set names '"id", "a", "b", "x", "y", "name", "city", "at", "flag", "n", "_nurt_load_epoch", "_nurt_loaded_at"'
-> \set rows '"_nurt_pipeline" = \'bench\' AND "_nurt_epoch" = 2 AND ("_nurt_segment" BETWEEN 1000 AND 1099) AND "_nurt_generation" IS NULL'
-> DROP TABLE IF EXISTS events, staging;
-> CREATE TABLE events (:cols);
-> CREATE TABLE staging ("_nurt_pipeline" text NOT NULL, "_nurt_epoch" bigint NOT NULL, "_nurt_segment" bigint NOT NULL, "_nurt_generation" bigint, :cols);
-> \if :{?index}
-> CREATE INDEX staged ON staging USING :index ("_nurt_pipeline", "_nurt_epoch", "_nurt_segment");
-> \endif
-> CHECKPOINT;
-> \echo :index copy
-> \timing on
-> COPY staging FROM '/tmp/staged.bin' (FORMAT binary);
-> \if :move
-> \echo move
-> WITH moved AS (DELETE FROM staging WHERE :rows RETURNING :names) INSERT INTO events (:names) SELECT :names FROM moved;
-> \else
-> \echo insert
-> INSERT INTO events (:names) SELECT :names FROM staging WHERE :rows;
-> \echo delete
-> DELETE FROM staging WHERE :rows;
-> \endif
-> \timing off
-> ```
->
-> Suggested: measure the many-commit append and a staging table holding dead rows under each kind
-> of index, or none, before choosing; a hook of the dialect's for the staging index's kind would let
-> each destination take its own.
+| Part | A run |
+|---|---|
+| `COPY` of the million rows into the staging table | 2.58 s |
+| `INSERT` of each key's newest staged row | 2.49 s |
+| `DELETE` of the table's rows whose keys the commit holds | 0.45 s |
+| `DELETE` of the staged rows | 0.34 s |
+| `ANALYZE` of the staging table | 0.31 s |
 
-**The merge and the changes.** The merge spends its 6.34 s a run (its profile) on the `COPY`
-into staging, 2.58 s, the `INSERT` of each key's last row, 2.49 s, the `DELETE` of the keys it
-replaces, 0.45 s, the `DELETE` from staging, 0.34 s, and the `ANALYZE` of its staging, 0.31 s;
-its upsert spends 4.35 s in `INSERT … ON CONFLICT` and 0.84 s in its `COPY`. Of
-`changes/1000/hard`'s 22.5 s a run (its profile), one statement, `sqlgen`'s computation of the
-change merge (`INSERT INTO "_nurt_staging__events" … WITH _nurt_flag … SELECT …`), takes 22.4 s;
-`changes/1000/soft` spends 0.19 s of its 0.30 s in the same statement's soft form. That
-statement is what the engine's fix rewrote: see [Change streams](#change-streams).
+Its baseline, `bare-upsert/1000000`, spends 4.35 s in `INSERT … ON CONFLICT` and 0.84 s in its
+`COPY`. The merge's `COPY` into a staging table indexed by key, with four more fields a row,
+takes three times the upsert's; its publish takes less than the upsert's `INSERT … ON CONFLICT`,
+3.28 s against 4.35 s. The `ANALYZE`, 0.31 s, is what a plan that does not wait on autovacuum
+costs.
 
-## Change streams
+### A change stream
 
-The engine's fix of a change stream's commit, a computation of the change merge with no join of
-the rows it computes (nurt-sh/nurt#6), is in the engine at its pin `bbf19fcfa`. Before it, at
-`d1ef9c1ca`, `changes/1000/hard` took 22.201 s (22.174–22.228 s), 22.4 s of its profiled 22.5 s in
-that one statement, which grew with the commit's changes. With the fix it took 0.101 s
-(0.098–0.145 s), about a 220th of that.
-
-`changes/1000/soft` took 0.114 s (0.111–0.115 s) against 0.311 s (0.289–0.312 s), of which its
-profile put 0.19 s in the same statement's soft form. JIT was turned off in the destination's
-sessions between the two runs too, and the change that turned it off found that JIT had made a
-soft-delete merge several times slower; how much of soft's fall is the fix's is not measured
-apart.
-
-The changes' table is filled in bare, as the method says: these cases time a commit of a thousand
-changes into a table of a million, not a change stream's first load, a million changes into an
-empty table through the destination.
-
-## Behind a network's latency
-
-A round trip saved is worth its latency, which the bench's server, on the same machine, hardly
-has. After the three rounds above, three rounds of the cases that commit often, or merge, reached
-their server through the testkit's proxy: `NURT_BENCH_DELAY_US=0 just bench destination 0-3
-'append/1000000/10000|changes/|merge/' 4-11`, the proxy's path with no hold and no timer, then
-three of the same at `NURT_BENCH_DELAY_US=500`, each message held 500 µs each way. Each round
-started as the rounds above did, once the one-minute load average had stayed under 1.0 for 30 s:
-at 0.54, 0.73 and 0.70 with no hold and 0.95, 0.47 and 0.81 at 500 µs. They ended at 2.25, 2.50
-and 2.26, and 1.84, 2.50 and 3.28.
-
-- **The latency they ran under.** The runtime's timer has a millisecond's granularity: a hold ends
-  no sooner than the end of the millisecond its delay falls in, so a round trip pays more than
-  twice the delay. Before its cases each round timed 200 round trips of `SELECT 1` through the
-  proxy: at 500 µs each way, 3.49–3.51 ms at the median and 4.47–4.50 ms at the 90th percentile;
-  with no hold, 0.09–0.15 ms and 0.13–0.17 ms. So the rounds at 500 µs stand behind a network of
-  about 3.5 ms a round trip, not 1 ms.
-
-Each figure is the median of three rounds' and their range; the last column is the difference of
-the medians at 500 µs and with no hold.
-
-| Case | Directly | Through the proxy, no hold | At 500 µs each way | More at 500 µs |
-|---|---|---|---|---|
-| `append/1000000/10000` | 4.559 s (4.217–4.600 s) | 4.522 s (4.338–4.759 s) | 10.003 s (9.893–10.059 s) | 5.481 s |
-| `merge/1000000` | 6.353 s (6.151–6.463 s) | 6.577 s (6.414–6.610 s) | 6.879 s (6.864–6.973 s) | 0.302 s |
-| `changes/1000/hard` | 0.101 s (0.098–0.145 s) | 0.108 s (0.105–0.110 s) | 0.502 s (0.483–0.513 s) | 0.395 s |
-| `changes/1000/soft` | 0.114 s (0.111–0.115 s) | 0.114 s (0.107–0.125 s) | 0.524 s (0.504–0.540 s) | 0.410 s |
-
-- **The proxy's own cost.** With no hold, each case's median lies within its direct range but the
-  merge's: 6.577 s against 6.353 s, about 3.5 % more, though the ranges overlap (6.414–6.610 s
-  against 6.151–6.463 s). `changes/1000/hard` lies within its direct range only through that
-  range's round 1, 0.145 s: its rounds through the proxy, 0.105–0.110 s, are each slower than its
-  other two directly, 0.098 s and 0.101 s, about 7 ms more at the median. The three series are
-  rounds of their own, one after another, so a difference smaller than a case's spread from round
-  to round is not resolved: `append/1000000/10000`'s rounds with no hold took 4.338, 4.522 and
-  4.759 s, one of three within ±3 % of their median. The proxy runs on the bench's runtime, on the
-  performance cores: that append took 0.37 s of the bench's CPU a run directly, 0.50 s through
-  the proxy with no hold and 1.25 s at 500 µs.
-- **At 500 µs each way.**
-  - `append/1000000/10000`, a hundred cycles of a flush and a commit, took 10.003 s against
-    4.522 s with no hold: 5.48 s more, about 55 ms a cycle if all of it were the cycles'. ADR 0008
-    counts 12 round trips a cycle, a flush 6 and a commit 6: at the median round trip, 42 ms a
-    cycle and 4.2 s a run. The other 1.3 s holds the run's one opening, about 0.4 s by the changes
-    below, and round trips slower than the median, 4.5 ms at the 90th percentile; the record does
-    not split it further.
-  - `merge/1000000` took 0.302 s more, 6.879 s against 6.577 s: one flush of 20 batches and one
-    commit.
-  - `changes/1000/hard` and `changes/1000/soft` took 0.395 s and 0.410 s more, 0.502 s and
-    0.524 s against 0.108 s and 0.114 s: about 0.4 s for one flush and one commit, about four and
-    a half times their time with no hold. The merge's 0.302 s is less, but its rounds with no hold
-    spread 0.2 s, so the difference is not resolved.
-- **Where the latency falls now: the opening.** A run is timed from its session's open, so its
-  time holds the session's connecting, its opening and the table writer's, and the dial of the
-  pool's connection at the first flush. ADR 0008 lowered the round trips of a flush and a commit,
-  not of that path. The test that pins its counts
-  ([`trips.rs`](../../crates/nurt-connector-postgres/tests/it/trips.rs)) counts a cycle after the
-  first, where the pool's connection is already dialed, and finds 6 trips a flush and 6 a commit
-  where a table merges, some 40 ms at 3.5 ms a round trip. The merge and the changes run one
-  cycle, the first, and no test counts a change stream's. Were a flush and a commit of the changes
-  near those counts, most of their 0.4 s would be the opening, where a load of few commits now
-  pays its latency. This run does not count the opening's round trips. It is an open finding of
-  the destination's, the next path to lower for latency.
+`changes/1000/hard` and `changes/1000/soft` took 0.101 s and 0.114 s at `c48f2c1`: a session's
+open, one flush of a thousand changes and one commit. No profile of that code was taken. Behind
+round trips of about 3.5 ms, each took about 0.4 s more, four and a half times as long in all
+([Behind a network's latency](#behind-a-networks-latency)): behind a network, a load of this size
+costs mostly round trips. Where the computation's time goes, and how it grows with a
+commit's changes and its table's rows, is not measured.
 
 ## Loading at once
 
 How loading scales when several tables, table writers or pipelines load at once, beside as many
 bare `COPY`s at once. Each case appends the million rows of `append/1000000/once` in N shares at
 once, N = 1, 2, 4 and 8, share `k` holding every N-th batch from the `k`-th, each pipeline
-committing once. The bench's module doc holds the whole method; the rules that read the figures
-were written before the first run, and are kept here as written.
+committing once. The bench's module doc holds the whole method.
 
-### Method
+The figures are of the three rounds of [Results](#results), at `c48f2c1`, the engine at
+`bbf19fcfa`. In each round these cases ran last, after the merge, the upsert and the changes, on
+the same server. The staging index was the one the bench printed for every destination case:
+`CREATE INDEX … ON _nurt_staging__<table> USING btree (_nurt_pipeline, _nurt_epoch,
+_nurt_segment)`.
+
+### The cases
 
 | Case | What a run times | Baseline |
 |---|---|---|
@@ -416,39 +334,29 @@ were written before the first run, and are kept here as written.
 
 - **What they show, and do not.** The destination is driven through its API with the concurrency
   the engine gives it, a task a table writer, so these cases measure the destination and
-  Postgres. They do not show how the engine routes writes to its writers: today it sends stream
-  `i` to writer `2i mod W`, W = 4 on the four performance cores, so `parallel/tables/4` measures
-  what the engine gives once that is fixed. At N = 8 the cases overstate what the engine gives on
-  four cores, routing fixed or not: with W = 4 it flushes at most four table writers at once, and
-  a stream of eight partitions shares four table writers, so `parallel/tables/8` and
-  `parallel/writers/8` are what it gives only where a pipeline sets its writers to eight or the
-  host has eight cores. The bench's runtime, which checks and encodes each flush's rows, has four
-  workers on the performance cores, where the engine's runtime in process has two there.
+  Postgres. They do not show how the engine routes writes to its writers. The engine sends the
+  writes of the partition at place `p` to table `t` through writer `(p + t) mod W`, so a stream
+  `i` of one partition writes through writer `2i mod W`; W = 4 on the four performance cores, so
+  `parallel/tables/4` measures what the engine gives once streams take a writer each. At N = 8 the
+  cases overstate what the engine gives on four cores either way: with W = 4 it flushes at most
+  four table writers at once, and a stream of eight partitions shares four table writers, so
+  `parallel/tables/8` and `parallel/writers/8` are what it gives only where a pipeline sets its
+  writers to eight or the host has eight cores. The bench's runtime, which checks and encodes
+  each flush's rows, has four workers on the performance cores, where the engine's runtime in
+  process has two there.
 - **Readings.** Each case prints its setup, staging and commit apart. For several pipelines the
   setup and the commit are each the longest among them, and the staging is the span from the
   first pipeline's end of setup to the last one's last flush; the parts overlap. Each table
   writer's first flush dials its pooled connection inside the staging, where the bare clients
   connect before their time. Every case prints the WAL and checkpoints of a run, the bench's CPU
   time, the most anonymous and shared memory the server's container held, its memory events, and
-  the bench process's peak resident set. Each destination case prints its staging table's indexes.
-- **The rig.** The bench server has a 6 GiB limit, and every run, those of the seven cases above
-  too, loads beside a 10 ms sampler of the server's memory, a task of the bench's runtime reading
-  the cgroup's files, and an idle admin connection on the run's database, which reads the WAL
-  before and after. Their cost is not measured: by reasoning, the sampler takes well under 1 % of
-  one core. These cases compare N > 1 only with N = 1 of the same rounds. Their figures and those
-  of the seven cases above come from the same rounds; the figures before, in
-  [Results](#results), were measured with no limit and no readings beside them.
-- **When, and with what.** The plan was to run after ruling R92's order: engine round 3, the move
-  of the engine's pin, the outcome of the staged index's design (R94), then 19c. The first run
-  was taken before them, at the bench's commit `08302f8`, the engine at its pin `d1ef9c1ca`. These
-  figures are of the run after the pin's move and 19c, at the bench's commit `c48f2c1`, the engine
-  at its pin `bbf19fcfa`, with the staging index the bench printed for every destination case,
-  still a B-tree by who staged each row: `CREATE INDEX … ON _nurt_staging__<table> USING btree
-  (_nurt_pipeline, _nurt_epoch, _nurt_segment)`. Each rule is read with those.
-- **Running.** `just bench destination 0-3 "" 4-11`, three rounds of every case, these after the
-  seven above, the build done before them so it does not load the machine. The first run ran
-  these cases and two of the seven alone:
-  `just bench destination 0-3 'parallel/|bare-copy/|append/1000000/once' 4-11`.
+  the bench process's peak resident set. Each destination case prints its staging table's
+  indexes.
+- **The rig.** Every run, those of [Results](#results) too, loads beside a 10 ms sampler of the
+  server's memory, a task of the bench's runtime reading the cgroup's files, and an idle admin
+  connection on the run's database, which reads the WAL before and after. Their cost is not
+  measured: by reasoning, the sampler takes well under 1 % of one core. These cases compare N > 1
+  only with N = 1 of the same rounds.
 - **Guard.** A run fails where the container's limit killed one of the server's processes since
   its case began. Timed, it also fails where the server held more than half its limit or the bench
   more than 2 GiB, which would mean the model of memory behind these cases is wrong, and the bench
@@ -480,30 +388,13 @@ were written before the first run, and are kept here as written.
           Filter: ((_nurt_generation IS NULL) AND (_nurt_segment >= 1000) AND (_nurt_segment <= 1099) AND (_nurt_pipeline = 'bench'::text) AND (_nurt_epoch = 1))
   ```
 
-### Results
+### Figures
 
-The machine above, 2026-12-05, the rounds of [Results](#results), with their loads: the bench at
-commit `c48f2c1`, the engine at its pin `bbf19fcfa`; the Postgres server 18.7 as above, its
-container limited to 6 GiB; governor `powersave` with energy preference `balance_performance` on
-every CPU. In each round these cases ran last, after the merge, the upsert and the changes, on the
-same server.
-
-- **No round ran slow from some point on**, as the first run's round 3 did, which was kept as
-  measured (ruling R106). Of these cases' 60 rounds, 11 fall outside ±3 % of their case's median,
-  by 3.2–7.8 %, three each in rounds 1 and 2 and five in round 3. Round 3's are all slower:
-  `parallel/tables/2` by 7.3 %, `parallel/pipelines/2` and `/4` by 4.3 % and 3.5 %, and
-  `bare-copy/tables/4` and `/8` by 3.9 % and 5.2 %; it ended at the highest one-minute load of the
-  three, 4.02, while its `parallel/writers/N` and `parallel/pipelines/8` held. The widest range of
-  a destination case is `parallel/tables/8`'s, 9 % from its fastest round to its slowest.
-- **The first run's controls ran slower, and this run does not reproduce that.** At `08302f8`,
-  `append/1000000/once` took 3.493 s (3.468–3.554 s), with JIT already off, the limit and the
-  readings in place. Here, on the same rig, it took 3.120 s (3.020–3.178 s), the ranges apart, so
-  the rig does not account for that run's slower append; what did is not measured.
-
-Each case's figure is the median of the three rounds' medians, with their range; its rows a second
-are a million over that median; its share of its baseline is the baseline's time over its own
-within a round, the median and range of the rounds; its scaling efficiency is its rows a second at
-N over N times its rows a second at N = 1, from the medians, with the range of the rounds'.
+Each case's figure is the median of the three rounds' medians, with their range; its rows a
+second are a million over that median; its share of its baseline is the baseline's time over its
+own within a round, the median and range of the rounds; its scaling efficiency is its rows a
+second at N over N times its rows a second at N = 1, from the medians, with the range of the
+rounds'.
 
 | Case | Time a run | Rows a second | Share of its baseline | Scaling efficiency | Its baseline's |
 |---|---|---|---|---|---|
@@ -529,6 +420,13 @@ N over N times its rows a second at N = 1, from the medians, with the range of t
 | `bare-copy/one-table/2` | 0.538 s (0.529–0.539 s) | 1.86 M | | 0.83 (0.82–0.86) | |
 | `bare-copy/one-table/4` | 0.350 s (0.339–0.371 s) | 2.86 M | | 0.64 (0.60–0.67) | |
 | `bare-copy/one-table/8` | 0.233 s (0.231–0.235 s) | 4.29 M | | 0.48 (0.47–0.49) | |
+
+Of these cases' 60 rounds, 11 fall outside ±3 % of their case's median, by 3.2–7.8 %: three each
+in rounds 1 and 2, and five in round 3, all slower: `parallel/tables/2` by 7.3 %,
+`parallel/pipelines/2` and `/4` by 4.3 % and 3.5 %, and `bare-copy/tables/4` and `/8` by 3.9 % and
+5.2 %. Round 3 ended at the highest one-minute load of the three, 4.02, while its
+`parallel/writers/N` and `parallel/pipelines/8` held. The widest range of a destination case is
+`parallel/tables/8`'s, 9 % from its fastest round to its slowest.
 
 **The parts of each run**, each the median of the three rounds' medians with their range; for
 several pipelines the setup and the commit are the longest among them and the staging is their
@@ -565,26 +463,26 @@ rounds.
 | `bare-copy/tables/1`, `/2`, `/4`, `/8` | 0.83, 0.83, 0.84, 0.85 GiB | 0.11 GiB | 0.04, 0.04, 0.05, 0.06 s | 0.44, 0.44, 0.40, 0.36 GiB |
 | `bare-copy/one-table/1`, `/2`, `/4`, `/8` | 0.83, 0.83, 0.84, 0.85 GiB | 0.11 GiB | 0.04, 0.04, 0.05, 0.07 s | 0.53, 0.53, 0.47, 0.44 GiB |
 
-- No case came near a limit. The server held at most 0.88 GiB of its 6 GiB, `parallel/pipelines/8`,
-  against the 3 GiB at which a round stops, and 0.36 GiB at least. It never met its limit while a
-  case ran, and nothing was killed. The bench process peaked at 0.53 GiB, against the 2 GiB at
-  which a round stops. The model of memory the first run was planned on, about 1.3–1.5 GiB for the
-  server and under 1 GiB for the bench, was an upper bound above what the cases held.
-- **The server's peaks are about twice the first run's**, 0.83–0.88 GiB against 0.37–0.45 GiB, from
-  the order of the cases, not from these cases themselves: the server is one a round, and here
-  these cases ran after the merge, the upsert and the changes. Every case from the merge on held
-  0.82 GiB or more, every case before it 0.38 GiB or less, which reads as the shared buffers those
-  cases filled, of the server's 1 GB, staying held. The bench's peak resident set rose in the same
-  rounds, to 0.31–0.53 GiB from the first run's 0.17–0.41 GiB.
+- **No case came near a limit.** The server held at most 0.88 GiB of its 6 GiB,
+  `parallel/pipelines/8`, against the 3 GiB at which a round stops, and 0.36 GiB at least. It
+  never met its limit while a case ran, and nothing was killed. The bench process peaked at
+  0.53 GiB, against the 2 GiB at which a round stops. The model of memory the guard rests on,
+  about 1.3–1.5 GiB for the server and under 1 GiB for the bench, bounds what the cases held from
+  above.
+- **The server's peak follows the order of the cases.** Every case from the merge on held 0.82 GiB
+  or more, every case before it 0.38 GiB or less, which reads as the shared buffers those cases
+  filled, of the server's 1 GB, staying held: the server is one a round, and these cases ran after
+  the merge, the upsert and the changes.
 - Every destination run wrote 0.41 GiB of WAL, and every bare run 0.11 GiB, at every N; no run
   saw a checkpoint.
 - The bench's CPU is 0.16–0.23 s a run, each case's within 0.01 s over the rounds, against runs
   of 1.5 s or more, so its four workers did not bound any case.
 
-### The rules, as written before the run
+### The rules
 
-Each compares figures of the same rounds, at the same engine commit and staging index, a case's
-figure the median of its rounds.
+Written before any of these cases ran, and read here as written. Each compares figures of the
+same rounds, at the same engine commit and staging index, a case's figure the median of its
+rounds.
 
 - A case's scaling efficiency at N is its rows a second at N over N times its rows a second at
   N = 1, read beside its baseline's at the same N.
@@ -609,17 +507,16 @@ figure the median of its rounds.
 
 ### The verdicts
 
-All are read at the engine's pin `bbf19fcfa` and the B-tree staging index above, from the rounds
-at `c48f2c1`; where a verdict differs from the first run's, at `d1ef9c1ca`, that run's figures
-stand beside it.
+All are read at the engine's `bbf19fcfa` and the B-tree staging index above, from the rounds at
+`c48f2c1`.
 
-- **Scaling efficiency.** Below the baselines' at every N:
-  - at N = 4, `tables` 0.39 against 0.65, `writers` 0.38 against 0.64, `pipelines` 0.52 against
-    0.65;
-  - at N = 8, 0.20, 0.21 and 0.25 against 0.49, 0.48 and 0.49.
+- **Scaling efficiency is below the baselines' at every N.**
+  - At N = 4, `tables` 0.39 against 0.65, `writers` 0.38 against 0.64, `pipelines` 0.52 against
+    0.65.
+  - At N = 8, 0.20, 0.21 and 0.25 against 0.49, 0.48 and 0.49.
 
   That is as the rules expect, since a case's commit and setup do not scale.
-- **The commit, independent of N: holds at N = 2 and 4, not at N = 8.**
+- **The commit is independent of N at N = 2 and 4, not at N = 8.**
   - At N = 8 the range of the commit's rounds is apart from N = 1's for both cases: `tables`
     1.115–1.137 s against 1.171–1.202 s, `writers` 1.113–1.123 s against 1.169–1.196 s. Every round
     at N = 8 is shorter than every round at N = 1, so no one round decides it. At N = 2 and 4 the
@@ -627,32 +524,28 @@ stand beside it.
   - The commit at N = 8 is shorter, not longer: by 52 ms and 65 ms at the median, 4–6 %. The
     medians fall a little with N: `tables` 1.172, 1.175, 1.155 and 1.120 s; `writers` 1.185, 1.172,
     1.164 and 1.120 s.
-  - The first run called this rule inconclusive: every overlap there rested on its round 3, whose
-    late load widened the ranges (R106). These rounds' commit ranges are at most 0.09 s wide, and
-    they answer it.
   - By the rule, the commit is examined before any rule above is applied. That examination is
-    owed: this record does not show what shortens the commit of eight table writers' rows. The
+    open: this paper does not show what shortens the commit of eight table writers' rows. The
     verdicts below compare N = 4 with N = 1, or with N = 4, where the commit's ranges overlap; they
     are given with the examination open.
   - That a commit runs on one backend rests on the plan above, which has no `Gather`; that part
     holds.
-- **Spreading one partition's writes (G2): passes.**
+- **Spreading one partition's writes passes.**
   - `parallel/writers/4` moves 470 k rows a second against `parallel/writers/1`'s 313 k, 1.50
     times, the ranges of their rounds apart (2.066–2.161 s against 3.191–3.237 s).
-  - Within each round the ratio is 1.52, 1.55 and 1.48; the first run's median was 1.48.
+  - Within each round the ratio is 1.52, 1.55 and 1.48.
   - The gain is the staging: 1.991 s at N = 1 against 0.903 s at N = 4, four table writers
     flushing into one staging table and its B-tree. The commit stays as long, 1.164 s against
     1.185 s, the ranges overlapping.
-  - By the rule, the engine may be asked to spread a partition's writes (G2), with these figures,
-    read at this pin and staging index, and the commit's examination owed. Filing is the owner's.
-  - The destination's own split of a flush over several connections waits on the engine's answer.
+  - By the rule, the engine may be asked to spread a partition's writes over several writers, with
+    these figures, read at this engine commit and staging index, and the commit's examination
+    open. The destination's own split of a flush over several connections waits on the engine's
+    answer.
 - **Several pipelines as the documented fast way: not met.**
   - `parallel/pipelines/4` moves 636 k rows a second against `parallel/tables/4`'s 491 k, 1.29
     times, below the rule's 1.5. Their ranges are apart: 1.564–1.628 s against 2.008–2.086 s.
-  - Within the rounds the ratio was 1.29, 1.28 and 1.28. The first run's rounds gave 1.52, 1.31 and
-    1.04, its round 3 under load; these rounds give none near 1.5.
-  - The user's guide does not document several pipelines as the way to load fast on these
-    figures.
+  - Within the rounds the ratio was 1.29, 1.28 and 1.28, none near 1.5.
+  - The user's guide does not document several pipelines as the way to load fast.
 - **Profiling by wait events: no case needs it.**
   - At N = 4, staging scales:
     - `tables` 2.47 times (1.971 s over 0.798 s), against its baseline's 2.59;
@@ -661,17 +554,17 @@ stand beside it.
   - None scales under half its baseline's figure.
   - Each baseline's figure is above 2, so the rig is not examined first.
 
-### Reading the figures
+### What bounds loading at once
 
 **One pipeline is bounded by its commit.**
 - A pipeline's commit publishes every table it staged in one transaction, on its session's one
-  connection and one backend. It took 1.12–1.19 s of a million rows (the medians, 1.11–1.24 s over
-  the rounds), whatever the number of tables or table writers, a little less at N = 8.
+  connection and one backend. It took 1.12–1.19 s of a million rows at the median, 1.11–1.24 s
+  over the rounds, whatever the number of tables or table writers, a little less at N = 8.
 - Staging scales with them, from about 2.0 s at N = 1 to 0.61 s for `parallel/tables/8`. But the
   fastest round of one pipeline still took 1.850 s. The best median, `parallel/writers/8`, moved
   531 k rows a second: about 1.7 times `parallel/writers/1` and 45 % of a bare `COPY`.
-- With staging free, a commit of 1.12–1.19 s and a setup of 0.04–0.13 s bound one pipeline near
-  0.76–0.86 M rows a second at this pin and index.
+- With staging free, a commit of 1.12–1.19 s and a setup of 0.04–0.13 s would bound one pipeline
+  near 0.76–0.86 M rows a second.
 
 **Several pipelines, each with its own commit, are bounded by their sessions opening in turn and,
 from four to eight, by their commits at once.**
@@ -691,8 +584,206 @@ same eight cores of the server: seven times the destination's best median, 636 k
 the destination near 0.6 M rows a second is its own work, its commit and its opening above all,
 not the server's hardware.
 
-**What this does not show:**
-- **The engine's routing.** These cases drive the destination's API, so the engine's routing of
-  writes to its writers (G1), which today sends streams of one partition each to every other
-  writer, is not shown. The case that runs the engine's own runtime is Task 21b, owed.
-- **N = 8.** It overstates what the engine gives on four cores, as the method says.
+## Behind a network's latency
+
+A round trip saved is worth its latency, which the bench's server, on the same machine, hardly
+has. After the three rounds of [Results](#results), at the same commit, `c48f2c1`, three rounds
+of the cases that commit often, or merge, reached their server through the testkit's proxy with
+no hold, the proxy's path with no timer, then three more with each message held 500 µs each way
+([Reproducing](#reproducing)). Each round started as the rounds of [Results](#results) did: at a
+one-minute load average of 0.54, 0.73 and 0.70 with no hold, and 0.95, 0.47 and 0.81 at 500 µs.
+They ended at 2.25, 2.50 and 2.26, and 1.84, 2.50 and 3.28.
+
+**The latency they ran under.** The runtime's timer has a millisecond's granularity: a hold ends
+no sooner than the end of the millisecond its delay falls in, so a round trip pays more than twice
+the delay. Before its cases each round timed 200 round trips of `SELECT 1` through the proxy: at
+500 µs each way, 3.49–3.51 ms at the median and 4.47–4.50 ms at the 90th percentile; with no
+hold, 0.09–0.15 ms and 0.13–0.17 ms. So the rounds at 500 µs stand behind a network of about
+3.5 ms a round trip, not 1 ms.
+
+Each figure is the median of three rounds' and their range; the last column is the difference of
+the medians at 500 µs and with no hold.
+
+| Case | Directly | Through the proxy, no hold | At 500 µs each way | More at 500 µs |
+|---|---|---|---|---|
+| `append/1000000/10000` | 4.559 s (4.217–4.600 s) | 4.522 s (4.338–4.759 s) | 10.003 s (9.893–10.059 s) | 5.481 s |
+| `merge/1000000` | 6.353 s (6.151–6.463 s) | 6.577 s (6.414–6.610 s) | 6.879 s (6.864–6.973 s) | 0.302 s |
+| `changes/1000/hard` | 0.101 s (0.098–0.145 s) | 0.108 s (0.105–0.110 s) | 0.502 s (0.483–0.513 s) | 0.395 s |
+| `changes/1000/soft` | 0.114 s (0.111–0.115 s) | 0.114 s (0.107–0.125 s) | 0.524 s (0.504–0.540 s) | 0.410 s |
+
+- **The proxy's own cost.** With no hold, each case's median lies within its direct range but the
+  merge's: 6.577 s against 6.353 s, about 3.5 % more, though the ranges overlap (6.414–6.610 s
+  against 6.151–6.463 s). `changes/1000/hard` lies within its direct range only through that
+  range's round 1, 0.145 s: its rounds through the proxy, 0.105–0.110 s, are each slower than its
+  other two directly, 0.098 s and 0.101 s, about 7 ms more at the median. The three series are
+  rounds of their own, one after another, so a difference smaller than a case's spread from round
+  to round is not resolved: `append/1000000/10000`'s rounds with no hold took 4.338, 4.522 and
+  4.759 s, one of three within ±3 % of their median. The proxy runs on the bench's runtime, on the
+  performance cores: that append took 0.37 s of the bench's CPU a run directly, 0.50 s through
+  the proxy with no hold and 1.25 s at 500 µs.
+- **A cycle of a flush and a commit.** `append/1000000/10000`, a hundred cycles, took 10.003 s
+  at 500 µs against 4.522 s with no hold: 5.48 s more, about 55 ms a cycle if all of it were the
+  cycles'. A cycle takes 12 round trips, a flush 6 and a commit 6: at the median round trip,
+  42 ms a cycle and 4.2 s a run. The other 1.3 s holds the run's one opening, about 0.4 s by the
+  changes below, and round trips slower than the median, 4.5 ms at the 90th percentile; this
+  paper does not split it further.
+- **One flush and one commit.** `merge/1000000` took 0.302 s more, 6.879 s against 6.577 s: one
+  flush of 20 batches and one commit. `changes/1000/hard` and `changes/1000/soft` took 0.395 s and
+  0.410 s more, 0.502 s and 0.524 s against 0.108 s and 0.114 s: about 0.4 s for one flush and one
+  commit, about four and a half times their time with no hold. The merge's 0.302 s is less, but
+  its rounds with no hold spread 0.2 s, so the difference is not resolved.
+- **The opening.** A run is timed from its session's open, so its time holds the session's
+  connecting, its opening and the table writer's, and the dial of the pool's connection at the
+  first flush. A merging commit takes the same six round trips as an appending one; were the
+  changes' flush and commit near those twelve, about 42 ms, most of their 0.4 s would be the
+  opening, where a load of few commits pays its latency. These runs did not count the opening's
+  round trips. At main, a test counts an open's: 69, on the connection it dials,
+  past its login ([The system under test](#the-system-under-test)). No test counts a table
+  writer's open, or a change stream's flush and commit.
+
+## Limits and open questions
+
+- **An append moves about a quarter of a bare `COPY`, under the plan's bar of half.** The
+  [plan](../superpowers/plans/2026-12-03-repository-and-postgres-destination.md) makes an append
+  under half of its bare `COPY`, or a merge under a third of its baseline, a finding. Both appends
+  are findings, at 27 % and 19 %; the merge, at 82 %, is none. Two things hold an append down, by
+  [An append](#an-append):
+  - **The staging design**, the engine's: every row written twice and deleted once, which alone
+    holds an append near 40 % of the bare `COPY`.
+  - **The staging index of an appending table**, which the engine's planner makes. It is a B-tree
+    of `(_nurt_pipeline, _nurt_epoch, _nurt_segment)`, made by `SqlPlanner::staged_index`
+    (`crates/nurt-connector/src/sqlgen/tables.rs`) through the default of
+    `SqlDialect::create_index` (`crates/nurt-connector/src/sqlgen.rs`), which renders every index
+    the planner makes and names no kind. A dialect that overrode it would change them all, so
+    choosing this index's kind needs a hook of its own. Timed apart, by a `COPY` from a file on a
+    server started as the bench's is, the staged rows took 0.87–0.92 s to copy into the staging
+    table without the index and 1.68–1.83 s with it; the `INSERT … SELECT` and `DELETE` that
+    publish them took 0.78–0.89 s and 0.29–0.34 s with it, and 0.73–0.74 s and 0.31 s without. A
+    BRIN index of the same columns cost 0.96–0.99 s at one commit, but vacuum alone summarizes its
+    pages, so a commit's scan reads every page staged since; the append that commits every
+    10 000 rows, which the B-tree serves by finding a commit's rows among those earlier commits
+    deleted, was not measured with it. The engine's SQLite record shows the same kind of cost,
+    its one-commit append a third slower with the index. Open: measure the many-commit append, and
+    a staging table holding dead rows, under each kind of index or none, before choosing; a hook
+    of the dialect's for the staging index's kind would let each destination take its own.
+- **Staging is logged.** A destination run wrote 0.41 GiB of WAL, a bare `COPY` of the same rows
+  0.11 GiB ([Loading at once](#loading-at-once)). Unlogged staging would write less, but the
+  engine's planner writes the staging table's `CREATE TABLE`
+  ([ADR 0005](../adr/0005-staging-by-binary-copy-through-stage-bulk.md)).
+- **An open's round trips.** Behind a network, a load of few commits pays mostly its opening. A
+  session's open takes 69 round trips at main; how to send fewer, and what a table writer's open
+  takes, are open.
+- **No current breakdown of the many-commit append or of a change stream.** The profiles are of
+  code that prepared each statement for its one use, awaited each answer, and ran with JIT on.
+  Where the many-commit append's time goes beyond its `COMMIT`s, and where a change stream's
+  commit spends its time and how that grows with its changes and its table, are not measured.
+  Nor is a change stream's first load, a million changes into an empty table.
+- **The commit of eight table writers is shorter than that of one.** The commit rule asks for
+  that to be examined before the other rules are read; this paper does not show what shortens it.
+- **One partition's writes through one writer.** The engine writes a partition's rows for a table
+  through one writer: on its own production path, four partitions through four writers, the most
+  one partition spread over four could reach, move 0.98 times what one partition moves
+  ([the engine's ADR 0004](https://github.com/nurt-sh/nurt/blob/3d41d961c38069e7d31e0c6f911f9f43dda3f923/docs/adr/0004-engine-core.md)).
+  Into this destination, four table writers of one table moved 1.50 times the rows of one, which
+  passes this paper's rule for asking the engine to spread them.
+- **Several pipelines are not the documented way to load fast.** Four pipelines moved 1.29 times
+  the rows of four tables in one pipeline, under the rule's 1.5.
+- **What the cases do not show.** How the engine routes a run's streams to its writers, which a
+  case loading through the engine's own runtime would show; and, at N = 8, what the engine gives
+  on four cores.
+- **Unexplained rounds.** Round 3's first four cases of [Results](#results) ran 3.2–7.5 % faster
+  than their medians, and round 1's `changes/1000/hard` 43 % slower.
+- **Main is not measured.** The figures are of `c48f2c1`. Main gives each table it creates
+  `REPLICA IDENTITY FULL`, which costs nothing at the bench server's `wal_level`, and its open
+  reads the tables without an identity; its engine is `3d41d961c`. No figure here is of that
+  code.
+
+## Reproducing
+
+The cases, timed, each round on a machine whose one-minute load average is at most 1.0, which the
+recipe checks (`NURT_BENCH_LOAD_LIMIT` raises the limit, and the record names it):
+
+```sh
+just bench destination 0-3 "" 4-11
+```
+
+Run three times. The bench runs on CPUs 0–3 and its server on 4–11, and the record of each run,
+with its commit, machine, load and governors, is written to
+`target/bench/destination-<commit>.txt`.
+
+The cases that commit often, or merge, through the proxy with no hold and then at 500 µs each
+way, three rounds each:
+
+```sh
+NURT_BENCH_DELAY_US=0 just bench destination 0-3 'append/1000000/10000|changes/|merge/' 4-11
+NURT_BENCH_DELAY_US=500 just bench destination 0-3 'append/1000000/10000|changes/|merge/' 4-11
+```
+
+Each case once, as a test, against the tests' shared server, each printing its readings and
+`parallel/tables/1` its plans of the publish, which nextest shows with `--no-capture`:
+
+```sh
+just bench-check postgres --no-capture
+```
+
+The round trips of a flush, a commit and an open:
+
+```sh
+just test postgres -- trips::
+```
+
+### The probes of staging
+
+The parts of an append's staging in [An append](#an-append) and in
+[Limits and open questions](#limits-and-open-questions) were timed on a server started as the
+bench's is, with the same image, settings and CPUs and its data on a volume of its own. The rows
+are made in SQL with the bench's values, a million of them as one epoch of 100 segments of
+10 000 rows, and written once to two binary files, the table's columns alone and with the four
+staging fields before them. As the server's superuser:
+
+```sql
+\set ON_ERROR_STOP on
+CREATE TABLE src AS SELECT id::bigint AS id, id * 7 AS a, id * 13 AS b, id * 0.5::float8 AS x, id * 1.25::float8 AS y,
+  'user-' || lpad(id::text, 8, '0') AS name, 'city-' || lpad(id::text, 8, '0') AS city,
+  to_timestamp(1790000000) + make_interval(secs => id / 1e6) AS at, id % 3 = 0 AS flag, (id % 1000)::int AS n,
+  1::bigint AS _nurt_load_epoch, to_timestamp(1790000000) AS _nurt_loaded_at
+  FROM generate_series(0::bigint, 999999) AS id;
+COPY src TO '/tmp/plain.bin' (FORMAT binary);
+COPY (SELECT 'bench'::text, 2::bigint, 1000 + id / 10000, NULL::bigint, * FROM src ORDER BY id) TO '/tmp/staged.bin' (FORMAT binary);
+```
+
+The plain table's `COPY` is `COPY events FROM '/tmp/plain.bin' (FORMAT binary)`. Each variant of
+staging runs as `psql -v index=btree -v move=false -f index.sql`, `index` left out for none or
+`brin` for a BRIN index, and `move=true` for the one statement; its tables are made again and a
+`CHECKPOINT` taken before its `COPY`. The variants are the staging table with a B-tree, a BRIN
+index or none, publishing by `INSERT … SELECT` and `DELETE`, and with a B-tree or a BRIN index,
+publishing by the one statement. Each ran three times, and the plain `COPY` and the staging
+without an index and with the B-tree, publishing by `INSERT … SELECT` and `DELETE`, three times
+more; each range is of every run of its part.
+
+```sql
+\set ON_ERROR_STOP on
+\set cols '"id" bigint, "a" bigint, "b" bigint, "x" double precision, "y" double precision, "name" text, "city" text, "at" timestamp with time zone, "flag" boolean, "n" integer, "_nurt_load_epoch" bigint, "_nurt_loaded_at" timestamp with time zone'
+\set names '"id", "a", "b", "x", "y", "name", "city", "at", "flag", "n", "_nurt_load_epoch", "_nurt_loaded_at"'
+\set rows '"_nurt_pipeline" = \'bench\' AND "_nurt_epoch" = 2 AND ("_nurt_segment" BETWEEN 1000 AND 1099) AND "_nurt_generation" IS NULL'
+DROP TABLE IF EXISTS events, staging;
+CREATE TABLE events (:cols);
+CREATE TABLE staging ("_nurt_pipeline" text NOT NULL, "_nurt_epoch" bigint NOT NULL, "_nurt_segment" bigint NOT NULL, "_nurt_generation" bigint, :cols);
+\if :{?index}
+CREATE INDEX staged ON staging USING :index ("_nurt_pipeline", "_nurt_epoch", "_nurt_segment");
+\endif
+CHECKPOINT;
+\echo :index copy
+\timing on
+COPY staging FROM '/tmp/staged.bin' (FORMAT binary);
+\if :move
+\echo move
+WITH moved AS (DELETE FROM staging WHERE :rows RETURNING :names) INSERT INTO events (:names) SELECT :names FROM moved;
+\else
+\echo insert
+INSERT INTO events (:names) SELECT :names FROM staging WHERE :rows;
+\echo delete
+DELETE FROM staging WHERE :rows;
+\endif
+\timing off
+```
