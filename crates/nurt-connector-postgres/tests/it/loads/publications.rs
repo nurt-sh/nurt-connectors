@@ -496,7 +496,7 @@ async fn a_publication_of_some_columns_of_a_merged_table_is_refused_by_postgres_
         return;
     };
     // All of the table's columns are its identity, which a list of some of them does not cover.
-    listed(postgres, |_| "id".to_owned()).await;
+    listed(postgres, Listed::Merged, |_| "id".to_owned()).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -504,24 +504,77 @@ async fn a_publication_of_every_column_of_a_merged_table_is_refused_by_postgres_
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
-    listed(postgres, |columns| columns.join(", ")).await;
+    listed(postgres, Listed::Merged, |columns| columns.join(", ")).await;
 }
 
-/// Merges into `keyed`, then has a publication of its deletes list the columns `list` names of
-/// all of them, and holds that the next merge fails untyped, as Postgres refuses its delete with
-/// `42P10`, its rows as they were.
-async fn listed(postgres: &Postgres, list: impl FnOnce(&[String]) -> String) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_publication_of_some_columns_of_a_history_is_refused_by_postgres_as_42p10() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    listed(postgres, Listed::Versioned, |_| "id".to_owned()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_publication_of_every_column_of_a_history_is_refused_by_postgres_as_42p10() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    listed(postgres, Listed::Versioned, |columns| columns.join(", ")).await;
+}
+
+/// A table a publication lists columns of, and the change Postgres checks its identity for.
+#[derive(Clone, Copy)]
+enum Listed {
+    /// `keyed`, which a merge deletes the replaced rows of.
+    Merged,
+    /// `versioned`, a history, whose closed versions a load updates.
+    Versioned,
+}
+
+impl Listed {
+    /// The table, and the change a publication of it publishes.
+    const fn table_and_change(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Merged => ("keyed", "delete"),
+            Self::Versioned => ("versioned", "update"),
+        }
+    }
+
+    /// Loads the table from `host` into `database` under `seed`.
+    async fn load(self, host: &Host, database: &Database, seed: u64) -> Outcome {
+        match self {
+            Self::Merged => merge(host, database, seed).await,
+            Self::Versioned => version(host, database, seed).await,
+        }
+    }
+
+    /// The rows the table holds as a load under the seed 5 left them: each row, or each current
+    /// version.
+    async fn held(self, database: &Database) -> Vec<Generated> {
+        match self {
+            Self::Merged => generated_rows(database, "keyed").await,
+            Self::Versioned => current_versions(database).await,
+        }
+    }
+}
+
+/// Loads `listed`, then has a publication of the change Postgres checks its identity for list the
+/// columns `list` names of all of them, and holds that the next load fails untyped, as Postgres
+/// refuses its delete or update with `42P10`, its rows as they were.
+async fn listed(postgres: &Postgres, listed: Listed, list: impl FnOnce(&[String]) -> String) {
     let database = postgres.database().await;
     let host = host();
-    succeeded(merge(&host, &database, 5).await);
+    let (table, change) = listed.table_and_change();
+    succeeded(listed.load(&host, &database, 5).await);
     let columns: Vec<String> = database
         .admin()
         .await
         .query(
             "SELECT quote_ident(attname) FROM pg_attribute \
-             WHERE attrelid = 'keyed'::regclass AND attnum > 0 AND NOT attisdropped \
+             WHERE attrelid = $1::text::regclass AND attnum > 0 AND NOT attisdropped \
              ORDER BY attnum",
-            &[],
+            &[&table],
         )
         .await
         .expect("the columns read")
@@ -529,11 +582,11 @@ async fn listed(postgres: &Postgres, list: impl FnOnce(&[String]) -> String) {
         .map(|row| row.get(0))
         .collect();
     let publication = format!(
-        "CREATE PUBLICATION listed FOR TABLE keyed ({}) WITH (publish = 'delete')",
+        "CREATE PUBLICATION listed FOR TABLE {table} ({}) WITH (publish = '{change}')",
         list(&columns)
     );
     execute(&database, &publication).await;
-    let outcome = merge(&host, &database, 6).await;
+    let outcome = listed.load(&host, &database, 6).await;
     assert_eq!(outcome.status(), RunStatus::Failed);
     let error = outcome.error.as_ref().expect("the run is refused");
     // The destination's own failure, untyped, as an `Internal` error of the connector is to the
@@ -545,10 +598,7 @@ async fn listed(postgres: &Postgres, list: impl FnOnce(&[String]) -> String) {
         chained(error)
     );
     assert!(chained(error).contains("42P10"), "{}", chained(error));
-    assert_eq!(
-        generated_rows(&database, "keyed").await,
-        generated(5, 0..300)
-    );
+    assert_eq!(listed.held(&database).await, generated(5, 0..300));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

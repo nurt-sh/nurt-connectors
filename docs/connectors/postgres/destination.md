@@ -394,10 +394,11 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
   inserted, or where the read that would tell it fails. So too where another session gave the
   table its identity between the refusal and that read, though the commit sent again would
   land. Nor does the destination model a publication's column list: every column of a table it
-  creates is its identity, and Postgres 15 and 19 were seen to refuse each of a merge's deletes
-  with `42P10`, an `Internal` error, under a publication that lists some of the table's columns,
-  or all of them. A publication of a merged table's deletes, or of a history's updates, takes
-  no column list.
+  creates is its identity, and Postgres 15 and 19 were seen to refuse each of a merge's deletes,
+  under a publication of deletes, and each of a history's updates, under one of updates, with
+  `42P10`, an `Internal` error, where the publication lists some of the table's columns, or all
+  of them. A publication of a merged table's deletes, or of a history's updates, takes no column
+  list.
 
 ## What each write mode makes
 
