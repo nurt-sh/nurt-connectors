@@ -26,7 +26,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 
-use nurt_connector::sqlgen::{Clear, Owned, SqlPlanner, SqlValue, Staged};
+use nurt_connector::sqlgen::{Clear, Owned, SqlPlanner, SqlValue, Staged, Statement};
 use nurt_connector::{CommitMeta, ConnectorError, Epoch, PipelineId, Result, SegmentSet};
 
 use super::super::super::database::{
@@ -57,6 +57,52 @@ const SAVEPOINT: &str = "_nurt_clear";
 /// Whether a staging table whose records name `rows` rows is emptied where nothing else stops it.
 pub(super) const fn empties(rows: u64) -> bool {
     rows >= EMPTIES_FROM
+}
+
+/// What turns index and bitmap scans back to what the session has them as, once the publish an
+/// [`in_order`] readied has run.
+pub(super) const SCANS_RESTORED: &str =
+    "SET LOCAL enable_indexscan TO DEFAULT; SET LOCAL enable_bitmapscan TO DEFAULT";
+
+/// The statement that turns index and bitmap scans off, until [`SCANS_RESTORED`], where the
+/// catalog records no segment of the table `owned` names but those of `meta`, the commit at
+/// `epoch`, and those it abandons, so that the append it publishes next reads a staging that
+/// holds only its rows in their order, not through its index; none where `staged`, the table's
+/// rows the commit staged, are fewer than a staging is emptied of.
+///
+/// It reads `others` within itself, so it costs no round trip, and takes no lock: a flush that
+/// stages after the read costs the publish time, never a row, since the publish keeps its
+/// predicate.
+pub(super) fn in_order(
+    planner: &SqlPlanner<Postgres>,
+    owned: &Owned<'_>,
+    staged: &[Staged],
+    epoch: Epoch,
+    meta: &CommitMeta,
+) -> Result<Option<Statement>> {
+    let rows = staged
+        .iter()
+        .fold(0, |rows, staged| staged.rows.saturating_add(rows));
+    if !empties(rows) {
+        return Ok(None);
+    }
+    let sets = [&meta.segments, &meta.abandoned];
+    let others = planner.clear(owned, staged, epoch, sets)?.others;
+    let alone = format!("({}) = 0", others.sql);
+    let set = |setting: &str| {
+        format!(
+            "pg_catalog.set_config('{setting}', CASE WHEN {alone} THEN 'off' \
+             ELSE pg_catalog.current_setting('{setting}') END, true)"
+        )
+    };
+    Ok(Some(Statement {
+        sql: format!(
+            "SELECT {}, {}",
+            set("enable_indexscan"),
+            set("enable_bitmapscan")
+        ),
+        params: others.params,
+    }))
 }
 
 /// A staging table a commit clears: the witness of its table, and what the commit's segments and

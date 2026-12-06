@@ -269,9 +269,10 @@ async fn pipeline(destination: Box<dyn Destination>, plan: Plan) -> Ended {
 }
 
 /// Prints Postgres's plans of the publish of the rows `pipeline` staged at its epoch in `segments`
-/// of `table` in `database`, the destination's `INSERT … SELECT` in its form: as the commit plans
-/// it, then with index scans off beside its `SELECT` alone; fails where the publish plans a
-/// `Gather` either way.
+/// of `table` in `database`, the destination's `INSERT … SELECT` in its form: with index scans on,
+/// as a commit that finds a later segment staged plans it, then with them off, as a commit alone
+/// in a staging of `EMPTIES_FROM` rows or more plans it, beside its `SELECT` alone; fails where
+/// the publish plans a `Gather` either way.
 ///
 /// A commit's publish then runs on its session's one backend, as Postgres plans no statement that
 /// writes in parallel. With index scans off, the `SELECT` alone may plan a `Gather` where the
@@ -306,8 +307,16 @@ async fn explain(
     let tx = admin.transaction().await.expect("a transaction starts");
     let off = "SET LOCAL enable_indexscan = off; SET LOCAL enable_bitmapscan = off";
     let plans = [
-        ("publish, as its commit plans it,", &publish, None),
-        ("publish with index scans off", &publish, Some(off)),
+        (
+            "publish with index scans on, as a commit beside a later segment plans it,",
+            &publish,
+            None,
+        ),
+        (
+            "publish with index scans off, as a commit alone in its staging plans it,",
+            &publish,
+            Some(off),
+        ),
         ("SELECT alone with index scans off", &select, Some(off)),
     ];
     let mut planned = Vec::with_capacity(plans.len());

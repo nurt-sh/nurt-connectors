@@ -207,13 +207,14 @@ const ALONE: i64 = 10_000;
 /// What a commit that empties its staging asks of its server.
 ///
 /// It is an appending commit's, but that its publish's flight reads whether the catalog records
-/// another segment of the table in place of the delete, which is not prepared; then at once a
+/// another segment of the table in place of the delete, which is not prepared, and turns index
+/// scans off for the publish where it records none, and back on after it; then at once a
 /// savepoint, the staging's lock, which fails rather than waits, and the read under it; then at
 /// once the emptying, the savepoint released, the segments forgotten and the receipt landed; then
 /// `COMMIT`: two round trips more.
 const EMPTYING_COMMIT: Counts = Counts {
     trips: 8,
-    statements: 19,
+    statements: 21,
     parses: 1,
 };
 
