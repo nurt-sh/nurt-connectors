@@ -913,6 +913,9 @@ fn jsonb_takes_what_postgres_holds() {
         "1e",
         r#""\u00"#,
         "\"open",
+        // Not JSON, for Postgres to refuse as such: leading zeros raise no digit's power.
+        "001e131071",
+        "-0012e131070",
     ];
     for text in stored {
         let array: ArrayRef = Arc::new(StringArray::from(vec![text]));
