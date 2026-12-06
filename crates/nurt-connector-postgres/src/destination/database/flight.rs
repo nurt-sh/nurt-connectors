@@ -272,8 +272,8 @@ fn answer_of(
             "running a statement",
             refusal,
         ),
-        (Sent::Simple(_, what), _) => {
-            tx.note(&refusal);
+        (Sent::Simple(sql, what), _) => {
+            tx.note(&refusal, sql);
             failed(what)(refusal)
         }
         _ => unreachable!("a statement with values was found prepared"),

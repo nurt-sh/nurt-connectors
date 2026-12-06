@@ -19,8 +19,9 @@ use tokio_postgres::error::{Severity, SqlState};
 
 use super::super::database::{Flight, Tx, columns, copy_in, listed, run_all};
 use super::super::dialect::Postgres;
+use super::names::TABLES;
 use super::owners::{changed, derived, distinct};
-use super::publications::identified;
+use super::publications::{Change, Changed, identified};
 use super::{Written, begin};
 use crate::connect::{Pool, commit, failed};
 use crate::types::{self, COPY_HEADER, COPY_TRAILER, Native, TYPE_UNSTORABLE, encode, storable};
@@ -42,14 +43,13 @@ const TABLE_UNOWNED: &str = "table_unowned";
 ///
 /// Each statement creates or adds only what is missing, so on a table readied before it changes
 /// nothing and waits for no flush. It may change the schema, so the caller holds the schema's
-/// lock.
+/// lock. Notes in `changes` the registration a generation's readying updates.
 pub(super) async fn ready<'t>(
     tx: &'t Tx<'_>,
     planner: &SqlPlanner<Postgres>,
-    schema: &str,
-    pipeline: &PipelineId,
-    epoch: Epoch,
+    (schema, pipeline, epoch): (&str, &PipelineId, Epoch),
     table: &TableRef,
+    changes: &mut Changed,
 ) -> Result<Owned<'t>> {
     let table_owner = changed(tx, planner, pipeline, epoch, &table.name).await?;
     derived(tx, planner, table).await?;
@@ -68,6 +68,8 @@ pub(super) async fn ready<'t>(
     }
     if table.generation.is_some() && target.is_empty() {
         distinct(tx, planner, table).await?;
+        // The generation's registration replaces the table's, which a conflict updates.
+        changes.note(TABLES, Change::Update);
         run_all(
             tx,
             &planner.generation(&table_owner, table, [&target, &base])?,

@@ -165,19 +165,23 @@ async fn open(destination: &dyn Destination, pipeline: &str) -> OpenedSession {
         .expect("an open session")
 }
 
-/// Creates `table` with `columns`, every one nullable, in `opened`'s session.
-async fn create(opened: &mut OpenedSession, table: &TableRef, columns: &[(&str, LogicalType)]) {
+/// The change creating `table` with `columns`, every one nullable.
+fn creating(table: &TableRef, columns: &[(&str, LogicalType)]) -> TableChange {
     let fields = columns
         .iter()
         .map(|(name, logical)| Field::new(*name, logical.clone(), true))
         .collect();
-    let change = TableChange::Create {
+    TableChange::Create {
         table: table.clone(),
         schema: TableSchema::new(fields).expect("a schema"),
-    };
+    }
+}
+
+/// Creates `table` with `columns`, every one nullable, in `opened`'s session.
+async fn create(opened: &mut OpenedSession, table: &TableRef, columns: &[(&str, LogicalType)]) {
     opened
         .session
-        .apply_schema(&change)
+        .apply_schema(&creating(table, columns))
         .await
         .expect("the table is created");
 }

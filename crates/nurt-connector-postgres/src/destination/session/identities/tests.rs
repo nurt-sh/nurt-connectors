@@ -1,6 +1,6 @@
 use nurt_connector::sqlgen::{Identity, SqlPlanner, Statement};
 
-use super::{READ, ordered};
+use super::ordered;
 use crate::destination::dialect::Postgres;
 
 /// The identity of `table`, with a statement that names it.
@@ -11,14 +11,6 @@ fn identity(table: &str) -> Identity {
             sql: format!("ALTER TABLE \"{table}\" REPLICA IDENTITY FULL"),
             params: Vec::new(),
         },
-    }
-}
-
-#[test]
-fn the_tables_the_plan_reads_are_catalog_tables() {
-    let planner = SqlPlanner::try_new(Postgres::default()).expect("a planner");
-    for table in READ {
-        assert!(planner.catalog().contains(&table), "{table}");
     }
 }
 

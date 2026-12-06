@@ -40,8 +40,8 @@ pub(crate) struct Tx<'c> {
     transaction: Transaction<'c>,
     kept: &'c Statements,
     /// The `SQLSTATE` the server refused the transaction's first refused statement with, which
-    /// ended the transaction.
-    refused: OnceLock<SqlState>,
+    /// ended the transaction, and that statement's text, which holds no value.
+    refused: OnceLock<(SqlState, String)>,
 }
 
 impl<'c> Tx<'c> {
@@ -54,17 +54,19 @@ impl<'c> Tx<'c> {
         }
     }
 
-    /// Whether the server refused the first statement of the transaction it refused with
-    /// `sqlstate`.
-    pub(crate) fn refused_with(&self, sqlstate: &SqlState) -> bool {
-        self.refused.get() == Some(sqlstate)
+    /// The text of the first statement of the transaction the server refused, where it refused
+    /// it with `sqlstate`.
+    pub(crate) fn refused_with(&self, sqlstate: &SqlState) -> Option<&str> {
+        let (refused, sql) = self.refused.get()?;
+        (refused == sqlstate).then_some(sql.as_str())
     }
 
-    /// Notes the `SQLSTATE` of `error`, the server's refusal of a statement of the transaction,
-    /// where it is the first.
-    fn note(&self, error: &tokio_postgres::Error) {
+    /// Notes the `SQLSTATE` of `error`, the server's refusal of the statement `sql` of the
+    /// transaction, where it is the first.
+    fn note(&self, error: &tokio_postgres::Error, sql: &str) {
         if let Some(sqlstate) = error.code() {
-            self.refused.get_or_init(|| sqlstate.clone());
+            self.refused
+                .get_or_init(|| (sqlstate.clone(), sql.to_owned()));
         }
     }
 
@@ -415,7 +417,7 @@ fn refused(
     what: &'static str,
     error: tokio_postgres::Error,
 ) -> ConnectorError {
-    tx.note(&error);
+    tx.note(&error, sql);
     if preparing == Preparing::Kept {
         if found == Found::Kept && error.code().is_some_and(|code| stale(code.code())) {
             tx.kept.stale();

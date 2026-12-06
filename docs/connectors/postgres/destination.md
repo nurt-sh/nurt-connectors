@@ -335,13 +335,19 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
   A table that merges is checked as its table writer opens, for its deletes, or its updates where
   it keeps history. An append changes no row it published, and history deletes none, so neither
   is refused for what it never does. What no check can see is told where Postgres refuses it,
-  `55000`, as a commit or a discard deletes or updates: the children a nested merge replaces,
-  from a child table that staged nothing in the run; the rows ending a replaced table's
-  generation deletes from it, where the generation's table does not stand; and any change under
-  a publication made, or of a table whose identity was taken, while a run loads. The destination
-  then reads which of its pipeline's tables lack an identity under such a publication, and
-  answers as above; a table left without one it gives its identity first where no other session
-  holds it, so the commit, which the engine sends again on the same session, lands.
+  `55000`, as a commit, a discard, a schema change or a table writer deletes or updates: the
+  children a nested merge replaces, from a child table that staged nothing in the run; the rows
+  ending a replaced table's generation deletes from it, where the generation's table does not
+  stand; and any change under a publication made, or of a table whose identity was taken, while
+  a run loads, a table's registration in `_nurt_tables` among them. Postgres names the table only
+  in its message, which may be translated, so the destination tells it by what it planned: the
+  table and the change the refused statement names as it begins, `DELETE FROM`, `UPDATE`, or an
+  `INSERT` whose conflicts update, where the transaction planned that change in that table.
+  Where a publication of that change takes that table without an identity, the destination
+  answers as above, with Postgres's error as the answer's source;
+  a table left without one it gives its identity first where no other session holds it, so the
+  commit, which the engine sends again on the same session, lands, as does the discard of the
+  session the engine opens again.
 - **Publish what is replicated by name.** A publication of every table, or of the schema, takes
   the destination's own tables too, and its subscribers receive them: every staged row, inserted
   then deleted, the catalog's rows as each commit changes them, and each new staging table and
@@ -373,9 +379,10 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
   `logical replication target relation "public._nurt_staging__events" does not exist`. The
   destination creates a staging table at each stream's first load, so leave its schema out of the
   publication.
-- **What still fails untyped.** A refusal with `55000` stays an `Internal` error where none of
-  the pipeline's tables, or the catalog's, lacks an identity under such a publication, as where
-  a user's trigger raises it, or where the read that would tell it fails.
+- **What still fails untyped.** A refusal with `55000` stays an `Internal` error where the
+  statement it refused deletes from or updates no table of the destination's that lacks an
+  identity under a publication of that change, as where a user's trigger raises it as rows are
+  inserted, or where the read that would tell it fails.
 
 ## What each write mode makes
 

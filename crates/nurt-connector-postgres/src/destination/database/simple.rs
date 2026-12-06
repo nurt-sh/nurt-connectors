@@ -16,7 +16,7 @@ pub(in crate::destination) async fn simple(
     what: &'static str,
 ) -> Result<()> {
     tx.transaction.batch_execute(sql).await.map_err(|error| {
-        tx.note(&error);
+        tx.note(&error, sql);
         failed(what)(error)
     })
 }

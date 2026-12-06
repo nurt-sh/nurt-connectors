@@ -310,6 +310,56 @@ async fn a_discard_removes_what_older_sessions_staged_and_keeps_their_table() {
 }
 
 #[tokio::test]
+async fn a_discard_from_a_table_left_without_an_identity_is_refused_until_it_has_one() {
+    let Some(server) = Server::shared().await else {
+        return;
+    };
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    let mut older = destination
+        .open(&context("discarding"))
+        .await
+        .expect("an open");
+    older
+        .session
+        .apply_schema(&creates("t"))
+        .await
+        .expect("the change applies");
+    stage(&mut older.session, 1, &[1, 2]).await;
+    let mut newer = destination
+        .open(&context("discarding"))
+        .await
+        .expect("an open");
+    // After the open's checks, before its discard: a staging table with the identity of one a
+    // database made before holds, under a publication of every table.
+    database
+        .admin()
+        .await
+        .batch_execute(
+            "ALTER TABLE \"_nurt_staging__t\" REPLICA IDENTITY DEFAULT; \
+             CREATE PUBLICATION every FOR ALL TABLES",
+        )
+        .await
+        .expect("the publication is made");
+    let pending = newer
+        .session
+        .discard_staged()
+        .await
+        .expect_err("the discard is refused");
+    assert_eq!(
+        (pending.kind(), pending.code()),
+        (ConnectorErrorKind::Transient, Some("identity_pending")),
+        "{pending}"
+    );
+    let identity = "SELECT count(*) FROM pg_catalog.pg_class \
+                    WHERE relname = '_nurt_staging__t' AND relreplident = 'f'";
+    assert_eq!(count(&database, identity).await, 1);
+    newer.session.discard_staged().await.expect("the discard");
+    let staged = "SELECT count(*) FROM \"_nurt_staging__t\"";
+    assert_eq!(count(&database, staged).await, 0);
+}
+
+#[tokio::test]
 async fn a_table_under_pg_in_capitals_is_created() {
     let Some(server) = Server::shared().await else {
         return;

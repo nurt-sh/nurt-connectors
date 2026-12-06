@@ -7,6 +7,8 @@ use nurt_connector::{ConnectorError, Epoch, PipelineId, Result, TableRef};
 use super::super::database::{Tx, columns, query, run_all, text};
 use super::super::dialect::Postgres;
 use super::commit::fence;
+use super::names::{GENERATIONS, OWNERS, SEGMENTS, TABLES};
+use super::publications::{Change, Changed};
 
 /// How the table `name` stands in `tx`: who owns it and what the database takes its name for.
 pub(super) async fn standing<'t>(
@@ -142,14 +144,15 @@ pub(super) async fn catalog(
 }
 
 /// Removes what sessions of `pipeline` older than `epoch` staged in the tables it owns, and
-/// releases an owner record of its that stands for no staging table, which no create left.
+/// releases an owner record of its that stands for no staging table, which no create left;
+/// notes in `changes` what it deletes from.
 ///
 /// The caller holds the schema's lock, so no other discard releases a record meanwhile.
 pub(super) async fn discard(
     tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
-    pipeline: &PipelineId,
-    epoch: Epoch,
+    (pipeline, epoch): (&PipelineId, Epoch),
+    changes: &mut Changed,
 ) -> Result<()> {
     let mut staged = Vec::new();
     for row in query(tx, &planner.owned_by(pipeline)).await? {
@@ -160,11 +163,16 @@ pub(super) async fn discard(
         let table = owned(tx, planner, pipeline, &name).await?;
         let staging = planner.staging_table(&name);
         if columns(tx, planner.dialect(), &staging).await?.is_empty() {
+            for catalog in [GENERATIONS, TABLES, OWNERS] {
+                changes.note(catalog, Change::Delete);
+            }
             run_all(tx, &planner.release(&table)).await?;
         } else {
+            changes.note(&staging, Change::Delete);
             staged.push(table);
         }
     }
+    changes.note(SEGMENTS, Change::Delete);
     run_all(tx, &planner.discard(pipeline, epoch, &staged)).await
 }
 

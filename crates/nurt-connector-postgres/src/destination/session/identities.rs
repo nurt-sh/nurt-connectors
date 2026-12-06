@@ -32,14 +32,29 @@ use tokio_postgres::Client;
 
 use super::super::database::{Flight, Tx, query, read_simply, simple, text};
 use super::super::dialect::Postgres;
+use super::names::{GENERATIONS, OWNERS};
 use super::{begin, pipeline_lock, schema_lock};
 use crate::connect::{LOCK_TIMEOUT, Statements, failed};
 
 /// The savepoint each table's identity is given in.
 const SAVEPOINT: &str = "_nurt_identity";
 
-/// The catalog tables [`planned`] reads: the owners' and the generations'.
-const READ: [&str; 2] = ["_nurt_owners", "_nurt_generations"];
+/// Which of the catalog tables [`planned`] reads stand.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Readable {
+    /// Whether the owners' table stands, which names the tables a pipeline keeps.
+    owners: bool,
+    /// Whether the generations' table stands, which names a replaced table's generations.
+    generations: bool,
+}
+
+impl Readable {
+    /// Both, as after the open's bootstrap.
+    pub(super) const BOTH: Self = Self {
+        owners: true,
+        generations: true,
+    };
+}
 
 /// Gives each table `pipeline` keeps in `schema` that a database made before holds without the
 /// identity the destination gives every table it creates that identity, on `client`, beside
@@ -49,8 +64,9 @@ const READ: [&str; 2] = ["_nurt_owners", "_nurt_generations"];
 /// The dialect's query of the tables without an identity is read first, alone; where it returns
 /// none, nothing else is sent. Otherwise the transaction takes the pipeline's lock, then the
 /// schema's, in the order of the session's own transactions, and reads it again, beside whether
-/// the catalog tables the plan reads stand: one that does not, as before a pipeline's first open,
-/// has no table of the pipeline to give an identity to.
+/// the catalog tables the plan reads stand: where the owners' does not, as before a pipeline's
+/// first open, only `_nurt_segments` is the pipeline's, and where the generations' does not, the
+/// pipeline has no generation table.
 pub(super) async fn identify(
     client: &mut Client,
     kept: &Statements,
@@ -74,17 +90,22 @@ pub(super) async fn identify(
     reading.run_kept(pipeline_lock(schema, pipeline));
     reading.run_kept(schema_lock(schema));
     let lacking = reading.query(unidentified);
-    let read = READ.map(|table| reading.query(planner.resolves(table)));
+    let read = [OWNERS, GENERATIONS].map(|table| reading.query(planner.resolves(table)));
     let mut answers = reading.send(&tx).await?;
     let lacking = answers.rows(lacking);
-    let mut stands = true;
-    for (table, place) in READ.into_iter().zip(read) {
+    let mut stands = [false; 2];
+    for ((table, place), stand) in [OWNERS, GENERATIONS].into_iter().zip(read).zip(&mut stands) {
         let resolved = answers.rows(place);
         planner.exact(table, &resolved)?;
-        stands &= !resolved.is_empty();
+        *stand = !resolved.is_empty();
     }
-    if stands && !lacking.is_empty() {
-        let identities = planned(&tx, planner, pipeline, &lacking).await?;
+    if !lacking.is_empty() {
+        let [owners, generations] = stands;
+        let readable = Readable {
+            owners,
+            generations,
+        };
+        let identities = planned(&tx, planner, pipeline, &lacking, readable).await?;
         give(&tx, planner, identities).await?;
     }
     tx.commit()
@@ -93,7 +114,7 @@ pub(super) async fn identify(
 }
 
 /// The identities the planner gives the tables `pipeline` keeps that `lacking`, rows of a table's
-/// name each, names, read in `tx`, whose catalog stands.
+/// name each, names, read in `tx`, of the catalog tables `readable` says stand.
 ///
 /// The names `pipeline` owns are read, then at once each one's owner record and what the database
 /// takes it for, which witness it, and the generation tables.
@@ -102,7 +123,11 @@ pub(super) async fn planned(
     planner: &SqlPlanner<Postgres>,
     pipeline: &PipelineId,
     lacking: &[Vec<SqlValue>],
+    readable: Readable,
 ) -> Result<Vec<Identity>> {
+    if !readable.owners {
+        return planner.identities(&[], &[], lacking);
+    }
     let mut reading = Flight::default();
     let mut checks = Vec::new();
     for row in query(tx, &planner.owned_by(pipeline)).await? {
@@ -115,14 +140,17 @@ pub(super) async fn planned(
         let read = [check.owner(), check.resolved()].map(|read| reading.query(read.clone()));
         checks.push((check, read));
     }
-    let generations = reading.query(planner.generation_tables());
+    let generations = readable
+        .generations
+        .then(|| reading.query(planner.generation_tables()));
     let mut answers = reading.send(tx).await?;
     let mut tables = Vec::with_capacity(checks.len());
     for (check, [owner, resolved]) in checks {
         let [owner, resolved] = [answers.rows(owner), answers.rows(resolved)];
         tables.push(check.answered(tx, &owner, &resolved)?.owned(pipeline)?);
     }
-    planner.identities(&tables, &answers.rows(generations), lacking)
+    let generations = generations.map(|place| answers.rows(place));
+    planner.identities(&tables, &generations.unwrap_or_default(), lacking)
 }
 
 /// Gives each of `identities` its table's identity in `tx`, each in a savepoint after locking the

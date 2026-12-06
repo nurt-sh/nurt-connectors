@@ -7,21 +7,20 @@
 
 mod commit;
 mod identities;
+mod names;
 pub(super) mod owners;
 mod publications;
 #[cfg(test)]
 mod tests;
 mod writer;
+mod written;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{SqlDialect as _, SqlPlanner, SqlValue, Statement};
-use nurt_connector::{
-    Epoch, GenerationId, MergeKey, PipelineId, SCHEMA_CONFLICT, SegmentId, SegmentSet, StateRecord,
-};
-use parking_lot::Mutex;
+use nurt_connector::{Epoch, GenerationId, MergeKey, PipelineId, SCHEMA_CONFLICT, StateRecord};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, IsolationLevel};
 
@@ -29,9 +28,14 @@ use super::database::{Tx, answered, columns, integer, query, run_all, run_kept, 
 use super::dialect::Postgres;
 use crate::connect::{PERMISSION_DENIED, Pool, SCHEMA_MISSING, Statements, failed};
 use commit::{committed, fence};
+use names::TABLES;
 use owners::{catalog, changed, created, discard, distinct};
-use publications::{Exposed, classified, exposed, pending, replicable};
+pub(super) use publications::Change;
+#[cfg(test)]
+pub(super) use publications::changed_by;
+use publications::{Changed, Exposed, classified, exposed, pending, replicable};
 pub use writer::PostgresWriter;
+use written::{Columns, Written};
 
 /// What the text a schema's lock is taken on starts with, so it is no other program's lock.
 const LOCK_NAMESPACE: &str = "sh.nurt.postgres/";
@@ -77,56 +81,6 @@ struct Indexed {
     generation: Option<GenerationId>,
     /// How it merges.
     merge: Option<MergeKey>,
-}
-
-/// The columns the session's table writers staged rows with, by segment, then by table and the
-/// generation of it the rows fill.
-///
-/// A commit publishes only what its own session staged, and the catalog records no columns of
-/// it.
-#[derive(Clone, Debug, Default)]
-pub(super) struct Written(Arc<Mutex<BTreeMap<SegmentId, Columns>>>);
-
-/// The columns rows of each table, and of each generation of it, were staged with.
-pub(super) type Columns = BTreeMap<(String, Option<GenerationId>), BTreeSet<String>>;
-
-impl Written {
-    /// Notes that rows of `table` were staged in `segment` with `columns`.
-    pub(super) fn note(
-        &self,
-        table: &TableRef,
-        segment: SegmentId,
-        columns: impl IntoIterator<Item = String>,
-    ) {
-        let staging = (table.name.to_string(), table.generation);
-        let mut noted = self.0.lock();
-        let noted = noted
-            .entry(segment)
-            .or_default()
-            .entry(staging)
-            .or_default();
-        noted.extend(columns);
-    }
-
-    /// The columns noted of each table and generation in `segments`.
-    pub(super) fn of(&self, segments: &SegmentSet) -> Columns {
-        let mut columns = Columns::new();
-        let noted = self.0.lock();
-        for (_, of_segment) in noted.iter().filter(|(id, _)| segments.contains(**id)) {
-            for (staging, names) in of_segment {
-                let held = columns.entry(staging.clone()).or_default();
-                held.extend(names.iter().cloned());
-            }
-        }
-        columns
-    }
-
-    /// Forgets what was noted in `segments`, which a commit published or abandoned.
-    pub(super) fn forget(&self, segments: &SegmentSet) {
-        self.0
-            .lock()
-            .retain(|segment, _| !segments.contains(*segment));
-    }
 }
 
 /// A transaction on `client` at `READ COMMITTED`, which a server's default does not decide,
@@ -276,6 +230,15 @@ async fn granted(tx: &Tx<'_>, dialect: &Postgres, schema: &str) -> Result<()> {
     Ok(())
 }
 
+/// The text of the statement the server refused `tx`'s with `55000`, which ended `tx`, which is
+/// let go of here.
+fn refused_by(tx: Tx<'_>) -> Option<String> {
+    let refused = tx.refused_with(&SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE);
+    let refused = refused.map(str::to_owned);
+    drop(tx);
+    refused
+}
+
 /// Runs `plan`, the statements of `change`, in `tx`.
 ///
 /// Postgres refuses to widen a column that a view, a rule, a trigger or a policy reads, as
@@ -367,19 +330,25 @@ impl PostgresSession {
 }
 
 impl PostgresSession {
-    /// `failed`, the error a transaction of the session ended with, told as the refusal of a
-    /// table without a replica identity it is where `exposing` says the server refused a
-    /// statement of it with `55000`.
-    async fn told(&mut self, exposing: bool, failed: ConnectorError) -> ConnectorError {
-        if !exposing {
+    /// `failed`, the error a transaction of the session that makes `changes` ended with, told as
+    /// the refusal of a table without a replica identity it is where `refused` is the text of the
+    /// statement the server refused with `55000`.
+    async fn told(
+        &mut self,
+        refused: Option<String>,
+        changes: &Changed,
+        failed: ConnectorError,
+    ) -> ConnectorError {
+        let Some(refused) = refused else {
             return failed;
-        }
+        };
         let session = (self.schema.as_str(), &self.pipeline);
         Box::pin(classified(
             &mut self.client,
             &self.kept,
             &self.planner,
             session,
+            (changes, &refused),
             failed,
         ))
         .await
@@ -392,26 +361,31 @@ impl Session for PostgresSession {
     async fn apply_schema(&mut self, change: &TableChange) -> Result<()> {
         let planner = &*self.planner;
         let tx = begin(&mut self.client, &self.kept).await?;
-        serialize_pipeline(&tx, &self.schema, &self.pipeline).await?;
-        serialize(&tx, &self.schema).await?;
-        let table = change.table();
-        let owned = if matches!(change, TableChange::Create { .. }) {
-            let created = created(&tx, planner, &self.pipeline, self.epoch, table).await?;
-            distinct(&tx, planner, table).await?;
-            created
-        } else {
-            changed(&tx, planner, &self.pipeline, self.epoch, &table.name).await?
+        let mut changes = Changed::default();
+        let applying = async {
+            serialize_pipeline(&tx, &self.schema, &self.pipeline).await?;
+            serialize(&tx, &self.schema).await?;
+            let table = change.table();
+            let owned = if matches!(change, TableChange::Create { .. }) {
+                let created = created(&tx, planner, &self.pipeline, self.epoch, table).await?;
+                distinct(&tx, planner, table).await?;
+                // A create registers the table, which a conflict with its registration updates.
+                changes.note(TABLES, Change::Update);
+                created
+            } else {
+                changed(&tx, planner, &self.pipeline, self.epoch, &table.name).await?
+            };
+            let dialect = planner.dialect();
+            let target = columns(&tx, dialect, &planner.target(table)).await?;
+            let staging = columns(&tx, dialect, &planner.staging_table(&table.name)).await?;
+            let tombstones = columns(&tx, dialect, &planner.tombstone_table(&table.name)).await?;
+            let plan = planner.change(&owned, change, [&target, &staging, &tombstones])?;
+            applied(&tx, change, &plan).await
         };
-        let target = columns(&tx, planner.dialect(), &planner.target(table)).await?;
-        let staging = columns(&tx, planner.dialect(), &planner.staging_table(&table.name)).await?;
-        let tombstones = columns(
-            &tx,
-            planner.dialect(),
-            &planner.tombstone_table(&table.name),
-        )
-        .await?;
-        let plan = planner.change(&owned, change, [&target, &staging, &tombstones])?;
-        applied(&tx, change, &plan).await?;
+        if let Err(error) = applying.await {
+            let refused = refused_by(tx);
+            return Err(self.told(refused, &changes, error).await);
+        }
         tx.commit()
             .await
             .map_err(failed("committing a schema change"))
@@ -419,24 +393,26 @@ impl Session for PostgresSession {
 
     async fn writer(&mut self, table: &TableRef) -> Result<PostgresWriter> {
         let tx = begin(&mut self.client, &self.kept).await?;
-        serialize_pipeline(&tx, &self.schema, &self.pipeline).await?;
-        serialize(&tx, &self.schema).await?;
-        let table_owner = writer::ready(
-            &tx,
-            &self.planner,
-            &self.schema,
-            &self.pipeline,
-            self.epoch,
-            table,
-        )
-        .await?;
         let indexed = Indexed {
             name: Arc::clone(&table.name),
             generation: table.generation,
             merge: table.merge.clone(),
         };
-        if !self.indexed.contains(&indexed) {
-            writer::index(&tx, &self.planner, &table_owner, table).await?;
+        let mut changes = Changed::default();
+        let readying = async {
+            serialize_pipeline(&tx, &self.schema, &self.pipeline).await?;
+            serialize(&tx, &self.schema).await?;
+            let session = (&*self.schema, &self.pipeline, self.epoch);
+            let table_owner = writer::ready(&tx, &self.planner, session, table, &mut changes);
+            let table_owner = table_owner.await?;
+            if self.indexed.contains(&indexed) {
+                return Ok(());
+            }
+            writer::index(&tx, &self.planner, &table_owner, table).await
+        };
+        if let Err(error) = readying.await {
+            let refused = refused_by(tx);
+            return Err(self.told(refused, &changes, error).await);
         }
         tx.commit()
             .await
@@ -454,15 +430,21 @@ impl Session for PostgresSession {
 
     async fn discard_staged(&mut self) -> Result<()> {
         let tx = begin(&mut self.client, &self.kept).await?;
+        let mut changes = Changed::default();
         let discarded = async {
             serialize_pipeline(&tx, &self.schema, &self.pipeline).await?;
             serialize(&tx, &self.schema).await?;
-            discard(&tx, &self.planner, &self.pipeline, self.epoch).await
+            discard(
+                &tx,
+                &self.planner,
+                (&self.pipeline, self.epoch),
+                &mut changes,
+            )
+            .await
         };
         if let Err(error) = discarded.await {
-            let exposing = tx.refused_with(&SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE);
-            drop(tx);
-            return Err(self.told(exposing, error).await);
+            let refused = refused_by(tx);
+            return Err(self.told(refused, &changes, error).await);
         }
         tx.commit().await.map_err(failed("discarding staging"))
     }
@@ -471,28 +453,29 @@ impl Session for PostgresSession {
         let (planner, pipeline, epoch) = (&*self.planner, &self.pipeline, self.epoch);
         let noted = self.written.of(&meta.segments);
         let tx = begin(&mut self.client, &self.kept).await?;
+        let mut changes = Changed::default();
         let applied = committed(
             &tx,
             planner,
             (&self.schema, pipeline, epoch),
             (meta, &noted),
+            &mut changes,
         );
-        let (receipt, changed) = match applied.await {
+        let (receipt, gone) = match applied.await {
             Ok(applied) => applied,
             Err(error) => {
-                let exposing = tx.refused_with(&SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE);
-                drop(tx);
-                return Err(self.told(exposing, error).await);
+                let refused = refused_by(tx);
+                return Err(self.told(refused, &changes, error).await);
             }
         };
         tx.commit().await.map_err(failed("committing"))?;
         // A commit answered as landed publishes nothing, so its segments' columns stay noted.
-        if let Some(changed) = changed {
+        if let Some(gone) = gone {
             for segments in [&meta.segments, &meta.abandoned] {
                 self.written.forget(segments);
             }
             self.indexed
-                .retain(|indexed| !changed.iter().any(|gone| **gone == *indexed.name));
+                .retain(|indexed| !gone.iter().any(|name| **name == *indexed.name));
         }
         Ok(receipt)
     }

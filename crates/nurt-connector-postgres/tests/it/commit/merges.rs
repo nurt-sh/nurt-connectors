@@ -156,7 +156,7 @@ async fn a_swap_forgets_the_tombstones_of_the_table_it_replaces() {
 }
 
 /// A table `versions` that keeps every version of each key.
-fn versions() -> TableRef {
+pub(super) fn versions() -> TableRef {
     let mut versions = keyed("versions");
     if let Some(key) = &mut versions.merge {
         key.history = Some(HistoryColumns {
@@ -169,9 +169,22 @@ fn versions() -> TableRef {
     versions
 }
 
+/// The columns of [`versions`]: [`NAMED`]'s, then those of its history.
+pub(super) fn versioned() -> Vec<(&'static str, LogicalType)> {
+    let instant = LogicalType::Timestamp(TimeUnit::Microsecond, None);
+    let mut columns = NAMED.to_vec();
+    columns.extend([
+        ("valid_from", instant.clone()),
+        ("valid_to", instant),
+        ("is_current", LogicalType::Bool),
+        ("row_hash", LogicalType::Binary),
+    ]);
+    columns
+}
+
 /// Upserts of an id, a name and a sequence, each taking effect at `at` seconds, as the engine
 /// writes a history: open, current, and hashed by the name.
-fn upserts(rows: &[(i64, &str, u8)], at: i64) -> RecordBatch {
+pub(super) fn upserts(rows: &[(i64, &str, u8)], at: i64) -> RecordBatch {
     let named = named(
         &rows
             .iter()
@@ -216,15 +229,7 @@ async fn a_history_keeps_every_version() {
     };
     let mut committing = Committing::new(postgres).await;
     let versions = versions();
-    let instant = LogicalType::Timestamp(TimeUnit::Microsecond, None);
-    let mut columns = NAMED.to_vec();
-    columns.extend([
-        ("valid_from", instant.clone()),
-        ("valid_to", instant),
-        ("is_current", LogicalType::Bool),
-        ("row_hash", LogicalType::Binary),
-    ]);
-    committing.create(&versions, &columns).await;
+    committing.create(&versions, &versioned()).await;
     committing
         .stage(&versions, 1, upserts(&[(1, "a", 1), (2, "b", 2)], 10))
         .await;

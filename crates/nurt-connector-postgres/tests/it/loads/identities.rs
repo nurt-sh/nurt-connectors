@@ -323,30 +323,44 @@ async fn a_first_open_beside_a_user_s_table_without_an_identity_leaves_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_open_gives_identities_where_a_catalog_table_it_does_not_read_is_gone() {
+async fn an_open_gives_what_identities_it_can_where_a_catalog_table_is_gone() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
-    let database = postgres.database().await;
-    let appending = Pipeline::builder(
-        "appended",
-        generator(5, &[("appended", 300)]),
-        destination(&database),
-    )
-    .stream(Stream::new("appended"));
-    succeeded(run(&host(), appending).await);
-    made_before(&database, &[]).await;
-    // A user dropped the state, which the open makes again, and which the migration does not read.
-    database
-        .admin()
-        .await
-        .batch_execute("DROP TABLE _nurt_state")
-        .await
-        .expect("a catalog table is dropped");
-    let destination = connected(config(&database)).await;
-    drop(opened(&*destination, "appended").await);
-    assert_eq!(identity(&database, "appended").await, "f");
-    assert_eq!(identity(&database, "_nurt_staging__appended").await, "f");
+    // A catalog table a user dropped, and the identity of the pipeline's tables after the open:
+    // without the owners, the migration knows only `_nurt_segments`.
+    let dropped = [
+        ("_nurt_state", "f"),
+        ("_nurt_generations", "f"),
+        ("_nurt_owners", "d"),
+    ];
+    for (catalog, owned) in dropped {
+        let database = postgres.database().await;
+        let appending = Pipeline::builder(
+            "appended",
+            generator(5, &[("appended", 300)]),
+            destination(&database),
+        )
+        .stream(Stream::new("appended"));
+        succeeded(run(&host(), appending).await);
+        made_before(&database, &[]).await;
+        database
+            .admin()
+            .await
+            .batch_execute(&format!("DROP TABLE {catalog}"))
+            .await
+            .expect("a catalog table is dropped");
+        let destination = connected(config(&database)).await;
+        drop(opened(&*destination, "appended").await);
+        assert_eq!(
+            identity(&database, "_nurt_segments").await,
+            "f",
+            "{catalog}"
+        );
+        assert_eq!(identity(&database, "appended").await, owned, "{catalog}");
+        let staging = identity(&database, "_nurt_staging__appended").await;
+        assert_eq!(staging, owned, "{catalog}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

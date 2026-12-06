@@ -19,15 +19,19 @@
 //! refused as its table writer opens, which knows what a commit changes in it, a merge's deletes
 //! or history's updates, so that no refusal ends a run whose commits would land.
 //!
-//! What a check cannot see, Postgres refuses with `55000` as a commit, a discard or an abandon
-//! changes the table: the children a nested merge's roots replaced, from a child table no table
-//! writer of opened in the session; the rows emptying a replaced table deletes, where its load
-//! staged nothing; and any change under a publication made, or of a table whose identity was
-//! taken, after the check. Postgres names the table only in its message, so a transaction it
-//! refused so is followed by the same read, of the pipeline's tables and the catalog's: the
-//! refusal is told as one of the two above, and a table with the default identity is first given
+//! What a check cannot see, Postgres refuses with `55000` as a commit, a discard, an abandon, a
+//! schema change or a table writer's readying deletes from or updates the table: the children a
+//! nested merge's roots replaced, from a child table no table writer of opened in the session;
+//! the rows ending a replaced table's generation deletes from it, where the generation's table
+//! does not stand; a table's registration, which a conflict updates; and any change under a
+//! publication made, or of a table whose identity was taken, after the check. Postgres names the
+//! table only in its message, which may be translated, so the refusal is told by what the
+//! transaction planned instead ([`refused`]): the table and the change the refused statement
+//! names where it begins, where the transaction noted that it makes that change there. Where a
+//! publication of that change takes the table without an identity, the refusal is told as one of
+//! the two above, the server's error its source; a table with the default identity is first given
 //! one where it can be locked at once, since the engine sends a commit answered transiently again
-//! on the same session, which opens nothing. Where nothing matches, or that read fails, the
+//! on the same session, which opens nothing. Otherwise, or where the read of it fails, the
 //! refusal is the server's error, `Internal`.
 //!
 //! What a publication publishes is read from its catalogs, never from the view
@@ -38,18 +42,21 @@
 //! than that it is there; a partition, published through its root, which the destination never
 //! makes; and an unlogged table, whose deletes Postgres never checks, which is still refused.
 
+mod refused;
 #[cfg(test)]
 mod tests;
 
 use nurt_connector::sqlgen::{SqlDialect as _, SqlPlanner, SqlValue, Statement, TABLE_PREFIX};
 use nurt_connector::{ConnectorError, ConnectorErrorKind, PipelineId, Result, TableRef};
-use tokio_postgres::Client;
 
-use super::super::database::{Flight, Tx, integer, query, text};
+use super::super::database::{Tx, integer, query, text};
 use super::super::dialect::{CURRENT_SCHEMA, DEFAULT_IDENTITY, Postgres};
-use super::identities::{give, planned};
-use super::{begin, pipeline_lock, schema_lock};
-use crate::connect::{Statements, failed};
+use super::identities::{Readable, planned};
+use super::names::{EPOCHS, TABLES};
+pub(in crate::destination) use refused::Change;
+#[cfg(test)]
+pub(in crate::destination) use refused::changed_by;
+pub(super) use refused::{Changed, classified};
 
 /// The code of a publication whose deletes or updates Postgres refuses to make in a table whose
 /// replica identity a user took.
@@ -61,7 +68,7 @@ const IDENTITY_PENDING: &str = "identity_pending";
 /// The catalog tables the destination updates rows of: each pipeline's fence row, at every open
 /// and every commit, and a table's registration, which readying a replaced table's next
 /// generation writes again.
-const UPDATED: [&str; 2] = ["_nurt_epochs", "_nurt_tables"];
+const UPDATED: [&str; 2] = [EPOCHS, TABLES];
 
 /// Whether the table `_nurt_c` has a replica identity: all of its columns, its primary key where
 /// it takes the default, or the index it names, a key or index Postgres checks at once and that
@@ -177,7 +184,7 @@ pub(super) async fn pending(
     if lacking.is_empty() {
         return Ok(());
     }
-    let kept: Vec<String> = planned(tx, planner, pipeline, &lacking)
+    let kept: Vec<String> = planned(tx, planner, pipeline, &lacking, Readable::BOTH)
         .await?
         .into_iter()
         .map(|identity| identity.table)
@@ -199,86 +206,6 @@ pub(super) async fn pending(
         ),
     )
     .with_code(IDENTITY_PENDING))
-}
-
-/// What `failed`, the error a transaction of `pipeline`'s session in `schema` ended with as the
-/// server refused one of its statements with `55000`, comes to, read on `client` beside `kept`
-/// once that transaction ended: the refusal of a table of the pipeline's, or of the catalog's,
-/// that a publication takes the deletes or updates of without a replica identity, as the module
-/// tells it, or `failed` where there is none, or the read fails.
-pub(super) async fn classified(
-    client: &mut Client,
-    kept: &Statements,
-    planner: &SqlPlanner<Postgres>,
-    (schema, pipeline): (&str, &PipelineId),
-    failed: ConnectorError,
-) -> ConnectorError {
-    match refusal(client, kept, planner, (schema, pipeline)).await {
-        Ok(Some(refusal)) => refusal,
-        Ok(None) | Err(_) => failed,
-    }
-}
-
-/// The refusal [`classified`] tells, read in a transaction of its own under the pipeline's lock
-/// and the schema's, in which a table of the pipeline's with the default identity is given one
-/// where it can be locked at once, so a commit sent again on the session lands; none where no
-/// table matches.
-async fn refusal(
-    client: &mut Client,
-    kept: &Statements,
-    planner: &SqlPlanner<Postgres>,
-    (schema, pipeline): (&str, &PipelineId),
-) -> Result<Option<ConnectorError>> {
-    let tx = begin(client, kept).await?;
-    let mut reading = Flight::default();
-    reading.run_kept(pipeline_lock(schema, pipeline));
-    reading.run_kept(schema_lock(schema));
-    let changed = "(_nurt_p.pubdelete OR _nurt_p.pubupdate)";
-    let place = reading.query(taken_by(changed, Vec::new()));
-    let exposed = exposures(&reading.send(&tx).await?.rows(place))?;
-    if exposed.is_empty() {
-        return Ok(None);
-    }
-    let lacking: Vec<Vec<SqlValue>> = exposed
-        .iter()
-        .map(|table| vec![SqlValue::Text(table.table.clone())])
-        .collect();
-    let identities = planned(&tx, planner, pipeline, &lacking).await?;
-    let catalog = planner.catalog();
-    let theirs = exposed.iter().filter(|table| {
-        catalog.contains(&table.table.as_str())
-            || identities
-                .iter()
-                .any(|identity| identity.table == table.table)
-    });
-    let (left, taken): (Vec<&Exposed>, Vec<&Exposed>) = theirs.partition(|table| table.pending);
-    if !left.is_empty() {
-        let given = identities.into_iter().filter(|identity| {
-            let named = |table: &&Exposed| table.table == identity.table;
-            left.iter().any(named)
-        });
-        let held = give(&tx, planner, given.collect()).await?;
-        tx.commit()
-            .await
-            .map_err(failed("giving tables an identity"))?;
-        let message = format!(
-            "{}, which had no replica identity, so Postgres refused the change: this session \
-             gave one to each table no other session held a lock on, so the change sent again \
-             lands{}",
-            changing(&left),
-            if held.is_empty() {
-                String::new()
-            } else {
-                format!(", and a later open gives one to {}", held.join(", "))
-            }
-        );
-        let pending = ConnectorError::new(ConnectorErrorKind::Transient, message);
-        return Ok(Some(pending.with_code(IDENTITY_PENDING)));
-    }
-    if taken.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(taken_from(*planner.dialect(), schema, &taken)))
 }
 
 /// Refuses `table` where it merges, and a publication publishes what a commit changes in its

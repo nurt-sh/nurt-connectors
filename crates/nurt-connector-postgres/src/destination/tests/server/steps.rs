@@ -9,6 +9,7 @@ use nurt_connector::{CommitMeta, Epoch, Fence, GenerationId, PipelineId, Segment
 
 use crate::destination::database::{Tx, columns, integer, query, run, text};
 use crate::destination::dialect::Postgres;
+use crate::destination::session::{Change, changed_by};
 
 /// The columns a table's rows were staged with, by table and generation.
 pub(super) type Noted = BTreeMap<(String, Option<GenerationId>), BTreeSet<String>>;
@@ -31,13 +32,84 @@ pub(super) fn shown(rows: &[Vec<SqlValue>]) -> Vec<String> {
         .collect()
 }
 
-/// Runs `statements`, naming the statement the database refuses.
+/// Runs `statements`, naming the statement the database refuses, each once [`read_as_planned`]
+/// checked it.
 pub(super) async fn execute(tx: &Tx<'_>, statements: &[Statement]) {
     for statement in statements {
+        read_as_planned(tx, statement).await;
         if let Err(error) = run(tx, statement).await {
             panic!("{error:?}\n{}", statement.sql);
         }
     }
+}
+
+/// Asserts that the table `statement` deletes from or updates, and how, as `EXPLAIN` shows that
+/// the database plans it, is what [`changed_by`], which tells a refusal of it, reads from how it
+/// begins; a statement `EXPLAIN` does not take changes no row.
+///
+/// Every statement of the planner's that the harness runs passes here, so a shape of statement the
+/// classifier would not read fails the test that plans it.
+async fn read_as_planned(tx: &Tx<'_>, statement: &Statement) {
+    let read = changed_by(Postgres::default(), &statement.sql);
+    let first = statement.sql.split_whitespace().next().unwrap_or_default();
+    if !matches!(first, "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "WITH") {
+        assert_eq!(read, None, "{}", statement.sql);
+        return;
+    }
+    let explained = Statement {
+        sql: format!("EXPLAIN (COSTS OFF) {}", statement.sql),
+        params: statement.params.clone(),
+    };
+    let planned = modified(&answers(tx, &explained).await);
+    let read: Vec<(String, Change)> = read.into_iter().collect();
+    assert_eq!(planned, read, "{}", statement.sql);
+}
+
+/// Each table a plan, the lines of `EXPLAIN`, deletes from or updates, and how: a delete, an
+/// update, or an insert whose conflicts update the rows they meet.
+fn modified(lines: &[Vec<SqlValue>]) -> Vec<(String, Change)> {
+    let mut modified = Vec::new();
+    let mut inserting = None;
+    for line in lines {
+        let [SqlValue::Text(line)] = &line[..] else {
+            panic!("a line of a plan is text: {line:?}");
+        };
+        let node = line.trim_start().trim_start_matches("->").trim_start();
+        if let Some(table) = node.strip_prefix("Delete on ") {
+            modified.push((relation(table), Change::Delete));
+        } else if let Some(table) = node.strip_prefix("Update on ") {
+            modified.push((relation(table), Change::Update));
+        } else if let Some(table) = node.strip_prefix("Insert on ") {
+            inserting = Some(relation(table));
+        } else if node == "Conflict Resolution: UPDATE" {
+            let table = inserting.take().expect("a conflict is an insert's");
+            modified.push((table, Change::Update));
+        } else {
+            assert!(!node.starts_with("Merge on "), "a merge: {line}");
+        }
+    }
+    modified
+}
+
+/// The table `named`, what a line of a plan holds after its operation, starts with: quoted where
+/// its name needs it, then any alias.
+fn relation(named: &str) -> String {
+    let Some(quoted) = named.strip_prefix('"') else {
+        let name = named.split_whitespace().next().unwrap_or_default();
+        return name.to_owned();
+    };
+    let mut name = String::new();
+    let mut characters = quoted.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character == '"' {
+            if characters.peek() != Some(&'"') {
+                break;
+            }
+            characters.next();
+        }
+        name.push(character);
+    }
+    name
 }
 
 /// The rows `statement` answers, naming it where the database refuses it.
