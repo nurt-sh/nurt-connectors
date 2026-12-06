@@ -3,7 +3,9 @@
 //! dropping tables, each table checked against its owner record before anything of it is locked
 //! or changed.
 
+mod checked;
 mod clear;
+mod tables;
 #[cfg(test)]
 mod tests;
 
@@ -11,17 +13,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nurt_connector::sqlgen::{
-    self, Column, Owned, SqlDialect as _, SqlPlanner, SqlValue, Staged, Standing,
+    self, Column, Publish, SqlDialect as _, SqlPlanner, SqlValue, Staged, Standing,
 };
 use nurt_connector::{
     CommitMeta, ConnectorError, Epoch, Fence, GenerationId, PipelineId, Receipt, Result,
 };
 
-use super::super::database::{Flight, Tx, columns, integer, listed, query, run, run_all, text};
+use super::super::database::{Flight, Tx, integer, listed, query, text};
 use super::super::dialect::Postgres;
-use super::owners::{owned, standing};
 use super::{Columns, pipeline_lock, schema_lock};
+use checked::{Checks, Counted};
 use clear::{Staging, abandoned, cleared};
+use tables::{drop_tables, finish};
 
 /// `pipeline`'s fence row: its epoch and the receipt of its last commit that landed, read under
 /// the transaction's row lock.
@@ -146,9 +149,14 @@ async fn apply(
         bytes,
         mut flight,
         mut staging,
+        counted,
     } = published.await?;
+    let mut checks = Checks {
+        counted,
+        ..Checks::default()
+    };
     if !meta.abandoned.is_empty() {
-        flight.send(tx).await?;
+        checks.checked(&mut flight.send(tx).await?)?;
         flight = Flight::default();
         let abandoned = abandoned(
             tx,
@@ -159,13 +167,10 @@ async fn apply(
         );
         abandoned.await?;
     }
-    let mut deleting = cleared(planner, (pipeline, epoch), meta, staging, &mut flight)?;
+    checks.deleting = cleared(planner, (pipeline, epoch), meta, staging, &mut flight)?;
     let mut changed = Vec::new();
     if !meta.drop_tables.is_empty() || !meta.finish_generations.is_empty() {
-        let answers = flight.send(tx).await?;
-        for deletes in deleting.drain(..) {
-            deletes.checked(&answers)?;
-        }
+        checks.checked(&mut flight.send(tx).await?)?;
         changed = finish(tx, planner, pipeline, meta).await?;
         changed.extend(drop_tables(tx, planner, pipeline, meta).await?);
         flight = Flight::default();
@@ -182,10 +187,7 @@ async fn apply(
         bytes,
     };
     flight.run_kept(planner.land(pipeline, &receipt));
-    let answers = flight.send(tx).await?;
-    for deletes in &deleting {
-        deletes.checked(&answers)?;
-    }
+    checks.checked(&mut flight.send(tx).await?)?;
     Ok(Applied { receipt, changed })
 }
 
@@ -198,6 +200,8 @@ struct Published<'t> {
     flight: Flight,
     /// The staging of each table the commit's segments staged rows of, by the table's name.
     staging: BTreeMap<String, Staging<'t>>,
+    /// The appends the flight inserts, which the commit checks once it is answered.
+    counted: Vec<Counted>,
 }
 
 /// The statements that publish what this session staged in `meta`'s segments, which `staged`, the
@@ -236,7 +240,7 @@ async fn publish<'t>(
     for analysis in analyses(tx, planner, pipeline, (&merging, &publishing), &reads)? {
         flight.simple(analysis, "running a statement");
     }
-    let mut staging = BTreeMap::new();
+    let (mut staging, mut counted) = (BTreeMap::new(), Vec::new());
     for (staged, read) in publishing.iter().zip(&reads) {
         let standing = read.standing(tx, planner, &staged.name)?;
         let [staged_columns, columns] = &read.columns;
@@ -251,9 +255,7 @@ async fn publish<'t>(
         let names: Vec<&str> = names.into_iter().flatten().map(String::as_str).collect();
         let columns = [columns.as_slice(), staged_columns.as_slice()];
         let plan = planner.publish(&table, staged, columns, &names, epoch, &meta.segments)?;
-        for statement in plan.statements {
-            flight.run(statement);
-        }
+        counted.extend(planned(&mut flight, planner, staged, &read.target, plan));
         // A table's staging is cleared from the witness its first publish took.
         if let Some(rows) = unclaimed.remove(&staged.name) {
             let cleared = Staging {
@@ -268,6 +270,30 @@ async fn publish<'t>(
         bytes,
         flight,
         staging,
+        counted,
+    })
+}
+
+/// Adds `plan`, the publish of `staged` into its table, `target`, to `flight`; returns, where it
+/// appends, its count, with the read of whether `target` inserts otherwise sent once it inserted.
+fn planned(
+    flight: &mut Flight,
+    planner: &SqlPlanner<Postgres>,
+    staged: &Staged,
+    target: &str,
+    plan: Publish,
+) -> Option<Counted> {
+    let mut statements = plan.statements.into_iter();
+    let first = statements.next().map(|statement| flight.run(statement));
+    for statement in statements {
+        flight.run(statement);
+    }
+    let (appends, inserted) = plan.appends.zip(first)?;
+    Some(Counted {
+        table: staged.name.clone(),
+        appends,
+        inserted,
+        otherwise: flight.query(planner.dialect().inserts_otherwise(target)),
     })
 }
 
@@ -279,6 +305,8 @@ pub(super) struct Read {
     resolved: Vec<Vec<SqlValue>>,
     /// The columns of the staging table, then those of the table published into.
     pub(super) columns: [Vec<Column>; 2],
+    /// The name of the table published into, the table's or its generation's.
+    target: String,
 }
 
 impl Read {
@@ -323,6 +351,7 @@ pub(super) async fn read(
                 owner: answers.rows(owner),
                 resolved: answers.rows(resolved),
                 columns: listed([&staging, &target], &answers.rows(columns))?,
+                target,
             })
         })
         .collect()
@@ -390,96 +419,4 @@ fn staged_segment(row: &[SqlValue]) -> Result<(Staged, u64)> {
         rows: sqlgen::unsigned(integer(count)?),
     };
     Ok((staged, sqlgen::unsigned(integer(size)?)))
-}
-
-/// Swaps in each generation `meta` finishes as the table its pipeline registered for the path;
-/// returns the names of the tables swapped.
-///
-/// A path the pipeline registered no table for names a table it never created, which has no
-/// generation to swap in.
-async fn finish(
-    tx: &Tx<'_>,
-    planner: &SqlPlanner<Postgres>,
-    pipeline: &PipelineId,
-    meta: &CommitMeta,
-) -> Result<Vec<String>> {
-    let mut swapped = Vec::new();
-    for (path, generation) in &meta.finish_generations {
-        let found = query(tx, &planner.table_name(pipeline, path)).await?;
-        let Some(name) = found.first().and_then(|row| row.first()) else {
-            continue;
-        };
-        let table = owned(tx, planner, pipeline, &text(name)?).await?;
-        swap(tx, planner, &table, *generation).await?;
-        swapped.push(table.name().to_owned());
-    }
-    Ok(swapped)
-}
-
-/// Drops each table `meta` drops, and returns the names of those it dropped.
-///
-/// One that no pipeline owns and that does not exist was dropped by an earlier try of the commit.
-async fn drop_tables(
-    tx: &Tx<'_>,
-    planner: &SqlPlanner<Postgres>,
-    pipeline: &PipelineId,
-    meta: &CommitMeta,
-) -> Result<Vec<String>> {
-    let mut dropped = Vec::new();
-    for name in &meta.drop_tables {
-        let Some(table) = standing(tx, planner, name).await?.dropped(pipeline)? else {
-            continue;
-        };
-        let generations = generation_tables(tx, planner, table.name())
-            .await?
-            .into_iter()
-            .map(|(generation_table, _)| generation_table)
-            .collect::<Vec<_>>();
-        run_all(tx, &planner.drop_table(&table, &generations)?).await?;
-        dropped.push(table.name().to_owned());
-    }
-    Ok(dropped)
-}
-
-/// The generation tables of the table `name`, with their generations.
-async fn generation_tables(
-    tx: &Tx<'_>,
-    planner: &SqlPlanner<Postgres>,
-    name: &str,
-) -> Result<Vec<(String, GenerationId)>> {
-    query(tx, &planner.generations(name))
-        .await?
-        .iter()
-        .map(|row| match &row[..] {
-            [table, found] => Ok((
-                text(table)?,
-                GenerationId(sqlgen::unsigned(integer(found)?)),
-            )),
-            _ => Err(ConnectorError::internal("a generation has missing fields")),
-        })
-        .collect()
-}
-
-/// Swaps `generation` in as `table`.
-async fn swap(
-    tx: &Tx<'_>,
-    planner: &SqlPlanner<Postgres>,
-    table: &Owned<'_>,
-    generation: GenerationId,
-) -> Result<()> {
-    let generations = generation_tables(tx, planner, table.name()).await?;
-    let exists = !columns(tx, planner.dialect(), table.name())
-        .await?
-        .is_empty();
-    run_all(tx, &planner.swap(table, exists, generation, &generations)?).await?;
-    // The rows a change stream removed from the table swapped out never come back to its
-    // successor.
-    let tombstones = planner.tombstone_table(table.name());
-    if !columns(tx, planner.dialect(), &tombstones)
-        .await?
-        .is_empty()
-    {
-        run(tx, &planner.forget_tombstones(table)?).await?;
-    }
-    Ok(())
 }
