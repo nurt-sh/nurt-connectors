@@ -56,3 +56,13 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 leak-timeout = "500ms"
 fail-fast = { max-fail = 1, terminate = "immediate" }
 default-filter = "not (package(nurt-connector-postgres) & binary(it) & test(/^faults::/))"
+
+# The cancellation tests on the real clock cut a call at each time it waits for the server, and
+# must reach every wait their measured runs reached. A run on a busier machine finds more answers
+# there already and waits fewer times, so a load that rises after the measured runs fails them
+# with "which must be cut", which no mutant caused and the mutation recipes rightly count as a
+# run that tested nothing. Each runs alone in its mutant's tests, so none of that run's tests
+# loads the machine beside it.
+[[profile.mutants.overrides]]
+filter = "package(nurt-connector-postgres) & kind(lib) & test(/^destination::session::tests::cancel::/)"
+threads-required = "num-test-threads"
