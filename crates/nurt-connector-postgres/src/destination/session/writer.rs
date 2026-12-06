@@ -79,8 +79,8 @@ pub(super) async fn ready<'t>(
 }
 
 /// Indexes what a commit finds the rows of `table`, which `table_owner` names, in, which a commit
-/// never does itself: the staging by who staged its rows while the table appends, and by key
-/// where it merges.
+/// never does itself: the staging by the epoch and segment its rows were staged in while the
+/// table appends, and by key where it merges.
 ///
 /// Its statements lock the staging table against every flush of it in flight, even where an
 /// index exists, so a session runs them once a table.

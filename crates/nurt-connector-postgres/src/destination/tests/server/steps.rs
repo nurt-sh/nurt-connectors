@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use nurt_connector::sqlgen::{self, Column, Owned, SqlPlanner, SqlValue, Staged, Standing};
 use nurt_connector::sqlgen::{Statement, merge_key};
-use nurt_connector::{CommitMeta, Epoch, Fence, GenerationId, PipelineId, SegmentSet, TableRef};
+use nurt_connector::{CommitMeta, Epoch, Fence, GenerationId, PipelineId, TableRef};
 
 use crate::destination::database::{Tx, columns, integer, query, run, text};
 use crate::destination::dialect::Postgres;
@@ -283,7 +283,9 @@ pub(super) fn staged_segment(row: &[SqlValue]) -> (Staged, u64) {
     (staged, sqlgen::unsigned(integer(size).expect("an integer")))
 }
 
-/// Publishes what the session staged in `meta`'s segments; returns the rows and bytes.
+/// Publishes what the session staged in `meta`'s segments, then clears from staging what it
+/// published and what its abandoned segments staged, each delete checked against its records;
+/// returns the rows and bytes.
 pub(super) async fn publish(
     tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
@@ -293,17 +295,28 @@ pub(super) async fn publish(
 ) -> (u64, u64) {
     let (mut rows, mut bytes) = (0, 0);
     let mut staged = Vec::new();
-    let listed = planner
-        .staged(pipeline, epoch, &meta.segments)
-        .expect("a query");
-    for row in answers(tx, &listed).await {
-        let (table, size) = staged_segment(&row);
-        rows += table.rows;
-        bytes += size;
-        staged.push(table);
+    let mut cleared: BTreeMap<String, Vec<Staged>> = BTreeMap::new();
+    for (segments, published) in [(&meta.segments, true), (&meta.abandoned, false)] {
+        if segments.is_empty() {
+            continue;
+        }
+        let listed = planner.staged(pipeline, epoch, segments).expect("a query");
+        for row in answers(tx, &listed).await {
+            let (table, size) = staged_segment(&row);
+            cleared
+                .entry(table.name.clone())
+                .or_default()
+                .push(table.clone());
+            if published {
+                rows += table.rows;
+                bytes += size;
+                staged.push(table);
+            }
+        }
     }
     let written: Vec<String> = staged.iter().map(|staged| staged.name.clone()).collect();
-    for staged in planner.publishing(staged, &meta.child_tables) {
+    let publishing = planner.publishing(staged, &meta.child_tables);
+    for staged in publishing.expect("one merge key a table and generation") {
         let target = match staged.generation {
             Some(generation) => planner.generation_table(&staged.name, generation),
             None => staged.name.clone(),
@@ -322,39 +335,41 @@ pub(super) async fn publish(
         let plan = planner
             .publish(&table, &staged, tables, &names, epoch, &meta.segments)
             .expect("a plan");
-        execute(tx, &plan).await;
+        execute(tx, &plan.statements).await;
     }
-    let forget = planner
-        .forget(pipeline, epoch, &meta.segments)
-        .expect("a statement");
-    execute(tx, &[forget]).await;
-    abandon(tx, planner, (pipeline, epoch), &meta.abandoned).await;
+    clear(tx, planner, (pipeline, epoch), meta, &cleared).await;
     (rows, bytes)
 }
 
-/// Removes what the session staged in `abandoned`.
-pub(super) async fn abandon(
+/// Clears each staging of `cleared`, by the name of its table, of the rows `meta` published and
+/// abandoned, each delete checked against its records, then forgets the segments.
+async fn clear(
     tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
     (pipeline, epoch): (&PipelineId, Epoch),
-    abandoned: &SegmentSet,
+    meta: &CommitMeta,
+    cleared: &BTreeMap<String, Vec<Staged>>,
 ) {
-    if abandoned.is_empty() {
-        return;
+    for (name, staged) in cleared {
+        let table = owned(tx, planner, pipeline, name).await;
+        let sets = [&meta.segments, &meta.abandoned];
+        let clear = planner.clear(&table, staged, epoch, sets).expect("a clear");
+        for removal in &clear.delete {
+            read_as_planned(tx, &removal.statement).await;
+            let removed = match run(tx, &removal.statement).await {
+                Ok(removed) => removed,
+                Err(error) => panic!("{error:?}\n{}", removal.statement.sql),
+            };
+            let checked = clear.removed(removal, removed);
+            checked.expect("the delete removes the rows the records name");
+        }
     }
-    let listed = planner.staged(pipeline, epoch, abandoned).expect("a query");
-    for row in answers(tx, &listed).await {
-        let (staged, _) = staged_segment(&row);
-        let table = owned(tx, planner, pipeline, &staged.name).await;
-        let statement = planner
-            .abandon(&table, &staged, (pipeline, epoch), abandoned)
-            .expect("a statement");
-        execute(tx, &[statement]).await;
+    for segments in [&meta.segments, &meta.abandoned] {
+        if !segments.is_empty() {
+            let forget = planner.forget(pipeline, epoch, segments);
+            execute(tx, &[forget.expect("a statement")]).await;
+        }
     }
-    let forget = planner
-        .forget(pipeline, epoch, abandoned)
-        .expect("a statement");
-    execute(tx, &[forget]).await;
 }
 
 /// The generation tables of `name`, with their generations.

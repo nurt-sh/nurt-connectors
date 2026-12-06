@@ -100,7 +100,8 @@ connection keeps its statements while it is idle, and they end with it.
 A transaction's statements that do not read one another's answers are sent at once, in one round
 trip, and the server runs them in the order sent: a flush's lock, owner record and columns, then
 its `COPY`'s end with each segment's record; a commit's durability, locks, fence row and segments,
-then every table's owner record and columns, then its publish, state and receipt. Every value is
+then every table's owner record and columns, then its publish, the delete of what it published
+from staging, its state and its receipt. Every value is
 bound before any of them is sent, and where the server refuses one, the statements after it meet
 the transaction it aborted: the error told is the first in the order sent, as that statement's
 own. Every `COMMIT` is sent alone, once every answer before it is read. Once its
@@ -217,10 +218,11 @@ would pass Postgres's 63 bytes is written as `_nurt_fit_` and a hash of the whol
 | `_nurt_generation_<generation>__<table>` | A replaced table's next generation, swapped in for the table at the commit that ends it |
 | `_nurt_tombstones__<table>` | The keys a change stream deleted, so a change older than the delete is not applied |
 
-The destination indexes a staging table by who staged its rows, `_nurt_staged__…`, while a
-table appends, and a keyed table and its staging by the key, `_nurt_key__…`. A commit drops what
-it published from staging, and a newer session of the pipeline drops what an older one staged
-and never committed. A commit that staged rows into a table that merges
+The destination indexes a staging table by the epoch and segment its rows were staged in,
+`_nurt_segment__…`, while a table appends, and a keyed table and its staging by the key,
+`_nurt_key__…`. A commit deletes from staging what it published and what its abandoned segments
+staged, once every table is published, and a newer session of the pipeline drops what an older
+one staged and never committed. A commit that staged rows into a table that merges
 first runs `ANALYZE` on the staging tables it publishes from, inside its transaction, so Postgres
 plans the publish from the rows the commit staged, not from statistics taken before they were
 there; it analyzes only the staging of a table its pipeline owns. A table that does not merge is
@@ -308,7 +310,7 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
   a merge replaces, a change stream deletes or a history closes; the children a nested merge
   replaces; and the rows emptying a replaced table deletes.
   Deleting a million rows of about 100 bytes logged about 62 MB more and took 0.2 to 0.3 s more
-  on Postgres 18 ([the engine's ADR 0028](https://github.com/nurt-sh/nurt/blob/3d41d961c38069e7d31e0c6f911f9f43dda3f923/docs/adr/0028-portable-sqlgen.md)). A key the destination added instead would cost
+  on Postgres 18 ([the engine's ADR 0028](https://github.com/nurt-sh/nurt/blob/48f716480661ca770b3518cb24734286aad13a2b/docs/adr/0028-portable-sqlgen.md)). A key the destination added instead would cost
   every load at every `wal_level`.
 - **A table without its identity is given it at the next open.** A table of the destination's
   with the default identity and no primary key has none until a session of its pipeline opens.
