@@ -268,13 +268,26 @@ fn the_catalog_is_read_as_text_and_integers() {
     assert_eq!(text(&SqlValue::Text("a".to_owned())).unwrap(), "a");
     assert_eq!(integer(&SqlValue::Integer(-3)).unwrap(), -3);
     let secret = "secret-value";
-    for error in [
-        text(&SqlValue::Integer(1)).unwrap_err(),
-        text(&SqlValue::Null).unwrap_err(),
-        integer(&SqlValue::Text(secret.to_owned())).unwrap_err(),
-        integer(&SqlValue::Blob(Bytes::from_static(b"x"))).unwrap_err(),
+    // A refusal names the kind of value the catalog holds, and nothing of the value.
+    for (error, held) in [
+        (
+            text(&SqlValue::Integer(1)).unwrap_err(),
+            "an integer where it keeps text",
+        ),
+        (
+            text(&SqlValue::Null).unwrap_err(),
+            "null where it keeps text",
+        ),
+        (
+            integer(&SqlValue::Text(secret.to_owned())).unwrap_err(),
+            "text where it keeps an integer",
+        ),
+        (
+            integer(&SqlValue::Blob(Bytes::from_static(b"x"))).unwrap_err(),
+            "a blob where it keeps an integer",
+        ),
     ] {
         assert_eq!(error.kind(), ConnectorErrorKind::Internal);
-        assert!(!error.to_string().contains(secret), "{error}");
+        assert_eq!(error.to_string(), format!("the catalog holds {held}"));
     }
 }
