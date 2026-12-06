@@ -9,7 +9,7 @@ use nurt_connector::{CommitMeta, Epoch, Fence, GenerationId, PipelineId, Segment
 
 use crate::destination::database::{Tx, columns, integer, query, run, text};
 use crate::destination::dialect::Postgres;
-use crate::destination::session::{Change, changed_by};
+use crate::destination::session::{Change, Changed, changed_by};
 
 /// The columns a table's rows were staged with, by table and generation.
 pub(super) type Noted = BTreeMap<(String, Option<GenerationId>), BTreeSet<String>>;
@@ -51,8 +51,7 @@ pub(super) async fn execute(tx: &Tx<'_>, statements: &[Statement]) {
 /// classifier would not read fails the test that plans it.
 async fn read_as_planned(tx: &Tx<'_>, statement: &Statement) {
     let read = changed_by(Postgres::default(), &statement.sql);
-    let first = statement.sql.split_whitespace().next().unwrap_or_default();
-    if !matches!(first, "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "WITH") {
+    if !changes_rows(&statement.sql) {
         assert_eq!(read, None, "{}", statement.sql);
         return;
     }
@@ -61,13 +60,53 @@ async fn read_as_planned(tx: &Tx<'_>, statement: &Statement) {
         params: statement.params.clone(),
     };
     let planned = modified(&answers(tx, &explained).await);
-    let read: Vec<(String, Change)> = read.into_iter().collect();
+    let read: Vec<Changed> = read.into_iter().collect();
     assert_eq!(planned, read, "{}", statement.sql);
+}
+
+#[test]
+fn a_statement_in_any_case_or_behind_a_comment_or_parenthesis_is_explained() {
+    for sql in [
+        "DELETE FROM t",
+        "delete from t",
+        " Update t SET a = 1",
+        "WITH d AS (DELETE FROM t RETURNING 1) SELECT 1",
+        "(SELECT 1)",
+        "-- a note\nDELETE FROM t",
+        "/* a note */ UPDATE t SET a = 1",
+    ] {
+        assert!(changes_rows(sql), "{sql}");
+    }
+    for sql in [
+        "SELECT 1 FROM t FOR UPDATE",
+        "CREATE TABLE t (a int)",
+        "ANALYZE t",
+    ] {
+        assert!(!changes_rows(sql), "{sql}");
+    }
+}
+
+/// Whether `sql` may change rows, and so is one `EXPLAIN` takes: its first word, in any case, is
+/// one that does, or it starts with a parenthesis or a comment, which may hide one.
+fn changes_rows(sql: &str) -> bool {
+    let text = sql.trim_start();
+    if text.starts_with('(') || text.starts_with("--") || text.starts_with("/*") {
+        return true;
+    }
+    let first = text
+        .split(|character: char| !character.is_ascii_alphabetic())
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    matches!(
+        first.as_str(),
+        "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "WITH"
+    )
 }
 
 /// Each table a plan, the lines of `EXPLAIN`, deletes from or updates, and how: a delete, an
 /// update, or an insert whose conflicts update the rows they meet.
-fn modified(lines: &[Vec<SqlValue>]) -> Vec<(String, Change)> {
+fn modified(lines: &[Vec<SqlValue>]) -> Vec<Changed> {
     let mut modified = Vec::new();
     let mut inserting = None;
     for line in lines {
@@ -75,15 +114,22 @@ fn modified(lines: &[Vec<SqlValue>]) -> Vec<(String, Change)> {
             panic!("a line of a plan is text: {line:?}");
         };
         let node = line.trim_start().trim_start_matches("->").trim_start();
+        let changed = |table: &str, change| Changed {
+            table: relation(table),
+            change,
+        };
         if let Some(table) = node.strip_prefix("Delete on ") {
-            modified.push((relation(table), Change::Delete));
+            modified.push(changed(table, Change::Delete));
         } else if let Some(table) = node.strip_prefix("Update on ") {
-            modified.push((relation(table), Change::Update));
+            modified.push(changed(table, Change::Update));
         } else if let Some(table) = node.strip_prefix("Insert on ") {
             inserting = Some(relation(table));
         } else if node == "Conflict Resolution: UPDATE" {
             let table = inserting.take().expect("a conflict is an insert's");
-            modified.push((table, Change::Update));
+            modified.push(Changed {
+                table,
+                change: Change::Update,
+            });
         } else {
             assert!(!node.starts_with("Merge on "), "a merge: {line}");
         }

@@ -240,6 +240,14 @@ async fn dropped(database: &Database, theirs: &mut Session) {
     let (tombstones, generation_table) = tables_beside_their_tables(&mut owner).await;
     assert!(owner.exists(&tombstones).await);
     assert!(owner.exists(&generation_table).await);
+    // A generation no row reached was never made: finishing it empties the table it replaces,
+    // and its tombstones, each by a delete with no condition.
+    let mut emptied = owner.meta(&[]);
+    emptied.finish_generations = vec![(table("ledger", None).path, GenerationId(9))];
+    owner.commit(&emptied).await;
+    assert!(owner.select("SELECT id FROM ledger").await.is_empty());
+    let buried = format!("SELECT 1 FROM \"{tombstones}\"");
+    assert!(owner.select(&buried).await.is_empty());
     let mut meta = owner.meta(&[]);
     meta.drop_tables = vec!["ledger".into(), "sets".into()];
     owner.commit(&meta).await;

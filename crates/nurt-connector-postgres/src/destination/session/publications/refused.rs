@@ -1,20 +1,20 @@
 //! A transaction's statement refused with `55000`, told as the identity a table lacks where it is
-//! that: keyed on what the transaction deletes from or updates, as its statements were planned,
-//! never on the server's message, which may be translated.
+//! that: keyed on the refused statement, the connector's own, never on the server's message,
+//! which may be translated.
 //!
-//! A commit, a discard, an abandon, a schema change and a table writer's readying note each table
-//! they delete from or update as they plan its statements, with how ([`Changed`]). Postgres checks
-//! a table's identity only for a statement that deletes from or updates it, and each such
-//! statement of the planner's names the table and the change where it begins: `DELETE FROM` or
-//! `UPDATE` and the table, or `INSERT INTO` the table with `ON CONFLICT … DO UPDATE`
-//! ([`changed_by`]). So the refused statement's text says the table and the change, which are
-//! told where the transaction noted them. A refusal of a statement that changes none, as a user's
-//! trigger raises on an insert, stays the server's.
+//! Postgres checks a table's identity only for a statement that deletes from or updates it, and
+//! each such statement of the planner's names the table and the change where it begins:
+//! `DELETE FROM` or `UPDATE` and the table, or `INSERT INTO` the table with `ON CONFLICT … DO
+//! UPDATE` ([`changed_by`]). The server harness holds that reading to Postgres's own plan of each
+//! statement it runs. So the refused statement's text says the table and the change. A refusal of
+//! a statement that changes none, as a user's trigger raises on an insert, stays the server's,
+//! as does one of a table that a publication of the change no longer takes without an identity:
+//! a trigger's refusal of a delete from a table that has one, or a table given one, by another
+//! session, between the refusal and the read that tells it.
 
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use nurt_connector::sqlgen::{Identity, SqlDialect as _, SqlPlanner, SqlValue, Statement};
@@ -25,11 +25,11 @@ use super::super::super::database::Flight;
 use super::super::super::dialect::Postgres;
 use super::super::identities::give;
 use super::super::{begin, pipeline_lock, schema_lock};
-use super::{Exposed, IDENTITY_PENDING, changing, exposures, taken_by, taken_from};
+use super::{Exposed, IDENTITY_PENDING, by_hand, changing, exposures, taken_by, taken_from};
 use crate::connect::{Statements, failed};
 
-/// How a transaction changes a table's rows: Postgres checks a table's identity for these alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// How a statement changes a table's rows: Postgres checks a table's identity for these alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::destination) enum Change {
     /// It deletes rows, which a publication of deletes takes.
     Delete,
@@ -47,28 +47,20 @@ impl Change {
     }
 }
 
-/// What a transaction deletes from or updates, as its statements are planned: each table, named
-/// as the planner names it, and how.
-#[derive(Debug, Default)]
-pub(in crate::destination::session) struct Changed(BTreeSet<(String, Change)>);
-
-impl Changed {
-    /// Notes that the transaction makes `change` in `table`.
-    pub(in crate::destination::session) fn note(&mut self, table: &str, change: Change) {
-        self.0.insert((table.to_owned(), change));
-    }
-
-    /// Whether the transaction was noted to make `made`'s change in its table.
-    fn holds(&self, made: &(String, Change)) -> bool {
-        self.0.contains(made)
-    }
+/// The table a statement changes the rows of, and how.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::destination) struct Changed {
+    /// The table, named as the planner names it, unquoted.
+    pub(in crate::destination) table: String,
+    /// How the statement changes its rows.
+    pub(in crate::destination) change: Change,
 }
 
 /// The table the statement `sql`, one of the planner's, deletes from or updates, and how, read
 /// from how it begins: `DELETE FROM` or `UPDATE` and the table, or `INSERT INTO` the table where
 /// a conflict updates the row it meets, the table named as `dialect` quotes a name, or bare, as
 /// the catalog's are; none where it begins otherwise.
-pub(in crate::destination) fn changed_by(dialect: Postgres, sql: &str) -> Option<(String, Change)> {
+pub(in crate::destination) fn changed_by(dialect: Postgres, sql: &str) -> Option<Changed> {
     let shapes = [
         ("DELETE FROM ", Change::Delete),
         ("UPDATE ", Change::Update),
@@ -86,7 +78,7 @@ pub(in crate::destination) fn changed_by(dialect: Postgres, sql: &str) -> Option
             return None;
         }
     }
-    (rest.is_empty() || rest.starts_with(' ')).then_some((table, change))
+    (rest.is_empty() || rest.starts_with(' ')).then_some(Changed { table, change })
 }
 
 /// The name `text` begins with, quoted as `dialect` quotes one or bare, and what follows it.
@@ -127,27 +119,26 @@ fn unquoted(sql: &str) -> String {
 }
 
 /// What `failed`, the error a transaction of `pipeline`'s session in `schema` ended with as the
-/// server refused its statement `sql` with `55000`, comes to, `changed` being what the transaction
-/// deletes from or updates, read on `client` beside `kept` once the transaction ended.
+/// server refused its statement `sql` with `55000`, comes to, read on `client` beside `kept` once
+/// the transaction ended.
 ///
-/// Where the statement makes a change the transaction noted in a table that a publication of that
-/// change takes without an identity, the refusal is that table's, `failed` its source:
-/// `identity_pending` where the table has the default identity, which is given it here where it
-/// can be locked at once, and `publication_needs_identity` where a user took it. Otherwise, or
-/// where the read of it fails, it is `failed`.
+/// Where the statement deletes from or updates a table that a publication of that change takes
+/// without an identity, the refusal is that table's, `failed` its source: `identity_pending`
+/// where the table has the default identity, which is given it here where it can be locked at
+/// once, and `publication_needs_identity` where a user took it. Otherwise, or where the read of
+/// it fails, it is `failed`.
 pub(in crate::destination::session) async fn classified(
     client: &mut Client,
     kept: &Statements,
     planner: &SqlPlanner<Postgres>,
     (schema, pipeline): (&str, &PipelineId),
-    (changed, sql): (&Changed, &str),
+    sql: &str,
     failed: ConnectorError,
 ) -> ConnectorError {
-    let made = changed_by(*planner.dialect(), sql).filter(|made| changed.holds(made));
-    let Some(made) = made else {
+    let Some(changed) = changed_by(*planner.dialect(), sql) else {
         return failed;
     };
-    match refusal(client, kept, planner, (schema, pipeline), &made).await {
+    match refusal(client, kept, planner, (schema, pipeline), &changed).await {
         Ok(Some(refusal)) => refusal.with_source(failed),
         Ok(None) => failed,
         Err(error) => {
@@ -162,26 +153,26 @@ pub(in crate::destination::session) async fn classified(
     }
 }
 
-/// The refusal [`classified`] tells of `made`, the table the refused statement changes and how,
-/// read in a transaction of its own under the pipeline's lock and the schema's, in which the table
-/// is given an identity where it has the default one and can be locked at once; none where no
-/// publication of the change takes it without one.
+/// The refusal [`classified`] tells of `changed`, the table the refused statement changes and
+/// how, read in a transaction of its own under the pipeline's lock and the schema's, in which the
+/// table is given an identity where it has the default one and can be locked at once; none where
+/// no publication of the change takes it without one.
 async fn refusal(
     client: &mut Client,
     kept: &Statements,
     planner: &SqlPlanner<Postgres>,
     (schema, pipeline): (&str, &PipelineId),
-    (table, change): &(String, Change),
+    Changed { table, change }: &Changed,
 ) -> Result<Option<ConnectorError>> {
     let tx = begin(client, kept).await?;
     let mut reading = Flight::default();
     reading.run_kept(pipeline_lock(schema, pipeline));
     reading.run_kept(schema_lock(schema));
-    let changed = format!(
+    let published = format!(
         "({} AND _nurt_c.relname = $1::pg_catalog.text)",
         change.published()
     );
-    let place = reading.query(taken_by(&changed, vec![SqlValue::Text(table.clone())]));
+    let place = reading.query(taken_by(&published, vec![SqlValue::Text(table.clone())]));
     let exposed = exposures(&reading.send(&tx).await?.rows(place))?;
     let (left, taken): (Vec<&Exposed>, Vec<&Exposed>) =
         exposed.iter().partition(|exposed| exposed.pending);
@@ -216,7 +207,8 @@ async fn refusal(
         } else {
             write!(
                 message,
-                "; another session held a lock on {table}, left without one"
+                "; another session held a lock on {table}, left without one: {}",
+                by_hand(*dialect, schema, &[table.as_str()])
             )
             .expect("a string takes what is written");
         }

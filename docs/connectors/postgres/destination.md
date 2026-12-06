@@ -222,10 +222,11 @@ and never committed. A commit that staged rows into a table that merges
 first runs `ANALYZE` on the staging tables it publishes from, inside its transaction, so Postgres
 plans the publish from the rows the commit staged, not from statistics taken before they were
 there; it analyzes only the staging of a table its pipeline owns. A table that does not merge is
-not analyzed. The cost is small beside the load, but `ANALYZE` conflicts with a `VACUUM` of the
-same staging table: a manual one, or an autovacuum run to prevent transaction ID wraparound,
-which, unlike an ordinary autovacuum, does not yield to the lock request. A commit may wait
-behind one, up to `timeouts.lock`, and then fails as `lock_timeout`, which the engine retries.
+not analyzed. The cost is small beside the load, but `ANALYZE` waits for a `VACUUM` of the same
+staging table. An ordinary autovacuum gives way to a lock request once it has waited
+`deadlock_timeout`, a second by default, as the commit's does; a manual `VACUUM`, or an
+autovacuum run to prevent transaction ID wraparound, does not. A commit may wait behind one, up
+to `timeouts.lock`, and then fails as `lock_timeout`, which the engine retries.
 
 ### Columns it adds
 
@@ -315,9 +316,16 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
   `_nurt_segments`, in a transaction of its own before the session's, and goes on without
   waiting for any: changing a table's identity takes a lock that waits for every reader of the
   table, as a report's query is, and for every flush, so a table another session holds is left
-  to a later open. A table a user gave a key, `NOTHING` or an index keeps it, and another
-  pipeline's tables are left to its own open. Giving a table its identity takes its owner, the
-  destination's role.
+  to a later open. An autovacuum or an autoanalyze of the table holds it too. An open that does
+  not wait never makes it give way, as a lock request that waited `deadlock_timeout` would, so
+  the table is left for as long as the vacuum runs, and under a publication each run meanwhile
+  fails as `identity_pending`, the staging tables and the merged tables, the largest and most
+  vacuumed, most likely. The refusal gives the statement that settles it,
+  `ALTER TABLE … REPLICA IDENTITY FULL`: run by hand, it waits for the lock, so an ordinary
+  autovacuum gives way to it; one run to prevent transaction ID wraparound does not, and the
+  statement waits for its end. A table a user gave a key, `NOTHING` or an index keeps it, and
+  another pipeline's tables are left to its own open. Giving a table its identity takes its
+  owner, the destination's role.
 - **What is still refused.** Where a publication takes the deletes of a table of the
   destination's that has no identity, or its updates where the destination updates it, the
   destination refuses as one of two, each as soon as it can tell:
@@ -340,14 +348,13 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
   ending a replaced table's generation deletes from it, where the generation's table does not
   stand; and any change under a publication made, or of a table whose identity was taken, while
   a run loads, a table's registration in `_nurt_tables` among them. Postgres names the table only
-  in its message, which may be translated, so the destination tells it by what it planned: the
-  table and the change the refused statement names as it begins, `DELETE FROM`, `UPDATE`, or an
-  `INSERT` whose conflicts update, where the transaction planned that change in that table.
-  Where a publication of that change takes that table without an identity, the destination
-  answers as above, with Postgres's error as the answer's source;
-  a table left without one it gives its identity first where no other session holds it, so the
-  commit, which the engine sends again on the same session, lands, as does the discard of the
-  session the engine opens again.
+  in its message, which may be translated, so the destination tells it by the refused statement,
+  its own: the table and the change the statement names as it begins, `DELETE FROM`, `UPDATE`,
+  or an `INSERT` whose conflicts update. Where a publication of that change takes that table
+  without an identity, the destination answers as above, with Postgres's error as the answer's
+  source; a table left without one it gives its identity first where no other session holds it,
+  so the commit, which the engine sends again on the same session, lands, as does the discard of
+  the session the engine opens again.
 - **Publish what is replicated by name.** A publication of every table, or of the schema, takes
   the destination's own tables too, and its subscribers receive them: every staged row, inserted
   then deleted, the catalog's rows as each commit changes them, and each new staging table and
@@ -382,11 +389,13 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
 - **What still fails untyped.** A refusal with `55000` stays an `Internal` error where the
   statement it refused deletes from or updates no table of the destination's that lacks an
   identity under a publication of that change, as where a user's trigger raises it as rows are
-  inserted, or where the read that would tell it fails. Nor does the destination model a
-  publication's column list: every column of a table it creates is its identity, which a list
-  must cover, so under a publication of only some of a merged table's columns Postgres refuses
-  each of the merge's deletes with `42P10`, an `Internal` error, as Postgres 15 and 19 were seen
-  to. Publish all of a merged table's columns, or none of it.
+  inserted, or where the read that would tell it fails. So too where another session gave the
+  table its identity between the refusal and that read, though the commit sent again would
+  land. Nor does the destination model a publication's column list: every column of a table it
+  creates is its identity, and Postgres 15 and 19 were seen to refuse each of a merge's deletes
+  with `42P10`, an `Internal` error, under a publication that lists some of the table's columns,
+  or all of them. A publication of a merged table's deletes, or of a history's updates, takes
+  no column list.
 
 ## What each write mode makes
 
@@ -439,7 +448,7 @@ certificate and presents none, or one for another name, is refused as `login_fai
 
 | Kind | Codes | What the engine does |
 |---|---|---|
-| `Transient` | `connection_lost`, `serialization_failed`, `deadlock`, `lock_timeout`, `statement_timeout`, `transaction_aborted`, `statement_stale`, `disk_full`, `too_many_connections`, `server_read_only`, `identity_pending` | Retries the run in a new attempt, while its retry policy allows |
+| `Transient` | `connection_lost`, `serialization_failed`, `deadlock`, `lock_timeout`, `statement_timeout`, `transaction_aborted`, `statement_stale`, `disk_full`, `too_many_connections`, `server_read_only`, `identity_pending` | Sends a commit refused so again on the same session, then retries the run in a new attempt, while its retry policy allows |
 | `Auth` | `login_failed`, `login_method_refused` | Ends the run |
 | `Config` | `permission_denied`, `database_missing`, `schema_missing`, `server_encoding_unsupported`, `tls_untrusted`, `tls_unavailable`, `tls_handshake_failed`, `table_name_clash`, `table_has_dependents`, `search_path_overridden`, `publication_needs_identity`, the configuration's codes above | Ends the run |
 | `Data` | `value_refused`, `column_missing`, `limit_exceeded`, and the refused values' codes on the [types](types.md) page | Ends the run |

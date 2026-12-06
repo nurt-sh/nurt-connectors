@@ -28,12 +28,10 @@ use super::database::{Tx, answered, columns, integer, query, run_all, run_kept, 
 use super::dialect::Postgres;
 use crate::connect::{PERMISSION_DENIED, Pool, SCHEMA_MISSING, Statements, failed};
 use commit::{committed, fence};
-use names::TABLES;
 use owners::{catalog, changed, created, discard, distinct};
-pub(super) use publications::Change;
 #[cfg(test)]
-pub(super) use publications::changed_by;
-use publications::{Changed, Exposed, classified, exposed, pending, replicable};
+pub(super) use publications::{Change, Changed, changed_by};
+use publications::{Exposed, classified, exposed, pending, replicable};
 pub use writer::PostgresWriter;
 use written::{Columns, Written};
 
@@ -284,7 +282,7 @@ impl PostgresSession {
         let tx = begin(&mut client, &kept).await?;
         serialize_pipeline(&tx, schema, &pipeline).await?;
         let exposed = prepared(&tx, &planner, schema).await?;
-        Box::pin(pending(&tx, &planner, &pipeline, &exposed)).await?;
+        Box::pin(pending(&tx, &planner, (schema, &pipeline), &exposed)).await?;
         run_all(&tx, &planner.open(&pipeline)).await?;
         let fence = fence(&tx, &planner, &pipeline).await?;
         let state = query(&tx, &planner.state(&pipeline))
@@ -330,15 +328,10 @@ impl PostgresSession {
 }
 
 impl PostgresSession {
-    /// `failed`, the error a transaction of the session that makes `changes` ended with, told as
-    /// the refusal of a table without a replica identity it is where `refused` is the text of the
-    /// statement the server refused with `55000`.
-    async fn told(
-        &mut self,
-        refused: Option<String>,
-        changes: &Changed,
-        failed: ConnectorError,
-    ) -> ConnectorError {
+    /// `failed`, the error a transaction of the session ended with, told as the refusal of a
+    /// table without a replica identity it is where `refused` is the text of the statement the
+    /// server refused with `55000`.
+    async fn told(&mut self, refused: Option<String>, failed: ConnectorError) -> ConnectorError {
         let Some(refused) = refused else {
             return failed;
         };
@@ -348,7 +341,7 @@ impl PostgresSession {
             &self.kept,
             &self.planner,
             session,
-            (changes, &refused),
+            &refused,
             failed,
         ))
         .await
@@ -361,7 +354,6 @@ impl Session for PostgresSession {
     async fn apply_schema(&mut self, change: &TableChange) -> Result<()> {
         let planner = &*self.planner;
         let tx = begin(&mut self.client, &self.kept).await?;
-        let mut changes = Changed::default();
         let applying = async {
             serialize_pipeline(&tx, &self.schema, &self.pipeline).await?;
             serialize(&tx, &self.schema).await?;
@@ -369,8 +361,6 @@ impl Session for PostgresSession {
             let owned = if matches!(change, TableChange::Create { .. }) {
                 let created = created(&tx, planner, &self.pipeline, self.epoch, table).await?;
                 distinct(&tx, planner, table).await?;
-                // A create registers the table, which a conflict with its registration updates.
-                changes.note(TABLES, Change::Update);
                 created
             } else {
                 changed(&tx, planner, &self.pipeline, self.epoch, &table.name).await?
@@ -384,7 +374,7 @@ impl Session for PostgresSession {
         };
         if let Err(error) = applying.await {
             let refused = refused_by(tx);
-            return Err(self.told(refused, &changes, error).await);
+            return Err(self.told(refused, error).await);
         }
         tx.commit()
             .await
@@ -398,13 +388,18 @@ impl Session for PostgresSession {
             generation: table.generation,
             merge: table.merge.clone(),
         };
-        let mut changes = Changed::default();
         let readying = async {
             serialize_pipeline(&tx, &self.schema, &self.pipeline).await?;
             serialize(&tx, &self.schema).await?;
-            let session = (&*self.schema, &self.pipeline, self.epoch);
-            let table_owner = writer::ready(&tx, &self.planner, session, table, &mut changes);
-            let table_owner = table_owner.await?;
+            let table_owner = writer::ready(
+                &tx,
+                &self.planner,
+                &self.schema,
+                &self.pipeline,
+                self.epoch,
+                table,
+            )
+            .await?;
             if self.indexed.contains(&indexed) {
                 return Ok(());
             }
@@ -412,7 +407,7 @@ impl Session for PostgresSession {
         };
         if let Err(error) = readying.await {
             let refused = refused_by(tx);
-            return Err(self.told(refused, &changes, error).await);
+            return Err(self.told(refused, error).await);
         }
         tx.commit()
             .await
@@ -430,21 +425,14 @@ impl Session for PostgresSession {
 
     async fn discard_staged(&mut self) -> Result<()> {
         let tx = begin(&mut self.client, &self.kept).await?;
-        let mut changes = Changed::default();
         let discarded = async {
             serialize_pipeline(&tx, &self.schema, &self.pipeline).await?;
             serialize(&tx, &self.schema).await?;
-            discard(
-                &tx,
-                &self.planner,
-                (&self.pipeline, self.epoch),
-                &mut changes,
-            )
-            .await
+            discard(&tx, &self.planner, &self.pipeline, self.epoch).await
         };
         if let Err(error) = discarded.await {
             let refused = refused_by(tx);
-            return Err(self.told(refused, &changes, error).await);
+            return Err(self.told(refused, error).await);
         }
         tx.commit().await.map_err(failed("discarding staging"))
     }
@@ -453,29 +441,27 @@ impl Session for PostgresSession {
         let (planner, pipeline, epoch) = (&*self.planner, &self.pipeline, self.epoch);
         let noted = self.written.of(&meta.segments);
         let tx = begin(&mut self.client, &self.kept).await?;
-        let mut changes = Changed::default();
         let applied = committed(
             &tx,
             planner,
             (&self.schema, pipeline, epoch),
             (meta, &noted),
-            &mut changes,
         );
-        let (receipt, gone) = match applied.await {
+        let (receipt, changed) = match applied.await {
             Ok(applied) => applied,
             Err(error) => {
                 let refused = refused_by(tx);
-                return Err(self.told(refused, &changes, error).await);
+                return Err(self.told(refused, error).await);
             }
         };
         tx.commit().await.map_err(failed("committing"))?;
         // A commit answered as landed publishes nothing, so its segments' columns stay noted.
-        if let Some(gone) = gone {
+        if let Some(changed) = changed {
             for segments in [&meta.segments, &meta.abandoned] {
                 self.written.forget(segments);
             }
             self.indexed
-                .retain(|indexed| !gone.iter().any(|name| **name == *indexed.name));
+                .retain(|indexed| !changed.iter().any(|gone| **gone == *indexed.name));
         }
         Ok(receipt)
     }

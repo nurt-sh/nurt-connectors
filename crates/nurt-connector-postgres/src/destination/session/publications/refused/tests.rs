@@ -3,18 +3,20 @@ use std::time::UNIX_EPOCH;
 use nurt_connector::sqlgen::SqlPlanner;
 use nurt_connector::{CommitKey, Epoch, PipelineId, Receipt, SegmentId, SegmentSet, StateChange};
 
-use super::super::super::names::{EPOCHS, SEGMENTS, STATE};
 use super::{Change, Changed, changed_by};
 use crate::destination::dialect::Postgres;
 
 /// The table `sql` changes and how, as [`changed_by`] reads it.
-fn read(sql: &str) -> Option<(String, Change)> {
+fn read(sql: &str) -> Option<Changed> {
     changed_by(Postgres::default(), sql)
 }
 
 /// `table` and `change`, as [`changed_by`] answers them.
-fn made(table: &str, change: Change) -> (String, Change) {
-    (table.to_owned(), change)
+fn made(table: &str, change: Change) -> Changed {
+    Changed {
+        table: table.to_owned(),
+        change,
+    }
 }
 
 #[test]
@@ -63,23 +65,17 @@ fn a_statement_that_deletes_and_updates_nothing_reads_as_none() {
         "INSERT INTO _nurt_owners (name, pipeline) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING",
         // A column whose name holds the words of an update.
         "INSERT INTO \"t\" (\"a ON CONFLICT (\", \") DO UPDATE SET \") SELECT 1, 2",
-        // A name that does not end where the statement's next word starts, or a quote not closed.
+        // A name that does not end where the statement's next word starts, a quote not closed,
+        // and no name at all.
         "DELETE FROM \"t\"x",
         "DELETE FROM \"t",
+        "DELETE FROM  x",
+        "UPDATE ONLY x SET y = 1",
         "SELECT 1 FROM \"t\" FOR UPDATE",
         "ANALYZE \"_nurt_staging__t\"",
     ] {
         assert_eq!(read(sql), None, "{sql}");
     }
-}
-
-#[test]
-fn a_change_is_told_only_where_the_transaction_noted_it() {
-    let mut changed = Changed::default();
-    changed.note("t", Change::Delete);
-    assert!(changed.holds(&("t".to_owned(), Change::Delete)));
-    assert!(!changed.holds(&("t".to_owned(), Change::Update)));
-    assert!(!changed.holds(&("t2".to_owned(), Change::Delete)));
 }
 
 #[test]
@@ -99,19 +95,19 @@ fn what_a_commit_and_an_open_change_in_the_catalog_is_read_from_their_statements
         .forget(&pipeline, epoch, &segments)
         .expect("a statement");
     let mut statements = vec![
-        (forget, Some(made(SEGMENTS, Change::Delete))),
+        (forget, Some(made("_nurt_segments", Change::Delete))),
         (
             planner.land(&pipeline, &receipt),
-            Some(made(EPOCHS, Change::Update)),
+            Some(made("_nurt_epochs", Change::Update)),
         ),
     ];
     let deleted = [StateChange::Delete("k".to_owned())];
     for statement in planner.state_changes(&pipeline, &deleted) {
-        statements.push((statement, Some(made(STATE, Change::Delete))));
+        statements.push((statement, Some(made("_nurt_state", Change::Delete))));
     }
     // An open writes its fence row where it is missing, which a conflict leaves, then updates it.
     let opened = planner.open(&pipeline);
-    let reads = [None, Some(made(EPOCHS, Change::Update))];
+    let reads = [None, Some(made("_nurt_epochs", Change::Update))];
     assert_eq!(opened.len(), reads.len());
     statements.extend(opened.into_iter().zip(reads));
     for (statement, change) in statements {
