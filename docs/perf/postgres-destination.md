@@ -19,11 +19,11 @@ three rounds.
 | Case | Time a run | Share of its baseline | What it means |
 |---|---|---|---|
 | `append/1000000/once` | 3.120 s | 27 % of a bare `COPY` | Staging writes each row twice, deletes it once and indexes it on the way, so an append moves about a quarter of what `COPY` moves |
-| `append/1000000/10000` | 4.559 s | 19 % | A hundred commits cost 1.4 s more than one, most of it two `COMMIT`s a cycle that each wait for the disk |
+| `append/1000000/10000` | 4.559 s | 19 % | A hundred commits cost 1.4 s more than one: each cycle waits twice for the disk, about 6 ms a `COMMIT` by a profile of earlier code |
 | `merge/1000000` | 6.353 s | 82 % of an upsert | A merge costs about what Postgres's own upsert costs |
 | `changes/1000/hard`, `/soft` | 0.101 s, 0.114 s | | A thousand changes commit into a million rows in a tenth of a second |
 | `parallel/pipelines/4` | 1.573 s | 21 % of four `COPY`s | Four pipelines at once move 636 k rows a second, the most of any case; one pipeline is bounded near 0.8 M by its one commit |
-| `append/1000000/10000` behind 3.5 ms a round trip | 10.003 s | | Each cycle of a flush and a commit pays about 55 ms more, 42 ms of it its 12 round trips |
+| `append/1000000/10000` behind 3.5 ms a round trip | 10.003 s | | The run pays 5.5 s more, at most 55 ms a cycle of a flush and a commit, whose 12 round trips are 42 ms of it |
 
 Both appends miss the plan's bar of half a bare `COPY`; [Limits and open
 questions](#limits-and-open-questions) says why, and what is open. The destination at main gives
@@ -111,10 +111,10 @@ What the destination does, as far as it bears on time. The
   the engine at `bbf19fcfa`, measured on 2026-12-05. The profiles of
   [Where the time goes](#where-the-time-goes) are of `264aa99`, the engine at `d1ef9c1ca`, as that
   section says. The system above is main's. Against `c48f2c1`, main gives each table it creates
-  its replica identity, and its open reads the tables without one; its engine, at `3d41d961c`,
-  differs from `bbf19fcfa` in giving tables an identity, and in its tests and docs. A flush and a
-  commit send the same statements, in the same round trips, at both. Nothing here measures main's
-  code.
+  its replica identity, and its opens, a session's and a table writer's, differ in what they read
+  of identities and publications; its engine, at `3d41d961c`, differs from `bbf19fcfa` in giving
+  tables an identity, and in its tests and docs. A flush and a commit send the same statements,
+  in the same round trips, at both. Nothing here measures main's code.
 - **Rows.** The engine's passthrough bench's ten mixed columns, three 64-bit integers, two floats,
   two short strings, a timestamp, a boolean and a 32-bit integer, named, typed and valued as the
   engine's fixtures make them and built through `nurt-testkit`, with the columns the engine adds
@@ -138,8 +138,11 @@ What the destination does, as far as it bears on time. The
   A baseline from its transaction's start to its commit's answer, its client connected, its table
   made and its bytes encoded before its timer starts: the table's creation is milliseconds
   against seconds. The destination's `COPY` carries four more fields a row than the baselines'
-  does. Both reach the server in the clear, as the same role; directly, except in
-  [Behind a network's latency](#behind-a-networks-latency).
+  does. Both reach the server in the clear, as the same role, at the port its container publishes
+  on the loopback; directly, except in [Behind a network's latency](#behind-a-networks-latency).
+  A `pgbench` probe on this machine timed a statement's round trip at 0.026–0.045 ms through
+  Docker's proxy of that port, and 0.012–0.018 ms to the container directly, so a cycle's 12
+  round trips cost well under a millisecond here.
 - **Preparation.** Each case's start is made once a round, then vacuumed and analyzed as the
   server's superuser (`VACUUM ANALYZE` of its database), and each run loads into a copy of it
   (`CREATE DATABASE … TEMPLATE … STRATEGY FILE_COPY`) after a `CHECKPOINT`. The merge's table is
@@ -655,12 +658,12 @@ the medians at 500 µs and with no hold.
     (`crates/nurt-connector/src/sqlgen/tables.rs`) through the default of
     `SqlDialect::create_index` (`crates/nurt-connector/src/sqlgen.rs`), which renders every index
     the planner makes and names no kind. A dialect that overrode it would change them all, so
-    choosing this index's kind needs a hook of its own. Timed apart, by a `COPY` from a file on a
-    server started as the bench's is, the staged rows took 0.87–0.92 s to copy into the staging
-    table without the index and 1.68–1.83 s with it; the `INSERT … SELECT` and `DELETE` that
-    publish them took 0.78–0.89 s and 0.29–0.34 s with it, and 0.73–0.74 s and 0.31 s without. A
-    BRIN index of the same columns cost 0.96–0.99 s at one commit, but vacuum alone summarizes its
-    pages, so a commit's scan reads every page staged since; the append that commits every
+    choosing this index's kind needs a hook of its own. Timed apart, the index about doubles the
+    staging's `COPY` and adds about 0.1 s to the publish's `INSERT … SELECT` (the table of
+    [An append](#an-append)); the `DELETE` that empties staging took 0.29–0.34 s with it and
+    0.31 s without. With a BRIN index of the same columns in its place, the staging's `COPY` took
+    0.96–0.99 s at one commit, but vacuum alone summarizes a BRIN index's pages, so a commit's scan
+    reads every page staged since; the append that commits every
     10 000 rows, which the B-tree serves by finding a commit's rows among those earlier commits
     deleted, was not measured with it. The engine's SQLite record shows the same kind of cost,
     its one-commit append a third slower with the index. Open: measure the many-commit append, and
@@ -694,9 +697,9 @@ the medians at 500 µs and with no hold.
 - **Unexplained rounds.** Round 3's first four cases of [Results](#results) ran 3.2–7.5 % faster
   than their medians, and round 1's `changes/1000/hard` 43 % slower.
 - **Main is not measured.** The figures are of `c48f2c1`. Main gives each table it creates
-  `REPLICA IDENTITY FULL`, which costs nothing at the bench server's `wal_level`, and its open
-  reads the tables without an identity; its engine is `3d41d961c`. No figure here is of that
-  code.
+  `REPLICA IDENTITY FULL`, which costs nothing at the bench server's `wal_level`, and its opens
+  read what bears on identities and publications otherwise; its engine is `3d41d961c`. No figure
+  here is of that code.
 
 ## Reproducing
 
