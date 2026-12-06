@@ -1,6 +1,7 @@
 //! A commit: what it publishes with its state, what it refuses, and the tables it drops.
 
 mod cleared;
+mod counted;
 mod faults;
 mod locks;
 mod merges;

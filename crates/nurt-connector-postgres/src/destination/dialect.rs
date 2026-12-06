@@ -75,6 +75,33 @@ impl Postgres {
                 .collect(),
         }
     }
+
+    /// The query answering 1 where the table `table` of the current schema has what may change
+    /// the rows an insert into it counts, and 0 where it has none: a trigger of a user's that is
+    /// not disabled and fires before each row inserted, which may skip the row, or a rule on
+    /// insert that is not disabled, which may do something else instead.
+    ///
+    /// A trigger that fires after each row, or once a statement, changes no count, and no
+    /// trigger or rule can be made, enabled or disabled while a transaction holds the table
+    /// locked as an insert locks it.
+    pub(crate) fn inserts_otherwise(self, table: &str) -> Statement {
+        // A trigger's type holds a bit for each row, for before and for an insert.
+        Statement {
+            sql: format!(
+                "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_class _nurt_c \
+                 WHERE _nurt_c.relname = {}::pg_catalog.text \
+                 AND _nurt_c.relnamespace = {CURRENT_SCHEMA} \
+                 AND (EXISTS (SELECT 1 FROM pg_catalog.pg_trigger _nurt_t \
+                 WHERE _nurt_t.tgrelid = _nurt_c.oid AND NOT _nurt_t.tgisinternal \
+                 AND _nurt_t.tgenabled <> 'D' AND (_nurt_t.tgtype & 7) = 7) \
+                 OR EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite _nurt_r \
+                 WHERE _nurt_r.ev_class = _nurt_c.oid AND _nurt_r.ev_type = '3' \
+                 AND _nurt_r.ev_enabled <> 'D'))) THEN 1 ELSE 0 END",
+                self.placeholder(1)
+            ),
+            params: vec![SqlValue::Text(table.to_owned())],
+        }
+    }
 }
 
 /// Which of a table's columns, `_nurt_a`, of the tables `_nurt_c`, a query of its columns

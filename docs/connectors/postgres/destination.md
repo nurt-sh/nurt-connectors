@@ -261,6 +261,26 @@ widen of a large table needs `timeouts.statement`, and the engine's `connector_w
 (`EngineConfig::connector_wait`, 30 minutes by default), raised past how long it takes, or it is
 cancelled and tried again from its start. Give a pipeline with large tables a schema of its own.
 
+## Commits
+
+A commit publishes every table its segments staged rows of, in one transaction with its state and
+its receipt, then removes from staging what it published and what its abandoned segments staged.
+Before it lands, it checks the rows its statements changed against the rows its segments
+recorded as staged:
+
+- **An append's insert** inserts the rows its segments staged. Where a row was deleted from its
+  staging table behind the destination, or one added there as the commit's own, it inserts
+  another count, and the commit is refused as an `Internal` error naming the table and both
+  counts. It lands nothing, and no try of it in place finds a row its staging lost, so the run
+  ends; the next run discards that staging and stages the rows again. A trigger of the table that
+  fires before each row an insert inserts may skip the row, and a rule on its inserts may do
+  something else instead, so where the table has either, not disabled, the count is not checked.
+  The commit reads that in its transaction once its insert holds the table, when no trigger or
+  rule of the table can be made, enabled or disabled until the commit ends.
+- **Each delete from staging** deletes the rows the segments it clears recorded, a generation of
+  the table at a time; another count is the same `Internal` error. A change stream's commit
+  deletes the rows it computed into staging apart, unchecked: no segment recorded them.
+
 ## Readers
 
 The destination's role owns the tables it creates, so another role reads them only by a grant.
@@ -459,6 +479,7 @@ certificate and presents none, or one for another name, is refused as `login_fai
 | `Auth` | `login_failed`, `login_method_refused` | Ends the run |
 | `Config` | `permission_denied`, `database_missing`, `schema_missing`, `server_encoding_unsupported`, `tls_untrusted`, `tls_unavailable`, `tls_handshake_failed`, `table_name_clash`, `table_has_dependents`, `search_path_overridden`, `publication_needs_identity`, the configuration's codes above | Ends the run |
 | `Data` | `value_refused`, `column_missing`, `limit_exceeded`, and the refused values' codes on the [types](types.md) page | Ends the run |
+| `Internal` | None: a commit whose insert or delete changed another count than its segments recorded ([Commits](#commits)), a bug of the destination's, or a change behind it that no other kind tells | Ends the run |
 
 A destination pointed at a standby, or at a primary that a failover made one, fails `check` and
 every write as `server_read_only`, which the engine retries: a standby that is promoted, or a host
