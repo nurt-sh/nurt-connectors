@@ -330,9 +330,11 @@ async fn a_table_left_without_an_identity_under_a_publication_is_refused_until_i
         (ConnectorErrorKind::Transient, Some(IDENTITY_PENDING)),
         "{refused}"
     );
-    // With the statement that gives it one now, which waits for the lock where an open does not.
+    // Refused by the open itself, before its discard would meet Postgres's refusal, with the
+    // statement that gives it one now, which waits for the lock where an open does not.
     let remedy = "ALTER TABLE \"public\".\"_nurt_staging__events\" REPLICA IDENTITY FULL";
-    for named in ["\"every\"", "_nurt_staging__events", remedy] {
+    let later = "a later open gives them one";
+    for named in ["\"every\"", "_nurt_staging__events", later, remedy] {
         assert!(refused.to_string().contains(named), "{named}: {refused}");
     }
     // What an open gives itself is no refusal of `check`'s.
