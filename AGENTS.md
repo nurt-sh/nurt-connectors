@@ -14,7 +14,12 @@ vocabulary and the definition of done, which `just lint` enforces in part.
 - `just engine <args>` runs the engine's `xtask` from the pinned commit, checked out into
   `target/engine`. That directory is the engine's, not this repository's: do not edit it.
 - Run `just ready` before you push: everything CI runs (`just ci`) and mutation testing of your
-  change.
+  change. A mutant counts as caught only where a test of its code failed. The first failure ends
+  a mutant's tests, and a server that fails, out of shared memory or connections or refusing the
+  testkit's own connections and setup, fails every test after it. So where a mutant's log, or the
+  baseline's, shows such a failure, `just mutants-diff` and `just mutants` fail and name the logs
+  (`untested` in the `justfile`), and the run is not evidence: find the server's cause, and run
+  it again.
 - Integration tests need a container runtime. A test that needs a database skips where none can
   start, unless `NURT_REQUIRE_POSTGRES=1` makes it fail. A test that spawns a binary in the
   sandbox skips where none can be made, unless `NURT_REQUIRE_SANDBOX=1` makes it fail. The check

@@ -16,6 +16,23 @@ mutant_test_limit := '''
     fi
 '''
 
+# What fails a mutation run where the server failed under a mutant's tests: the testkit's own
+# connections or setup refused, or the server out of shared memory or connections. cargo-mutants
+# counts such a mutant caught, though no test of its code may have run: the first failure ends a
+# mutant's tests (nextest's `mutants` profile), and a server that fails, fails every test after.
+# `untested <directory>` names each log, the baseline's or a mutant's, that shows such a failure,
+# and fails where one does
+untested_kills := '''
+    untested() {
+        local logs
+        if logs=$(grep -l -E "connecting to the Postgres server failed|connecting to the database failed|setting up a test database failed|could not resize shared memory segment|out of shared memory|too many clients already|insufficient_resources" "$1"/mutants.out/log/*.log); then
+            echo "the server failed under these runs, so their mutants were never tested:" >&2
+            echo "$logs" >&2
+            return 1
+        fi
+    }
+'''
+
 # List the recipes
 default:
     @just --list
@@ -355,6 +372,7 @@ mutants-diff base="main" jobs="4":
         git diff --no-index --src-prefix=a/ --dst-prefix=b/ /dev/null "$file" >> target/mutants.diff || true
     done
     {{ mutant_test_limit }}
+    {{ untested_kills }}
     source scripts/postgres-server.sh
     failed=0
     for dir in crates/*/; do
@@ -363,6 +381,9 @@ mutants-diff base="main" jobs="4":
         CARGO_INCREMENTAL=1 cargo mutants --package "$crate" \
             --in-diff target/mutants.diff -j {{ jobs }} --output "target/mutants/$crate" \
             -- --profile mutants --no-tests pass || failed=1
+        if [[ -d "target/mutants/$crate/mutants.out/log" ]]; then
+            untested "target/mutants/$crate" || failed=1
+        fi
     done
     exit "$failed"
 
@@ -374,9 +395,13 @@ mutants crate *args:
     set -euo pipefail
     [[ -d "crates/{{ crate }}" ]] || { echo "{{ crate }} is not a crate of this workspace" >&2; exit 2; }
     {{ mutant_test_limit }}
+    {{ untested_kills }}
     source scripts/postgres-server.sh
+    failed=0
     CARGO_INCREMENTAL=1 cargo mutants --package "{{ crate }}" --output "target/mutants/{{ crate }}" {{ args }} \
-        -- --profile mutants --no-tests pass
+        -- --profile mutants --no-tests pass || failed=1
+    untested "target/mutants/{{ crate }}" || failed=1
+    exit "$failed"
 
 # Everything the pull-request workflow runs
 ci: lint pins test bench-check certify shipped examples coverage
