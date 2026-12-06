@@ -115,6 +115,14 @@ async fn a_table_left_without_an_identity_that_another_session_holds_is_told_how
         held.to_string().contains(&remedy("_nurt_staging__t")),
         "{held}"
     );
+    // Run by hand, the statement waits for the lock, and every later reader and writer of the
+    // table queues behind it as it does.
+    for clause in [
+        "after SET lock_timeout = '1s', again until it lands",
+        "every later reader and writer of the table queues behind it as it waits",
+    ] {
+        assert!(held.to_string().contains(clause), "{held}");
+    }
     assert_eq!(identity(&committing, "_nurt_staging__t").await, "d");
     reader.batch_execute("COMMIT").await.expect("the hold ends");
     let pending = refused(committing.commit(&meta).await);
