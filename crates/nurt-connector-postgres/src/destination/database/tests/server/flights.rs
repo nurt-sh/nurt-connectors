@@ -129,4 +129,6 @@ async fn a_value_a_flight_refuses_sends_none_of_it() {
     let error = refused(failed);
     assert_eq!(error.kind(), ConnectorErrorKind::Internal, "{error}");
     assert_eq!(asked, counts(1, 0, 3), "prepared, and run not at all");
+    // The statement whose value was refused is let go, and the statement bound before it is kept.
+    assert_eq!(counted.kept.count(), 1);
 }
