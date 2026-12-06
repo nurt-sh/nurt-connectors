@@ -431,13 +431,20 @@ fn debug_prints_no_part_of_a_connection_string() {
         "user": "canary-user", "timeouts": { "connect": "7s" }
     }));
     let shown = format!("{config:?}");
-    for part in ["canary-host", "6543", "canary-database", "canary-user"] {
+    let parts = ["canary-host", "6543", "canary-database", "canary-user"];
+    for part in parts {
         assert!(!shown.contains(part), "{part} in {shown}");
     }
     assert!(
         shown.starts_with("ConnectionConfig {") && shown.contains("connect: 7s"),
         "{shown}"
     );
+    // The connection it resolves to is shown as a target, and none of its parts.
+    let target = format!("{:?}", config.resolved().expect("a target"));
+    for part in parts {
+        assert!(!target.contains(part), "{part} in {target}");
+    }
+    assert_eq!(target, "Target { .. }");
 }
 
 #[test]
