@@ -363,13 +363,13 @@ const USUAL_OPEN: Counts = Counts {
 };
 
 /// What the same open asks where the schema holds a table without a key that is not the
-/// pipeline's: the usual open's, and the migration's transaction, which reads the tables the
-/// pipeline owns and their witnesses at once, whatever their number, and finds none to give an
-/// identity to.
+/// pipeline's: the usual open's, and the migration's transaction, which reads again the tables
+/// without an identity and the indexes to retire, then the tables the pipeline owns and their
+/// witnesses at once, whatever their number, and finds none to give an identity to.
 const OPEN_BESIDE_A_KEYLESS_TABLE: Counts = Counts {
     trips: 73,
-    statements: 61,
-    parses: 25,
+    statements: 62,
+    parses: 26,
 };
 
 /// What an open of the pipeline `tripping` on `destination` asks of its server, which `proxy`
@@ -425,4 +425,62 @@ async fn an_open_takes_its_round_trips_whatever_keyless_table_the_schema_holds()
     println!("an open: {usual:?}; beside a table without a key: {beside:?}");
     assert_eq!(usual, USUAL_OPEN);
     assert_eq!(beside, OPEN_BESIDE_A_KEYLESS_TABLE);
+}
+
+/// What the usual open asks where the schema holds an index led by a column named as a staging's
+/// pipeline column that is not the pipeline's to drop, as a user's index or another pipeline's
+/// retired one: the usual open's, and the migration's transaction, which reads the names of the
+/// tables the pipeline owns and checks none of them, since the index names none of their
+/// stagings: a round trip and seven statements fewer than the open beside a table without a key,
+/// which checks each.
+const OPEN_BESIDE_AN_INDEX_TO_RETIRE: Counts = Counts {
+    trips: 72,
+    statements: 55,
+    parses: 25,
+};
+
+#[tokio::test]
+async fn an_open_beside_another_index_to_retire_checks_none_of_its_tables() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let proxy = Proxy::before(&database).await;
+    let destination = destination_factory::<PostgresDestination>()
+        .connect(plain(&proxy.database()), ConnectContext::new())
+        .await
+        .expect("a destination");
+    let (_, mut first) = opening(&*destination, &proxy).await;
+    for name in OWNED {
+        let table = TableRef {
+            path: TablePath::new([name]).expect("a table path"),
+            name: name.into(),
+            ..events()
+        };
+        let fields = vec![Field::new("id", LogicalType::Int64, true)];
+        let create = TableChange::Create {
+            table,
+            schema: TableSchema::new(fields).expect("a schema"),
+        };
+        first
+            .session
+            .apply_schema(&create)
+            .await
+            .expect("the table is created");
+    }
+    let (usual, _second) = opening(&*destination, &proxy).await;
+    // A user's table with a key, so it lacks no identity, and an index led by such a column.
+    database
+        .admin()
+        .await
+        .batch_execute(
+            "CREATE TABLE theirs (id bigint PRIMARY KEY, \"_nurt_pipeline\" text); \
+             CREATE INDEX theirs_by_pipeline ON theirs (\"_nurt_pipeline\")",
+        )
+        .await
+        .expect("a table of the user's");
+    let (beside, _third) = opening(&*destination, &proxy).await;
+    println!("an open: {usual:?}; beside an index to retire: {beside:?}");
+    assert_eq!(usual, USUAL_OPEN);
+    assert_eq!(beside, OPEN_BESIDE_AN_INDEX_TO_RETIRE);
 }

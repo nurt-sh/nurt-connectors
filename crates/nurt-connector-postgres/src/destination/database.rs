@@ -32,7 +32,7 @@ use tokio_postgres::{CopyInSink, Row, Transaction};
 use super::dialect::Postgres;
 use crate::connect::{Statements, failed, failed_stale, stale};
 pub(super) use flight::{Answers, Attempt, Flight, Refused};
-pub(super) use simple::{read_simply, recovered, simple};
+pub(super) use simple::{answered_simply, recovered, simple};
 use values::{Bound, Read, bind, refs};
 
 /// A transaction, beside the statements its connection keeps prepared.

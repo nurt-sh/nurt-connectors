@@ -240,6 +240,29 @@ impl SqlDialect for Postgres {
         })
     }
 
+    /// The query of the indexes of the tables of the current schema whose first column is named
+    /// `column`, as rows of each index's name: the catalog alone, so it waits for no lock on a
+    /// table.
+    ///
+    /// It binds nothing, so an open reads it as a simple query beside the tables without an
+    /// identity, in one round trip: `column` is the planner's own name for a staging column,
+    /// which it writes as a quoted literal.
+    fn indexes_led_by(&self, column: &str) -> Option<Statement> {
+        let column = column.replace('\'', "''");
+        Some(Statement {
+            sql: format!(
+                "SELECT _nurt_i.relname::pg_catalog.text FROM pg_catalog.pg_index _nurt_x \
+                 JOIN pg_catalog.pg_class _nurt_i ON _nurt_i.oid = _nurt_x.indexrelid \
+                 JOIN pg_catalog.pg_class _nurt_c ON _nurt_c.oid = _nurt_x.indrelid \
+                 JOIN pg_catalog.pg_attribute _nurt_a ON _nurt_a.attrelid = _nurt_c.oid \
+                 AND _nurt_a.attnum = _nurt_x.indkey[0] \
+                 WHERE _nurt_c.relnamespace = {CURRENT_SCHEMA} \
+                 AND _nurt_a.attname = '{column}' ORDER BY 1"
+            ),
+            params: Vec::new(),
+        })
+    }
+
     fn reserves_table(&self, name: &str) -> bool {
         // Postgres cuts a longer name, so two names may become one. Its own relations are named
         // in lower case, and a quoted name compares as written, so the prefix compares with its

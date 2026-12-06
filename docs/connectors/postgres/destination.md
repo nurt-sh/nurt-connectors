@@ -224,9 +224,15 @@ would pass Postgres's 63 bytes is written as `_nurt_fit_` and a hash of the whol
 
 The destination indexes a staging table by the epoch and segment its rows were staged in,
 `_nurt_segment__…`, while a table appends, and a keyed table and its staging by the key,
-`_nurt_key__…`. A commit deletes from staging what it published and what its abandoned segments
-staged, once every table is published, and a newer session of the pipeline drops what an older
-one staged and never committed. A commit that staged rows into a table that merges
+`_nurt_key__…`. A staging table that also carries the destination's index by pipeline, epoch and
+segment, `_nurt_staged__…`, pays for it on every row staged, and no statement reads it: a
+pipeline's open drops it, by the name the destination gave it for the staging of each of its
+tables, so an index of that name the schema holds on another table, as on a renamed copy of a
+staging, is dropped too. It does so in the short transaction it gives tables their identity in,
+and leaves one whose staging another session holds a lock on to a later open. A commit deletes
+from staging what it published and what its abandoned segments staged, once every table is
+published, and a newer session of the pipeline drops what an older one staged and never
+committed. A commit that staged rows into a table that merges
 first runs `ANALYZE` on the staging tables it publishes from, inside its transaction, so Postgres
 plans the publish from the rows the commit staged, not from statistics taken before they were
 there; it analyzes only the staging of a table its pipeline owns. A table that does not merge is
@@ -370,9 +376,10 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
   every load at every `wal_level`.
 - **A table without its identity is given it at the next open.** A table of the destination's
   with the default identity and no primary key has none until a session of its pipeline opens.
-  The open first reads the tables of the schema without an identity, in one query that waits for
-  no lock; where it finds any, it gives `FULL` to each table of its pipeline that has the default
-  identity and no primary key, and then to
+  The open first reads the tables of the schema without an identity, beside the staged indexes it
+  drops ([Beside each table](#beside-each-table)), in one round trip that waits for no lock;
+  where it finds any, it gives `FULL` to each table of its pipeline that has the default identity
+  and no primary key, and then to
   `_nurt_segments`, in a transaction of its own before the session's, and goes on without
   waiting for any: changing a table's identity takes a lock that waits for every reader of the
   table, as a report's query is, and for every flush, so a table another session holds is left
