@@ -12,7 +12,7 @@ cargo-fuzz = true
 bytes = "1.12.2"
 libfuzzer-sys = "0.4.13"
 nurt-connector-postgres = { path = "../crates/nurt-connector-postgres", features = ["fuzzing"] }
-serde_json = "1.0.151"
+serde_json = "1.0.157"
 
 [[bin]]
 name = "postgres_copy_decode"
