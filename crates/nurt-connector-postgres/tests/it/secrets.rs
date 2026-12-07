@@ -7,10 +7,12 @@
 //! secret, and written out, where nothing knows it is one and nothing scrubs it, so what is found
 //! is what was said. What is read at each boundary: the error, as `Display` and `Debug` down its
 //! causes and as its report in JSON; a run's report in JSON and its events, a line of JSON each;
-//! a certification's report, plain and in JSON; and everything the process traces at every level
+//! a certification's report, plain and in JSON; everything the process traces at every level
 //! and logs, the driver's log among it, from the scan's start to its end, which holds what a host
 //! logs of a spawned connector's standard error: a binary of the tests' own, which panics once
-//! its session is open, is spawned so that its panic, written there, is heard and read.
+//! its session is open, is spawned so that its panic, written there, is heard and read; and every
+//! panic the process's panic hook is shown, a hook installed before any connector's code runs, as
+//! an embedder installs its own, which an in-process connector's panic reaches only scrubbed.
 
 mod panicking;
 mod planted;
@@ -34,7 +36,7 @@ use nurt_testkit::secrets::{forms, leaks};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use self::panicking::Panicking;
+use self::panicking::{Panicking, Telling};
 use self::planted::{Plant, Planted, Scanned};
 use self::sink::{Heard, Watched};
 use super::loads::{generator, within};
@@ -128,6 +130,7 @@ fn in_process(planted: &Planted) -> Host {
         .source::<GeneratorSource>()
         .destination::<PostgresDestination>()
         .destination::<Panicking>()
+        .destination::<Telling>()
         .secret_store(planted.vault())
 }
 
@@ -617,8 +620,49 @@ async fn panicked(planted: &Planted, host: &Host) -> Vec<Said> {
             events.contains(PIPELINE),
             "{boundary}: the scan reads no event"
         );
+        assert_hooked(&said_it);
         said.push(said_it);
     }
+    said
+}
+
+/// Asserts that the process's panic hook, installed first, was shown the panic `said` holds,
+/// which the scan then looks through as it looks through everything said.
+fn assert_hooked(said: &Said) {
+    let hooked = (said.heard.found.iter())
+        .any(|(name, record)| name == "the panic" && record.starts_with("panic "));
+    let boundary = &said.boundary;
+    assert!(
+        hooked,
+        "{boundary}: the scan hears no panic the hook is shown"
+    );
+}
+
+/// A run whose destination panics once its session is open saying the password it was
+/// configured with, planted by reference: the host knows it for a secret, so the panic the
+/// process's panic hook is shown, and the run's error, hold it only scrubbed.
+async fn told_its_password(planted: &Planted, host: &Host) -> Said {
+    let builder = merging(
+        panicking::TELLING_ID,
+        planted.by_fields(Plant::Referenced),
+        100,
+    )
+    .retry(Retry::new().max_attempts(1));
+    let ((outcome, told), heard) = sink::hearing(ran(host, builder, |_| {})).await;
+    let boundary = "a panic saying a secret, in process".to_owned();
+    assert_eq!(outcome.status(), RunStatus::Failed, "{boundary}");
+    let said = Said {
+        boundary,
+        texts: run_texts(&outcome, &told),
+        heard,
+    };
+    let error = said.at("error");
+    assert!(
+        error.contains(panicking::SAID),
+        "{}: {error}",
+        said.boundary
+    );
+    assert_hooked(&said);
     said
 }
 
@@ -738,6 +782,9 @@ fn leaked(said: &[Said], values: &[Scanned]) -> Vec<String> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_secret_leaves_the_connector() {
+    // Before any connector's code runs, so that the hook it installs is wrapped as a host wraps
+    // an embedder's, and is shown an in-process connector's panic as the host shows it.
+    sink::hear_panics();
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
@@ -807,6 +854,7 @@ async fn boundaries(
     said.extend(cut(planted, proxy, in_process).await);
     said.extend(staled(planted, database, in_process).await);
     said.extend(panicked(planted, in_process).await);
+    said.push(told_its_password(planted, in_process).await);
     said.extend(spawned_load(planted, spawned).await);
     said
 }
