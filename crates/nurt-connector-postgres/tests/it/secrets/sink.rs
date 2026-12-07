@@ -1,6 +1,8 @@
-//! What the process traces and logs from the scan's start to its end: every `tracing` event and
-//! span, with each field it records, at every level, and every `log` record, the driver's among
-//! them, each looked through for the values the scan watches as it is said.
+//! What the process traces and logs from the scan's start to its end, each looked through for the
+//! values the scan watches as it is said.
+//!
+//! That is every `tracing` event and span, with each field it records, at every level, every
+//! `log` record, the driver's among them, and every panic the process's panic hook is shown.
 //!
 //! It listens without a pause, so a record said once a boundary's call has returned, as a host
 //! logs what a spawned connector wrote before it exited, is heard with the next boundary, or at
@@ -12,6 +14,7 @@
 
 use std::fmt::{self, Write as _};
 use std::mem;
+use std::panic;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -192,6 +195,22 @@ pub(super) fn install(watched: Vec<Watched>) {
     log::set_logger(&LOGGED).expect("no other logger is the process's");
     log::set_max_level(log::LevelFilter::Trace);
     SINK.listening.store(true, Ordering::Release);
+}
+
+/// Has the sink hear what the process's panic hook is shown, as `panic` and the panic, then call
+/// the hook it replaces.
+///
+/// A host wraps the process's panic hook where it first runs an in-process connector's code in
+/// its guard, so that the hook is shown such a panic only scrubbed of the secrets the connector
+/// was sent; a hook installed after that is shown each panic as it was raised. So this runs
+/// before any connector's code does, the first thing the scan does: nextest runs each test in a
+/// process of its own, so no other test's has run here.
+pub(super) fn hear_panics() {
+    let shown = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        SINK.hear(|text| write!(text, "panic {info}").expect("a string takes what is written"));
+        shown(info);
+    }));
 }
 
 /// `work`, and what the process traced and logged since the last work ended, as it ran among it.
