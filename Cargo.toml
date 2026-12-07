@@ -19,7 +19,7 @@ repository = "https://github.com/nurt-sh/nurt-connectors"
 # which their build holds equal. A change of pin changes every line below, the examples' naming,
 # STYLE.md and the documents' `nurt-sh/nurt/blob/<commit>` links together, in one commit:
 # `just style-check` fails while any of them names another.
-nurt-connector = { git = "https://github.com/nurt-sh/nurt", rev = "02dd9ebd9fad91128e14946cdbf2ecd315868ce5" }           # the connector contract: the traits a connector implements, and `Served`, which serves it
+nurt-connector = { git = "https://github.com/nurt-sh/nurt", rev = "02dd9ebd9fad91128e14946cdbf2ecd315868ce5" }           # the connector contract: the traits a connector implements, `Served`, which serves it, and Arrow, at the version it speaks
 nurt = { git = "https://github.com/nurt-sh/nurt", rev = "02dd9ebd9fad91128e14946cdbf2ecd315868ce5" }                     # the facade, which tests run a pipeline through
 nurt-certify = { git = "https://github.com/nurt-sh/nurt", rev = "02dd9ebd9fad91128e14946cdbf2ecd315868ce5" }             # certification as a library, which each connector's certification tests run
 nurt-host = { git = "https://github.com/nurt-sh/nurt", rev = "02dd9ebd9fad91128e14946cdbf2ecd315868ce5" }                # the host that spawns a connector or reaches it over TLS, for tests
@@ -65,11 +65,6 @@ log = "0.4.35" # the logger the secret scan hears the driver's log with
 criterion = { version = "0.8.2", default-features = false, features = [
   "cargo_bench_support",
 ] } # the benches' runs, timed, and run once each as a test
-
-# What the connector's destination takes batches in.
-arrow-array = { version = "59.2", default-features = false } # the batch a table writer is given, which the SDK's trait names
-arrow-buffer = "59.2"                                        # the 256-bit integers a wide decimal's values are, and the buffers of a column's values
-arrow-schema = "59.2"                                        # the types and fields of a batch's columns, which binary COPY is written from and read into
 
 # What the connector's configuration is built from.
 serde = { version = "1.0.229", features = [

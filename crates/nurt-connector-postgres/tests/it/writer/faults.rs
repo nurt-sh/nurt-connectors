@@ -4,8 +4,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use arrow_array::{Int64Array, StringArray};
 use connectors_testkit::Postgres;
+use nurt_connector::arrow_array::{Int64Array, StringArray};
 use nurt_connector::{ConnectorErrorKind, LogicalType, SegmentId};
 use tokio::time;
 use tokio_postgres::Client;

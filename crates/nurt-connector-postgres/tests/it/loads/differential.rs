@@ -10,8 +10,8 @@ use std::cell::Cell;
 use std::path::Path;
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, BinaryArray, Int8Array, Int64Array, RecordBatch};
 use connectors_testkit::{Database, Postgres};
+use nurt_connector::arrow_array::{ArrayRef, BinaryArray, Int8Array, Int64Array, RecordBatch};
 use nurt_connector::{
     ChangeColumns, ChangeOp, CommitKey, CommitMeta, ConnectContext, ConnectorError,
     DELETED_AT_COLUMN, Deletion, Destination, Field, LogicalType, MergeKey, OP_COLUMN, OpenContext,

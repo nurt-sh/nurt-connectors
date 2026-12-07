@@ -9,7 +9,6 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
-arrow-array = "59.2"
 bytes = "1.12.2"
 libfuzzer-sys = "0.4.13"
 nurt-connector-postgres = { path = "../crates/nurt-connector-postgres", features = ["fuzzing"] }

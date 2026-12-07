@@ -2,15 +2,15 @@
 
 use std::sync::Arc;
 
-use arrow_array::Array as _;
-use arrow_array::types::Int8Type;
-use arrow_array::{
+use bytes::BytesMut;
+use nurt_connector::LogicalType;
+use nurt_connector::arrow_array::Array as _;
+use nurt_connector::arrow_array::types::Int8Type;
+use nurt_connector::arrow_array::{
     ArrayRef, DictionaryArray, Float32Array, Float64Array, Int8Array, Int32Array, Int64Array,
     StringArray, StringViewArray,
 };
-use arrow_schema::{DataType, Field, Schema};
-use bytes::BytesMut;
-use nurt_connector::LogicalType;
+use nurt_connector::arrow_schema::{DataType, Field, Schema};
 use tokio_postgres::Client;
 
 use super::model::{civil_days, first_day};
@@ -228,7 +228,7 @@ fn storable_refuses_what_postgres_does_not_store_of_json() {
 
 #[test]
 fn postgres_calendar_is_stored_to_its_ends() {
-    use arrow_array::{Date32Array, TimestampMicrosecondArray};
+    use nurt_connector::arrow_array::{Date32Array, TimestampMicrosecondArray};
     let runtime = runtime();
     let Some((client, _, _database)) = runtime.block_on(client()) else {
         return;
@@ -252,7 +252,7 @@ fn postgres_calendar_is_stored_to_its_ends() {
 
 #[test]
 fn past_postgres_calendar_nothing_is_stored() {
-    use arrow_array::{Date32Array, TimestampMicrosecondArray};
+    use nurt_connector::arrow_array::{Date32Array, TimestampMicrosecondArray};
     let runtime = runtime();
     let Some((client, _, _database)) = runtime.block_on(client()) else {
         return;
@@ -291,8 +291,8 @@ fn digits(digit: &str, count: usize) -> String {
 
 #[test]
 fn a_numeric_is_stored_to_its_last_digit() {
-    use arrow_array::Decimal256Array;
-    use arrow_buffer::i256;
+    use nurt_connector::arrow_array::Decimal256Array;
+    use nurt_connector::arrow_buffer::i256;
     let runtime = runtime();
     let Some((client, _, _database)) = runtime.block_on(client()) else {
         return;

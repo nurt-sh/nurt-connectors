@@ -7,6 +7,7 @@
 use std::error::Error as _;
 
 use connectors_testkit::Postgres;
+use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::{ConnectorError, ConnectorErrorKind, GenerationId, TableRef};
 use serde_json::json;
 
@@ -491,7 +492,7 @@ async fn a_refusal_whose_tables_cannot_be_read_stays_postgres_s_own() {
 const ALONE: i64 = 10_000;
 
 /// A batch of [`ALONE`] ids and their names, from `first`.
-fn alone(first: i64) -> arrow_array::RecordBatch {
+fn alone(first: i64) -> RecordBatch {
     let ids: Vec<i64> = (first..first + ALONE).collect();
     named(&ids)
 }

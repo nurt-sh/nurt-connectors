@@ -3,14 +3,14 @@
 use std::error::Error;
 use std::sync::Arc;
 
-use arrow_array::ArrayRef;
-use arrow_array::builder::{
+use nurt_connector::arrow_array::ArrayRef;
+use nurt_connector::arrow_array::builder::{
     BinaryBuilder, BooleanBuilder, Date32Builder, Decimal128Builder, Decimal256Builder,
     FixedSizeBinaryBuilder, Float32Builder, Float64Builder, Int16Builder, Int32Builder,
     Int64Builder, StringBuilder, Time64MicrosecondBuilder, TimestampMicrosecondBuilder,
 };
-use arrow_buffer::i256;
-use arrow_schema::DataType;
+use nurt_connector::arrow_buffer::i256;
+use nurt_connector::arrow_schema::DataType;
 use postgres_protocol::types as binary;
 
 use crate::types::numeric::numeric_from_sql;

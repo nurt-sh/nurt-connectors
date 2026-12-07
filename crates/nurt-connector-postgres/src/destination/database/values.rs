@@ -3,8 +3,8 @@
 
 use std::error::Error;
 
-use arrow_buffer::i256;
 use bytes::{BufMut as _, Bytes, BytesMut};
+use nurt_connector::arrow_buffer::i256;
 use nurt_connector::sqlgen::SqlValue;
 use nurt_connector::{ConnectorError, Result};
 use tokio_postgres::types::{FromSql, IsNull, ToSql, Type, to_sql_checked};

@@ -75,15 +75,12 @@ path = "tests/bin/panicking.rs"
 required-features = ["panicking"]
 
 [dependencies]
-arrow-array.workspace = true # the batch a table writer is given
-arrow-buffer.workspace = true # a wide decimal's 256-bit values, and a column's buffers of values
-arrow-schema.workspace = true # a batch's column types and fields
 bytes.workspace = true # a blob's bytes, and the buffer a value is encoded into
 futures-util.workspace = true # the sink a COPY's data is sent into, and the tests' reads out of one
 nurt-connector = { workspace = true, features = [
   "serve",
   "sqlgen",
-] } # `Secret` and `ConnectorError`, the SQL planner whose dialect this crate writes, and `Served`, which the binaries serve the connector through
+] } # `Secret` and `ConnectorError`, the SQL planner whose dialect this crate writes, `Served`, which the binaries serve the connector through, and Arrow, at the version the SDK takes batches in and re-exports
 parking_lot.workspace = true # the pool's idle list
 percent-encoding.workspace = true # a connection string's escaped user, password and database
 postgres-protocol.workspace = true # the binary forms of the types binary COPY carries

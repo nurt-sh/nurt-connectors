@@ -13,11 +13,11 @@ mod jsonb;
 mod tests;
 mod values;
 
-use arrow_array::cast::AsArray as _;
-use arrow_array::{ArrayRef, RecordBatch};
-use arrow_buffer::NullBuffer;
-use arrow_schema::Field;
 use bytes::{BufMut as _, BytesMut};
+use nurt_connector::arrow_array::cast::AsArray as _;
+use nurt_connector::arrow_array::{ArrayRef, RecordBatch};
+use nurt_connector::arrow_buffer::NullBuffer;
+use nurt_connector::arrow_schema::Field;
 use nurt_connector::{ConnectorError, Result};
 
 use super::Native;

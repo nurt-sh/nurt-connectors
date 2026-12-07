@@ -7,10 +7,10 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use arrow_array::{ArrayRef, Int64Array, RecordBatch};
-use arrow_schema::{DataType, Field as ArrowField, Schema};
 use bytes::Bytes;
 use connectors_testkit::{Database, Postgres as Server, Proxy};
+use nurt_connector::arrow_array::{ArrayRef, Int64Array, RecordBatch};
+use nurt_connector::arrow_schema::{DataType, Field as ArrowField, Schema};
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{self, SqlPlanner};
 use nurt_connector::{

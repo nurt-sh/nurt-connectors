@@ -8,14 +8,14 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
-use arrow_array::Array as _;
-use arrow_array::types::Int32Type;
-use arrow_array::{
+use connectors_testkit::{Database, Postgres};
+use nurt_connector::arrow_array::Array as _;
+use nurt_connector::arrow_array::types::Int32Type;
+use nurt_connector::arrow_array::{
     ArrayRef, BinaryArray, DictionaryArray, Int8Array, Int32Array, Int64Array, RecordBatch,
     StringArray,
 };
-use arrow_schema::{Field as ArrowField, Schema};
-use connectors_testkit::{Database, Postgres};
+use nurt_connector::arrow_schema::{Field as ArrowField, Schema};
 use nurt_connector::sqlgen::{self, Column};
 use nurt_connector::{
     ChangeColumns, ChangeOp, ConnectContext, ConnectorError, ConnectorErrorKind, Deletion,

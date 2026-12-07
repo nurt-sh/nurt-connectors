@@ -1,13 +1,15 @@
 //! A column's values as its table's column takes them: which Arrow types it holds, what of
 //! them Postgres stores, and each value's binary form.
 
-use arrow_array::cast::AsArray as _;
-use arrow_array::types::{Date32Type, Decimal128Type, Decimal256Type, Float32Type, Float64Type};
-use arrow_array::{Array, BooleanArray, FixedSizeBinaryArray};
-use arrow_buffer::ScalarBuffer;
-use arrow_schema::DataType;
 use bytes::{BufMut as _, BytesMut};
 use nurt_connector::LogicalType;
+use nurt_connector::arrow_array::cast::AsArray as _;
+use nurt_connector::arrow_array::types::{
+    Date32Type, Decimal128Type, Decimal256Type, Float32Type, Float64Type,
+};
+use nurt_connector::arrow_array::{Array, BooleanArray, FixedSizeBinaryArray};
+use nurt_connector::arrow_buffer::ScalarBuffer;
+use nurt_connector::arrow_schema::DataType;
 use postgres_protocol::types as binary;
 
 use super::Refusal;

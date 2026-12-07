@@ -5,8 +5,8 @@
 
 use std::sync::Arc;
 
-use arrow_array::{BinaryArray, Int8Array, Int32Array, Int64Array, StringArray};
 use connectors_testkit::Postgres;
+use nurt_connector::arrow_array::{BinaryArray, Int8Array, Int32Array, Int64Array, StringArray};
 use nurt_connector::{
     ChangeOp, Field, LogicalType, MergeKey, OpenContext, PipelineId, SchemaVersion, SegmentId,
     TableChange, TableRef,

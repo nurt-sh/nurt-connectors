@@ -30,10 +30,9 @@ faults = [
 ]
 
 [dependencies]
-arrow-array.workspace = true # the batches a probe reads back, which the engine's probe names
 nurt-connector = { workspace = true, features = [
   "testing",
-] } # the probe certification reads a destination through, and the read-back it reads with
+] } # the probe certification reads a destination through, the read-back it reads with, and the batches it reads back, in Arrow as the SDK re-exports it
 nurt-certify.workspace = true # the target certification reaches a connector's binary through, spawned or listening
 nurt-host.workspace = true # the sandbox a spawned binary runs in
 nurt-testkit.workspace = true # the CA and certificates a listening binary serves with, and the guard that ends it with the test

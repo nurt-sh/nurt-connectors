@@ -756,7 +756,6 @@ dependencies = [
 name = "connectors-testkit"
 version = "0.0.0"
 dependencies = [
- "arrow-array",
  "futures-util",
  "nurt-certify",
  "nurt-connector",
@@ -1999,9 +1998,6 @@ dependencies = [
 name = "nurt-connector-postgres"
 version = "0.0.0"
 dependencies = [
- "arrow-array",
- "arrow-buffer",
- "arrow-schema",
  "bytes",
  "connectors-testkit",
  "criterion",

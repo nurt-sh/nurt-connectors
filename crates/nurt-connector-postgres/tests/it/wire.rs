@@ -4,12 +4,12 @@
 
 use std::path::Path;
 
-use arrow_array::RecordBatch;
 use connectors_testkit::{Database, Postgres, certify};
 use nurt_certify::{
     Outcome, Probe, ReadBackProbe, Report, Target, Unprobed, Verdict, certify_destination,
     read_back,
 };
+use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::{BoxFuture, Result, TableRef};
 use serde_json::Value;
 

@@ -3,8 +3,8 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use arrow_array::{Array as _, ArrayRef, Int64Array, RecordBatch, StringArray};
-use arrow_schema::{DataType, Field, Schema};
+use nurt_connector::arrow_array::{Array as _, ArrayRef, Int64Array, RecordBatch, StringArray};
+use nurt_connector::arrow_schema::{DataType, Field, Schema};
 use nurt_connector::{LogicalType, TimeUnit};
 use nurt_testkit::canon;
 use nurt_testkit::drawn::{self, Encoding, Scalar, Shape, values};

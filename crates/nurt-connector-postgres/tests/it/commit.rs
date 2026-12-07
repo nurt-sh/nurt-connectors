@@ -13,10 +13,10 @@ mod widths;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use arrow_array::{ArrayRef, BinaryArray, Int64Array, RecordBatch, StringArray};
-use arrow_schema::{Field as ArrowField, Schema};
 use bytes::Bytes;
 use connectors_testkit::{Database, Postgres};
+use nurt_connector::arrow_array::{ArrayRef, BinaryArray, Int64Array, RecordBatch, StringArray};
+use nurt_connector::arrow_schema::{Field as ArrowField, Schema};
 use nurt_connector::{
     CommitKey, CommitMeta, ConnectContext, ConnectorError, ConnectorErrorKind, Destination, Field,
     GenerationId, LogicalType, MergeKey, OpenContext, OpenedSession, PipelineId, Receipt,

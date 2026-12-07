@@ -2,12 +2,12 @@ mod server;
 
 use std::sync::Arc;
 
-use arrow_array::RecordBatch;
-use arrow_array::cast::AsArray as _;
-use arrow_array::types::Int64Type;
-use arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use bytes::Bytes;
 use futures_util::stream;
+use nurt_connector::arrow_array::RecordBatch;
+use nurt_connector::arrow_array::cast::AsArray as _;
+use nurt_connector::arrow_array::types::Int64Type;
+use nurt_connector::arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::Column;
 use nurt_connector::{SchemaVersion, TablePath};

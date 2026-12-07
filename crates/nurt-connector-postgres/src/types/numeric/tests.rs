@@ -1,5 +1,5 @@
-use arrow_buffer::i256;
 use bytes::BytesMut;
+use nurt_connector::arrow_buffer::i256;
 use proptest::prelude::*;
 
 use super::{numeric_from_sql, numeric_to_sql};

@@ -3,8 +3,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use arrow_array::{ArrayRef, BinaryArray, Int8Array, Int64Array, RecordBatch, StringArray};
 use connectors_testkit::{Database, Postgres as Server};
+use nurt_connector::arrow_array::{
+    ArrayRef, BinaryArray, Int8Array, Int64Array, RecordBatch, StringArray,
+};
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{Clear, SqlPlanner, Statement};
 use nurt_connector::{

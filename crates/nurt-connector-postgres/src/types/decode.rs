@@ -17,9 +17,9 @@ mod tests;
 
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, RecordBatch};
-use arrow_schema::{Field, Schema, SchemaRef};
 use bytes::{Buf as _, Bytes, BytesMut};
+use nurt_connector::arrow_array::{ArrayRef, RecordBatch};
+use nurt_connector::arrow_schema::{Field, Schema, SchemaRef};
 use nurt_connector::{ConnectorError, Result};
 
 use super::encode::VALUE_UNREPRESENTABLE;
