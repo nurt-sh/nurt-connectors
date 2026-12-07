@@ -28,6 +28,7 @@ pub(crate) fn purpose() -> Purpose {
         application_name: APPLICATION_NAME,
         search_path: "pg_catalog".to_owned(),
         read_only: true,
+        row_security: false,
     }
 }
 

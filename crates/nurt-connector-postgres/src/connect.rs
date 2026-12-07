@@ -53,6 +53,9 @@ pub(crate) struct Purpose {
     pub search_path: String,
     /// Whether the session's transactions are read only unless they say otherwise.
     pub read_only: bool,
+    /// Whether row-level security may filter what a statement reads; where it may not, the
+    /// session sets `row_security` off, and a statement it would filter is refused.
+    pub row_security: bool,
 }
 
 /// Opens connections one way: TLS, login, then the session's settings.
@@ -372,6 +375,12 @@ fn settings(purpose: &Purpose, timeouts: &Timeouts) -> String {
             .min(u128::from(i32::MAX.unsigned_abs()))
     };
     let read_only = if purpose.read_only { "on" } else { "off" };
+    // Left as the server sets it where a purpose lets row-level security filter its reads.
+    let row_security = if purpose.row_security {
+        ""
+    } else {
+        "; SET row_security TO off"
+    };
     format!(
         "SET search_path TO {schema}; \
          SET application_name TO '{name}'; \
@@ -386,7 +395,7 @@ fn settings(purpose: &Purpose, timeouts: &Timeouts) -> String {
          SET IntervalStyle TO 'iso_8601'; \
          SET extra_float_digits TO 3; \
          SET bytea_output TO 'hex'; \
-         SET jit TO off",
+         SET jit TO off{row_security}",
         schema = quoted(&purpose.search_path),
         name = purpose.application_name.replace('\'', "''"),
         statement = milliseconds(timeouts.statement),

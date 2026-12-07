@@ -140,6 +140,7 @@ fn purpose(schema: &str) -> Purpose {
         application_name: APPLICATION_NAME,
         search_path: schema.to_owned(),
         read_only: false,
+        row_security: true,
     }
 }
 

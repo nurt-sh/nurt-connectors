@@ -5,8 +5,11 @@ use connectors_testkit::Postgres;
 use nurt_connector::{ConnectorErrorKind, SourceConnector};
 use serde_json::json;
 
-use super::super::PostgresSource;
+use tokio_postgres::error::SqlState;
+
 use super::super::catalog::tests::server::config;
+use super::super::{PostgresSource, purpose};
+use crate::connect::Dialer;
 use crate::connect::tests::server::connected;
 use crate::types::LIMIT_EXCEEDED;
 
@@ -53,6 +56,43 @@ async fn a_catalog_past_the_limit_is_refused() {
     .await
     .expect("the engine's limit");
     assert_eq!(source.streams.len(), 3);
+}
+
+/// A source's session reads a table whole or not at all: where row-level security would filter
+/// what it reads, as under a policy added after the source connected, the read is refused.
+#[tokio::test]
+async fn a_read_row_security_would_filter_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let owner = postgres.database().await;
+    owner
+        .execute("CREATE TABLE kept (owner_name text); INSERT INTO kept VALUES ('nobody')")
+        .await;
+    let database = owner.grantee().await;
+    owner
+        .execute(&format!("GRANT SELECT ON kept TO \"{}\"", database.user))
+        .await;
+    let config = config(&database, json!({}));
+    let dialer = Dialer::new(&config.connection).expect("a dialer");
+    let session = dialer.dial(&purpose()).await.expect("a session");
+    let rows = session.query("SELECT * FROM public.kept", &[]).await;
+    assert_eq!(rows.expect("a whole read").len(), 1);
+    owner
+        .execute(
+            "ALTER TABLE kept ENABLE ROW LEVEL SECURITY; \
+             CREATE POLICY mine ON kept USING (owner_name = current_user)",
+        )
+        .await;
+    let refused = session
+        .query("SELECT * FROM public.kept", &[])
+        .await
+        .expect_err("a read the policy would filter");
+    assert_eq!(
+        refused.code(),
+        Some(&SqlState::INSUFFICIENT_PRIVILEGE),
+        "{refused}"
+    );
 }
 
 /// A configuration the connection or the engine refuses is refused before any connection.

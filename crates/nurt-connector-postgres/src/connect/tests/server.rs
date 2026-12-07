@@ -29,6 +29,7 @@ fn purpose(read_only: bool) -> Purpose {
         application_name: "nurt-postgres-destination",
         search_path: "public".to_owned(),
         read_only,
+        row_security: true,
     }
 }
 
