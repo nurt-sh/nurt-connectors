@@ -114,8 +114,15 @@ async fn a_tables_entry_naming_what_is_left_out_says_why() {
         ("public", "_nurt_state", "_nurt_"),
         ("public", "_NURT_Upper", "_nurt_"),
         ("public", "empty", "holds no data"),
-        ("public", "kept", "whose query the role may not run"),
-        ("public", "invoked", "whose query the role may not run"),
+        // The view's owner may not select from the table it reads.
+        (
+            "public",
+            "kept",
+            "its owner, or as the role where it is security_invoker",
+        ),
+        ("public", "kept", "which may not select from one of them"),
+        // The role may not, where the view reads as the role.
+        ("public", "invoked", "which may not select from one of them"),
         ("public", "hidden", "may not select from it"),
         // A view left out for one reason is not run for another, which would say a reason not
         // the first.
@@ -165,7 +172,7 @@ async fn a_view_the_server_refuses_to_run_is_left_out() {
     assert_eq!(names(&tables), [("public", "plain")]);
     for (table, why) in [
         ("broken", "whose query the server refuses: 22012"),
-        ("bound", "as where row security binds the view's owner"),
+        ("bound", "or which row security binds on one"),
         // A table its query names is gone, not the view: the view is left out.
         ("naming", "whose query the server refuses: 42P01"),
     ] {

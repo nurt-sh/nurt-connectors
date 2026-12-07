@@ -161,8 +161,9 @@ pub(super) async fn refused(
         .await
         .map_err(failed("reading a view"))?;
     let why = if code == SqlState::INSUFFICIENT_PRIVILEGE {
-        "it is a view whose query the role may not run, as where row security binds the view's \
-         owner"
+        "it is a view whose query the role may not run: the view reads its tables as its owner, \
+         or as the role where it is security_invoker, which may not select from one of them, or \
+         which row security binds on one"
             .to_owned()
     } else {
         said.to_string()

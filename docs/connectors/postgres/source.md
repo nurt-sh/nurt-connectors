@@ -45,8 +45,10 @@ GRANT SELECT ON ALL TABLES IN SCHEMA sales TO nurt_reader;
   (`42501`), never cut. A role with `BYPASSRLS`, or a table's owner where the table does not
   `FORCE` its row-level security, reads such a table whole.
 - **A view** runs its query with its owner's privileges, or with the role's where it is
-  `security_invoker`: a view whose query the role may not run, as where row security binds the
-  view's owner, is not found, though the role may select from the view.
+  `security_invoker`: a view whose query the role may not run is not found, though the role may
+  select from the view. That is one whose owner, or the role where the view is
+  `security_invoker`, may not select from a table the view reads, or which row security binds on
+  one.
 
 A test of this repository runs the block above on a database whose `PUBLIC` holds no grant, and
 checks that the source refuses an entry of `tables` for `sales.orders` before the last grant, and

@@ -339,7 +339,7 @@ async fn check_fails_where_a_read_could_no_longer_read_whole() {
         (
             format!("CREATE ROLE \"{keeper}\"; ALTER VIEW seen OWNER TO \"{keeper}\""),
             "stream_changed",
-            "as where row security binds the view's owner",
+            "which may not select from one of them",
         ),
         (
             "REFRESH MATERIALIZED VIEW filled WITH NO DATA".to_owned(),
