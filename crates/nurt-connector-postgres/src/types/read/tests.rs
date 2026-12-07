@@ -4,23 +4,55 @@ use std::sync::Arc;
 
 use nurt_connector::{DecimalType, Field, LogicalType, TimeUnit};
 
-use crate::types::{CatalogColumn, Native, Reading, Selected, Special, reading, selected};
+use crate::types::{CatalogColumn, Native, Reading, Selected, Special, Tree, reading, selected};
 
-/// A nullable column `c` of `declared`, its type's `typtype` and `typcategory` as the catalog
-/// states them.
-fn column(declared: &str, typtype: u8, category: u8) -> CatalogColumn {
+/// A nullable column `c` of `declared`, whose resolved type's `typtype` is `typtype`, neither an
+/// array nor holding anything below it.
+fn column(declared: &str, typtype: u8) -> CatalogColumn {
     CatalogColumn {
         name: "c".to_owned(),
         declared: declared.to_owned(),
         typtype,
-        category,
+        array: false,
+        tree: Tree::default(),
         not_null: false,
     }
 }
 
-/// A nullable column `c` of the base type `declared`, of `category`.
-fn base(declared: &str, category: u8) -> CatalogColumn {
-    column(declared, b'b', category)
+/// A nullable column `c` of the base type `declared`.
+fn base(declared: &str) -> CatalogColumn {
+    column(declared, b'b')
+}
+
+/// A nullable column `c` of the array type `declared`, holding no array below its top.
+fn array(declared: &str) -> CatalogColumn {
+    CatalogColumn {
+        array: true,
+        ..base(declared)
+    }
+}
+
+/// A nullable column `c` of the composite type `declared`, holding no array below its top.
+fn composite(declared: &str) -> CatalogColumn {
+    column(declared, b'c')
+}
+
+/// `column`, whose type holds an array below its top.
+fn holding(column: CatalogColumn) -> CatalogColumn {
+    let tree = Tree {
+        nests_array: true,
+        ..column.tree
+    };
+    CatalogColumn { tree, ..column }
+}
+
+/// `column`, whose type holds a type with a function cast to JSON.
+fn casting(column: CatalogColumn) -> CatalogColumn {
+    let tree = Tree {
+        casts_to_json: true,
+        ..column.tree
+    };
+    CatalogColumn { tree, ..column }
 }
 
 fn decimal(precision: u8, scale: u8) -> LogicalType {
@@ -47,7 +79,7 @@ fn reads(
     assert_eq!(reading(column, false), expected, "{}", column.declared);
 }
 
-/// Asserts that `column`, not read as text, lands as its text, read by `::text`.
+/// Asserts that `column`, not read as text, lands as its text, by its type's output function.
 fn reads_as_text(column: &CatalogColumn) {
     reads(column, LogicalType::Utf8, Selected::Text, None);
 }
@@ -56,25 +88,20 @@ fn reads_as_text(column: &CatalogColumn) {
 fn natives_read_as_themselves() {
     use LogicalType as T;
     let natives = [
-        ("boolean", b'B', T::Bool, Native::Boolean),
-        ("smallint", b'N', T::Int16, Native::SmallInt),
-        ("integer", b'N', T::Int32, Native::Integer),
-        ("bigint", b'N', T::Int64, Native::BigInt),
-        ("real", b'N', T::Float32, Native::Real),
-        ("double precision", b'N', T::Float64, Native::Double),
-        ("text", b'S', T::Utf8, Native::Text),
-        ("bytea", b'U', T::Binary, Native::Bytea),
-        ("uuid", b'U', T::Uuid, Native::Uuid),
-        ("json", b'U', T::Json, Native::Json),
-        ("jsonb", b'U', T::Json, Native::Jsonb),
+        ("boolean", T::Bool, Native::Boolean),
+        ("smallint", T::Int16, Native::SmallInt),
+        ("integer", T::Int32, Native::Integer),
+        ("bigint", T::Int64, Native::BigInt),
+        ("real", T::Float32, Native::Real),
+        ("double precision", T::Float64, Native::Double),
+        ("text", T::Utf8, Native::Text),
+        ("bytea", T::Binary, Native::Bytea),
+        ("uuid", T::Uuid, Native::Uuid),
+        ("json", T::Json, Native::Json),
+        ("jsonb", T::Json, Native::Jsonb),
     ];
-    for (declared, category, logical, native) in natives {
-        reads(
-            &base(declared, category),
-            logical,
-            Selected::Native(native),
-            None,
-        );
+    for (declared, logical, native) in natives {
+        reads(&base(declared), logical, Selected::Native(native), None);
     }
 
     // Text of every kind, whose binary form is its text, a `character`'s padding included.
@@ -87,7 +114,7 @@ fn natives_read_as_themselves() {
         "name",
     ] {
         reads(
-            &base(declared, b'S'),
+            &base(declared),
             T::Utf8,
             Selected::Native(Native::Text),
             None,
@@ -95,7 +122,7 @@ fn natives_read_as_themselves() {
     }
 
     // An `oid` is unsigned, so it is read as a `bigint`, which holds every one.
-    reads(&base("oid", b'N'), T::Int64, Selected::BigInt, None);
+    reads(&base("oid"), T::Int64, Selected::BigInt, None);
 }
 
 #[test]
@@ -104,7 +131,7 @@ fn times_read_as_themselves_at_any_precision() {
     // Each value is microseconds, whatever the precision the column rounds it to.
     let micro = TimeUnit::Microsecond;
     for declared in ["time without time zone", "time(0) without time zone"] {
-        let column = base(declared, b'D');
+        let column = base(declared);
         reads(
             &column,
             T::Time(micro),
@@ -114,7 +141,7 @@ fn times_read_as_themselves_at_any_precision() {
     }
     let infinite = Some(Special::Infinite);
     reads(
-        &base("date", b'D'),
+        &base("date"),
         T::Date,
         Selected::Native(Native::Date),
         infinite,
@@ -125,14 +152,14 @@ fn times_read_as_themselves_at_any_precision() {
     ] {
         let timestamp = Selected::Native(Native::Timestamp);
         reads(
-            &base(declared, b'D'),
+            &base(declared),
             T::Timestamp(micro, None),
             timestamp,
             infinite,
         );
     }
     for declared in ["timestamp with time zone", "timestamp(6) with time zone"] {
-        let column = base(declared, b'D');
+        let column = base(declared);
         reads(
             &column,
             utc(),
@@ -147,7 +174,7 @@ fn times_read_as_themselves_at_any_precision() {
         "time(3 without time zone",
         "time(3)  without time zone",
     ] {
-        reads_as_text(&base(declared, b'D'));
+        reads_as_text(&base(declared));
     }
 }
 
@@ -156,7 +183,7 @@ fn numeric_maps_by_its_typmod() {
     for (precision, scale) in [(1, 0), (10, 2), (38, 38), (39, 0), (76, 0), (76, 76)] {
         let declared = format!("numeric({precision},{scale})");
         reads(
-            &base(&declared, b'N'),
+            &base(&declared),
             decimal(precision, scale),
             Selected::Native(Native::Numeric { precision, scale }),
             Some(Special::NotANumber),
@@ -170,19 +197,18 @@ fn numeric_maps_by_its_typmod() {
         "numeric(5,-2)",
         "numeric(3,5)",
     ] {
-        reads_as_text(&base(declared, b'N'));
+        reads_as_text(&base(declared));
     }
 }
 
 #[test]
 fn unconstrained_numeric_reads_as_text() {
-    reads_as_text(&base("numeric", b'N'));
+    reads_as_text(&base("numeric"));
 }
 
 #[test]
 fn money_reads_as_its_number() {
-    let money = base("money", b'N');
-    reads(&money, LogicalType::Utf8, Selected::Number, None);
+    reads(&base("money"), LogicalType::Utf8, Selected::Number, None);
 }
 
 #[test]
@@ -195,90 +221,116 @@ fn arrays_and_composites_read_as_json() {
         "timestamp with time zone[]",
         "pair[]",
     ] {
-        reads(
-            &base(declared, b'A'),
-            LogicalType::Json,
-            Selected::Array,
-            lower,
-        );
+        reads(&array(declared), LogicalType::Json, Selected::Array, lower);
     }
-    let pair = column("pair", b'c', b'C');
-    reads(&pair, LogicalType::Json, Selected::Json, None);
-    // The vectors of the catalog count from 0, so they are read as their text.
+    reads(&composite("pair"), LogicalType::Json, Selected::Json, None);
+    // The vectors of the catalog are arrays that count from 0, so they are read as their text.
     for declared in ["int2vector", "oidvector"] {
-        reads_as_text(&base(declared, b'A'));
+        reads_as_text(&array(declared));
+    }
+    // A type whose name ends as an array's is told by the catalog, never by its name.
+    reads_as_text(&base("integer[]"));
+}
+
+#[test]
+fn an_array_below_the_top_of_a_value_is_refused_where_its_text_shows_bounds() {
+    // An array of composites holding arrays, an array of a domain over an array, and a
+    // composite holding one.
+    let nested = Some(Special::NestedLowerBound);
+    let arrays = [holding(array("holder[]")), holding(array("da[]"))];
+    for column in &arrays {
+        reads(column, LogicalType::Json, Selected::Nested, nested);
+    }
+    let holder = holding(composite("holder"));
+    reads(&holder, LogicalType::Json, Selected::Nested, nested);
+}
+
+#[test]
+fn a_value_holding_a_type_cast_to_json_reads_as_its_text() {
+    // `to_json` would call the cast's function in place of the type's text.
+    let columns = [
+        casting(array("hstore[]")),
+        casting(composite("tagged")),
+        casting(holding(composite("tagged"))),
+    ];
+    for column in &columns {
+        reads_as_text(column);
     }
 }
 
 #[test]
 fn domains_read_as_their_base() {
     // Discovery states a domain as its base type, which it then reads as.
-    let over_numeric = base("numeric(10,2)", b'N');
     let numeric = Selected::Native(Native::Numeric {
         precision: 10,
         scale: 2,
     });
+    let not_a_number = Some(Special::NotANumber);
     reads(
-        &over_numeric,
+        &base("numeric(10,2)"),
         decimal(10, 2),
         numeric,
-        Some(Special::NotANumber),
+        not_a_number,
     );
-    let over_array = base("integer[]", b'A');
     let lower = Some(Special::LowerBound);
-    reads(&over_array, LogicalType::Json, Selected::Array, lower);
+    reads(
+        &array("integer[]"),
+        LogicalType::Json,
+        Selected::Array,
+        lower,
+    );
     // A domain stated as itself is read as its text, which is its base's.
-    reads_as_text(&column("positive", b'd', b'N'));
+    reads_as_text(&column("positive", b'd'));
 }
 
 #[test]
 fn every_other_type_reads_as_its_text() {
     let bases = [
-        ("time with time zone", b'D'),
-        ("time(3) with time zone", b'D'),
-        ("interval", b'T'),
-        ("interval(3)", b'T'),
-        ("interval day to second", b'T'),
-        ("bit(3)", b'V'),
-        ("bit varying(5)", b'V'),
-        ("inet", b'I'),
-        ("cidr", b'I'),
-        ("macaddr", b'U'),
-        ("macaddr8", b'U'),
-        ("point", b'G'),
-        ("line", b'G'),
-        ("lseg", b'G'),
-        ("box", b'G'),
-        ("path", b'G'),
-        ("polygon", b'G'),
-        ("circle", b'G'),
-        ("tsvector", b'U'),
-        ("tsquery", b'U'),
-        ("xml", b'U'),
-        ("pg_lsn", b'U'),
-        ("regclass", b'N'),
-        ("regtype", b'N'),
-        ("\"char\"", b'Z'),
-        ("xid", b'U'),
-        ("xid8", b'U'),
-        ("pg_snapshot", b'U'),
-        ("hstore", b'U'),
-        ("ltree", b'U'),
-        ("citext", b'S'),
-        ("geometry", b'U'),
+        "time with time zone",
+        "time(3) with time zone",
+        "interval",
+        "interval(3)",
+        "interval day to second",
+        "bit(3)",
+        "bit varying(5)",
+        "inet",
+        "cidr",
+        "macaddr",
+        "macaddr8",
+        "point",
+        "line",
+        "lseg",
+        "box",
+        "path",
+        "polygon",
+        "circle",
+        "tsvector",
+        "tsquery",
+        "xml",
+        "pg_lsn",
+        "regclass",
+        "regtype",
+        "\"char\"",
+        "xid",
+        "xid8",
+        "pg_snapshot",
+        "hstore",
+        "ltree",
+        "citext",
+        "geometry",
         // A name `declared` does not take, which another schema's type may bear.
-        ("Integer", b'U'),
-        ("public.integer", b'N'),
+        "Integer",
+        "public.integer",
     ];
-    for (declared, category) in bases {
-        reads_as_text(&base(declared, category));
+    for declared in bases {
+        reads_as_text(&base(declared));
     }
     let others = [
-        column("mood", b'e', b'E'),
-        column("int4range", b'r', b'R'),
-        column("tstzrange", b'r', b'R'),
-        column("int4multirange", b'm', b'R'),
-        column("anyarray", b'p', b'P'),
+        column("mood", b'e'),
+        column("int4range", b'r'),
+        column("tstzrange", b'r'),
+        column("int4multirange", b'm'),
+        column("anyarray", b'p'),
     ];
     for other in &others {
         reads_as_text(other);
@@ -288,16 +340,18 @@ fn every_other_type_reads_as_its_text() {
 #[test]
 fn as_text_reads_any_column_as_text() {
     let columns = [
-        base("integer", b'N'),
-        base("date", b'D'),
-        base("timestamp with time zone", b'D'),
-        base("numeric(10,2)", b'N'),
-        base("numeric", b'N'),
-        base("oid", b'N'),
-        base("json", b'U'),
-        base("integer[]", b'A'),
-        column("pair", b'c', b'C'),
-        column("mood", b'e', b'E'),
+        base("integer"),
+        base("date"),
+        base("timestamp with time zone"),
+        base("numeric(10,2)"),
+        base("numeric"),
+        base("money"),
+        base("oid"),
+        base("json"),
+        array("integer[]"),
+        holding(composite("holder")),
+        composite("pair"),
+        column("mood", b'e'),
     ];
     for column in &columns {
         let expected = Reading {
@@ -307,31 +361,27 @@ fn as_text_reads_any_column_as_text() {
         };
         assert_eq!(reading(column, true), expected, "{}", column.declared);
     }
-    // Text of every kind is read as itself, a `character`'s padding included, which `::text`
-    // would cut.
+    // Text of every kind is read as itself, a `character`'s padding included.
     for declared in ["text", "character(5)", "character varying(3)", "name"] {
         let expected = Reading {
             field: Field::new("c", LogicalType::Utf8, true),
             selected: Selected::Native(Native::Text),
             special: None,
         };
-        assert_eq!(reading(&base(declared, b'S'), true), expected, "{declared}");
+        assert_eq!(reading(&base(declared), true), expected, "{declared}");
     }
-    // A `money` is read as its number either way: its own text follows the server's locale.
-    let money = reading(&base("money", b'N'), true);
-    assert_eq!(money, reading(&base("money", b'N'), false));
 }
 
 #[test]
 fn a_not_null_column_is_not_nullable() {
-    for (declared, category) in [("integer", b'N'), ("interval", b'T'), ("integer[]", b'A')] {
+    for column in [base("integer"), base("interval"), array("integer[]")] {
         for as_text in [false, true] {
             let column = CatalogColumn {
                 not_null: true,
-                ..base(declared, category)
+                ..column.clone()
             };
             let read = reading(&column, as_text);
-            assert!(!read.field.is_nullable(), "{declared}");
+            assert!(!read.field.is_nullable(), "{}", column.declared);
             assert_eq!(read.field.name(), "c");
         }
     }
@@ -340,28 +390,34 @@ fn a_not_null_column_is_not_nullable() {
 #[test]
 fn each_reading_selects_its_expression() {
     let quoted = "\"a\"\"b\"";
+    let text = format!(
+        "CASE WHEN {quoted} IS NOT DISTINCT FROM NULL THEN NULL ELSE format('%s', {quoted}) END"
+    );
+    let nested = holding(composite("holder"));
     let expressions = [
-        (base("integer", b'N'), false, quoted.to_owned()),
-        (base("character(5)", b'S'), true, quoted.to_owned()),
-        (base("oid", b'N'), false, format!("{quoted}::bigint")),
-        (base("interval", b'T'), false, format!("{quoted}::text")),
-        (base("date", b'D'), true, format!("{quoted}::text")),
+        (base("integer"), false, quoted.to_owned()),
+        (base("character(5)"), true, quoted.to_owned()),
+        (base("oid"), false, format!("{quoted}::bigint")),
+        (base("interval"), false, text.clone()),
+        (base("date"), true, text.clone()),
+        (base("money"), true, text),
+        (base("money"), false, format!("{quoted}::numeric::text")),
+        (composite("pair"), false, format!("to_json({quoted})")),
         (
-            base("money", b'N'),
-            false,
-            format!("{quoted}::numeric::text"),
-        ),
-        (
-            column("pair", b'c', b'C'),
-            false,
-            format!("to_json({quoted})"),
-        ),
-        (
-            base("integer[]", b'A'),
+            array("integer[]"),
             false,
             format!(
                 "CASE WHEN array_dims({quoted}) COLLATE \"C\" !~ '^(\\[1:[0-9]+\\])+$' \
-                 THEN to_json(array_dims({quoted})) ELSE to_json({quoted}) END"
+                 THEN '\"\"'::json ELSE to_json({quoted}) END"
+            ),
+        ),
+        (
+            nested,
+            false,
+            format!(
+                "CASE WHEN format('%s', {quoted}) COLLATE \"C\" \
+                 ~ '\\[-?[0-9]+:-?[0-9]+\\](\\[-?[0-9]+:-?[0-9]+\\])*=' \
+                 THEN '\"\"'::json ELSE to_json({quoted}) END"
             ),
         ),
     ];
@@ -381,6 +437,7 @@ fn each_selection_is_read_in_the_binary_form_of_its_type() {
         (Selected::Number, Native::Text),
         (Selected::Json, Native::Json),
         (Selected::Array, Native::Json),
+        (Selected::Nested, Native::Json),
     ];
     for (selected, native) in natives {
         assert_eq!(selected.native(), native, "{selected:?}");
@@ -421,11 +478,13 @@ fn a_native_lands_as_the_logical_type_of_its_arrow_type() {
 
 #[test]
 fn a_reading_is_decoded_into_its_field() {
+    let nested = holding(composite("holder"));
     let columns = [
-        (base("uuid", b'U'), Some(LogicalType::Uuid)),
-        (base("jsonb", b'U'), Some(LogicalType::Json)),
-        (base("integer[]", b'A'), Some(LogicalType::Json)),
-        (base("date", b'D'), None),
+        (base("uuid"), Some(LogicalType::Uuid)),
+        (base("jsonb"), Some(LogicalType::Json)),
+        (array("integer[]"), Some(LogicalType::Json)),
+        (nested, Some(LogicalType::Json)),
+        (base("date"), None),
     ];
     for (column, extension) in columns {
         let read = reading(&column, false);

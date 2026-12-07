@@ -22,12 +22,16 @@ use tokio_postgres::{Client, SimpleQueryMessage};
 use crate::connect::tests::server::connected;
 use crate::types::decode::LIMIT_EXCEEDED;
 use crate::types::encode::VALUE_UNREPRESENTABLE;
-use crate::types::{CatalogColumn, Decoder, Reading, reading, selected};
+use crate::types::{CatalogColumn, Decoder, Reading, Tree, reading, selected};
 
-/// The catalog's view of a column of `t`, named by `$1`, as discovery reads it: its type as
-/// `format_type` prints it, a domain resolved through its bases to the first type that is none,
-/// with the precision the innermost domain gives it, that type's `typtype` and `typcategory`, and
-/// whether the column holds no nulls.
+/// The catalog's view of a column of `t`, named by `$1`, as discovery reads it.
+///
+/// Its type is printed as `format_type` prints it, a domain resolved through its bases to the
+/// first type that is none, with the precision the innermost domain gives it. Beside it come
+/// that type's `typtype`, and whether it is an array. Then two facts about the type's tree, the
+/// types below it through domains' bases, arrays' elements and composites' attributes: whether
+/// an array lies below its top, and whether any type in it has a function cast to `json` or
+/// `jsonb`. Last, whether the column holds no nulls.
 const COLUMN: &str = "\
     WITH RECURSIVE resolved(type, typmod, depth) AS ( \
         SELECT a.atttypid, a.atttypmod, 0 FROM pg_attribute a \
@@ -35,8 +39,30 @@ const COLUMN: &str = "\
         UNION ALL \
         SELECT d.typbasetype, d.typtypmod, r.depth + 1 FROM resolved r \
         JOIN pg_type d ON d.oid = r.type WHERE d.typtype = 'd' \
+    ), \
+    tree(type, nested) AS ( \
+        SELECT a.atttypid, false FROM pg_attribute a \
+        WHERE a.attrelid = 't'::regclass AND a.attname = $1 \
+        UNION ALL \
+        SELECT below.type, tree.nested OR below.deeper FROM tree \
+        JOIN pg_type t ON t.oid = tree.type \
+        CROSS JOIN LATERAL ( \
+            SELECT t.typbasetype, false WHERE t.typtype = 'd' \
+            UNION ALL \
+            SELECT t.typelem, true WHERE t.typelem <> 0 \
+                AND t.typsubscript = 'array_subscript_handler'::regproc \
+            UNION ALL \
+            SELECT e.atttypid, true FROM pg_attribute e WHERE t.typtype = 'c' \
+                AND e.attrelid = t.typrelid AND e.attnum > 0 AND NOT e.attisdropped \
+        ) AS below(type, deeper) \
     ) \
-    SELECT format_type(r.type, r.typmod), b.typtype::text, b.typcategory::text, a.attnotnull \
+    SELECT format_type(r.type, r.typmod), b.typtype::text, \
+        b.typelem <> 0 AND b.typsubscript = 'array_subscript_handler'::regproc, \
+        EXISTS (SELECT 1 FROM tree JOIN pg_type n ON n.oid = tree.type WHERE tree.nested \
+            AND n.typelem <> 0 AND n.typsubscript = 'array_subscript_handler'::regproc), \
+        EXISTS (SELECT 1 FROM tree JOIN pg_cast c ON c.castsource = tree.type \
+            WHERE c.casttarget IN ('json'::regtype, 'jsonb'::regtype) AND c.castmethod = 'f'), \
+        a.attnotnull \
     FROM resolved r JOIN pg_type b ON b.oid = r.type \
     JOIN pg_attribute a ON a.attrelid = 't'::regclass AND a.attname = $1 \
     ORDER BY r.depth DESC LIMIT 1";
@@ -77,16 +103,17 @@ async fn catalog(client: &Client, name: &str) -> CatalogColumn {
         .query_one(COLUMN, &[&name])
         .await
         .expect("the column's type");
-    let byte = |index: usize| {
-        let text: String = row.get(index);
-        text.as_bytes()[0]
-    };
+    let typtype: String = row.get(1);
     CatalogColumn {
         name: name.to_owned(),
         declared: row.get(0),
-        typtype: byte(1),
-        category: byte(2),
-        not_null: row.get(3),
+        typtype: typtype.as_bytes()[0],
+        array: row.get(2),
+        tree: Tree {
+            nests_array: row.get(3),
+            casts_to_json: row.get(4),
+        },
+        not_null: row.get(5),
     }
 }
 
@@ -481,7 +508,7 @@ async fn refused_then_read_as_text(client: &Client, declared: &str, texts: &[&st
     let (reading, as_text) = read(client, true, usize::MAX).await;
     assert_eq!(reading.field.logical_type(), &LogicalType::Utf8);
     let landed = shown(&as_text.expect(declared));
-    assert_eq!(landed, answers(client, "v::text").await, "{declared}");
+    assert_eq!(landed, answers(client, "v").await, "{declared}");
     let expected: Vec<Option<String>> = texts.iter().map(|text| Some((*text).to_owned())).collect();
     assert_eq!(landed[6..], expected, "{declared}");
 }
@@ -571,11 +598,7 @@ const TEXTS: &[Texts] = &[
     ),
     ("bit(3)", &["B'101'"], &["101"]),
     ("bit varying(5)", &["B'1'"], &["1"]),
-    (
-        "inet",
-        &["'10.1.2.3'", "'::1/64'"],
-        &["10.1.2.3/32", "::1/64"],
-    ),
+    ("inet", &["'10.1.2.3'", "'::1/64'"], &["10.1.2.3", "::1/64"]),
     ("cidr", &["'10.0.0.0/8'"], &["10.0.0.0/8"]),
     ("macaddr", &["'08:00:2b:01:02:03'"], &["08:00:2b:01:02:03"]),
     (
@@ -621,20 +644,106 @@ async fn other_types_land_as_their_text() {
         .expect("an enum and a range");
     for &(declared, values, expected) in TEXTS {
         table(&client, declared, values).await;
-        for as_text in [false, true] {
-            let (reading, landed) = read(&client, as_text, usize::MAX).await;
-            assert_eq!(reading.field.logical_type(), &LogicalType::Utf8);
-            let landed = shown(&landed.unwrap_or_else(|error| panic!("{declared}: {error}")));
-            let expected: Vec<Option<String>> = expected
-                .iter()
-                .map(|text| Some((*text).to_owned()))
-                .collect();
-            assert_eq!(landed, expected, "{declared}");
-        }
+        let (reading, landed) = read(&client, false, usize::MAX).await;
+        assert_eq!(reading.field.logical_type(), &LogicalType::Utf8);
+        let landed = shown(&landed.unwrap_or_else(|error| panic!("{declared}: {error}")));
+        assert_eq!(landed, shown_texts(expected), "{declared}");
+        // Read as text, each is what the server prints of it: a money as its locale has it.
+        let output = answers(&client, "v").await;
+        let (_, as_text) = read(&client, true, usize::MAX).await;
+        let as_text = shown(&as_text.unwrap_or_else(|error| panic!("{declared}: {error}")));
+        assert_eq!(as_text, output, "{declared}");
         if declared != "money" {
-            assert_eq!(answers(&client, "v::text").await, shown_texts(expected));
+            assert_eq!(output, shown_texts(expected), "{declared}");
         }
     }
+}
+
+#[tokio::test]
+async fn a_users_casts_change_nothing_read() {
+    let Some((client, _database)) = client().await else {
+        return;
+    };
+    // An enum's own text, and its JSON in an array, before any cast of its own.
+    client
+        .batch_execute(
+            "CREATE TYPE mood AS ENUM ('sad', 'ok'); \
+             CREATE TYPE tagged AS (m mood)",
+        )
+        .await
+        .expect("an enum and a composite of it");
+    let arrays = [
+        ("mood", "'ok'", "ok"),
+        ("mood[]", "ARRAY['ok', 'sad']::mood[]", "[\"ok\",\"sad\"]"),
+        ("tagged", "ROW('ok')", "{\"m\":\"ok\"}"),
+    ];
+    for (declared, value, landed) in arrays {
+        table(&client, declared, &[value]).await;
+        let (_, read_whole) = read(&client, false, usize::MAX).await;
+        let read_whole = shown(&read_whole.expect(declared));
+        assert_eq!(read_whole, [Some(landed.to_owned())], "{declared}");
+    }
+    // A cast to text by a function is not what a read calls: the type's text is its output.
+    client
+        .batch_execute(
+            "CREATE FUNCTION mood_text(mood) RETURNS text LANGUAGE sql \
+                 AS $$ SELECT 'by the cast'::text $$; \
+             CREATE CAST (mood AS text) WITH FUNCTION mood_text(mood); \
+             CREATE FUNCTION mood_json(mood) RETURNS json LANGUAGE sql \
+                 AS $$ SELECT '{\"by\": \"the cast\"}'::json $$; \
+             CREATE CAST (mood AS json) WITH FUNCTION mood_json(mood)",
+        )
+        .await
+        .expect("casts of the enum's own");
+    table(&client, "mood", &["'ok'"]).await;
+    for as_text in [false, true] {
+        let (_, landed) = read(&client, as_text, usize::MAX).await;
+        assert_eq!(shown(&landed.expect("a mood")), [Some("ok".to_owned())]);
+    }
+    assert_eq!(
+        answers(&client, "v::text").await,
+        [Some("by the cast".to_owned())]
+    );
+    // `to_json` would call the cast to JSON for an array's or a composite's moods, so a value
+    // holding one is read as its text.
+    let texts = [
+        ("mood[]", "ARRAY['ok', 'sad']::mood[]", "{ok,sad}"),
+        ("tagged", "ROW('ok')", "(ok)"),
+    ];
+    for (declared, value, text) in texts {
+        table(&client, declared, &[value]).await;
+        let column = catalog(&client, "v").await;
+        assert!(column.tree.casts_to_json, "{declared}");
+        let (reading, landed) = read(&client, false, usize::MAX).await;
+        assert_eq!(reading.field.logical_type(), &LogicalType::Utf8);
+        assert_eq!(shown(&landed.expect(declared)), [Some(text.to_owned())]);
+        let by_the_cast = answers(&client, "to_json(v)").await;
+        assert!(
+            by_the_cast[0]
+                .as_deref()
+                .is_some_and(|json| json.contains("the cast")),
+            "{by_the_cast:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn text_by_its_output_keeps_a_null_and_a_row_of_nulls_apart() {
+    let Some((client, _database)) = client().await else {
+        return;
+    };
+    client
+        .batch_execute("CREATE TYPE pair AS (a integer, b text)")
+        .await
+        .expect("a composite type");
+    table(&client, "pair", &["ROW(NULL, NULL)", "NULL", "ROW(1, '')"]).await;
+    let (_, landed) = read(&client, true, usize::MAX).await;
+    let landed = shown(&landed.expect("pairs as text"));
+    assert_eq!(
+        landed,
+        [Some("(,)".to_owned()), None, Some("(1,\"\")".to_owned())]
+    );
+    assert_eq!(landed, answers(&client, "v").await);
 }
 
 /// `texts`, each a value's text.
@@ -733,19 +842,76 @@ async fn an_array_counted_from_another_bound_is_refused() {
         let text = special.trim_matches('\'');
         refused_then_read_as_text(&client, "integer[]", &[text]).await;
     }
-    // An array inside a composite lands as its elements whatever its bounds, as the guide
-    // says; its text keeps them.
+}
+
+#[tokio::test]
+async fn an_array_below_the_top_of_a_value_counted_from_another_bound_is_refused() {
+    let Some((client, _database)) = client().await else {
+        return;
+    };
     client
-        .batch_execute("CREATE TYPE holder AS (a integer[])")
+        .batch_execute(
+            "CREATE TYPE holder AS (a integer[]); \
+             CREATE TYPE outer_holder AS (h holder); \
+             CREATE TYPE labelled AS (label text, a integer[]); \
+             CREATE DOMAIN da AS integer[]",
+        )
         .await
-        .expect("a composite type");
-    table(&client, "holder", &["ROW('[0:1]={1,2}'::integer[])"]).await;
+        .expect("types holding arrays");
+    // An array in a composite, in a composite in a composite, in an array of composites, and an
+    // array of a domain over an array: each is refused where any array in it is counted from
+    // another bound, and read as text by `as_text`, which keeps the bounds.
+    let nested = [
+        (
+            "holder",
+            "ROW('{1}'::integer[])",
+            "ROW('[0:1]={1,2}'::integer[])",
+            "(\"[0:1]={1,2}\")",
+        ),
+        (
+            "outer_holder",
+            "ROW(ROW('{1}'::integer[]))",
+            "ROW(ROW('[0:1]={1,2}'::integer[]))",
+            "(\"(\"\"[0:1]={1,2}\"\")\")",
+        ),
+        (
+            "holder[]",
+            "ARRAY[ROW('{1}'::integer[])::holder]",
+            "ARRAY[ROW('{1}'::integer[])::holder, ROW('[0:1]={1,2}'::integer[])::holder]",
+            "{\"({1})\",\"(\\\"[0:1]={1,2}\\\")\"}",
+        ),
+        (
+            "da[]",
+            "ARRAY['{1}'::da]",
+            "ARRAY['[0:1]={1,2}'::da, '{3}'::da]",
+            "{\"[0:1]={1,2}\",\"{3}\"}",
+        ),
+    ];
+    for (declared, ordinary, special, text) in nested {
+        table(&client, declared, &after_six(ordinary, special)).await;
+        let column = catalog(&client, "v").await;
+        assert!(column.tree.nests_array, "{declared}");
+        refused_then_read_as_text(&client, declared, &[text]).await;
+        let (_, refused) = read(&client, false, usize::MAX).await;
+        let message = refused.expect_err(declared).to_string();
+        assert!(message.contains("or text written as one"), "{message}");
+    }
+    // Counted from 1, each lands as JSON.
+    table(
+        &client,
+        "holder[]",
+        &["ARRAY[ROW('{1,2}'::integer[])::holder]"],
+    )
+    .await;
     let (_, landed) = read(&client, false, usize::MAX).await;
-    let landed = shown(&landed.expect("a composite"));
-    assert_eq!(landed, [Some("{\"a\":[1,2]}".to_owned())]);
-    let (_, as_text) = read(&client, true, usize::MAX).await;
-    let as_text = shown(&as_text.expect("a composite's text"));
-    assert_eq!(as_text, [Some("(\"[0:1]={1,2}\")".to_owned())]);
+    let landed = shown(&landed.expect("an array of holders"));
+    assert_eq!(landed, [Some("[{\"a\":[1,2]}]".to_owned())]);
+    // Text that reads as an array counted from another bound is refused as well: a refusal,
+    // never a change.
+    table(&client, "labelled", &["ROW('[0:1]={', '{1}'::integer[])"]).await;
+    let (_, refused) = read(&client, false, usize::MAX).await;
+    let refused = refused.expect_err("text written as an array's bounds");
+    assert_eq!(refused.code(), Some(VALUE_UNREPRESENTABLE));
 }
 
 #[tokio::test]
@@ -756,7 +922,7 @@ async fn the_catalogs_vectors_count_from_zero_and_land_as_their_text() {
     for declared in ["int2vector", "oidvector"] {
         table(&client, declared, &["'1 2'"]).await;
         let column = catalog(&client, "v").await;
-        assert_eq!(column.category, b'A', "{declared}");
+        assert!(column.array, "{declared}");
         let lower = answers(&client, "array_lower(v, 1)").await;
         assert_eq!(lower, [Some("0".to_owned())], "{declared}");
         let (_, landed) = read(&client, false, usize::MAX).await;
@@ -862,6 +1028,28 @@ async fn types_of_extensions_land_as_their_text() {
     }
     // The testkit's images are Postgres's own, which build its contrib extensions and no others.
     assert_eq!(ran, ["hstore", "ltree", "citext"]);
+}
+
+#[tokio::test]
+async fn an_array_of_an_extensions_type_cast_to_json_lands_as_its_text() {
+    let Some((client, database)) = client().await else {
+        return;
+    };
+    database
+        .admin()
+        .await
+        .batch_execute("CREATE EXTENSION IF NOT EXISTS hstore")
+        .await
+        .expect("hstore, which Postgres's images build");
+    // `hstore` has a function cast to `json`, which `to_json` would call for an array's
+    // elements, so an array of it is read as its text.
+    table(&client, "hstore[]", &["ARRAY['a=>1'::hstore]"]).await;
+    let column = catalog(&client, "v").await;
+    assert!(column.tree.casts_to_json);
+    let (reading, landed) = read(&client, false, usize::MAX).await;
+    assert_eq!(reading.field.logical_type(), &LogicalType::Utf8);
+    let landed = shown(&landed.expect("hstores"));
+    assert_eq!(landed, answers(&client, "v").await);
 }
 
 /// A mebibyte.
