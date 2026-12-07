@@ -7,22 +7,38 @@
 mod tests;
 
 use arrow_array::RecordBatch;
-use arrow_schema::Field;
+use arrow_array::cast::AsArray as _;
+use arrow_schema::DataType;
 use bytes::Bytes;
 use nurt_connector::ConnectorError;
 
 use crate::ConnectionConfig;
 use crate::connect::login::{Allowed, Follower, Method, Progress, Stop};
-use crate::types::{self, BatchLimits, Column, Special};
+use crate::types::{self, BatchLimits, CatalogColumn, Tree, reading};
 
-/// A column type Postgres stores, as `format_type` prints it.
-#[derive(Clone, Copy, Debug)]
-pub struct Native(types::Native);
+/// A column as a source reads it: of a base type `format_type` names, or an array of one.
+#[derive(Clone, Debug)]
+pub struct Column(types::Reading);
 
-impl Native {
-    /// The type `text` names, such as `bigint` or `numeric(20,4)`; none for any other text.
-    pub fn declared(text: &str) -> Option<Self> {
-        types::declared(text).map(Self)
+impl Column {
+    /// A column of the base type `declared`, such as `bigint` or `numeric(20,4)`, as a source
+    /// reads one, or of an array of it where `array`: any other text names a type read as its
+    /// text.
+    pub fn read(declared: &str, array: bool) -> Self {
+        let declared = if array {
+            format!("{declared}[]")
+        } else {
+            declared.to_owned()
+        };
+        let column = CatalogColumn {
+            name: String::new(),
+            declared,
+            typtype: b'b',
+            array,
+            tree: Tree::default(),
+            not_null: false,
+        };
+        Self(reading(&column, false))
     }
 }
 
@@ -34,30 +50,18 @@ impl Decoder {
     /// A decoder of tuples of `columns`, into batches of at most `rows` rows whose values take at
     /// most `bytes` bytes.
     ///
-    /// It refuses special values as a source's read does: a date's or a timestamp's infinities,
-    /// a numeric's `NaN` and infinities, and a `json` value that is a string, as an array whose
-    /// lower bound is not 1 is read. It names a refused row by its `text` columns, as a read
-    /// names one by its key.
-    pub fn new(columns: &[Native], rows: usize, bytes: usize) -> Self {
+    /// It refuses the special values a source's read refuses, and names a refused row by its
+    /// columns read as text, as a read names one by its key.
+    pub fn new(columns: &[Column], rows: usize, bytes: usize) -> Self {
         let mut read = Vec::with_capacity(columns.len());
         let mut key = Vec::new();
-        for (index, Native(native)) in columns.iter().enumerate() {
-            let special = match native {
-                types::Native::Date | types::Native::Timestamp | types::Native::TimestampTz => {
-                    Some(Special::OutOfRange)
-                }
-                types::Native::Numeric { .. } => Some(Special::NotANumber),
-                types::Native::Json => Some(Special::LowerBound),
-                _ => None,
-            };
-            if *native == types::Native::Text {
+        for (index, Column(reading)) in columns.iter().enumerate() {
+            let mut column: types::Column = reading.column();
+            column.field = column.field.with_name(format!("c{index}"));
+            if column.native == types::Native::Text {
                 key.push(index);
             }
-            read.push(Column {
-                field: Field::new(format!("c{index}"), native.data_type(), true),
-                native: *native,
-                special,
-            });
+            read.push(column);
         }
         Self(types::Decoder::new(read, BatchLimits { rows, bytes }, key))
     }
@@ -72,6 +76,36 @@ impl Decoder {
     pub fn finish(self) -> Result<Option<RecordBatch>, ConnectorError> {
         self.0.finish()
     }
+}
+
+/// The bytes the values of `batch` take, as a decoder counts them toward its limit: a value of
+/// text or bytes its bytes and the four of its offset, and any other value, or a null, the width
+/// of its slot, a boolean one.
+///
+/// # Panics
+///
+/// Where `batch` holds a column of a type no decoder reads into.
+pub fn bytes_held(batch: &RecordBatch) -> usize {
+    let mut bytes = 0;
+    for column in batch.columns() {
+        let rows = column.len();
+        let values = match column.data_type() {
+            // A decoder's arrays are its builders' whole buffers, never slices of them.
+            DataType::Utf8 => column.as_string::<i32>().value_data().len(),
+            DataType::Binary => column.as_binary::<i32>().value_data().len(),
+            _ => 0,
+        };
+        let width = match column.data_type() {
+            DataType::Utf8 | DataType::Binary => 4,
+            DataType::Boolean => 1,
+            DataType::FixedSizeBinary(width) => usize::try_from(*width).expect("a width"),
+            other => other
+                .primitive_width()
+                .expect("a column a decoder reads into"),
+        };
+        bytes += values + width * rows;
+    }
+    bytes
 }
 
 /// Resolves `config` to the connection it names, which is not shown: only whether it does.

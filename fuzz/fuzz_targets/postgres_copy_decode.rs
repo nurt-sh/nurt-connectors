@@ -1,16 +1,19 @@
 //! Reading any bytes as binary COPY data, cut at any points, for any columns, never panics,
 //! allocates within the input's own size (libFuzzer's `-malloc_limit_mb`, set by `just fuzz`) and
-//! answers only batches that are valid to the last byte of their buffers.
+//! answers only batches that are valid to the last byte of their buffers, whose values take no
+//! more bytes than a batch may hold.
 
 #![forbid(unsafe_code)]
 #![no_main]
 
 use bytes::Bytes;
 use libfuzzer_sys::fuzz_target;
-use nurt_connector_postgres::fuzzing::{Decoder, Native};
+use nurt_connector_postgres::fuzzing::{Column, Decoder, bytes_held};
 
 /// The types of a column a byte draws from, as `format_type` prints them; the last is a numeric,
 /// whose parameters the next two bytes draw.
+///
+/// The byte's high bit draws an array of the type.
 const TYPES: [&str; 15] = [
     "boolean",
     "smallint",
@@ -28,6 +31,9 @@ const TYPES: [&str; 15] = [
     "json",
     "jsonb",
 ];
+
+/// The bit of a column's byte that draws an array of its type.
+const ARRAY: u8 = 0x80;
 
 /// The most columns a table of the input has.
 const COLUMNS: u8 = 6;
@@ -54,20 +60,24 @@ impl Draw<'_> {
     }
 }
 
-fn column(draw: &mut Draw<'_>) -> Option<Native> {
-    let kind = usize::from(draw.byte()?);
-    match TYPES.get(kind % (TYPES.len() + 1)) {
-        Some(text) => Native::declared(text),
+fn column(draw: &mut Draw<'_>) -> Option<Column> {
+    let kind = draw.byte()?;
+    let array = kind & ARRAY != 0;
+    match TYPES.get(usize::from(kind & !ARRAY) % (TYPES.len() + 1)) {
+        Some(text) => Some(Column::read(text, array)),
         None => {
             let precision = 1 + draw.byte()? % 76;
             let scale = draw.byte()? % (precision + 1);
-            Native::declared(&format!("numeric({precision},{scale})"))
+            Some(Column::read(&format!("numeric({precision},{scale})"), array))
         }
     }
 }
 
-/// Checks a batch as its buffers hold it, not as it claims to.
-fn check(batch: &arrow_array::RecordBatch, rows: usize) {
+/// Checks a batch as its buffers hold it, not as it claims to, and its values against the bytes
+/// a batch may hold.
+fn check(batch: &arrow_array::RecordBatch, rows: usize, bytes: usize) {
+    let held = bytes_held(batch);
+    assert!(held <= bytes, "a batch of {held} bytes of values, past {bytes}");
     assert!(
         (1..=rows).contains(&batch.num_rows()),
         "a batch of {} rows",
@@ -82,12 +92,12 @@ fn check(batch: &arrow_array::RecordBatch, rows: usize) {
 }
 
 /// Pushes `chunk`, then empty chunks until no batch is left to answer.
-fn push(decoder: &mut Decoder, chunk: Bytes, rows: usize) -> bool {
+fn push(decoder: &mut Decoder, chunk: Bytes, rows: usize, bytes: usize) -> bool {
     let mut next = decoder.push(chunk);
     loop {
         match next {
             Ok(Some(batch)) => {
-                check(&batch, rows);
+                check(&batch, rows, bytes);
                 next = decoder.push(Bytes::new());
             }
             Ok(None) => return true,
@@ -129,12 +139,12 @@ fuzz_target!(|input: &[u8]| {
     let mut decoder = Decoder::new(&columns, rows, bytes);
     let mut from = 0;
     for to in at.into_iter().chain([stream.len()]) {
-        if !push(&mut decoder, stream.slice(from..to), rows) {
+        if !push(&mut decoder, stream.slice(from..to), rows, bytes) {
             return;
         }
         from = to;
     }
     if let Ok(Some(batch)) = decoder.finish() {
-        check(&batch, rows);
+        check(&batch, rows, bytes);
     }
 });

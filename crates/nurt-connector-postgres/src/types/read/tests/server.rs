@@ -1030,8 +1030,11 @@ async fn types_of_extensions_land_as_their_text() {
         assert_eq!(landed, [Some(text.to_owned())], "{declared}");
         ran.push(extension);
     }
-    // The testkit's images are Postgres's own, which build its contrib extensions and no others.
-    assert_eq!(ran, ["hstore", "ltree", "citext"]);
+    // The testkit's images are Postgres's own, which build its contrib extensions: those ran
+    // whatever else a server has.
+    for contrib in ["hstore", "ltree", "citext"] {
+        assert!(ran.contains(&contrib), "{contrib} did not run: {ran:?}");
+    }
 }
 
 #[tokio::test]
