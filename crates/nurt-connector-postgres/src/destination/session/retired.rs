@@ -25,6 +25,7 @@ use nurt_connector::sqlgen::{SqlPlanner, SqlValue};
 
 use super::super::database::{Flight, Tx, query, recovered, simple, text};
 use super::super::dialect::Postgres;
+use super::savepointed;
 use crate::connect::LOCK_TIMEOUT;
 
 /// The savepoint each staging's index is dropped in.
@@ -68,13 +69,12 @@ pub(super) async fn retire(
     }
     let mut left = Vec::new();
     for retirement in planner.retirements(&tables, listed)? {
-        let lock = retirement
-            .lock
-            .map_or_else(String::new, |lock| format!("{}; ", lock.sql));
-        let dropped = format!(
-            "SAVEPOINT {SAVEPOINT}; {lock}{}; RELEASE SAVEPOINT {SAVEPOINT}",
-            retirement.statement.sql
+        let table = (
+            retirement.table.as_str(),
+            "dropping its staging's retired index",
         );
+        let lock = retirement.lock.as_ref();
+        let dropped = savepointed(SAVEPOINT, table, lock, &retirement.statement)?;
         match simple(tx, &dropped, "dropping a staging's retired index").await {
             Ok(()) => {}
             // The statement after the lock holds it, so it never waits: 55P03 is the lock's.
