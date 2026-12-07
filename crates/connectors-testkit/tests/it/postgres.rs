@@ -268,7 +268,7 @@ async fn restart_keeps_the_data() {
 
 #[tokio::test]
 async fn a_database_on_a_tmpfs_fills_it_until_its_tables_move_off() {
-    // Eight MiB, and sixteen thousand rows of a kilobyte each, about twice what fits.
+    // Eight MiB, and 16,000 rows of a kilobyte each, about twice what fits.
     let Some(postgres) = Postgres::on_tmpfs(8 << 20).await else {
         return;
     };

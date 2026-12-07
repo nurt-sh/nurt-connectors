@@ -44,7 +44,7 @@ pub(super) enum Builder {
         /// What every value's magnitude is below: ten to the column's precision.
         bound: i256,
         /// The most bytes a value's binary form takes: eight of header, and two for each
-        /// digit of base ten thousand the precision needs, one more where the point splits one.
+        /// digit of base 10,000 the precision needs, one more where the point splits one.
         longest: usize,
     },
     /// `text` and `json`, whose binary forms are their text.

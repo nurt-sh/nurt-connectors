@@ -2,7 +2,7 @@
 //! commit's `COMMIT`, the server restarted, the server stalled past the statement timeout, the
 //! connector's binary killed, and the disk the tables sit on filled.
 //!
-//! Each test merges [`ROWS`] generated rows with a commit due every ten thousand, injects its
+//! Each test merges [`ROWS`] generated rows with a commit due every 10,000, injects its
 //! fault once the table is created, or lets the load fill the disk, lets the engine's retries or a
 //! second run finish the load, and holds the table to the generator's model, each row once, and
 //! its staging to no row.
@@ -70,7 +70,7 @@ const STALLED_STATEMENT_TIMEOUT: Duration = Duration::from_secs(10);
 /// too busy to keep time.
 const PAST_THE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// A merge of [`ROWS`] generated rows into `destination`, a commit due every ten thousand rows.
+/// A merge of [`ROWS`] generated rows into `destination`, a commit due every 10,000 rows.
 ///
 /// A failed attempt, or a commit answered transiently, is tried again within a quarter of a
 /// second, so a test takes no longer than its fault.
