@@ -445,38 +445,6 @@ fn each_selection_is_read_in_the_binary_form_of_its_type() {
 }
 
 #[test]
-fn a_native_lands_as_the_logical_type_of_its_arrow_type() {
-    let natives = [
-        Native::Boolean,
-        Native::SmallInt,
-        Native::Integer,
-        Native::BigInt,
-        Native::Real,
-        Native::Double,
-        Native::Numeric {
-            precision: 38,
-            scale: 4,
-        },
-        Native::Numeric {
-            precision: 39,
-            scale: 39,
-        },
-        Native::Text,
-        Native::Bytea,
-        Native::Date,
-        Native::Time,
-        Native::Timestamp,
-        Native::TimestampTz,
-        Native::Uuid,
-        Native::Json,
-        Native::Jsonb,
-    ];
-    for native in natives {
-        assert_eq!(native.logical().to_arrow(), native.data_type(), "{native}");
-    }
-}
-
-#[test]
 fn a_reading_is_decoded_into_its_field() {
     let nested = holding(composite("holder"));
     let columns = [

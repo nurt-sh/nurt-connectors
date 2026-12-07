@@ -27,8 +27,9 @@ mod read;
 mod tests;
 
 use std::fmt;
+use std::sync::Arc;
 
-use nurt_connector::{DecimalType, LogicalType};
+use nurt_connector::{DecimalType, LogicalType, TimeUnit};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -200,6 +201,41 @@ impl fmt::Display for Native {
                     .expect("every type without a parameter is in the table");
                 formatter.write_str(name)
             }
+        }
+    }
+}
+
+impl Native {
+    #[cfg_attr(
+        not(any(test, feature = "certify", feature = "fuzzing")),
+        expect(
+            dead_code,
+            reason = "only the read-back, behind `certify`, and the fuzz targets read tables yet"
+        )
+    )]
+    /// The logical type a column of this type lands as, read: the inverse of [`native`], and the
+    /// type whose Arrow type the decoder reads the column into.
+    pub(crate) fn logical(self) -> LogicalType {
+        match self {
+            Self::Boolean => LogicalType::Bool,
+            Self::SmallInt => LogicalType::Int16,
+            Self::Integer => LogicalType::Int32,
+            Self::BigInt => LogicalType::Int64,
+            Self::Real => LogicalType::Float32,
+            Self::Double => LogicalType::Float64,
+            Self::Numeric { precision, scale } => LogicalType::Decimal(
+                DecimalType::new(precision, scale).expect("a numeric of the table is a decimal"),
+            ),
+            Self::Text => LogicalType::Utf8,
+            Self::Bytea => LogicalType::Binary,
+            Self::Date => LogicalType::Date,
+            Self::Time => LogicalType::Time(TimeUnit::Microsecond),
+            Self::Timestamp => LogicalType::Timestamp(TimeUnit::Microsecond, None),
+            Self::TimestampTz => {
+                LogicalType::Timestamp(TimeUnit::Microsecond, Some(Arc::from("UTC")))
+            }
+            Self::Uuid => LogicalType::Uuid,
+            Self::Json | Self::Jsonb => LogicalType::Json,
         }
     }
 }
