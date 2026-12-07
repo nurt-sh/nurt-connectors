@@ -49,13 +49,14 @@ mod refused;
 #[cfg(test)]
 mod tests;
 
-use nurt_connector::sqlgen::{SqlDialect as _, SqlPlanner, SqlValue, Statement, TABLE_PREFIX};
+use nurt_connector::sqlgen::{
+    CATALOG_EPOCHS, CATALOG_TABLES, SqlDialect as _, SqlPlanner, SqlValue, Statement, TABLE_PREFIX,
+};
 use nurt_connector::{ConnectorError, ConnectorErrorKind, PipelineId, Result, TableRef};
 
 use super::super::database::{Tx, integer, query, text};
 use super::super::dialect::{CURRENT_SCHEMA, DEFAULT_IDENTITY, Postgres};
 use super::identities::{Readable, planned};
-use super::names::{EPOCHS, TABLES};
 pub(super) use refused::classified;
 #[cfg(test)]
 pub(in crate::destination) use refused::{Change, Changed, changed_by};
@@ -70,7 +71,7 @@ const IDENTITY_PENDING: &str = "identity_pending";
 /// The catalog tables the destination updates rows of: each pipeline's fence row, at every open
 /// and every commit, and a table's registration, which readying a replaced table's next
 /// generation writes again.
-const UPDATED: [&str; 2] = [EPOCHS, TABLES];
+const UPDATED: [&str; 2] = [CATALOG_EPOCHS, CATALOG_TABLES];
 
 /// Whether the table `_nurt_c` has a replica identity: all of its columns, its primary key where
 /// it takes the default, or the index it names, a key or index Postgres checks at once and that
