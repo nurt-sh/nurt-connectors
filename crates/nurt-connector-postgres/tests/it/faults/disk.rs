@@ -17,7 +17,7 @@ const DISK_FULL: &str = "disk_full";
 /// A load of every row takes 57 MiB: about 165 bytes a row staged and 135 published, keys
 /// included, as the staging table keeps the space of the rows it deleted on a server whose
 /// autovacuum is off. No load fits, however its rows fall into commits; a first commit of up to
-/// about 140 thousand rows does, and lands whole before the disk fills.
+/// about 140,000 rows does, and lands whole before the disk fills.
 const TMPFS: u64 = 40 << 20;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -1,7 +1,7 @@
 //! The round trips, statements and preparations a flush and a commit take, counted by a proxy in
 //! front of the server: what a load of many small commits pays for each, whatever its rows.
 //!
-//! A cycle is that of the bench's case of ten thousand rows a commit: one batch a flush, then a
+//! A cycle is that of the bench's case of 10,000 rows a commit: one batch a flush, then a
 //! commit of what it staged, into a table that appends. The first cycle dials the pool's
 //! connection, which a later one finds idle; every cycle after it repeats what the second does,
 //! and the counts are those of the cycles after the first.

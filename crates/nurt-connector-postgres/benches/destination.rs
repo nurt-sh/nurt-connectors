@@ -1,19 +1,20 @@
 //! The Postgres destination beside bare `COPY`: a million rows appended at one commit and at a
-//! commit every 10k rows, beside one binary `COPY` of the same rows, encoded by the destination's
-//! own encoder, into a plain table in one transaction; a million rows merged by key into a table
-//! of a million, a tenth of them updates, beside `INSERT … ON CONFLICT (id) DO UPDATE` from a
-//! staging table the same `COPY` fills; a thousand changes into a table of a million, its
-//! deletes hard and soft, with no baseline; and a million rows appended in 1, 2, 4 or 8 shares at
-//! once, by as many table writers or pipelines, beside as many bare `COPY`s at once.
+//! commit every 10,000 rows, beside one binary `COPY` of the same rows, encoded by the
+//! destination's own encoder, into a plain table in one transaction; a million rows merged by key
+//! into a table of a million, a tenth of them updates, beside
+//! `INSERT … ON CONFLICT (id) DO UPDATE` from a staging table the same `COPY` fills; a thousand
+//! changes into a table of a million, its deletes hard and soft, with no baseline; and a million
+//! rows appended in 1, 2, 4 or 8 shares at once, by as many table writers or pipelines, beside as
+//! many bare `COPY`s at once.
 //!
 //! The rows are the engine's passthrough bench's ten mixed columns with the columns the engine
 //! adds, built through `nurt-testkit` (`rows`). The destination's own `COPY`, into its staging
 //! table, carries four more fields a row than the baselines' does: the pipeline, epoch, segment and
 //! generation that staged it. The destination is driven through its session as the engine drives
-//! it, so each load commits exactly where it says: each batch a segment, an append's batches of 10k
-//! rows, the merge's of 50k; `once` writes every batch, flushes once and commits once, `10000`
-//! flushes and commits after each batch. A load is timed from its session's open to its last
-//! commit's answer, the table's creation included where it appends, and its parts apart: the
+//! it, so each load commits exactly where it says: each batch a segment, an append's batches of
+//! 10,000 rows, the merge's of 50,000; `once` writes every batch, flushes once and commits once,
+//! `10000` flushes and commits after each batch. A load is timed from its session's open to its
+//! last commit's answer, the table's creation included where it appends, and its parts apart: the
 //! setup, to its table writer's open, its writes and flushes, and its commits, each from its call
 //! to its answer; a baseline from its
 //! transaction's start to its commit's answer, its table made before it, and its bytes encoded once
@@ -45,7 +46,7 @@
 //! # Loading at once
 //!
 //! `parallel/tables/N`, `parallel/writers/N` and `parallel/pipelines/N`, at N = 1, 2, 4 and 8,
-//! each append the million rows every append loads, its hundred batches of 10k rows, in N shares
+//! each append the million rows every append loads, its 100 batches of 10,000 rows, in N shares
 //! at once, committed once a pipeline. Share `k` holds every N-th batch from the `k`-th, as a load
 //! of the engine numbers every partition's segments from a counter they share, so at N = 8 a share
 //! holds 12 or 13 batches. The destination is driven through its API, as the other cases drive

@@ -1,4 +1,4 @@
-//! One load, a merge of ten thousand generated rows, through each placement of the destination,
+//! One load, a merge of 10,000 generated rows, through each placement of the destination,
 //! landing every row once.
 //!
 //! The placements: in process; the shipped binary spawned, in the sandbox granted the network and

@@ -686,7 +686,7 @@ fn a_value_of_a_fixed_width_of_another_length_is_refused_at_its_length() {
 
 #[test]
 fn a_numeric_longer_than_its_precision_allows_is_refused_at_its_length() {
-    // Eight bytes of header and two a digit of base ten thousand: a precision of 5 takes at most
+    // Eight bytes of header and two a digit of base 10,000: a precision of 5 takes at most
     // two of them, and one more where the point splits one, so 14 bytes at most.
     let decimal = || DataType::Decimal128(5, 0);
     for length in [8, 14] {

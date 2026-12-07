@@ -28,7 +28,7 @@ use crate::destination::dialect::Postgres;
 
 /// The rows the table holds before the merge: enough that, taking the staged rows for one, the
 /// planner reads the staging whole for each row the merge replaces, as Postgres 15 and 19 do from
-/// about 50k.
+/// about 50,000.
 const HELD: i64 = 100_000;
 
 /// The rows the merge stages, a tenth of them of keys the table holds.

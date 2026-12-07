@@ -35,7 +35,7 @@ const WRITERS: u16 = 2;
 /// The partitions of each stream, which the engine's writers share.
 const PARTITIONS: u32 = 4;
 
-/// Messages each partition gains a second: a thousand rows a second into each table, some
+/// Messages each partition gains a second: 1,000 rows a second into each table, some
 /// 3.6 million an hour.
 const PER_SECOND: u64 = 250;
 

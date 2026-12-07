@@ -7,7 +7,7 @@ use super::{Container, LABEL, Launching, Purpose, START_SCRIPT, TMPFS_DIRECTORY,
 ///
 /// Postgres keeps its dynamic shared memory there: the cumulative statistics of every table of
 /// every database, and what a parallel query shares. The runtime's default of 64 MiB filled on a
-/// server one long run reused, at about two thousand databases (`53100`, "could not resize shared
+/// server one long run reused, at about 2,000 databases (`53100`, "could not resize shared
 /// memory segment"), and failed every test after. Each test's database is dropped as the test
 /// ends, so their statistics no longer pile up; this is the room left for those of the tests that
 /// run at once and their parallel queries. The pages count against the memory limit as they are
