@@ -94,6 +94,7 @@ async fn a_tables_entry_naming_what_is_left_out_says_why() {
     owner
         .execute(&format!(
             "CREATE TABLE hidden (i integer); \
+             CREATE VIEW unseen AS SELECT 1 AS i; \
              CREATE SCHEMA closed; CREATE TABLE closed.t (i integer); \
              GRANT SELECT ON closed.t TO \"{}\"; \
              CREATE TABLE measured (at date) PARTITION BY RANGE (at); \
@@ -111,6 +112,9 @@ async fn a_tables_entry_naming_what_is_left_out_says_why() {
         ("public", "kept", "whose query the role may not run"),
         ("public", "invoked", "whose query the role may not run"),
         ("public", "hidden", "may not select from it"),
+        // A view left out for one reason is not run for another, which would say a reason not
+        // the first.
+        ("public", "unseen", "may not select from it"),
         ("closed", "t", "may not use its schema"),
         ("public", "measured_2026", "partition"),
         ("public", "far", "does not exist"),

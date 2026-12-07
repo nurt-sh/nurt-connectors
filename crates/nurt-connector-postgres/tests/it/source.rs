@@ -273,6 +273,34 @@ async fn check_fails_where_the_role_lost_select() {
     source.check().await.expect("the grant is back");
 }
 
+/// A view the role may no longer select from fails `check` for that, `permission_denied`, and is
+/// not run for another reason, which would say one not the first.
+#[tokio::test]
+async fn check_fails_where_the_role_lost_select_on_a_view() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let grantee = database.grantee().await;
+    let role = &grantee.user;
+    database
+        .execute(&format!(
+            "CREATE VIEW glance AS SELECT 1 AS i; GRANT SELECT ON glance TO \"{role}\""
+        ))
+        .await;
+    let source = connected(&grantee, json!({})).await;
+    database
+        .execute(&format!("REVOKE SELECT ON glance FROM \"{role}\""))
+        .await;
+    let error = source.check().await.expect_err("a view the role lost");
+    assert_eq!(error.code(), Some("permission_denied"), "{error}");
+    let message = error.to_string();
+    assert!(
+        message.contains("GRANT SELECT ON TABLE \"public\".\"glance\""),
+        "{message}"
+    );
+}
+
 /// A relation a read could no longer read whole fails `check`: one row-level security came to
 /// bind, as `permission_denied`; and a view the server no longer runs, a materialized view
 /// emptied, or a table made a partition, as `stream_changed`.
