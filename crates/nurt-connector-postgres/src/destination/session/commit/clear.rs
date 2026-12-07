@@ -76,9 +76,10 @@ pub(super) const SCANS_RESTORED: &str =
 /// holds only its rows in their order, not through its index; none where `staged`, the table's
 /// rows the commit staged, are fewer than a staging is emptied of.
 ///
-/// It reads `others` within itself, so it costs no round trip, and takes no lock: a flush that
-/// stages after the read costs the publish time, never a row, since the publish keeps its
-/// predicate.
+/// It reads within itself whether the table is alone in the catalog
+/// ([`SqlPlanner::alone`], a clear's `others`), so it costs no round trip, and takes no lock: a
+/// flush that stages after the read costs the publish time, never a row, since the publish keeps
+/// its predicate.
 pub(super) fn in_order(
     planner: &SqlPlanner<Postgres>,
     owned: &Owned<'_>,
@@ -93,7 +94,7 @@ pub(super) fn in_order(
         return Ok(None);
     }
     let sets = [&meta.segments, &meta.abandoned];
-    let others = planner.clear(owned, staged, epoch, sets)?.others;
+    let others = planner.alone(owned.pipeline(), owned.name(), epoch, sets)?;
     let alone = format!("({}) = 0", others.sql);
     let set = |setting: &str| {
         format!(
