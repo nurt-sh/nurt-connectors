@@ -1,0 +1,1 @@
+{"dsn": "postgres://nurt:correct-horse-battery@db.example.com/app", "host": "db.example.com", "tables": {"public": {"t": {}}}}

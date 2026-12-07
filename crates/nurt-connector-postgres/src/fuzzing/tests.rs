@@ -1,9 +1,9 @@
 use bytes::Bytes;
 use nurt_connector::arrow_array::RecordBatch;
 
-use super::{Column, Decoder, Inspector, Verdict, bytes_held, resolve};
-use crate::ConnectionConfig;
+use super::{Column, Decoder, Inspector, Verdict, bytes_held, resolve, resolve_source};
 use crate::types::{COPY_HEADER, COPY_TRAILER};
+use crate::{ConnectionConfig, PostgresSourceConfig};
 
 /// Every type the table declares, as `format_type` prints it, and a numeric of each width.
 const TYPES: [&str; 17] = [
@@ -178,6 +178,16 @@ fn a_configuration_that_names_no_target_is_refused() {
     let config: ConnectionConfig =
         serde_json::from_str(r#"{"host":"db"}"#).expect("a configuration");
     assert!(resolve(&config).is_ok());
+}
+
+#[test]
+fn a_source_configuration_is_resolved_as_the_source_connects() {
+    let source = |json: &str| -> PostgresSourceConfig {
+        serde_json::from_str(json).expect("a source's configuration")
+    };
+    assert!(resolve_source(&source("{}")).is_err());
+    assert!(resolve_source(&source(r#"{"host":"db","batch_rows":1048577}"#)).is_err());
+    assert!(resolve_source(&source(r#"{"host":"db","batch_rows":1048576}"#)).is_ok());
 }
 
 /// A backend message of `kind` whose payload is `payload`.

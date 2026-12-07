@@ -1,0 +1,1 @@
+{"host": "db.example.com", "schemas": ["sales"], "tables": {"sales": {"orders": {"cursor": "updated_at", "as_text": ["total"]}}}, "readers": 2, "batch_rows": 2000000}

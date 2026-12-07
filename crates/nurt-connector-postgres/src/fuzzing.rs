@@ -1,5 +1,5 @@
-//! What the fuzz targets reach: binary `COPY` decoding, the configuration's resolution and the
-//! login inspector.
+//! What the fuzz targets reach: binary `COPY` decoding, the resolution of the connection's and the
+//! source's configuration, and the login inspector.
 //!
 //! Built only with the `fuzzing` feature, and not a surface to rely on.
 
@@ -11,9 +11,9 @@ use nurt_connector::ConnectorError;
 use nurt_connector::arrow_array::cast::AsArray as _;
 use nurt_connector::arrow_schema::DataType;
 
-use crate::ConnectionConfig;
 use crate::connect::login::{Allowed, Follower, Method, Progress, Stop};
 use crate::types::{self, BatchLimits, CatalogColumn, Tree, reading};
+use crate::{ConnectionConfig, PostgresSourceConfig};
 
 /// The batch a decoder answers, the SDK's, which a target reads without naming Arrow itself.
 pub use nurt_connector::arrow_array::RecordBatch;
@@ -113,6 +113,12 @@ pub fn bytes_held(batch: &RecordBatch) -> usize {
 /// Resolves `config` to the connection it names, which is not shown: only whether it does.
 pub fn resolve(config: &ConnectionConfig) -> Result<(), ConnectorError> {
     config.resolved().map(|_target| ())
+}
+
+/// Resolves a source's `config` as the source does before it connects: its connection, and the
+/// fields of its own the engine's limits bound.
+pub fn resolve_source(config: &PostgresSourceConfig) -> Result<(), ConnectorError> {
+    config.checked()
 }
 
 /// What the inspector of a login answers after some of the server's bytes.
