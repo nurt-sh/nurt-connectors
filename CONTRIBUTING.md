@@ -61,7 +61,8 @@ at that commit, and applies here as it does there. This file holds what is this 
   `set -u` in bash 3.2 refuses an empty one. `bench`, which runs on Linux alone, is the exception.
 - Variables steer the tests that need more than a build. `NURT_REQUIRE_POSTGRES=1` and
   `NURT_REQUIRE_SANDBOX=1` make a test fail, not skip, where no database or sandbox can be had.
-  `NURT_CHECK_SHIPPED=1` runs the check of the shipped binary, which builds a release.
+  `NURT_CHECK_SHIPPED=1` runs the release build of each shipped binary, which `just shipped` runs
+  after the engine's check of what each package ships, which it always runs.
   `NURT_CHECK_BENCHES=1` runs each case of every bench once, as a test; each loads a million rows,
   so `just test` runs none. `NURT_TEST_POSTGRES_TMPFS=1` runs the test that fills a disk, on a
   server of its own whose tables sit on a small tmpfs. `NURT_POSTGRES_VERSION` picks the server's

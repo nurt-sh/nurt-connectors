@@ -87,6 +87,12 @@ pub(crate) struct Needs {
     pub(crate) certify: Option<Vec<String>>,
     /// The nextest arguments that select the check of its shipped binary.
     pub(crate) shipped: Option<Vec<String>>,
+    /// The binaries it ships, which the engine's check of what ships holds to those its package
+    /// builds without a feature.
+    pub(crate) ships: Vec<String>,
+    /// Its features that add a test's or certification's surface, which the engine's check of
+    /// what ships finds in no build of its package alone, beside the engine's own.
+    pub(crate) surfaces: Vec<String>,
     /// The nextest arguments that select its fault tests, which nightly repeats.
     pub(crate) faults: Option<Vec<String>>,
     /// The nextest arguments that select its soak, which nightly runs for an hour.
@@ -113,6 +119,10 @@ struct Declared {
     inputs: Vec<String>,
     certify: Option<Vec<String>>,
     shipped: Option<Vec<String>>,
+    #[serde(default)]
+    ships: Vec<String>,
+    #[serde(default)]
+    surfaces: Vec<String>,
     faults: Option<Vec<String>>,
     soak: Option<Vec<String>>,
     coverage: Option<Floors>,
@@ -175,6 +185,8 @@ impl Declared {
             inputs: self.inputs,
             certify: self.certify,
             shipped: self.shipped,
+            ships: self.ships,
+            surfaces: self.surfaces,
             faults: self.faults,
             soak: self.soak,
             coverage: self.coverage,
@@ -209,6 +221,19 @@ impl Declared {
             self.shipped.is_none() || self.certify.is_some(),
             "`shipped` is checked in certification's job, and no `certify` is declared"
         );
+        ensure!(
+            self.shipped.is_none() || !self.ships.is_empty(),
+            "`shipped` is declared, and `ships` names no binary the package ships"
+        );
+        ensure!(
+            self.shipped.is_some() || (self.ships.is_empty() && self.surfaces.is_empty()),
+            "`ships` and `surfaces` are checked with `shipped`, which is not declared"
+        );
+        for (part, names) in [("ships", &self.ships), ("surfaces", &self.surfaces)] {
+            for named in names {
+                ensure!(name(named), "`{part}` holds what is no name: {named:?}");
+            }
+        }
         if let Some(floors) = self.coverage {
             ensure!(
                 [floors.lines, floors.branches]

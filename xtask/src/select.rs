@@ -249,6 +249,28 @@ pub(crate) fn arguments(
     Ok(lines)
 }
 
+/// The arguments the engine's check of what ships (`xtask shipped`) takes for `package`, one a
+/// line: `--package` and the package with the binaries it ships, then `--surface` and the package
+/// with its features that add a test's or certification's surface, where it has any.
+pub(crate) fn ships(repository: &Repository, package: &str) -> anyhow::Result<String> {
+    let Some(package) = repository.named(package) else {
+        bail!("{package} is no package of the workspace");
+    };
+    let needs = &package.needs;
+    ensure!(
+        needs.shipped.is_some(),
+        "{} declares no {}",
+        package.name,
+        Part::Shipped.name()
+    );
+    let name = &package.name;
+    let mut lines = vec![format!("--package\n{name}={}\n", needs.ships.join(","))];
+    if !needs.surfaces.is_empty() {
+        lines.push(format!("--surface\n{name}={}\n", needs.surfaces.join(",")));
+    }
+    Ok(lines.concat())
+}
+
 /// The coverage floors `package` declares, and the pattern of the files of every other package of
 /// the workspace, which its coverage leaves out: one line of three words.
 pub(crate) fn coverage(repository: &Repository, package: &str) -> anyhow::Result<String> {

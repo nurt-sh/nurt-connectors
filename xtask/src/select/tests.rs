@@ -1,4 +1,4 @@
-use super::{Part, arguments, coverage, select};
+use super::{Part, arguments, coverage, select, ships};
 use crate::testing::{names, repository};
 
 fn chosen(part: Part, words: &[&str]) -> (Vec<String>, Vec<String>, usize) {
@@ -146,4 +146,20 @@ fn a_word_that_names_nothing_is_refused_with_every_name_a_recipe_takes() {
     assert_eq!(chosen(Part::Test, &["alpha", "--", "a_test"]).2, 1);
     assert_eq!(chosen(Part::Faults, &["alpha", "5"]).2, 1);
     assert_eq!(chosen(Part::Soak, &["600"]).2, 0);
+}
+
+#[test]
+fn what_a_package_ships_is_printed_as_the_engine_s_check_takes_it() {
+    let repository = repository();
+    assert_eq!(
+        ships(&repository, "alpha").unwrap(),
+        "--package\nnurt-connector-alpha=nurt-connector-alpha\n\
+         --surface\nnurt-connector-alpha=certify,fuzzing\n"
+    );
+    let unshipped = ships(&repository, "beta").unwrap_err();
+    assert!(
+        format!("{unshipped:#}").contains("declares no shipped"),
+        "{unshipped:#}"
+    );
+    assert!(ships(&repository, "delta").is_err());
 }

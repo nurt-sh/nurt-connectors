@@ -65,6 +65,9 @@ enum Command {
         part: Part,
         package: String,
     },
+    /// Print the arguments of the engine's check of what a package ships, one a line: the
+    /// binaries it ships, and its features that add a test's or certification's surface.
+    Ships { package: String },
     /// Print the coverage floors a package declares, and the pattern of the files its coverage
     /// leaves out.
     Coverage { package: String },
@@ -91,6 +94,7 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Select { part, words } => select::select(&repository, part, &words)?.lines(),
         Command::Arguments { part, package } => select::arguments(&repository, part, &package)?,
+        Command::Ships { package } => select::ships(&repository, &package)?,
         Command::Coverage { package } => select::coverage(&repository, &package)?,
     };
     io::stdout().write_all(printed.as_bytes())?;

@@ -13,7 +13,7 @@ opened by its four spikes.
 
 | | The line | Done for the destination by | Owed by the source |
 |---|---|---|---|
-| 1 | One crate with the module cut of the Postgres connector's; one shipped binary whose `main` only serves; one certify binary behind a feature | `crates/nurt-connector-postgres/`: `src/lib.rs` and its modules, `src/bin/nurt-connector-postgres.rs`, `src/bin/nurt-connector-postgres-certify.rs` behind `certify` in `Cargo.toml`; `tests/it/shipped.rs`, which `just shipped` runs; [ADR 0002](adr/0002-one-crate-a-connector.md) | The `source` module, on the same `config`, `connect` and `types`, served by the same binaries |
+| 1 | One crate with the module cut of the Postgres connector's; one shipped binary whose `main` only serves; one certify binary behind a feature | `crates/nurt-connector-postgres/`: `src/lib.rs` and its modules, `src/bin/nurt-connector-postgres.rs`, `src/bin/nurt-connector-postgres-certify.rs` behind `certify` in `Cargo.toml`; the engine's check of what ships, which `just shipped` runs on the `ships` and `surfaces` of `[package.metadata.nurt.ci]`, and `tests/it/shipped.rs`, the release build it runs after; [ADR 0002](adr/0002-one-crate-a-connector.md) | The `source` module, on the same `config`, `connect` and `types`, served by the same binaries |
 | 2 | A configuration type with a JSON Schema, every credential a `Secret`, unknown fields refused, and every refusal a typed `Config` error that quotes no value | `src/config.rs`, `src/config/tls.rs`, `src/config/login.rs`, `PostgresDestinationConfig` in `src/destination.rs`; `src/config/tests.rs`; `tests/it/session.rs`; `fuzz/fuzz_targets/postgres_config.rs` | The source's fields: the schemas it reads, the publication, the slot and whether to create it, and each table's cursor column and columns read as text |
 | 3 | `check` succeeds exactly when a run can read or write, and names the missing grant when it cannot | `check` in `src/destination.rs`, `prepared` and `granted` in `src/destination/session.rs`; `tests/it/session.rs`: `check_names_a_missing_grant`, `check_names_a_missing_usage`, `check_passes_exactly_when_open_does`, `the_guides_grants_are_what_check_needs` | The source's `check`: `CONNECT`, `USAGE` and `SELECT` for a queried source, and the `REPLICATION` attribute, the publication, the slot and each published table's replica identity for change data capture |
 | 4 | Certification of each role in the three placements: in process, spawned, and listening over mutual TLS | `tests/it/certify.rs` in process, `tests/it/wire.rs` spawned and listening, `crates/connectors-testkit/src/certify.rs`; `just certify` and CI's `certify` job | The queried source's and the change source's certification, each with the report the design expects of it |
@@ -52,14 +52,15 @@ no workflow: `xtask plan` reads the table of each package a change reaches, and 
 and nightly workflows run its jobs through `package.yml`. Postgres's table is the one to copy: the
 systems its tests run on and whether in the sandbox, which every table says, its database and the
 majors it supports, the nextest arguments that select its certification, its shipped binary's
-check, its faults and its soak, its coverage floors, its mutants' shards and its fuzz targets. Its
-guide needs no line: a change under `docs/connectors/<name>/` reaches the connector of that name,
-and `inputs` names any other path a connector's tests read, each of which must exist. A bench needs
-no line either: a crate with a bench target runs `bench-check`. The plan refuses a package that
-declares no table or leaves out `platforms` or `sandbox`, an input the repository does not have, a
-fuzz target that no package or two declare, a target `fuzz/` does not have, and, until a workflow
-runs their checks, a change under `python/`; `just affected` prints what a change reaches, and
-runs.
+release build, its faults and its soak, the binaries it ships and its features that add a
+test's or certification's surface, which the engine's check of what ships reads, its coverage
+floors, its mutants' shards and its fuzz targets. Its guide needs no line: a change under
+`docs/connectors/<name>/` reaches the connector of that name, and `inputs` names any other path a
+connector's tests read, each of which must exist. A bench needs no line either: a crate with a
+bench target runs `bench-check`. The plan refuses a package that declares no table or leaves out
+`platforms` or `sandbox`, an input the repository does not have, a fuzz target that no package or
+two declare, a target `fuzz/` does not have, and, until a workflow runs their checks, a change
+under `python/`; `just affected` prints what a change reaches, and runs.
 
 The recipes take the crate by its name or its connector's, as `just test <name>` and
 `just certify <name>`, refuse a name that is no package's, and read the same table, so none names

@@ -41,7 +41,7 @@ Install the tools with `mise install --locked`, then:
 | `just bench-check [packages]` | each case of every bench run once, as a test |
 | `just bench <name>` | a bench timed as its record is, the record written under `target/bench`; it refuses above a one-minute load average of 1.0 |
 | `just certify [packages]` | the engine's certification of each connector, the Postgres destination's: in process, and its binary spawned and listening over mutual TLS |
-| `just shipped [packages]` | that each shipped binary, built as a release builds it, holds no surface of a test or of certification |
+| `just shipped [packages]` | that each shipped binary, built as a release builds it, holds no surface of a test or of certification, by the engine's check of what ships, and that it builds |
 | `just examples [examples]` | the examples' workspace: clippy and docs, and each example run as its README shows |
 | `just coverage [packages]` | line and branch coverage of each connector's code, held to the floors it declares |
 | `just mutants-diff` | mutation testing of the change, files not yet added included |
@@ -55,10 +55,11 @@ Install the tools with `mise install --locked`, then:
 so they need a container runtime; where none can start, they skip, unless
 `NURT_REQUIRE_POSTGRES=1` makes them fail. On Linux, a binary certified spawned runs in the
 sandbox nurt ships, bubblewrap; where none can be made, that certification skips, unless
-`NURT_REQUIRE_SANDBOX=1` makes it fail. The check of the shipped binary builds a release, so it
-runs only where `NURT_CHECK_SHIPPED=1` asks, as `just shipped` does: `just test` skips it. The test
-that fills a disk starts a server of its own, whose tables sit on a small tmpfs, so it runs only
-where `NURT_TEST_POSTGRES_TMPFS=1` asks: `just test` skips it too. Each case of a bench loads a
+`NURT_REQUIRE_SANDBOX=1` makes it fail. `just shipped` runs the engine's check of what each
+package ships, then the release build of its shipped binary, which runs only where
+`NURT_CHECK_SHIPPED=1` asks, as `just shipped` does: `just test` skips it. The test that fills a
+disk starts a server of its own, whose tables sit on a small tmpfs, so it runs only where
+`NURT_TEST_POSTGRES_TMPFS=1` asks: `just test` skips it too. Each case of a bench loads a
 million rows, so a bench runs its cases as tests only where `NURT_CHECK_BENCHES=1` asks, as
 `just bench-check` does; `just bench` times them against a server of the bench's own, synced to
 disk. `NURT_POSTGRES_VERSION` picks the server's major. `NURT_SOAK_SECONDS` is how long
