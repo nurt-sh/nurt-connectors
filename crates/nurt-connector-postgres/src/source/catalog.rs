@@ -383,14 +383,19 @@ fn key(attributes: &[Attribute]) -> Vec<usize> {
 /// Postgres says so as it plans a statement that orders by the column, before it reads any row. A
 /// table or a column it no longer finds there, as one dropped since the catalog was read, is
 /// `stream_changed`.
+///
+/// The statement runs in a savepoint that `tx` rolls back to, which releases the lock it took of
+/// the table: held to the snapshot's end, it would block an `ALTER TABLE` of the table until
+/// discovery ends.
 async fn ordered(tx: &Transaction<'_>, table: &Table, cursor: usize) -> Result<()> {
     let column = quoted(&table.columns[cursor].0.name);
-    let statement = format!(
-        "SELECT {column} FROM {}.{} ORDER BY {column} LIMIT 0",
+    let probe = format!(
+        "SAVEPOINT nurt_order; SELECT {column} FROM {}.{} ORDER BY {column} LIMIT 0; \
+         ROLLBACK TO SAVEPOINT nurt_order; RELEASE SAVEPOINT nurt_order",
         quoted(&table.schema),
         quoted(&table.name)
     );
-    let Err(error) = tx.prepare(&statement).await else {
+    let Err(error) = tx.batch_execute(&probe).await else {
         return Ok(());
     };
     let named = named(&table.schema, &table.name);

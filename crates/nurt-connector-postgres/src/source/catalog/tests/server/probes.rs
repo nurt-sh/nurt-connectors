@@ -51,11 +51,13 @@ async fn locked(tx: &Transaction<'_>) -> i64 {
     row.get(0)
 }
 
-/// Discovery and `check` probe a view over three indexed tables, and hold no lock on any of them,
-/// nor on the view, once the probe has run: a catalog of many views would hold a lock of each
-/// relation each view reads, and run the server out of the memory it keeps locks in.
+/// Discovery and `check` probe a view over three indexed tables, and discovery orders one of them
+/// by its cursor, and they hold no lock on any of them, nor on the view, once each probe has run:
+/// a catalog of many views would hold a lock of each relation each view reads, and run the server
+/// out of the memory it keeps locks in, and a lock held of a cursor's table would block an `ALTER
+/// TABLE` of it until discovery ends.
 #[tokio::test]
-async fn a_view_probe_leaves_no_lock_behind() {
+async fn a_probe_leaves_no_lock_behind() {
     let Some((_, database)) = database().await else {
         return;
     };
@@ -67,7 +69,10 @@ async fn a_view_probe_leaves_no_lock_behind() {
          CREATE VIEW joined AS SELECT a.i, b.j FROM a JOIN b USING (i) JOIN c USING (i)",
     )
     .await;
-    let config = config(&database, json!({}));
+    let config = config(
+        &database,
+        json!({ "tables": { "public": { "c": { "cursor": "i" } } } }),
+    );
     let mut client = session(&database).await;
     let tx = snapshot(&mut client).await.expect("a snapshot");
     let tables = discover(&tx, &config, MAX_CATALOG_STREAMS)
