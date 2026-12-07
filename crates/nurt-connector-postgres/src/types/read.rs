@@ -17,9 +17,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
-
-use nurt_connector::{DecimalType, Field, LogicalType, TimeUnit};
+use nurt_connector::{Field, LogicalType};
 
 use super::Native;
 use super::decode::Column;
@@ -167,34 +165,6 @@ impl Reading {
             field: self.field.to_arrow(),
             native: self.selected.native(),
             special: self.special,
-        }
-    }
-}
-
-impl Native {
-    /// The logical type a column of this type lands as, whose Arrow type is what the decoder
-    /// reads it into.
-    pub(crate) fn logical(self) -> LogicalType {
-        match self {
-            Self::Boolean => LogicalType::Bool,
-            Self::SmallInt => LogicalType::Int16,
-            Self::Integer => LogicalType::Int32,
-            Self::BigInt => LogicalType::Int64,
-            Self::Real => LogicalType::Float32,
-            Self::Double => LogicalType::Float64,
-            Self::Numeric { precision, scale } => LogicalType::Decimal(
-                DecimalType::new(precision, scale).expect("a numeric of the table is a decimal"),
-            ),
-            Self::Text => LogicalType::Utf8,
-            Self::Bytea => LogicalType::Binary,
-            Self::Date => LogicalType::Date,
-            Self::Time => LogicalType::Time(TimeUnit::Microsecond),
-            Self::Timestamp => LogicalType::Timestamp(TimeUnit::Microsecond, None),
-            Self::TimestampTz => {
-                LogicalType::Timestamp(TimeUnit::Microsecond, Some(Arc::from("UTC")))
-            }
-            Self::Uuid => LogicalType::Uuid,
-            Self::Json | Self::Jsonb => LogicalType::Json,
         }
     }
 }
