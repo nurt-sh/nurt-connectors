@@ -1,7 +1,7 @@
 # The Postgres source
 
 `sh.nurt.postgres` offers the tables of a PostgreSQL database as streams: each table, partitioned
-table, view and materialized view the role may read, named by its schema and its name. It
+table, view and materialized view a read can read whole, named by its schema and its name. It
 discovers them as it connects, in one snapshot of the database's catalog, and offers what it
 found then.
 
@@ -39,6 +39,14 @@ GRANT SELECT ON ALL TABLES IN SCHEMA sales TO nurt_reader;
   found.
 - **`CONNECT`** is every role's by default; the grant matters where it was revoked from `PUBLIC`.
   `PUBLIC` holds `USAGE` on the schema `public` by default.
+- **Row-level security** would let a read hold only the rows a policy lets the role see, and say
+  nothing of the rest. A table row-level security binds the role on is not found; the source's
+  sessions set `row_security` off, so a read a policy added later would filter is refused
+  (`42501`), never cut. A role with `BYPASSRLS`, or a table's owner where the table does not
+  `FORCE` its row-level security, reads such a table whole.
+- **A view** runs its query with its owner's privileges, or with the role's where it is
+  `security_invoker`: a view whose query the role may not run is not found, though the role may
+  select from the view.
 
 A test of this repository runs the block above on a database whose `PUBLIC` holds no grant, and
 checks that the source refuses an entry of `tables` for `sales.orders` before the last grant, and
@@ -46,17 +54,25 @@ connects and checks after it.
 
 ### What `check` verifies
 
-`check` succeeds where every table the source found as it connected still stands as it found it.
-It dials the server as the source's sessions do, which checks TLS, the login and the database's
-encoding, then in one snapshot of the catalog:
+`check` succeeds where every table the source found as it connected still stands as it found it,
+and a read can still read it whole. It dials the server as the source's sessions do, which checks
+TLS, the login and the database's encoding, then in one snapshot of the catalog:
 
-- each table still exists, under the same name, with the same columns of the same types, the same
-  primary key, and a cursor column that still holds no nulls and is still ordered, or
-  `stream_changed`, which a new attempt, discovering again, mends;
-- the role may still use each table's schema and select from each table, or `permission_denied`,
-  with the `GRANT` that is missing.
+- each table still exists under its name, or `stream_changed`;
+- each column the source found still bears its name and its type, and holds no nulls where it
+  held none, and the primary key is the same, or `stream_changed`, whether or not `tables` names
+  the column. A column added since, which a read of the columns found never meets, or one made
+  `NOT NULL`, passes;
+- the role may still use each table's schema and select from each table, row-level security does
+  not bind it, and it may still run each view's query, or `permission_denied`, with the `GRANT`
+  that is missing where one mends it;
+- each materialized view still holds data, and no table became a partition, or `stream_changed`.
 
-A table made since the source connected changes nothing `check` says.
+The source reads each table as it found it as it connected, whatever attempt of a run reads it,
+so `stream_changed` is a `Config` error: connect the source again, as a new run of its pipeline
+does, to read the table as it stands. The codes of a `tables` entry, as `column_missing` and
+`cursor_nullable`, are those of a connection alone. A table made since the source connected
+changes nothing `check` says.
 
 ## Configuration
 
@@ -89,6 +105,9 @@ defaults and refusals. Beside them:
 | `readers` | `4` | The most connections reading at once |
 | `batch_rows` | `65536` | The most rows a batch holds, from 1 to 1,048,576, the engine's limit |
 
+`schemas` lists at least one schema, and none of the system's: one whose name starts with `pg_`,
+or `information_schema`.
+
 A name is matched exactly, as the catalog keeps it: `Orders` is not `orders`, and a table named
 `a.b` is the entry `a.b` under its schema, not a schema `a`.
 
@@ -97,13 +116,22 @@ A name is matched exactly, as the catalog keeps it: `Orders` is not `orders`, an
 The source finds, in the schemas `schemas` lists or in every schema but those whose names start
 with `pg_` and `information_schema`:
 
-- each table, partitioned table, view and materialized view the role may select from, in a schema
-  the role may use. A partition is read with its partitioned table, which is one stream; a
-  sequence, an index, a foreign table and another session's temporary table are not found;
+- each table, partitioned table, view and materialized view a read can read whole: the role may
+  use its schema and select from it, row-level security does not bind the role on it, it holds
+  data, as a materialized view never refreshed does not, and, a view, the role may run its query;
 - each one's columns, in the table's order, each landing as its type's row of
   [the type table](types.md#reading-a-table) says, or as its text where `as_text` lists it;
-- each one's primary key, its columns in the key's own order, those it only includes left out.
-  A view and a materialized view have none.
+- each one's primary key, its columns in the key's own order, those it only includes left out,
+  where the key is valid: one added to a partitioned table `ONLY` is not, until each partition
+  has its index, and rows may repeat it until then. A unique index is no primary key, and a
+  view and a materialized view have none.
+
+It leaves out a partition, which its partitioned table is read with, as one stream holding every
+partition's rows; a relation whose name starts with `_nurt_`, in any case, which the engine keeps
+for a destination's own tables; and a sequence, an index, a foreign table and another session's
+temporary table. A table is read alone, without the tables that inherit from it, so its rows are
+its own and its primary key holds over them: each table that inherits from it is a stream of its
+own.
 
 Each is a stream named by its schema and its name, the schema its namespace, ordered by schema
 and then name as their bytes order them. Every stream can be read in full, and one whose table
@@ -117,6 +145,15 @@ columns, and a materialized view's, always land nullable, as the catalog states 
 can have a cursor. A domain's own `NOT NULL` is not counted, since a column of the domain can still
 read null.
 
+### How large a catalog may be
+
+A catalog is bounded twice. It holds at most 65,536 streams, which the source checks as it
+connects. And its bytes on the wire, where a host reaches the source served, are at most the
+catalog's limit, `catalog_bytes`: 4 MiB by default, and lower where the engine's memory budget
+lowers it, which the host checks as it discovers. A stream's spec grows with its columns, so a
+catalog of many wide tables may pass the first bound and fail the second, after the source
+connected: list fewer schemas in `schemas`.
+
 ### Refused discoveries
 
 A discovery is refused as the source connects, as a `Config` error naming the schema, the table
@@ -126,14 +163,23 @@ or the column:
 |---|---|
 | `schema_missing` | `schemas` lists a schema that does not exist |
 | `permission_denied` | `schemas` lists a schema the role may not use, with the `GRANT` that is missing |
-| `table_missing` | An entry of `tables` finds no table: it does not exist, is a partition, lies in a schema `schemas` does not list, or the role may not select from it or use its schema |
+| `table_missing` | An entry of `tables` finds no stream: the table does not exist, is no table, view or materialized view of a schema discovery reads, or is one discovery leaves out, and the message says why |
 | `column_missing` | An entry's `cursor` or `as_text` names a column its table does not have |
 | `cursor_nullable` | An entry's `cursor` may hold nulls, whose rows a read past a cursor value would never reach |
 | `cursor_unordered` | An entry's `cursor` is of a type Postgres does not order, as `json`, `xml` and `point`, or an array or a composite holding one, are not |
 | `stream_name_invalid` | A table's name, or its schema's, holds a character no stream's name may, one that acts on a terminal, or reorders or hides text: rename the table, or revoke the role's `SELECT` on it |
 | `limit_exceeded` | More tables than a catalog holds, 65,536: list fewer schemas in `schemas` |
 
-The configuration's own refusals come before any connection: the connection's, as the
-destination's, and a `batch_rows` past the engine's limit, `limit_exceeded`. A table, or its
-cursor column, dropped while the source reads the catalog fails the connection as
-`stream_changed`, which is transient: a new attempt discovers again.
+A view whose query fails for another reason than a missing privilege fails the connection as the
+server refuses it. A table, or its cursor column, dropped while the source reads the catalog fails
+it as `stream_changed`: connect the source again.
+
+The configuration's own refusals come before any connection, each a `Config` error:
+
+| Code | Where |
+|---|---|
+| The connection's | As [the destination's](destination.md#refused-configurations) |
+| `limit_exceeded` | `batch_rows` past the engine's limit |
+| `schemas_empty` | `schemas` lists no schema |
+| `schema_reserved` | `schemas` lists a schema of the system's |
+| `name_invalid` | `schemas` or `tables` names something by a name that holds a NUL, which no Postgres name does |
