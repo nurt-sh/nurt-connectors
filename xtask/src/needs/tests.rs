@@ -30,6 +30,8 @@ fn a_connector_declares_its_server_its_majors_and_each_part() {
         "inputs": ["docs/connectors/alpha/"],
         "certify": ["--test", "it", "-E", "test(/^certify::/)"],
         "shipped": ["--test", "it", "-E", "test(/^shipped::/)"],
+        "ships": ["nurt-connector-alpha"],
+        "surfaces": ["certify"],
         "coverage": { "lines": 97, "branches": 94.5 },
         "mutants": 8,
         "fuzz": ["alpha_decode"],
@@ -47,6 +49,8 @@ fn a_connector_declares_its_server_its_majors_and_each_part() {
     assert_eq!(needs.coverage, Some(floors));
     assert_eq!(needs.mutants, Some(8));
     assert!(needs.faults.is_none() && needs.soak.is_none());
+    assert_eq!(needs.ships, ["nurt-connector-alpha"]);
+    assert_eq!(needs.surfaces, ["certify"]);
 }
 
 #[test]
@@ -137,5 +141,34 @@ fn what_does_not_hold_together_is_refused() {
         let refusal = refusal(&table);
         assert!(refusal.contains(said), "{table}: {refusal}");
         assert!(refusal.contains("nurt-connector-alpha"), "{refusal}");
+    }
+}
+
+#[test]
+fn what_ships_is_declared_with_its_check_and_names_its_binaries() {
+    let shipped = |table: Value| {
+        let mut table = complete(&table);
+        table["certify"] = json!(["--test", "it"]);
+        table
+    };
+    let cases = [
+        (
+            shipped(json!({ "shipped": ["--test", "it"] })),
+            "names no binary",
+        ),
+        (shipped(json!({ "ships": ["alpha"] })), "not declared"),
+        (shipped(json!({ "surfaces": ["certify"] })), "not declared"),
+        (
+            shipped(json!({
+                "shipped": ["--test", "it"],
+                "ships": ["alpha"],
+                "surfaces": ["test connectors"],
+            })),
+            "no name",
+        ),
+    ];
+    for (table, said) in cases {
+        let refusal = refusal(&table);
+        assert!(refusal.contains(said), "{table}: {refusal}");
     }
 }

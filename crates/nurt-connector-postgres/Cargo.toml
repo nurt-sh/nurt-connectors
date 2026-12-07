@@ -16,7 +16,9 @@ workspace = true
 # to its guide, `docs/connectors/postgres/`, runs too; its certification, the check of its shipped
 # binary and its coverage on each change; and each night its faults, its soak, its fuzz targets
 # and its mutants, in eight shards. Each part is the nextest arguments that select its tests,
-# which the recipes run as `just certify` does.
+# which the recipes run as `just certify` does. What ships is the one binary that serves, and
+# every feature of the crate adds a surface of a test's or certification's, which the engine's
+# check of what ships finds in no build of the crate alone.
 [package.metadata.nurt.ci]
 platforms = ["linux", "macos"]
 database = "postgres"
@@ -25,6 +27,8 @@ default-major = "18"
 sandbox = true
 certify = ["--features", "certify", "--test", "it", "-E", "test(/^(certify|wire)::/)"]
 shipped = ["--features", "certify", "--test", "it", "-E", "test(/^shipped::/)"]
+ships = ["nurt-connector-postgres"]
+surfaces = ["bench", "certify", "fuzzing", "panicking"]
 faults = ["--all-features", "--test", "it", "-E", "test(/^faults::/)"]
 soak = ["--all-features", "--test", "it", "--run-ignored", "ignored-only", "-E", "test(/^soak::/)"]
 coverage = { lines = 97, branches = 94 }

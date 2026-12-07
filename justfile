@@ -305,16 +305,25 @@ certify *args:
         cargo nextest run -p "$package" "${declared_arguments[@]}" ${rest[@]+"${rest[@]}"}
     done
 
-# Check that the shipped binary of each connector named, or of each that declares the check
-# (`shipped`), built as a release builds it, its package alone, holds no surface of a test or of
-# certification, as the engine's `xtask shipped` checks its own. The check builds a release, so it
-# runs only where NURT_CHECK_SHIPPED=1 asks, as here: `test`, `coverage` and each mutant's run skip
-# it. It needs no server. The arguments after the packages go to nextest
+# Check that the shipped binaries of each connector named, or of each that declares the check
+# (`shipped`), built as a release builds them, their package alone, hold no surface of a test or of
+# certification: the engine's `xtask shipped`, run on this repository, holds the binaries each
+# package builds without a feature to those it declares it ships (`ships`), and finds none of the
+# engine's surfaces, nor of the features it declares add one (`surfaces`), in a build of it alone;
+# then the release is built, which runs only where NURT_CHECK_SHIPPED=1 asks, as here: `test`,
+# `coverage` and each mutant's run skip it. It needs no server. The arguments after the packages
+# go to nextest
 [positional-arguments]
 shipped *args:
     #!/usr/bin/env bash
     set -euo pipefail
     source scripts/select.sh shipped "$@"
+    checked=()
+    for package in "${packages[@]}"; do
+        lines=$(xtask ships "$package")
+        while IFS= read -r line; do checked+=("$line"); done <<< "$lines"
+    done
+    just engine shipped --root . "${checked[@]}"
     for package in "${packages[@]}"; do
         declared shipped "$package"
         NURT_CHECK_SHIPPED=1 cargo nextest run -p "$package" "${declared_arguments[@]}" ${rest[@]+"${rest[@]}"}

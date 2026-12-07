@@ -22,6 +22,8 @@ pub(crate) fn bare(platforms: &[Platform]) -> Needs {
         inputs: Vec::new(),
         certify: None,
         shipped: None,
+        ships: Vec::new(),
+        surfaces: Vec::new(),
         faults: None,
         soak: None,
         coverage: None,
@@ -61,6 +63,8 @@ fn alpha() -> Package {
         ],
         certify: Some(arguments("test(/^certify::/)")),
         shipped: Some(arguments("test(/^shipped::/)")),
+        ships: vec!["nurt-connector-alpha".to_owned()],
+        surfaces: vec!["certify".to_owned(), "fuzzing".to_owned()],
         faults: Some(arguments("test(/^faults::/)")),
         soak: Some(arguments("test(/^soak::/)")),
         coverage: Some(Floors {

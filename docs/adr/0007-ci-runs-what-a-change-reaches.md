@@ -100,6 +100,7 @@ sandbox, unseen.
 | `sandbox` | whether its tests spawn a binary in the sandbox nurt ships, which a job on Linux then makes, and `NURT_REQUIRE_SANDBOX` requires | refused |
 | `inputs` | the paths outside its directory and its guide that its tests read, each of which the repository must have, a directory with its `/` or without | none |
 | `certify`, `shipped`, `faults`, `soak` | the nextest arguments that select each part's tests; `shipped` runs in certification's job | the part is not run |
+| `ships`, `surfaces` | the binaries the package ships, and its features that add a test's or certification's surface, which the engine's `xtask shipped` checks a build of the package alone against, beside the engine's own; given with `shipped` alone, which needs `ships` and takes `surfaces` where the package adds any | `ships` refused with `shipped`; `surfaces` none, as without `shipped` |
 | `coverage` | `{ lines, branches }`, the floors of its own code's coverage | not measured |
 | `mutants` | the shards nightly cuts its mutation testing into | not run |
 | `fuzz` | the targets of `fuzz/` that fuzz its code, each declared by one package | none |
