@@ -74,14 +74,11 @@ async fn created(opened: &mut Opened<PostgresSession>, name: &str) {
 async fn made_before(database: &Database, name: &str) -> String {
     let (staging, index) = (staging(name), retired(name));
     database
-        .admin()
-        .await
-        .batch_execute(&format!(
+        .execute(&format!(
             "CREATE INDEX \"{index}\" ON \"{staging}\" \
              (\"_nurt_pipeline\", \"_nurt_epoch\", \"_nurt_segment\")"
         ))
-        .await
-        .expect("the index is made");
+        .await;
     index
 }
 
@@ -174,12 +171,7 @@ async fn an_open_leaves_an_index_of_the_retired_name_on_a_users_copy_of_a_stagin
         "CREATE TABLE t_copy (LIKE \"{staging}\"); CREATE INDEX \"{index}\" ON t_copy \
          (\"_nurt_pipeline\", \"_nurt_epoch\", \"_nurt_segment\")"
     );
-    database
-        .admin()
-        .await
-        .batch_execute(&copied)
-        .await
-        .expect("the copy is made");
+    database.execute(&copied).await;
     drop(opened(&destination, "mine").await);
     assert_eq!(indexes_of(&database, "t_copy").await, [index]);
 }
@@ -193,12 +185,7 @@ async fn a_first_open_beside_a_users_index_led_by_the_pipeline_column_leaves_it(
     // Before any pipeline opens, so no table of the destination's catalog stands.
     let users = "CREATE TABLE audit (id bigint PRIMARY KEY, \"_nurt_pipeline\" text); \
                  CREATE INDEX audit_by_pipeline ON audit (\"_nurt_pipeline\")";
-    database
-        .admin()
-        .await
-        .batch_execute(users)
-        .await
-        .expect("a table of the user's");
+    database.execute(users).await;
     let destination = destination(&database).await;
     drop(opened(&destination, "mine").await);
     let kept = indexes_of(&database, "audit").await;
@@ -226,12 +213,7 @@ async fn an_open_that_may_not_drop_a_staged_index_fails_and_keeps_it() {
          GRANT ALL ON \"_nurt_staging__t\" TO \"{}\"",
         database.user
     );
-    database
-        .admin()
-        .await
-        .batch_execute(&handed)
-        .await
-        .expect("the staging changes hands");
+    database.execute(&handed).await;
     let Err(refused) = time::timeout(PATIENCE, destination.open(&context("mine")))
         .await
         .expect("the open waits for no lock")

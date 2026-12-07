@@ -15,7 +15,7 @@ use nurt_connector::{
     HistoryColumns, LogicalType, MergeKey, RootKey, TableRef, TimeUnit,
 };
 
-use super::{Committing, SEQUENCED, batch, execute, keyed, refused, seq, sequenced};
+use super::{Committing, SEQUENCED, batch, keyed, refused, seq, sequenced};
 
 /// A batch of `rows` of an id, a name and a sequence.
 fn named(rows: &[(i64, Option<&str>, u8)]) -> RecordBatch {
@@ -313,11 +313,10 @@ async fn a_child_table_no_pipeline_owns_is_refused() {
     let roots = keyed("roots");
     committing.create(&roots, &SEQUENCED).await;
     committing.stage(&roots, 1, sequenced(&[1])).await;
-    execute(
-        &committing.database,
-        "CREATE TABLE items (id int8); INSERT INTO items VALUES (1)",
-    )
-    .await;
+    committing
+        .database
+        .execute("CREATE TABLE items (id int8); INSERT INTO items VALUES (1)")
+        .await;
     let mut meta = committing.meta(&[1]);
     meta.child_tables = vec![ChildTable {
         table: "items".into(),

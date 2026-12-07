@@ -8,7 +8,7 @@ use connectors_testkit::Postgres;
 use nurt_connector::arrow_array::{BinaryArray, StringArray};
 use nurt_connector::{ConnectorErrorKind, GenerationId, LogicalType, SegmentId, TableRef};
 
-use super::{Committing, NAMED, batch, execute, keyed, named, put, seq, table};
+use super::{Committing, NAMED, batch, keyed, named, put, seq, table};
 
 /// `length` characters of printable ASCII drawn from `seed`, which no compression shortens.
 fn incompressible(length: usize, mut seed: u64) -> String {
@@ -72,7 +72,10 @@ async fn a_view_on_a_replaced_table_stops_its_swap() {
     committing.create(&t, &NAMED).await;
     committing.stage(&t, 1, named(&[1, 2])).await;
     committing.publish(&[1]).await;
-    execute(&committing.database, "CREATE VIEW v AS SELECT id FROM t").await;
+    committing
+        .database
+        .execute("CREATE VIEW v AS SELECT id FROM t")
+        .await;
     let generation = TableRef {
         generation: Some(GenerationId(7)),
         ..t.clone()

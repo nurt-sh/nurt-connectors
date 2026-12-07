@@ -360,14 +360,11 @@ async fn a_discard_from_a_table_left_without_an_identity_is_refused_until_it_has
     // After the open's checks, before its discard: a staging table with the identity of one a
     // database made before holds, under a publication of every table.
     database
-        .admin()
-        .await
-        .batch_execute(
+        .execute(
             "ALTER TABLE \"_nurt_staging__t\" REPLICA IDENTITY DEFAULT; \
              CREATE PUBLICATION every FOR ALL TABLES",
         )
-        .await
-        .expect("the publication is made");
+        .await;
     let pending = newer
         .session
         .discard_staged()
@@ -830,15 +827,12 @@ async fn an_open_takes_the_lock_of_a_session_whose_client_is_gone_within_the_che
     stage(&mut opened.session, 1, &[1]).await;
     // The commit's publish sleeps, holding the pipeline's lock, as a long statement does.
     database
-        .admin()
-        .await
-        .batch_execute(&format!(
+        .execute(&format!(
             "CREATE FUNCTION stall() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
              PERFORM pg_catalog.pg_sleep({ORPHAN_SLEEP}); RETURN NEW; END $$; \
              CREATE TRIGGER stall BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION stall()"
         ))
-        .await
-        .expect("the trigger is created");
+        .await;
     let meta = CommitMeta {
         key: CommitKey {
             epoch: opened.epoch,

@@ -55,16 +55,6 @@ fn narrow(ids: &[i32]) -> RecordBatch {
     RecordBatch::try_from_iter([("id", column)]).expect("a batch")
 }
 
-/// Runs `sql` as the database's superuser.
-async fn admin(database: &Database, sql: &str) {
-    database
-        .admin()
-        .await
-        .batch_execute(sql)
-        .await
-        .expect("the statement runs");
-}
-
 #[tokio::test]
 async fn a_warm_flush_into_a_table_dropped_since_is_refused_as_unowned() {
     let Some(server) = Server::shared().await else {
@@ -73,11 +63,9 @@ async fn a_warm_flush_into_a_table_dropped_since_is_refused_as_unowned() {
     let database = server.database().await;
     let mut writer = warm(&database).await;
     writer.write(SegmentId(2), narrow(&[3])).await.unwrap();
-    admin(
-        &database,
-        "DROP TABLE t, \"_nurt_staging__t\"; DELETE FROM _nurt_owners WHERE name = 't'",
-    )
-    .await;
+    database
+        .execute("DROP TABLE t, \"_nurt_staging__t\"; DELETE FROM _nurt_owners WHERE name = 't'")
+        .await;
     let error = writer.flush().await.expect_err("the table is gone");
     assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
     assert_eq!(error.code(), Some("table_unowned"), "{error}");
@@ -94,9 +82,7 @@ async fn a_warm_flush_into_a_table_another_pipeline_made_again_is_refused_as_the
     let mut writer = warm(&database).await;
     writer.write(SegmentId(2), narrow(&[3])).await.unwrap();
     let user = &database.user;
-    admin(
-        &database,
-        &format!(
+    database.execute(&format!(
             "DROP TABLE t, \"_nurt_staging__t\"; \
              UPDATE _nurt_owners SET pipeline = 'other' WHERE name = 't'; \
              CREATE TABLE t (id int4); \
@@ -121,12 +107,12 @@ async fn a_warm_flush_after_a_widen_copies_the_widened_type() {
     };
     let database = server.database().await;
     let mut writer = warm(&database).await;
-    admin(
-        &database,
-        "ALTER TABLE t ALTER COLUMN id TYPE int8; \
+    database
+        .execute(
+            "ALTER TABLE t ALTER COLUMN id TYPE int8; \
          ALTER TABLE \"_nurt_staging__t\" ALTER COLUMN id TYPE int8",
-    )
-    .await;
+        )
+        .await;
     writer.write(SegmentId(2), narrow(&[3])).await.unwrap();
     writer.write(SegmentId(2), ids(&[i64::MAX])).await.unwrap();
     writer.flush().await.expect("the flush stages");
@@ -168,11 +154,9 @@ async fn a_warm_flush_whose_record_its_kept_types_refuse_ends_its_copy_first() {
         .await
         .expect("a table writer");
     // The record's statement is kept with the narrow type, which a small flush's bytes fit.
-    admin(
-        &database,
-        "ALTER TABLE _nurt_segments ALTER COLUMN bytes TYPE int2",
-    )
-    .await;
+    database
+        .execute("ALTER TABLE _nurt_segments ALTER COLUMN bytes TYPE int2")
+        .await;
     writer.write(SegmentId(1), narrow(&[1])).await.unwrap();
     writer.flush().await.expect("a small flush stages");
     let many: Vec<i32> = (0..10_000).collect();
@@ -199,12 +183,12 @@ async fn a_warm_flush_whose_catalog_column_was_narrowed_is_stale_then_refused() 
     let database = server.database().await;
     let mut writer = warm(&database).await;
     // The catalog's record of a segment's bytes, narrowed past what the next flush stages.
-    admin(
-        &database,
-        "DELETE FROM _nurt_segments; \
+    database
+        .execute(
+            "DELETE FROM _nurt_segments; \
          ALTER TABLE _nurt_segments ALTER COLUMN bytes TYPE int2",
-    )
-    .await;
+        )
+        .await;
     let many: Vec<i32> = (0..10_000).collect();
     writer.write(SegmentId(2), narrow(&many)).await.unwrap();
     let error = writer.flush().await.expect_err("the record is stale");

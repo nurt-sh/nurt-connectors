@@ -160,15 +160,12 @@ async fn a_password_of_any_characters_connects_through_the_fields_and_a_dsn() {
     let database = postgres.database().await;
     let password = "p@ss/w%rd: \"q\" 'x' ü?#&=+";
     database
-        .admin()
-        .await
-        .batch_execute(&format!(
+        .execute(&format!(
             "ALTER ROLE \"{}\" PASSWORD '{}'",
             database.user,
             password.replace('\'', "''")
         ))
-        .await
-        .expect("a password");
+        .await;
     let tls = trusting(&database);
     let mut fields = configuration(&database, "localhost", &tls);
     fields.password = Some(nurt_connector::Secret::new(password.to_owned()));

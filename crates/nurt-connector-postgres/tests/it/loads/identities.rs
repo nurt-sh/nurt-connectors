@@ -268,9 +268,7 @@ async fn an_open_gives_the_tables_of_its_pipeline_made_before_an_identity() {
     ready_a_generation(&database).await;
     // A user's choices: no identity, an index, and a key, which leaves the default its identity.
     database
-        .admin()
-        .await
-        .batch_execute(
+        .execute(
             "ALTER TABLE merged REPLICA IDENTITY NOTHING; \
              ALTER TABLE appended ALTER COLUMN id SET NOT NULL; \
              CREATE UNIQUE INDEX appended_id ON appended (id); \
@@ -278,8 +276,7 @@ async fn an_open_gives_the_tables_of_its_pipeline_made_before_an_identity() {
              ALTER TABLE replaced ADD PRIMARY KEY (id); \
              ALTER TABLE replaced REPLICA IDENTITY DEFAULT",
         )
-        .await
-        .expect("the user's choices");
+        .await;
     made_before(&database, &["merged", "appended"]).await;
     let destination = connected(config(&database)).await;
     drop(opened(&*destination, "merged").await);
@@ -315,12 +312,7 @@ async fn a_first_open_beside_a_user_s_table_without_an_identity_leaves_it() {
         return;
     };
     let database = postgres.database().await;
-    database
-        .admin()
-        .await
-        .batch_execute("CREATE TABLE theirs (id bigint)")
-        .await
-        .expect("a user's table");
+    database.execute("CREATE TABLE theirs (id bigint)").await;
     // No catalog stands yet, so no table is the destination's.
     let destination = connected(config(&database)).await;
     drop(opened(&*destination, "first").await);
@@ -350,12 +342,7 @@ async fn an_open_gives_what_identities_it_can_where_a_catalog_table_is_gone() {
         .stream(Stream::new("appended"));
         succeeded(run(&host(), appending).await);
         made_before(&database, &[]).await;
-        database
-            .admin()
-            .await
-            .batch_execute(&format!("DROP TABLE {catalog}"))
-            .await
-            .expect("a catalog table is dropped");
+        database.execute(&format!("DROP TABLE {catalog}")).await;
         let destination = connected(config(&database)).await;
         drop(opened(&*destination, "appended").await);
         assert_eq!(
@@ -429,11 +416,8 @@ async fn an_open_that_may_not_lock_a_table_fails() {
     // Another role's now, which the destination's may not lock: no lock another session holds,
     // so the open is refused, and gives no table its identity.
     database
-        .admin()
-        .await
-        .batch_execute("ALTER TABLE appended OWNER TO CURRENT_USER")
-        .await
-        .expect("the table changes hands");
+        .execute("ALTER TABLE appended OWNER TO CURRENT_USER")
+        .await;
     let destination = connected(config(&database)).await;
     let context = OpenContext {
         pipeline: PipelineId::parse("appended").expect("a pipeline id"),

@@ -12,7 +12,7 @@ use nurt_connector::{
     ChangeColumns, ChangeOp, ConnectorErrorKind, Deletion, LogicalType, TableRef,
 };
 
-use super::{Committing, batch, execute, keyed, refused, set, table};
+use super::{Committing, batch, keyed, refused, set, table};
 use crate::config;
 
 /// The rows a segment of these tests stages: as many as a staging alone in a commit must hold to
@@ -206,17 +206,18 @@ async fn a_lone_append_reads_its_staging_in_order_and_a_later_publish_by_its_ind
         committing.create(appended, &Kind::Append.columns()).await;
     }
     // What each append's insert runs under: a trigger once a statement, which changes no count.
-    execute(
-        &committing.database,
-        "CREATE TABLE seen (appended text, indexed text, bitmapped text); \
+    committing
+        .database
+        .execute(
+            "CREATE TABLE seen (appended text, indexed text, bitmapped text); \
          GRANT INSERT ON seen TO PUBLIC; \
          CREATE FUNCTION seen() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
          INSERT INTO seen VALUES (TG_TABLE_NAME, current_setting('enable_indexscan'), \
          current_setting('enable_bitmapscan')); RETURN NULL; END $$; \
          CREATE TRIGGER seen AFTER INSERT ON a FOR EACH STATEMENT EXECUTE FUNCTION seen(); \
          CREATE TRIGGER seen AFTER INSERT ON b FOR EACH STATEMENT EXECUTE FUNCTION seen()",
-    )
-    .await;
+        )
+        .await;
     // `a` alone in its staging; `b` with a segment staged after the commit's.
     committing.stage(&a, 1, Kind::Append.rows(0..ROWS)).await;
     committing.stage(&b, 1, Kind::Append.rows(0..ROWS)).await;
@@ -234,9 +235,10 @@ async fn a_lone_append_reads_its_staging_in_order_and_a_later_publish_by_its_ind
 /// insert into `t`, by triggers once a statement, which change no count; and turns autovacuum
 /// off on that staging, whose lock would refuse an emptying a test does not refuse.
 async fn counting_scans(committing: &Committing) {
-    execute(
-        &committing.database,
-        "ALTER TABLE \"_nurt_staging__t\" SET (autovacuum_enabled = false); \
+    committing
+        .database
+        .execute(
+            "ALTER TABLE \"_nurt_staging__t\" SET (autovacuum_enabled = false); \
          CREATE TABLE scans (n bigserial, at text, seq bigint, idx bigint); \
          GRANT INSERT ON scans TO PUBLIC; GRANT USAGE ON SEQUENCE scans_n_seq TO PUBLIC; \
          CREATE FUNCTION scans() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
@@ -248,8 +250,8 @@ async fn counting_scans(committing: &Committing) {
          EXECUTE FUNCTION scans(); \
          CREATE TRIGGER scans_after AFTER INSERT ON t FOR EACH STATEMENT \
          EXECUTE FUNCTION scans()",
-    )
-    .await;
+        )
+        .await;
 }
 
 /// How each insert into `t` read its staging, `sequential` or `index`, from what
@@ -388,7 +390,7 @@ async fn a_keyed_commit_whose_staged_row_went_missing_lands_nothing() {
             committing.stage(&t, 2, kind.rows(ROWS..2 * ROWS)).await;
         }
         let missing = "DELETE FROM \"_nurt_staging__t\" WHERE id = 7";
-        execute(&committing.database, missing).await;
+        committing.database.execute(missing).await;
         let staging = filenode(&committing).await;
         let error = refused(committing.commit(&committing.meta(&[1])).await);
         assert_eq!(
@@ -418,13 +420,14 @@ async fn a_keyed_staging_holding_a_row_no_record_names_is_deleted_from_rather_th
     committing.create(&t, &Kind::Merge.columns()).await;
     committing.stage(&t, 1, Kind::Merge.rows(0..ROWS)).await;
     // A row an older session staged, whose record is gone: nothing publishes it.
-    execute(
-        &committing.database,
-        "INSERT INTO \"_nurt_staging__t\" (\"_nurt_pipeline\", \"_nurt_epoch\", \
+    committing
+        .database
+        .execute(
+            "INSERT INTO \"_nurt_staging__t\" (\"_nurt_pipeline\", \"_nurt_epoch\", \
          \"_nurt_segment\", \"_nurt_generation\", id, name, seq) \
          VALUES ('stray', 1, 1, NULL, -1, 'stray', '\\x00')",
-    )
-    .await;
+        )
+        .await;
     let staging = filenode(&committing).await;
     committing.publish(&[1]).await;
     assert_eq!(counted(&committing, "SELECT count(*) FROM t").await, ROWS);
@@ -442,12 +445,13 @@ async fn a_role_without_truncate_deletes_instead() {
     committing.create(&t, &Kind::Append.columns()).await;
     committing.stage(&t, 1, Kind::Append.rows(0..ROWS)).await;
     // The staging's owner, the destination's role, no longer holds TRUNCATE on it.
-    execute(
-        &committing.database,
-        "DO $$ BEGIN EXECUTE format('REVOKE TRUNCATE ON %I FROM %I', '_nurt_staging__t', \
+    committing
+        .database
+        .execute(
+            "DO $$ BEGIN EXECUTE format('REVOKE TRUNCATE ON %I FROM %I', '_nurt_staging__t', \
          (SELECT tableowner FROM pg_tables WHERE tablename = '_nurt_staging__t')); END $$",
-    )
-    .await;
+        )
+        .await;
     let staging = filenode(&committing).await;
     let receipt = committing.publish(&[1]).await;
     assert_eq!(i64::try_from(receipt.rows), Ok(ROWS));
@@ -468,7 +472,7 @@ async fn a_commit_clears_at_read_committed_whatever_the_databases_default() {
             "ALTER DATABASE \"{}\" SET default_transaction_isolation TO '{default}'",
             database.name
         );
-        execute(&database, &alter).await;
+        database.execute(&alter).await;
         let mut committing = Committing::with(database.clone(), config(&database)).await;
         let isolation = committing.rows("SHOW default_transaction_isolation").await;
         assert_eq!(isolation, [default]);
@@ -476,15 +480,15 @@ async fn a_commit_clears_at_read_committed_whatever_the_databases_default() {
         committing.create(&t, &Kind::Append.columns()).await;
         // What the commit's transaction runs at, as its insert sees it: a trigger once a
         // statement, which changes no count, so the staging is still emptied.
-        execute(
-            &database,
-            "CREATE TABLE seen (isolation text); GRANT INSERT ON seen TO PUBLIC; \
+        database
+            .execute(
+                "CREATE TABLE seen (isolation text); GRANT INSERT ON seen TO PUBLIC; \
              CREATE FUNCTION seen() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
              INSERT INTO seen VALUES (current_setting('transaction_isolation')); RETURN NULL; \
              END $$; \
              CREATE TRIGGER seen AFTER INSERT ON t FOR EACH STATEMENT EXECUTE FUNCTION seen()",
-        )
-        .await;
+            )
+            .await;
         committing.stage(&t, 1, Kind::Append.rows(0..ROWS)).await;
         let staging = filenode(&committing).await;
         committing.publish(&[1]).await;

@@ -5,7 +5,7 @@
 use connectors_testkit::Postgres;
 use nurt_connector::ConnectorErrorKind;
 
-use super::{Committing, NAMED, PIPELINE, execute, named, refused, table};
+use super::{Committing, NAMED, PIPELINE, named, refused, table};
 
 /// What the commit of `committing`'s segment 1, of the two rows `t` staged, comes to where the
 /// database counts its insert as having inserted `inserted`: refused as `Internal` before it
@@ -36,20 +36,17 @@ async fn a_commit_whose_append_inserted_fewer_rows_than_staged_lands_nothing() {
     committing.create(&t, &NAMED).await;
     // Triggers that cannot change what an insert counts leave the count checked: one disabled,
     // and one that fires after each row.
-    execute(
-        &committing.database,
-        "CREATE FUNCTION passed() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$; \
+    committing.database.execute("CREATE FUNCTION passed() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$; \
          CREATE TRIGGER disabled BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION passed(); \
          ALTER TABLE t DISABLE TRIGGER disabled; \
          CREATE TRIGGER after AFTER INSERT ON t FOR EACH ROW EXECUTE FUNCTION passed()",
     )
     .await;
     committing.stage(&t, 1, named(&[1, 2])).await;
-    execute(
-        &committing.database,
-        "DELETE FROM \"_nurt_staging__t\" WHERE id = 1",
-    )
-    .await;
+    committing
+        .database
+        .execute("DELETE FROM \"_nurt_staging__t\" WHERE id = 1")
+        .await;
     refused_as_counted(&mut committing, 1).await;
 }
 
@@ -64,15 +61,14 @@ async fn a_commit_whose_append_inserted_more_rows_than_staged_lands_nothing() {
     committing.stage(&t, 1, named(&[1, 2])).await;
     // A row staged behind the destination as the commit's own, which no record names.
     let epoch = committing.opened.epoch.0;
-    execute(
-        &committing.database,
-        &format!(
+    committing
+        .database
+        .execute(&format!(
             "INSERT INTO \"_nurt_staging__t\" (\"_nurt_pipeline\", \"_nurt_epoch\", \
              \"_nurt_segment\", \"_nurt_generation\", id, name) \
              VALUES ('{PIPELINE}', {epoch}, 1, NULL, 3, 'n3')"
-        ),
-    )
-    .await;
+        ))
+        .await;
     refused_as_counted(&mut committing, 3).await;
 }
 
@@ -97,14 +93,13 @@ async fn a_target_with_an_insert_trigger_is_published_and_its_staging_deleted() 
         let mut committing = Committing::new(postgres).await;
         let t = table("t");
         committing.create(&t, &NAMED).await;
-        execute(
-            &committing.database,
-            &format!(
+        committing
+            .database
+            .execute(&format!(
                 "CREATE TABLE elsewhere (id bigint, name text); \
                  GRANT INSERT ON elsewhere TO PUBLIC; {redirection}"
-            ),
-        )
-        .await;
+            ))
+            .await;
         let ids: Vec<i64> = (0..ROWS).collect();
         committing.stage(&t, 1, named(&ids)).await;
         let receipt = committing.publish(&[1]).await;

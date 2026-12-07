@@ -203,14 +203,11 @@ async fn created(database: &Database, session: &mut PostgresSession, table: &Tab
         .expect("the table is created");
     drop(session.writer(table).await.expect("a table writer"));
     database
-        .admin()
-        .await
-        .batch_execute(&format!(
+        .execute(&format!(
             "ALTER TABLE t SET (autovacuum_enabled = off); \
              ALTER TABLE \"{STAGING}\" SET (autovacuum_enabled = off)"
         ))
-        .await
-        .expect("autovacuum is off for the tables");
+        .await;
 }
 
 /// The lines `EXPLAIN` prints of the first statement of the merge `opened` would commit of
@@ -642,12 +639,7 @@ async fn a_merge_whose_staging_was_dropped_is_refused_as_unstaged() {
     let mut opened = destination.open(&context(PIPELINE)).await.expect("an open");
     created(&database, &mut opened.session, &table).await;
     stage(&mut opened.session, &table, 1, rows(&[1, 2], "a", 1)).await;
-    database
-        .admin()
-        .await
-        .batch_execute(&format!("DROP TABLE \"{STAGING}\""))
-        .await
-        .expect("the staging is dropped");
+    database.execute(&format!("DROP TABLE \"{STAGING}\"")).await;
     let error = first_commit(&mut opened)
         .await
         .expect_err("the merge has no staging to publish from");

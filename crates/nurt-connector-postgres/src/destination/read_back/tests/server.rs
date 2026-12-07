@@ -81,16 +81,6 @@ async fn created(
     opened.session
 }
 
-/// Runs `statements` as the database's superuser, as someone outside the pipeline would.
-async fn outside(database: &Database, statements: &str) {
-    database
-        .admin()
-        .await
-        .batch_execute(statements)
-        .await
-        .expect("the statements run");
-}
-
 /// Every batch the destination reads back of `table`.
 async fn read(destination: &PostgresDestination, table: &TableRef) -> Result<Vec<RecordBatch>> {
     let (rows, mut batches) = PublishedRows::channel();
@@ -121,9 +111,7 @@ async fn a_published_table_is_read_back_in_batches_of_at_most_8192_rows() {
     let destination = destination(&database).await;
     let orders_table = table("orders", None);
     created(&destination, "mine", &orders_table, orders()).await;
-    outside(
-        &database,
-        "INSERT INTO public.orders (id, name) SELECT g, 'n' || g FROM generate_series(1, 10000) g",
+    database.execute("INSERT INTO public.orders (id, name) SELECT g, 'n' || g FROM generate_series(1, 10000) g",
     )
     .await;
     let batches = read(&destination, &orders_table).await.expect("a read");
@@ -208,7 +196,9 @@ async fn a_schema_no_pipeline_opened_holds_nothing_to_read_and_a_read_creates_no
     let destination = destination(&database).await;
     let batches = read(&destination, &table("absent", None)).await;
     assert!(batches.expect("a read").is_empty());
-    outside(&database, "CREATE TABLE public.loose (id bigint)").await;
+    database
+        .execute("CREATE TABLE public.loose (id bigint)")
+        .await;
     let refused = read(&destination, &table("loose", None))
         .await
         .expect_err("no pipeline owns the table");
@@ -236,7 +226,9 @@ async fn a_table_no_pipeline_owns_is_refused() {
     };
     let destination = destination(&database).await;
     created(&destination, "mine", &table("orders", None), orders()).await;
-    outside(&database, "CREATE TABLE public.loose (id bigint)").await;
+    database
+        .execute("CREATE TABLE public.loose (id bigint)")
+        .await;
     let refused = read(&destination, &table("loose", None))
         .await
         .expect_err("no pipeline owns the table");
@@ -252,7 +244,7 @@ async fn a_table_dropped_outside_its_pipeline_sends_nothing() {
     let destination = destination(&database).await;
     let orders_table = table("orders", None);
     created(&destination, "mine", &orders_table, orders()).await;
-    outside(&database, "DROP TABLE public.orders").await;
+    database.execute("DROP TABLE public.orders").await;
     let batches = read(&destination, &orders_table).await;
     assert!(batches.expect("a read").is_empty());
 }
@@ -269,14 +261,12 @@ async fn a_generation_not_yet_swapped_in_is_not_read() {
     session.writer(&filling).await.expect("a table writer");
     let planner = SqlPlanner::try_new(Postgres::default()).expect("a planner");
     let generation = planner.generation_table("orders", GenerationId(3));
-    outside(
-        &database,
-        &format!(
+    database
+        .execute(&format!(
             "INSERT INTO public.orders (id, name) VALUES (1, 'published'); \
              INSERT INTO public.\"{generation}\" (id, name) VALUES (2, 'filling')"
-        ),
-    )
-    .await;
+        ))
+        .await;
     let batches = read(&destination, &filling).await.expect("a read");
     assert_eq!(ids(&batches), [1]);
 }
@@ -289,11 +279,9 @@ async fn a_read_waits_for_no_lock_of_a_session() {
     let destination = destination(&database).await;
     let orders_table = table("orders", None);
     created(&destination, "mine", &orders_table, orders()).await;
-    outside(
-        &database,
-        "INSERT INTO public.orders (id, name) VALUES (1, 'a')",
-    )
-    .await;
+    database
+        .execute("INSERT INTO public.orders (id, name) VALUES (1, 'a')")
+        .await;
     let holder = database.admin().await;
     holder.batch_execute("BEGIN").await.expect("a transaction");
     for held in [

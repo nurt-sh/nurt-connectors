@@ -1075,11 +1075,8 @@ async fn an_array_of_an_extensions_type_cast_to_json_lands_as_its_text() {
         return;
     };
     database
-        .admin()
-        .await
-        .batch_execute("CREATE EXTENSION IF NOT EXISTS hstore")
-        .await
-        .expect("hstore, which Postgres's images build");
+        .execute("CREATE EXTENSION IF NOT EXISTS hstore")
+        .await;
     // `hstore` has a function cast to `json`, which `to_json` would call for an array's
     // elements, so an array of it is read as its text.
     table(&client, "hstore[]", &["ARRAY['a=>1'::hstore]"]).await;

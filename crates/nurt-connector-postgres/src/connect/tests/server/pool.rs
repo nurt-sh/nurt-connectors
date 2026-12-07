@@ -203,14 +203,11 @@ async fn a_cancelled_write_is_not_committed_by_the_next_holder() {
     };
     let database = postgres.database().await;
     database
-        .admin()
-        .await
-        .batch_execute(&format!(
+        .execute(&format!(
             "CREATE TABLE written (id int); GRANT ALL ON written TO \"{}\"",
             database.user
         ))
-        .await
-        .expect("a table");
+        .await;
     let dialer = Dialer::new(&configuration(&database, "localhost", &trusting(&database)))
         .expect("a dialer");
     let pool = Pool::new(dialer, purpose(false), 1.try_into().expect("one"));

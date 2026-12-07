@@ -99,11 +99,8 @@ async fn a_flush_reads_its_owner_record_once_it_holds_its_staging_table() {
     });
     waiting_for_a_table(&database).await;
     database
-        .admin()
-        .await
-        .batch_execute("UPDATE _nurt_owners SET pipeline = 'other' WHERE name = 't'")
-        .await
-        .expect("the table changes hands");
+        .execute("UPDATE _nurt_owners SET pipeline = 'other' WHERE name = 't'")
+        .await;
     holder
         .batch_execute("COMMIT")
         .await
@@ -147,13 +144,8 @@ async fn a_flush_into_a_table_dropped_since_its_writer_opened_is_refused_as_unow
         .expect("the batch is taken");
     // What a commit that drops the table leaves: neither it, its staging nor its owner record.
     database
-        .admin()
-        .await
-        .batch_execute(
-            "DROP TABLE t, \"_nurt_staging__t\"; DELETE FROM _nurt_owners WHERE name = 't'",
-        )
-        .await
-        .expect("the table is dropped");
+        .execute("DROP TABLE t, \"_nurt_staging__t\"; DELETE FROM _nurt_owners WHERE name = 't'")
+        .await;
     let error = writer.flush().await.expect_err("the table is gone");
     assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
     assert_eq!(error.code(), Some("table_unowned"), "{error}");

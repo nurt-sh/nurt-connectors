@@ -12,9 +12,7 @@ use nurt_connector::{ConnectorError, ConnectorErrorKind, GenerationId, TableRef}
 use serde_json::json;
 
 use super::merges::{upserts, versioned, versions};
-use super::{
-    Committing, NAMED, SEQUENCED, creating, execute, keyed, named, refused, sequenced, set, table,
-};
+use super::{Committing, NAMED, SEQUENCED, creating, keyed, named, refused, sequenced, set, table};
 use crate::config;
 
 /// The replica identity of the table `table` of `public` in `committing`'s database.
@@ -61,12 +59,13 @@ async fn a_table_left_without_an_identity_is_given_one_and_the_commit_sent_again
     committing.stage(&t, 1, named(&[1, 2])).await;
     // Made after the session opened: a publication of every table, and a staging table with the
     // identity of one a database made before holds.
-    execute(
-        &committing.database,
-        "ALTER TABLE _nurt_staging__t REPLICA IDENTITY DEFAULT; \
+    committing
+        .database
+        .execute(
+            "ALTER TABLE _nurt_staging__t REPLICA IDENTITY DEFAULT; \
          CREATE PUBLICATION every FOR ALL TABLES",
-    )
-    .await;
+        )
+        .await;
     let meta = committing.meta(&[1]);
     let pending = refused(committing.commit(&meta).await);
     told(
@@ -93,12 +92,13 @@ async fn a_table_left_without_an_identity_that_another_session_holds_is_told_how
     let t = table("t");
     committing.create(&t, &NAMED).await;
     committing.stage(&t, 1, named(&[1, 2])).await;
-    execute(
-        &committing.database,
-        "ALTER TABLE _nurt_staging__t REPLICA IDENTITY DEFAULT; \
+    committing
+        .database
+        .execute(
+            "ALTER TABLE _nurt_staging__t REPLICA IDENTITY DEFAULT; \
          CREATE PUBLICATION every FOR ALL TABLES",
-    )
-    .await;
+        )
+        .await;
     // A session that holds the staging table, as an autovacuum of it would: a commit's delete
     // waits for it no more than an insert does, and the classifier's lock, taken without
     // waiting, is refused.
@@ -143,18 +143,16 @@ async fn a_table_whose_identity_was_taken_as_it_loaded_is_told_the_statement_tha
     let mut committing = Committing::new(postgres).await;
     let k = keyed("k");
     committing.create(&k, &SEQUENCED).await;
-    execute(
-        &committing.database,
-        "CREATE PUBLICATION every FOR ALL TABLES",
-    )
-    .await;
+    committing
+        .database
+        .execute("CREATE PUBLICATION every FOR ALL TABLES")
+        .await;
     committing.stage(&k, 1, sequenced(&[1, 2])).await;
     // Taken after its table writer opened, which found it.
-    execute(
-        &committing.database,
-        "ALTER TABLE k REPLICA IDENTITY NOTHING",
-    )
-    .await;
+    committing
+        .database
+        .execute("ALTER TABLE k REPLICA IDENTITY NOTHING")
+        .await;
     let meta = committing.meta(&[1]);
     let taken = refused(committing.commit(&meta).await);
     told(
@@ -177,11 +175,10 @@ async fn a_replaced_table_whose_identity_was_taken_is_refused_as_a_commit_emptie
     committing.create(&t, &NAMED).await;
     committing.stage(&t, 1, named(&[1, 2])).await;
     committing.publish(&[1]).await;
-    execute(
-        &committing.database,
-        "ALTER TABLE t REPLICA IDENTITY NOTHING; CREATE PUBLICATION every FOR ALL TABLES",
-    )
-    .await;
+    committing
+        .database
+        .execute("ALTER TABLE t REPLICA IDENTITY NOTHING; CREATE PUBLICATION every FOR ALL TABLES")
+        .await;
     // A generation no row reached was never made: ending it empties the table it replaces.
     let mut meta = committing.meta(&[]);
     meta.finish_generations = vec![(t.path.clone(), GenerationId(9))];
@@ -226,12 +223,13 @@ async fn a_history_whose_identity_was_taken_is_refused_as_a_commit_closes_its_ve
         .stage(&versions, 2, upserts(&[(1, "a2", 2)], 20))
         .await;
     // Taken after its table writer opened, which found it: an update closes the open version.
-    execute(
-        &committing.database,
-        "ALTER TABLE versions REPLICA IDENTITY NOTHING; \
+    committing
+        .database
+        .execute(
+            "ALTER TABLE versions REPLICA IDENTITY NOTHING; \
          CREATE PUBLICATION updates FOR TABLE versions WITH (publish = 'update')",
-    )
-    .await;
+        )
+        .await;
     let meta = committing.meta(&[2]);
     taken_from(&refused(committing.commit(&meta).await), "versions");
     let count = "SELECT count(*)::text FROM versions";
@@ -251,14 +249,13 @@ async fn a_catalog_table_whose_identity_was_taken_after_the_open_is_refused_as_a
         let t = table("t");
         committing.create(&t, &NAMED).await;
         committing.stage(&t, 1, named(&[1])).await;
-        execute(
-            &committing.database,
-            &format!(
+        committing
+            .database
+            .execute(&format!(
                 "ALTER TABLE {catalog} REPLICA IDENTITY NOTHING; \
                  CREATE PUBLICATION catalog FOR TABLE {catalog} WITH (publish = '{published}')"
-            ),
-        )
-        .await;
+            ))
+            .await;
         let meta = committing.meta(&[1]);
         taken_from(&refused(committing.commit(&meta).await), catalog);
         assert_eq!(committing.rows("SELECT count(*)::text FROM t").await, ["0"]);
@@ -268,12 +265,13 @@ async fn a_catalog_table_whose_identity_was_taken_after_the_open_is_refused_as_a
 /// A user's taking of the identity of `_nurt_tables` in `committing`'s database, under a
 /// publication of its updates, after the session opened.
 async fn registrations_taken(committing: &Committing) {
-    execute(
-        &committing.database,
-        "ALTER TABLE _nurt_tables REPLICA IDENTITY NOTHING; \
+    committing
+        .database
+        .execute(
+            "ALTER TABLE _nurt_tables REPLICA IDENTITY NOTHING; \
          CREATE PUBLICATION registrations FOR TABLE _nurt_tables WITH (publish = 'update')",
-    )
-    .await;
+        )
+        .await;
 }
 
 #[tokio::test]
@@ -324,12 +322,13 @@ async fn an_abandon_from_a_table_left_without_an_identity_is_refused_until_it_ha
     let t = table("t");
     committing.create(&t, &NAMED).await;
     committing.stage(&t, 1, named(&[1, 2])).await;
-    execute(
-        &committing.database,
-        "ALTER TABLE _nurt_staging__t REPLICA IDENTITY DEFAULT; \
+    committing
+        .database
+        .execute(
+            "ALTER TABLE _nurt_staging__t REPLICA IDENTITY DEFAULT; \
          CREATE PUBLICATION every FOR ALL TABLES",
-    )
-    .await;
+        )
+        .await;
     // The load abandons what it staged, which deletes it from the staging table.
     let mut meta = committing.meta(&[]);
     meta.abandoned = set(&[1]);
@@ -350,16 +349,15 @@ async fn an_abandon_from_a_table_left_without_an_identity_is_refused_until_it_ha
 /// beside a publication of every table and `taken`, statements that leave a table without an
 /// identity.
 async fn refusing(committing: &Committing, taken: &str) {
-    execute(
-        &committing.database,
-        &format!(
+    committing
+        .database
+        .execute(&format!(
             "CREATE FUNCTION refusing() RETURNS trigger LANGUAGE plpgsql AS \
              $$ BEGIN RAISE EXCEPTION 'not now' USING ERRCODE = '55000'; END $$; \
              CREATE TRIGGER refusing BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION refusing(); \
              CREATE PUBLICATION every FOR ALL TABLES; {taken}"
-        ),
-    )
-    .await;
+        ))
+        .await;
 }
 
 #[tokio::test]
@@ -409,16 +407,17 @@ async fn a_55000_of_another_cause_on_a_delete_from_a_table_with_an_identity_stay
     // The commit's delete from staging, which has its identity, is refused by a trigger before
     // the commit forgets its segment, beside `_nurt_segments`, which has none: only the table the
     // refused statement deletes from is read.
-    execute(
-        &committing.database,
-        "CREATE FUNCTION refusing() RETURNS trigger LANGUAGE plpgsql AS \
+    committing
+        .database
+        .execute(
+            "CREATE FUNCTION refusing() RETURNS trigger LANGUAGE plpgsql AS \
          $$ BEGIN RAISE EXCEPTION 'not now' USING ERRCODE = '55000'; END $$; \
          CREATE TRIGGER refusing BEFORE DELETE ON _nurt_staging__t \
          FOR EACH ROW EXECUTE FUNCTION refusing(); \
          ALTER TABLE _nurt_segments REPLICA IDENTITY DEFAULT; \
          CREATE PUBLICATION every FOR ALL TABLES",
-    )
-    .await;
+        )
+        .await;
     let meta = committing.meta(&[1]);
     untold(&refused(committing.commit(&meta).await));
     assert_eq!(identity(&committing, "_nurt_segments").await, "d");
@@ -435,15 +434,16 @@ async fn a_refusal_of_another_state_is_not_read_for_identities() {
     committing.stage(&t, 1, named(&[1])).await;
     // A staging table without an identity under a publication of every table, which the commit
     // would delete from, but a trigger refuses its rows with a value's error first.
-    execute(
-        &committing.database,
-        "ALTER TABLE _nurt_staging__t REPLICA IDENTITY DEFAULT; \
+    committing
+        .database
+        .execute(
+            "ALTER TABLE _nurt_staging__t REPLICA IDENTITY DEFAULT; \
          CREATE PUBLICATION every FOR ALL TABLES; \
          CREATE FUNCTION refusing() RETURNS trigger LANGUAGE plpgsql AS \
          $$ BEGIN RAISE EXCEPTION 'not this' USING ERRCODE = '22012'; END $$; \
          CREATE TRIGGER refusing BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION refusing()",
-    )
-    .await;
+        )
+        .await;
     let meta = committing.meta(&[1]);
     let error = refused(committing.commit(&meta).await);
     assert_eq!(
@@ -466,12 +466,13 @@ async fn a_refusal_whose_tables_cannot_be_read_stays_postgres_s_own() {
     let t = table("t");
     committing.create(&t, &NAMED).await;
     committing.stage(&t, 1, named(&[1])).await;
-    execute(
-        &committing.database,
-        "ALTER TABLE _nurt_staging__t REPLICA IDENTITY DEFAULT; \
+    committing
+        .database
+        .execute(
+            "ALTER TABLE _nurt_staging__t REPLICA IDENTITY DEFAULT; \
          CREATE PUBLICATION every FOR ALL TABLES",
-    )
-    .await;
+        )
+        .await;
     // Another session holds the schema's lock, which the read of what was refused takes, and an
     // appending commit does not.
     let holder = committing.database.admin().await;
@@ -506,12 +507,13 @@ async fn a_55000_after_a_refused_lock_is_told_as_the_refusal_that_ended_the_comm
     let t = table("t");
     committing.create(&t, &NAMED).await;
     committing.stage(&t, 1, alone(0)).await;
-    execute(
-        &committing.database,
-        "ALTER TABLE _nurt_staging__t REPLICA IDENTITY DEFAULT; \
+    committing
+        .database
+        .execute(
+            "ALTER TABLE _nurt_staging__t REPLICA IDENTITY DEFAULT; \
          CREATE PUBLICATION every FOR ALL TABLES",
-    )
-    .await;
+        )
+        .await;
     // A reader of the staging refuses the commit's lock of it, so the commit deletes from it
     // instead, which Postgres refuses: the lock's refusal, recovered, is not what is told.
     let reader = committing.database.admin().await;
@@ -541,12 +543,13 @@ async fn a_55000_after_an_emptying_is_told_as_the_refusal_it_is() {
     committing.create(&t, &NAMED).await;
     committing.stage(&t, 1, alone(0)).await;
     // The commit empties its staging, then forgets its segment, which Postgres refuses.
-    execute(
-        &committing.database,
-        "ALTER TABLE _nurt_segments REPLICA IDENTITY DEFAULT; \
+    committing
+        .database
+        .execute(
+            "ALTER TABLE _nurt_segments REPLICA IDENTITY DEFAULT; \
          CREATE PUBLICATION every FOR ALL TABLES",
-    )
-    .await;
+        )
+        .await;
     let meta = committing.meta(&[1]);
     let pending = refused(committing.commit(&meta).await);
     told(
@@ -578,12 +581,13 @@ async fn a_delete_owed_before_another_stagings_lock_is_refused_as_itself() {
     committing.stage(&a, 1, alone(0)).await;
     committing.stage(&a, 2, alone(ALONE)).await;
     committing.stage(&b, 1, alone(0)).await;
-    execute(
-        &committing.database,
-        "ALTER TABLE _nurt_staging__a REPLICA IDENTITY DEFAULT; \
+    committing
+        .database
+        .execute(
+            "ALTER TABLE _nurt_staging__a REPLICA IDENTITY DEFAULT; \
          CREATE PUBLICATION every FOR ALL TABLES",
-    )
-    .await;
+        )
+        .await;
     let meta = committing.meta(&[1]);
     let pending = refused(committing.commit(&meta).await);
     told(

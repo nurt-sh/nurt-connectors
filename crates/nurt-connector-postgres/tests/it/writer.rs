@@ -738,16 +738,13 @@ async fn a_merged_table_made_again_as_partitioned_is_refused_for_good() {
     // gives an identity: only an ordinary table is given one.
     loading
         .database
-        .admin()
-        .await
-        .batch_execute(
+        .execute(
             "CREATE TABLE parted (LIKE keyed) PARTITION BY RANGE (id); \
              DROP TABLE keyed; \
              ALTER TABLE parted RENAME TO keyed; \
              CREATE PUBLICATION named FOR TABLE keyed WITH (publish = 'delete')",
         )
-        .await
-        .expect("the table is made again");
+        .await;
     let Err(refused) = loading.opened.session.writer(&keyed).await else {
         panic!("the table is published without an identity");
     };

@@ -35,16 +35,6 @@ impl Counted {
         })
     }
 
-    /// Runs `sql`, as its superuser, on a connection of its own.
-    pub(super) async fn admin(&self, sql: &str) {
-        self.database
-            .admin()
-            .await
-            .batch_execute(sql)
-            .await
-            .expect("the statement runs");
-    }
-
     /// What `asking` returns, in a transaction of its own that is committed where it succeeds,
     /// and what was asked of the server for it, beyond starting and ending the transaction.
     pub(super) async fn asked<T>(
@@ -171,7 +161,8 @@ async fn a_kept_statement_whose_column_was_narrowed_is_stale_then_refused_before
     let (changed, _) = counted.asked(async |tx| run_kept(tx, &set(2)).await).await;
     assert_eq!(changed.unwrap(), 1);
     counted
-        .admin("ALTER TABLE fenced ALTER COLUMN n TYPE int2")
+        .database
+        .execute("ALTER TABLE fenced ALTER COLUMN n TYPE int2")
         .await;
     let (stale, asked) = counted
         .asked(async |tx| run_kept(tx, &set(40_000)).await)
@@ -221,7 +212,8 @@ async fn a_kept_query_whose_rows_changed_type_is_stale_then_read_as_they_are() {
     let (rows, _) = counted.asked(async |tx| query(tx, &owner).await).await;
     assert_eq!(rows.unwrap(), [[SqlValue::Text("p".to_owned())]]);
     counted
-        .admin("ALTER TABLE owned ALTER COLUMN pipeline TYPE varchar(40)")
+        .database
+        .execute("ALTER TABLE owned ALTER COLUMN pipeline TYPE varchar(40)")
         .await;
     let (stale, _) = counted.asked(async |tx| query(tx, &owner).await).await;
     let error = refused(stale);
@@ -259,14 +251,14 @@ async fn a_kept_lock_finds_its_table_by_name_at_each_run() {
     counted.asked(async |tx| lock(tx).await).await.0.unwrap();
     let user = counted.database.user.clone();
     counted
-        .admin(&format!(
+        .database.execute(&format!(
             "DROP TABLE locked; CREATE TABLE locked (n int8); ALTER TABLE locked OWNER TO \"{user}\""
         ))
         .await;
     let (relocked, asked) = counted.asked(async |tx| lock(tx).await).await;
     relocked.unwrap();
     assert_eq!(asked, counts(1, 1, 0), "run by name");
-    counted.admin("DROP TABLE locked").await;
+    counted.database.execute("DROP TABLE locked").await;
     let (missing, _) = counted.asked(async |tx| lock(tx).await).await;
     assert_eq!(refused(missing).code(), Some("table_unowned"));
     assert_eq!(counted.kept.count(), 0, "a refused statement is let go");
@@ -295,7 +287,8 @@ async fn a_kept_statement_is_not_stale_for_a_column_it_does_not_read() {
         .0
         .unwrap();
     counted
-        .admin("ALTER TABLE wide ALTER COLUMN m TYPE int8")
+        .database
+        .execute("ALTER TABLE wide ALTER COLUMN m TYPE int8")
         .await;
     let (rows, asked) = counted.asked(async |tx| query(tx, &read).await).await;
     assert!(rows.unwrap().is_empty());

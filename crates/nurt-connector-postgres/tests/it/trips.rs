@@ -417,12 +417,7 @@ async fn an_open_takes_its_round_trips_whatever_keyless_table_the_schema_holds()
             .expect("the table is created");
     }
     let (usual, _second) = opening(&*destination, &proxy).await;
-    database
-        .admin()
-        .await
-        .batch_execute("CREATE TABLE theirs (id bigint)")
-        .await
-        .expect("a table of the user's");
+    database.execute("CREATE TABLE theirs (id bigint)").await;
     let (beside, _third) = opening(&*destination, &proxy).await;
     println!("an open: {usual:?}; beside a table without a key: {beside:?}");
     assert_eq!(usual, USUAL_OPEN);
@@ -473,14 +468,11 @@ async fn an_open_beside_another_index_to_retire_checks_none_of_its_tables() {
     let (usual, _second) = opening(&*destination, &proxy).await;
     // A user's table with a key, so it lacks no identity, and an index led by such a column.
     database
-        .admin()
-        .await
-        .batch_execute(
+        .execute(
             "CREATE TABLE theirs (id bigint PRIMARY KEY, \"_nurt_pipeline\" text); \
              CREATE INDEX theirs_by_pipeline ON theirs (\"_nurt_pipeline\")",
         )
-        .await
-        .expect("a table of the user's");
+        .await;
     let (beside, _third) = opening(&*destination, &proxy).await;
     println!("an open: {usual:?}; beside an index to retire: {beside:?}");
     assert_eq!(usual, USUAL_OPEN);

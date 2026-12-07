@@ -108,23 +108,15 @@ async fn kept(database: &Database) -> i64 {
         .get(0)
 }
 
-async fn execute(database: &Database, sql: &str) {
-    database
-        .admin()
-        .await
-        .batch_execute(sql)
-        .await
-        .expect("the statement runs");
-}
-
 /// A database whose role has `USAGE` but not `CREATE` on `public`.
 async fn without_create(postgres: &Postgres) -> Database {
     let database = postgres.database().await;
-    execute(
-        &database,
-        &format!("REVOKE CREATE ON SCHEMA public FROM \"{}\"", database.user),
-    )
-    .await;
+    database
+        .execute(&format!(
+            "REVOKE CREATE ON SCHEMA public FROM \"{}\"",
+            database.user
+        ))
+        .await;
     database
 }
 
@@ -255,7 +247,7 @@ async fn check_names_a_missing_usage() {
         return;
     };
     let database = postgres.database().await;
-    execute(&database, "CREATE SCHEMA locked").await;
+    database.execute("CREATE SCHEMA locked").await;
     let mut configured = config(&database);
     configured["schema"] = json!("locked");
     let error = connect(configured)
@@ -321,11 +313,9 @@ async fn check_and_open_need_to_read_and_write_a_catalog_another_role_made() {
     drop(opened(&*destination, "first").await);
     // Another role's catalog now, which the role the destination logs in as may not touch.
     for table in CATALOG {
-        execute(
-            &database,
-            &format!("ALTER TABLE {table} OWNER TO CURRENT_USER"),
-        )
-        .await;
+        database
+            .execute(&format!("ALTER TABLE {table} OWNER TO CURRENT_USER"))
+            .await;
     }
     let checked = destination.check().await.expect_err("refused");
     assert_eq!(checked.kind(), ConnectorErrorKind::Config, "{checked}");
@@ -344,7 +334,7 @@ async fn check_and_open_need_to_read_and_write_a_catalog_another_role_made() {
     let tables = CATALOG.join(", ");
     let user = &database.user;
     let granted = format!("GRANT SELECT, INSERT, UPDATE, DELETE ON {tables} TO \"{user}\"");
-    execute(&database, &granted).await;
+    database.execute(&granted).await;
     destination.check().await.expect("a granted role passes");
     drop(opened(&*destination, "second").await);
 }
@@ -479,7 +469,7 @@ async fn check_and_open_refuse_a_published_table_a_user_took_the_identity_of() {
         let database = postgres.database().await;
         let destination = connected(&database).await;
         opened(&*destination, "published").await;
-        execute(&database, publication).await;
+        database.execute(publication).await;
         let checked = destination.check().await;
         let reopened = open(&*destination, "published").await;
         assert_eq!(checked.is_err(), remedy.is_some(), "{name}: {checked:?}");
@@ -536,7 +526,7 @@ async fn the_guides_grants_are_what_check_needs() {
         .collect();
     let (last, first) = grants.split_last().expect("the guide grants something");
     for statement in first {
-        execute(&database, statement).await;
+        database.execute(statement).await;
     }
     let mut configured = config(&database);
     configured["user"] = json!(role);
@@ -549,7 +539,7 @@ async fn the_guides_grants_are_what_check_needs() {
         .await
         .expect_err("a role without the guide's last grant fails");
     assert_eq!(error.code(), Some("permission_denied"), "{error}");
-    execute(&database, last).await;
+    database.execute(last).await;
     let destination = connect(configured).await.expect("a destination");
     destination
         .check()
@@ -657,7 +647,9 @@ async fn a_schema_change_is_applied_once() {
             ("note".to_owned(), "text".to_owned())
         ]
     );
-    execute(&database, "INSERT INTO grown (id) VALUES (1), (2147483647)").await;
+    database
+        .execute("INSERT INTO grown (id) VALUES (1), (2147483647)")
+        .await;
     let widen = TableChange::Widen {
         table: table("grown"),
         column: "id".into(),
@@ -729,7 +721,7 @@ async fn a_table_nobody_created_is_not_adopted() {
         return;
     };
     let database = postgres.database().await;
-    execute(&database, "CREATE TABLE by_hand (id integer)").await;
+    database.execute("CREATE TABLE by_hand (id integer)").await;
     let destination = connected(&database).await;
     let mut session = opened(&*destination, "adopting").await;
     let error = refused(
@@ -816,11 +808,9 @@ async fn a_table_whose_derived_names_another_tables_take_is_refused() {
     let destination = connected(&database).await;
     let mut session = opened(&*destination, "clashing").await;
     // The key index of the staging of `t` would take the name of this table's key index.
-    execute(
-        &database,
-        "INSERT INTO _nurt_owners (name, pipeline) VALUES ('_nurt_staging__t', 'other')",
-    )
-    .await;
+    database
+        .execute("INSERT INTO _nurt_owners (name, pipeline) VALUES ('_nurt_staging__t', 'other')")
+        .await;
     let error = refused(
         session
             .session
@@ -835,15 +825,13 @@ async fn a_table_whose_derived_names_another_tables_take_is_refused() {
 
 /// Plants a row staged by `pipeline` at `epoch` in the staging table of `table`.
 async fn plant(database: &Database, table: &str, pipeline: &str, epoch: u64) {
-    execute(
-        database,
-        &format!(
+    database
+        .execute(&format!(
             "INSERT INTO \"_nurt_staging__{table}\" \
              (_nurt_pipeline, _nurt_epoch, _nurt_segment, _nurt_generation, id) \
              VALUES ('{pipeline}', {epoch}, 1, NULL, {epoch})"
-        ),
-    )
-    .await;
+        ))
+        .await;
 }
 
 /// Who staged each row of the staging table of `table`, and at which epoch.
@@ -1019,14 +1007,12 @@ async fn tables_are_created_in_the_configured_schema() {
         return;
     };
     let database = postgres.database().await;
-    execute(
-        &database,
-        &format!(
+    database
+        .execute(&format!(
             "CREATE SCHEMA mine; GRANT USAGE, CREATE ON SCHEMA mine TO \"{}\"",
             database.user
-        ),
-    )
-    .await;
+        ))
+        .await;
     let mut configured = config(&database);
     configured["schema"] = json!("mine");
     let destination = connect(configured).await.expect("a destination");
