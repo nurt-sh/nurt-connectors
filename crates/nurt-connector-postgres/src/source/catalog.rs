@@ -123,9 +123,9 @@ pub(crate) async fn snapshot(client: &mut Client) -> Result<Transaction<'_>> {
 /// out, saying why, or a column it names that is missing, or a cursor that may hold nulls or is
 /// of a type Postgres does not order.
 ///
-/// More tables than `most`, the streams a catalog holds, are refused as `limit_exceeded`. A view
-/// the server refuses to run is left out, unless it was dropped since `tx`'s snapshot: that is
-/// `stream_changed`, transient, which connecting again mends.
+/// More tables than `most`, the streams a catalog holds, are refused as `limit_exceeded`. A
+/// relation dropped since `tx`'s snapshot began is `stream_changed`, transient, which connecting
+/// again mends.
 pub(crate) async fn discover(
     tx: &Transaction<'_>,
     config: &PostgresSourceConfig,
@@ -142,24 +142,7 @@ pub(crate) async fn discover(
         .iter()
         .map(relations::relation)
         .collect::<Result<Vec<Relation>>>()?;
-    for relation in &mut relations {
-        if relation.left_out.is_some() || relation.kind != TableKind::View {
-            continue;
-        }
-        if let Some(refusal) = relations::refused(tx, &relation.schema, &relation.name).await? {
-            // Dropped since the catalog was read: connecting again finds the catalog without it.
-            if !relations::exists(tx, relation.oid).await? {
-                return Err(vanished(&named(&relation.schema, &relation.name)));
-            }
-            tracing::warn!(
-                "discovery leaves out the view {}, whose query the server refuses with an error \
-                 of SQLSTATE class {}",
-                named(&relation.schema, &relation.name),
-                refusal.class
-            );
-            relation.left_out = Some(LeftOut::View(refusal.why));
-        }
-    }
+    probed(tx, &mut relations).await?;
     for (schema, tables) in &config.tables {
         for name in tables.keys() {
             let found = relations
@@ -188,6 +171,36 @@ pub(crate) async fn discover(
         .with_code(LIMIT_EXCEEDED));
     }
     described(tx, relations, &config.tables).await
+}
+
+/// Runs each view of `relations` that nothing else leaves out for no row, and leaves out, warning
+/// that it does, each the server refuses to run for a reason of the view's own.
+///
+/// A relation dropped since `tx`'s snapshot began, as one the server's lookups no longer find or
+/// a view dropped before it runs, is `stream_changed`, transient: connecting again finds the
+/// catalog without it.
+async fn probed(tx: &Transaction<'_>, relations: &mut [Relation]) -> Result<()> {
+    for relation in relations {
+        let named = named(&relation.schema, &relation.name);
+        if relation.left_out == Some(LeftOut::Gone) {
+            return Err(vanished(&named));
+        }
+        if relation.left_out.is_some() || relation.kind != TableKind::View {
+            continue;
+        }
+        if let Some(refusal) = relations::refused(tx, &relation.schema, &relation.name).await? {
+            if !relations::exists(tx, relation.oid).await? {
+                return Err(vanished(&named));
+            }
+            tracing::warn!(
+                "discovery leaves out the view {named}, whose query the server refuses with an \
+                 error of SQLSTATE class {}",
+                refusal.class
+            );
+            relation.left_out = Some(LeftOut::View(refusal.why));
+        }
+    }
+    Ok(())
 }
 
 /// Refuses the first of `schemas` that does not exist, or that the role may not use.

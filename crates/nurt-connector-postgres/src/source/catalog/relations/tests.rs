@@ -25,6 +25,7 @@ fn each_reason_says_why_in_words_of_its_own() {
         LeftOut::Partition,
         LeftOut::Unpopulated,
         LeftOut::View("the view's own words".to_owned()),
+        LeftOut::Gone,
     ];
     let mut said: Vec<&str> = reasons.iter().map(LeftOut::why).collect();
     said.sort_unstable();

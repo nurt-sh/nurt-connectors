@@ -19,7 +19,8 @@ pub(super) const SCHEMAS: &str = "\
 /// Each row holds the relation's oid, schema, name and `relkind`, then whether the role may use
 /// its schema and select from it, whether row-level security binds the role on it, whether it is
 /// a partition, and whether it holds data, as a materialized view never refreshed does not:
-/// discovery leaves out each relation a read could not read whole.
+/// discovery leaves out each relation a read could not read whole. The privileges are looked up
+/// past the snapshot, and are null for a relation, or a schema, dropped since it began.
 pub(super) const RELATIONS: &str = "\
     SELECT c.oid, n.nspname::pg_catalog.text, c.relname::pg_catalog.text, \
         c.relkind::pg_catalog.text, pg_catalog.has_schema_privilege(n.oid, 'USAGE'), \

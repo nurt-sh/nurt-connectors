@@ -1,5 +1,6 @@
 //! What discovery and `check` leave behind on the server, and what they say of a relation that
-//! changes as they read: a view's probe holds no lock once it has run.
+//! changes as they read: a view's probe holds no lock once it has run, and a relation dropped
+//! after the snapshot began, which the snapshot still holds, is gone.
 
 use connectors_testkit::Database;
 use nurt_connector::ConnectorErrorKind;
@@ -7,8 +8,8 @@ use nurt_connector::limits::MAX_CATALOG_STREAMS;
 use serde_json::json;
 use tokio_postgres::{Client, Transaction};
 
-use super::super::super::{Table, discover, holds, snapshot};
-use super::{config, database, discovered, owned};
+use super::super::super::{STREAM_CHANGED, Table, discover, holds, snapshot};
+use super::{config, database, discovered, names, owned};
 use crate::connect::Dialer;
 use crate::source::purpose;
 
@@ -17,6 +18,22 @@ async fn session(database: &Database) -> Client {
     let config = config(database, json!({}));
     let dialer = Dialer::new(&config.connection).expect("a dialer");
     dialer.dial(&purpose()).await.expect("a session")
+}
+
+/// A snapshot of `client`'s, begun by a first statement, after which `dropping` runs in
+/// `database` as the superuser: what it drops the snapshot holds, and the server's lookups do not
+/// find.
+async fn begun_before<'a>(
+    client: &'a mut Client,
+    database: &Database,
+    dropping: &str,
+) -> Transaction<'a> {
+    let tx = snapshot(client).await.expect("a snapshot");
+    tx.query_one("SELECT 1", &[])
+        .await
+        .expect("the snapshot begins");
+    database.execute(dropping).await;
+    tx
 }
 
 /// How many locks `tx`'s session holds on relations of `public`: its tables, views and indexes.
@@ -97,4 +114,99 @@ async fn a_view_probe_a_retry_mends_fails_as_transient() {
         "{error}"
     );
     holding.rollback().await.expect("the table is let go");
+}
+
+/// What the scan of drops past the snapshot drops, and the relation it names: a table, and a
+/// schema with its table.
+const DROPS: [(&str, &str); 2] = [
+    ("DROP TABLE public.gone", "\"public\".\"gone\""),
+    ("DROP SCHEMA doomed CASCADE", "\"doomed\".\"t\""),
+];
+
+/// A table, or a schema and its table, dropped after the snapshot began, fails discovery as
+/// `stream_changed`, transient, naming it: connecting again reads the catalog without it.
+#[tokio::test]
+async fn a_relation_dropped_past_the_snapshot_fails_discovery_as_transient() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    database.schema("doomed").await;
+    owned(
+        &database,
+        "CREATE TABLE kept (i integer); CREATE TABLE gone (i integer); \
+         CREATE TABLE doomed.t (i integer)",
+    )
+    .await;
+    let config = config(&database, json!({}));
+    for (dropping, named) in DROPS {
+        let mut client = session(&database).await;
+        let tx = begun_before(&mut client, &database, dropping).await;
+        let error = discover(&tx, &config, MAX_CATALOG_STREAMS)
+            .await
+            .expect_err(dropping);
+        assert_eq!(
+            (error.kind(), error.code()),
+            (ConnectorErrorKind::Transient, Some(STREAM_CHANGED)),
+            "{dropping}: {error}"
+        );
+        assert!(error.to_string().contains(named), "{dropping}: {error}");
+    }
+    let tables = discovered(&database, json!({})).await.expect("discovery");
+    assert_eq!(names(&tables), [("public", "kept")]);
+}
+
+/// A relation dropped after the snapshot began that discovery leaves out whatever the role may do
+/// with it, a partition or a name the engine keeps, is left out as before: a partition dropped
+/// as old data is, or a destination's staging table, fails no connection.
+#[tokio::test]
+async fn a_relation_left_out_anyway_dropped_past_the_snapshot_stays_left_out() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    owned(
+        &database,
+        "CREATE TABLE plain (i integer); \
+         CREATE TABLE ranged (i integer) PARTITION BY RANGE (i); \
+         CREATE TABLE ranged_old PARTITION OF ranged FOR VALUES FROM (0) TO (10); \
+         CREATE TABLE \"_nurt_staged\" (i integer)",
+    )
+    .await;
+    let config = config(&database, json!({}));
+    let mut client = session(&database).await;
+    let dropping = "DROP TABLE ranged_old; DROP TABLE \"_nurt_staged\"";
+    let tx = begun_before(&mut client, &database, dropping).await;
+    let tables = discover(&tx, &config, MAX_CATALOG_STREAMS)
+        .await
+        .expect("discovery");
+    assert_eq!(names(&tables), [("public", "plain"), ("public", "ranged")]);
+}
+
+/// A held table dropped after `check`'s snapshot began, or whose schema was, is `stream_changed`,
+/// a `Config` error, as one the snapshot no longer holds is: it is gone.
+#[tokio::test]
+async fn a_table_dropped_past_the_snapshot_fails_check_as_gone() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    database.schema("doomed").await;
+    owned(
+        &database,
+        "CREATE TABLE gone (i integer); CREATE TABLE doomed.t (i integer)",
+    )
+    .await;
+    let tables = discovered(&database, json!({})).await.expect("discovery");
+    let held: Vec<&Table> = tables.iter().collect();
+    for (dropping, named) in DROPS {
+        let mut client = session(&database).await;
+        let tx = begun_before(&mut client, &database, dropping).await;
+        let error = holds(&tx, &held).await.expect_err(dropping);
+        assert_eq!(
+            (error.kind(), error.code()),
+            (ConnectorErrorKind::Config, Some(STREAM_CHANGED)),
+            "{dropping}: {error}"
+        );
+        let message = error.to_string();
+        let said = message.contains(named) && message.contains("it is gone");
+        assert!(said, "{dropping}: {message}");
+    }
 }

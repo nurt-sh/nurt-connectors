@@ -45,6 +45,9 @@ pub(super) enum LeftOut {
     Unpopulated,
     /// It is a view whose query the server refuses to run, for the reason it holds.
     View(String),
+    /// It was dropped, or its schema was, after the snapshot that holds it began: the server's
+    /// lookups no longer find it.
+    Gone,
 }
 
 impl LeftOut {
@@ -63,6 +66,7 @@ impl LeftOut {
             Self::Partition => "it is a partition, which its partitioned table is read with",
             Self::Unpopulated => "it is a materialized view that holds no data until refreshed",
             Self::View(why) => why,
+            Self::Gone => "it is gone",
         }
     }
 }
@@ -71,19 +75,25 @@ impl LeftOut {
 /// schema, name and `relkind`, then whether the role may use its schema and select from it,
 /// whether row-level security binds the role on it, whether it is a partition, and whether it
 /// holds data.
+///
+/// The privileges are looked up as the server stands, past the snapshot, and are null for a
+/// relation or a schema dropped since the snapshot began: such a relation is gone, unless what the
+/// snapshot holds of it leaves it out anyway, as a partition or a name the engine keeps.
 pub(super) fn relation(row: &Row) -> Result<Relation> {
     let (schema, name): (String, String) = (row.get(1), row.get(2));
     let kind = kind(row.get(3))?;
     let reserved = name
         .get(..RESERVED_PREFIX.len())
         .is_some_and(|start| start.eq_ignore_ascii_case(RESERVED_PREFIX));
+    let (usage, select): (Option<bool>, Option<bool>) = (row.get(4), row.get(5));
     let left_out = [
         (reserved, LeftOut::Reserved),
-        (!row.get::<_, bool>(4), LeftOut::Schema),
-        (!row.get::<_, bool>(5), LeftOut::Select),
+        (usage == Some(false), LeftOut::Schema),
+        (select == Some(false), LeftOut::Select),
         (row.get(6), LeftOut::RowSecurity),
         (row.get(7), LeftOut::Partition),
         (!row.get::<_, bool>(8), LeftOut::Unpopulated),
+        (usage.is_none() || select.is_none(), LeftOut::Gone),
     ]
     .into_iter()
     .find_map(|(holds, why)| holds.then_some(why));

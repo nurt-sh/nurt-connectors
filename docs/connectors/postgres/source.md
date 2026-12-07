@@ -182,9 +182,14 @@ server out of resources, a deadlock or a serialization failure, and a connection
 the source's own, one ended by the server's administrator, or one the view's query opens to a
 foreign server.
 
-A table or a view, or a table's cursor column, dropped while the source reads the catalog fails
-the connection as `stream_changed`, which is transient here: connecting again reads the catalog
-as it stands. After the source connected, the same code is a `Config` error (above).
+The source reads the catalog in one snapshot, which still holds a relation dropped after it
+began. A table, a view or a schema dropped so, before discovery reads the relations, fails the
+connection as `stream_changed`, transient, naming the relation; so does a view dropped before
+discovery runs it, and a table or its cursor column dropped before discovery orders by the
+cursor. Connecting again reads the catalog as it stands. A partition, a materialized view that
+holds no data, or a relation whose name starts with `_nurt_`, dropped so, is left out as it
+would be anyway. A relation dropped after discovery read it is in the catalog as found, and
+`check` then says `stream_changed`, a `Config` error (above).
 
 The configuration's own refusals come before any connection, each a `Config` error:
 

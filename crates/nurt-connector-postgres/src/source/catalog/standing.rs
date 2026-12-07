@@ -116,8 +116,10 @@ fn refused(table: &Table, left_out: &LeftOut) -> ConnectorError {
              would hold only the rows a policy lets the role see: give the role BYPASSRLS, or turn \
              the table's row-level security off"
         )),
-        LeftOut::Reserved | LeftOut::Partition | LeftOut::Unpopulated | LeftOut::View(_) => {
-            changed(&named, left_out.why())
-        }
+        LeftOut::Reserved
+        | LeftOut::Partition
+        | LeftOut::Unpopulated
+        | LeftOut::View(_)
+        | LeftOut::Gone => changed(&named, left_out.why()),
     }
 }
