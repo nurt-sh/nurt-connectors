@@ -20,9 +20,10 @@ mutant_test_limit := '''
 default:
     @just --list
 
-# Format Rust and TOML sources, the examples' workspace's among them
+# Format Rust and TOML sources, the fuzzing crate's and the examples' workspace's among them
 fmt:
     cargo fmt --all
+    cargo fmt --all --manifest-path fuzz/Cargo.toml
     cargo fmt --all --manifest-path examples/rust/Cargo.toml
     taplo fmt
 
@@ -42,11 +43,12 @@ locked:
 checks: global-checks compile-checks
 
 # The static checks of the whole repository, which every CI run runs, whatever it changes: the
-# lockfiles, STYLE.md and the links to the engine, the example's image, the formatting of both
-# workspaces' Rust and of TOML, typos, the engine's lint, the advisories, the workflows and the
-# scripts
+# lockfiles, STYLE.md and the links to the engine, the example's image, the formatting of each
+# workspace's Rust, the fuzzing crate's and the examples' included, and of TOML, typos, the
+# engine's lint, the advisories, the workflows and the scripts
 global-checks: locked style-check compose-check
     cargo fmt --all --check
+    cargo fmt --all --check --manifest-path fuzz/Cargo.toml
     cargo fmt --all --check --manifest-path examples/rust/Cargo.toml
     taplo fmt --check
     typos

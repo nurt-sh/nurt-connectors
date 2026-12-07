@@ -68,7 +68,10 @@ fn column(draw: &mut Draw<'_>) -> Option<Column> {
         None => {
             let precision = 1 + draw.byte()? % 76;
             let scale = draw.byte()? % (precision + 1);
-            Some(Column::read(&format!("numeric({precision},{scale})"), array))
+            Some(Column::read(
+                &format!("numeric({precision},{scale})"),
+                array,
+            ))
         }
     }
 }
@@ -77,7 +80,10 @@ fn column(draw: &mut Draw<'_>) -> Option<Column> {
 /// a batch may hold.
 fn check(batch: &RecordBatch, rows: usize, bytes: usize) {
     let held = bytes_held(batch);
-    assert!(held <= bytes, "a batch of {held} bytes of values, past {bytes}");
+    assert!(
+        held <= bytes,
+        "a batch of {held} bytes of values, past {bytes}"
+    );
     assert!(
         (1..=rows).contains(&batch.num_rows()),
         "a batch of {} rows",
