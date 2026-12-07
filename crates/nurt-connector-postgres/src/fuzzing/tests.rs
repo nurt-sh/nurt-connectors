@@ -1,6 +1,7 @@
+use arrow_array::RecordBatch;
 use bytes::Bytes;
 
-use super::{Decoder, Inspector, Native, Verdict, resolve};
+use super::{Column, Decoder, Inspector, Verdict, bytes_held, resolve};
 use crate::ConnectionConfig;
 use crate::types::{COPY_HEADER, COPY_TRAILER};
 
@@ -27,10 +28,9 @@ const TYPES: [&str; 17] = [
 
 #[test]
 fn a_column_of_any_type_reads_into_the_batch_made_for_it() {
-    let columns: Vec<Native> = TYPES
-        .iter()
-        .map(|text| Native::declared(text).expect("a declared type"))
-        .collect();
+    // Each type, then an array of it.
+    let mut columns: Vec<Column> = TYPES.iter().map(|text| Column::read(text, false)).collect();
+    columns.extend(TYPES.iter().map(|text| Column::read(text, true)));
     let mut data = COPY_HEADER.to_vec();
     data.extend(i16::try_from(columns.len()).expect("few").to_be_bytes());
     for _ in &columns {
@@ -46,21 +46,22 @@ fn a_column_of_any_type_reads_into_the_batch_made_for_it() {
     );
     let batch = decoder.finish().expect("a valid stream").expect("one row");
     assert_eq!(batch.num_rows(), 1);
-    assert_eq!(batch.num_columns(), TYPES.len());
+    assert_eq!(batch.num_columns(), 2 * TYPES.len());
+    // A column read as an array lands as JSON.
+    let fields = batch.schema().fields().clone();
+    let json = nurt_connector::Field::from_arrow(&fields[TYPES.len()]).expect("a field");
+    assert_eq!(json.logical_type(), &nurt_connector::LogicalType::Json);
 }
 
-/// What a decoder of a `text` column, then one of `declared`, makes of a row of `key` and
-/// `value`, its batches' values taking at most `bytes`.
+/// What a decoder of a `text` column, then `column`, makes of a row of `key` and `value`, its
+/// batches' values taking at most `bytes`.
 fn keyed(
-    declared: &str,
+    column: Column,
     key: &[u8],
     value: &[u8],
     bytes: usize,
-) -> Result<Option<arrow_array::RecordBatch>, nurt_connector::ConnectorError> {
-    let columns = [
-        Native::declared("text").expect("a type"),
-        Native::declared(declared).expect("a type"),
-    ];
+) -> Result<Option<RecordBatch>, nurt_connector::ConnectorError> {
+    let columns = [Column::read("text", false), column];
     let mut data = COPY_HEADER.to_vec();
     data.extend(2_i16.to_be_bytes());
     for field in [key, value] {
@@ -78,42 +79,96 @@ fn a_decoder_refuses_special_values_naming_the_row_by_its_text() {
     let infinite_day = i32::MAX.to_be_bytes();
     let infinite_instant = i64::MIN.to_be_bytes();
     let nan = [0, 0, 0, 0, 0xc0, 0, 0, 0];
-    let specials: [(&str, &[u8]); 6] = [
-        ("date", &infinite_day),
-        ("timestamp without time zone", &infinite_instant),
-        ("timestamp with time zone", &infinite_instant),
-        ("numeric(10,2)", &nan),
-        ("numeric(60,2)", &nan),
-        ("json", b"\"[0:1]\""),
+    let specials: [(Column, &[u8]); 6] = [
+        (Column::read("date", false), &infinite_day),
+        (
+            Column::read("timestamp without time zone", false),
+            &infinite_instant,
+        ),
+        (
+            Column::read("timestamp with time zone", false),
+            &infinite_instant,
+        ),
+        (Column::read("numeric(10,2)", false), &nan),
+        (Column::read("numeric(60,2)", false), &nan),
+        (Column::read("integer", true), b"\"\""),
     ];
-    for (declared, value) in specials {
-        let error = keyed(declared, b"k7", value, usize::MAX).expect_err(declared);
-        assert_eq!(error.code(), Some("value_unrepresentable"), "{declared}");
-        assert!(
-            error.to_string().contains("(\"k7\")"),
-            "{declared}: {error}"
-        );
+    for (column, value) in specials {
+        let described = format!("{column:?}");
+        let error = keyed(column, b"k7", value, usize::MAX).expect_err(&described);
+        assert_eq!(error.code(), Some("value_unrepresentable"), "{described}");
+        let message = error.to_string();
+        assert!(message.contains("(\"k7\")"), "{described}: {message}");
     }
-    // `jsonb`, read as a document and never as an array, holds strings.
-    let batch = keyed("jsonb", b"k7", b"\x01\"a\"", usize::MAX).expect("a string");
-    assert_eq!(batch.expect("a row").num_rows(), 1);
+    // A `json` value, read as a document and never as an array, holds strings.
+    let batch = keyed(Column::read("json", false), b"k7", b"\"a\"", usize::MAX);
+    assert_eq!(batch.expect("a string").expect("a row").num_rows(), 1);
 }
 
 #[test]
 fn a_decoder_refuses_a_row_past_its_bytes() {
     // The key's two bytes and the four of its offset, and the value's eight: fourteen.
     let value = 7_i64.to_be_bytes();
-    let batch = keyed("bigint", b"k7", &value, 13);
+    let bigint = || Column::read("bigint", false);
+    let batch = keyed(bigint(), b"k7", &value, 13);
     let error = batch.expect_err("a row past the limit");
     assert_eq!(error.code(), Some("limit_exceeded"));
     assert!(error.to_string().contains("(\"k7\")"), "{error}");
-    let batch = keyed("bigint", b"k7", &value, 14).expect("a row within the limit");
-    assert_eq!(batch.expect("a row").num_rows(), 1);
+    let batch = keyed(bigint(), b"k7", &value, 14).expect("a row within the limit");
+    let batch = batch.expect("a row");
+    assert_eq!(batch.num_rows(), 1);
+    assert_eq!(bytes_held(&batch), 14);
 }
 
 #[test]
-fn a_text_that_names_no_type_is_none() {
-    assert!(Native::declared("point").is_none());
+fn the_bytes_a_batch_holds_are_counted_as_a_decoder_counts_them() {
+    // Of each width, then text and bytes by their own and four, and a null by its slot.
+    let columns: Vec<Column> = [
+        "boolean",
+        "smallint",
+        "integer",
+        "bigint",
+        "numeric(20,4)",
+        "numeric(60,30)",
+        "uuid",
+        "text",
+        "bytea",
+    ]
+    .iter()
+    .map(|text| Column::read(text, false))
+    .collect();
+    let values: [Option<&[u8]>; 9] = [
+        Some(&[1]),
+        Some(&[0, 1]),
+        Some(&[0, 0, 0, 1]),
+        None,
+        Some(&[0, 0, 0, 0, 0, 0, 0, 0]),
+        None,
+        Some(&[7; 16]),
+        Some(b"abc"),
+        Some(&[0, 0xff]),
+    ];
+    // Two rows alike, so a width counts once a row.
+    let mut data = COPY_HEADER.to_vec();
+    for _ in 0..2 {
+        data.extend(9_i16.to_be_bytes());
+        for value in values {
+            match value {
+                Some(value) => {
+                    data.extend(i32::try_from(value.len()).expect("short").to_be_bytes());
+                    data.extend(value);
+                }
+                None => data.extend((-1_i32).to_be_bytes()),
+            }
+        }
+    }
+    data.extend(COPY_TRAILER);
+    let mut decoder = Decoder::new(&columns, 10, usize::MAX);
+    assert!(decoder.push(Bytes::from(data)).expect("data").is_none());
+    let batch = decoder.finish().expect("data").expect("two rows");
+    assert_eq!(batch.num_rows(), 2);
+    let row = 1 + 2 + 4 + 8 + 16 + 32 + 16 + (3 + 4) + (2 + 4);
+    assert_eq!(bytes_held(&batch), 2 * row);
 }
 
 #[test]
