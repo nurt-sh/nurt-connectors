@@ -1,7 +1,7 @@
 //! Who owns a destination table, and how the database takes its name: the check every change of
 //! a table starts from, in the transaction that makes the change.
 
-use nurt_connector::sqlgen::{Owned, SqlDialect as _, SqlPlanner, SqlValue, Standing, Statement};
+use nurt_connector::sqlgen::{Owned, SqlDialect as _, SqlPlanner, Standing, Statement};
 use nurt_connector::{ConnectorError, Epoch, PipelineId, Result, TableRef};
 
 use super::super::database::{Flight, Tx, columns, integer, query, run_all, text};
@@ -187,14 +187,20 @@ const CATALOG_GRANTS: [&str; 4] = ["SELECT", "INSERT", "UPDATE", "DELETE"];
 /// The query of each of `tables` that stands as an ordinary table of the current schema, as rows
 /// of its name and, for each of [`CATALOG_GRANTS`], 1 where the role holds it and 0 where it does
 /// not: the catalog alone, so it waits for no lock on a table.
+///
+/// It binds nothing: `tables` are the planner's own names for its catalog, which it writes as
+/// quoted literals. So the statement, kept prepared as every read is, is planned alike whatever
+/// plan the server takes for it, generic or custom, as a statement bound with names is not on
+/// every major.
 fn catalog_grants(tables: [&str; 6]) -> Statement {
     let held = CATALOG_GRANTS.map(|grant| {
         format!(
             "CASE WHEN pg_catalog.has_table_privilege(_nurt_c.oid, '{grant}') THEN 1 ELSE 0 END"
         )
     });
-    let listed: Vec<String> = (1..=tables.len())
-        .map(|at| format!("${at}::pg_catalog.text"))
+    let listed: Vec<String> = tables
+        .iter()
+        .map(|table| format!("'{}'", table.replace('\'', "''")))
         .collect();
     Statement {
         sql: format!(
@@ -204,10 +210,7 @@ fn catalog_grants(tables: [&str; 6]) -> Statement {
             held.join(", "),
             listed.join(", ")
         ),
-        params: tables
-            .iter()
-            .map(|table| SqlValue::Text((*table).to_owned()))
-            .collect(),
+        params: Vec::new(),
     }
 }
 
