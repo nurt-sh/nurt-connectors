@@ -69,12 +69,12 @@ What the destination does, as far as it bears on time. The
   - a change stream's commit computes each changed key's row, in one statement that reads the
     table by key, its tombstones and the staged rows and joins nothing it computes with anything
     else it computes, and writes it into staging
-    ([the engine's planner](https://github.com/nurt-sh/nurt/blob/48f716480661ca770b3518cb24734286aad13a2b/crates/nurt-connector/src/sqlgen/publish/changes.rs)).
+    ([the engine's planner](https://github.com/nurt-sh/nurt/blob/68d0e7ef2012f494df2096afa3df667ccd079808/crates/nurt-connector/src/sqlgen/publish/changes.rs)).
     Where its deletes mark rows, a second statement computes the rows a truncate marks. The
     statements after them move rows.
 
   So every row is written twice: the staging design of the engine's
-  [ADR 0006](https://github.com/nurt-sh/nurt/blob/48f716480661ca770b3518cb24734286aad13a2b/docs/adr/0006-sql-and-file-connectors.md).
+  [ADR 0006](https://github.com/nurt-sh/nurt/blob/68d0e7ef2012f494df2096afa3df667ccd079808/docs/adr/0006-sql-and-file-connectors.md).
   A commit publishes all its tables in one transaction, on one connection and one backend.
 - **A commit's clear.** Once every table is published, the commit clears each staging of what it
   published, in the order of its table's name
@@ -135,12 +135,17 @@ What the destination does, as far as it bears on time. The
 
 - **Code.** Every figure of [Results](#results), [Loading at once](#loading-at-once) and
   [Behind a network's latency](#behind-a-networks-latency), and the profiles of
-  [Where the time goes](#where-the-time-goes), are of the destination at `8c14879`, the engine at
-  `48f716480`, measured on 2026-12-07: a commit outside main, whose destination is main's but
-  for the refactors and tests merged as `c744a4c`, with which a flush, a commit and an open take
-  the round trips, statements and parses `trips.rs` counts at both, and for a commit that met a
-  refusal of its staging's lock other than another session's lock, which deleted there and
-  ends at main; no measured run met one. A few side probes name the
+  [Where the time goes](#where-the-time-goes), are of the destination at `8c14879`, tagged
+  `perf/postgres-destination-2026-12-07`, the engine at `48f716480`, measured on 2026-12-07.
+  That commit is outside main, whose destination differs from it only by:
+  - the refactors and tests merged as `c744a4c`, with which a flush, a commit and an open take
+    the round trips, statements and parses `trips.rs` counts at both;
+  - a refusal of a staging's lock other than another session's lock, which deleted at `8c14879`
+    and ends the commit at main; no measured run met one;
+  - the engine it pins, `68d0e7ef2`, which differs from `48f716480` only in its test harness and
+    its docs.
+
+  A few side probes name the
   older commit they ran at, `264aa99`: a `COPY` from a file, which no code of the destination's
   touches, and a profile of the bench's CPU.
 - **Rows.** The engine's passthrough bench's ten mixed columns, three 64-bit integers, two floats,
@@ -149,7 +154,7 @@ What the destination does, as far as it bears on time. The
   to each row it hands a destination: `_nurt_load_epoch`, `_nurt_loaded_at`, and `_nurt_seq`
   where the table merges. Batches of 10 000 rows for the appends and 50 000 for the merge, each
   batch a segment, as in the engine's
-  [SQLite record](https://github.com/nurt-sh/nurt/blob/48f716480661ca770b3518cb24734286aad13a2b/docs/perf/sqlite.md).
+  [SQLite record](https://github.com/nurt-sh/nurt/blob/68d0e7ef2012f494df2096afa3df667ccd079808/docs/perf/sqlite.md).
 - **Cases.**
 
   | Case | What a run times | Baseline |
@@ -271,7 +276,7 @@ the upsert, the same in both rounds; no run saw a checkpoint.
 - **Beside SQLite.** The engine's SQLite destination, whose commits empty a staging that holds
   only their rows, takes 1.74 s and 2.92 s for the two appends, and 8.48 s, in one round, for the
   merge at the code of `48f716480`
-  ([its record](https://github.com/nurt-sh/nurt/blob/48f716480661ca770b3518cb24734286aad13a2b/docs/perf/sqlite.md)),
+  ([its record](https://github.com/nurt-sh/nurt/blob/68d0e7ef2012f494df2096afa3df667ccd079808/docs/perf/sqlite.md)),
   in the engine's process on the performance cores, where this paper's server runs apart on the
   efficient cores, both at energy preference `balance_performance`. That record holds no change
   stream: nothing of SQLite's stands beside `changes/1000`.
@@ -776,7 +781,7 @@ staging; and the commits.
 - **One partition's writes through one writer.** The engine writes a partition's rows for a table
   through one writer: on its own production path, four partitions through four writers, the most
   one partition spread over four could reach, move 0.98 times what one partition moves
-  ([the engine's ADR 0004](https://github.com/nurt-sh/nurt/blob/48f716480661ca770b3518cb24734286aad13a2b/docs/adr/0004-engine-core.md)).
+  ([the engine's ADR 0004](https://github.com/nurt-sh/nurt/blob/68d0e7ef2012f494df2096afa3df667ccd079808/docs/adr/0004-engine-core.md)).
   Into this destination, four table writers of one table moved 1.47 times the rows of one, which
   passes this paper's rule for asking the engine to spread them.
 - **Several pipelines are not the documented way to load fast.** Four pipelines moved 1.30 times

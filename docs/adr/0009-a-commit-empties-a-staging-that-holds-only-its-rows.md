@@ -12,7 +12,7 @@ a time of its own whatever they are, by giving the table a new file. It commits 
 with its transaction, changes no index, and takes an `ACCESS EXCLUSIVE` lock.
 
 Emptying is right only where the staging holds no row a later commit publishes. The engine's
-planner, from the commit this destination pins, `48f716480`, plans the clear apart from the
+planner, from `48f716480` on, plans the clear apart from the
 publish (`SqlPlanner::clear`):
 
 - `others`, whether the catalog records a segment of the table outside the commit's and those it
