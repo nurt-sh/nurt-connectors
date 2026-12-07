@@ -14,6 +14,7 @@ use arrow_schema::{DataType, TimeUnit};
 use postgres_protocol::types as binary;
 
 use crate::types::numeric::numeric_from_sql;
+use crate::types::read::Special;
 use crate::types::{
     DAY_MICROS, FIRST_DAY, FIRST_MICROS, JSONB_VERSION, LAST_DAY, Native, POSTGRES_EPOCH_DAYS,
     POSTGRES_EPOCH_MICROS,
@@ -21,6 +22,9 @@ use crate::types::{
 
 /// The widest decimal Arrow's 128-bit decimals hold.
 const NARROW_PRECISION: u8 = 38;
+
+/// The bytes of a value's offset in an Arrow array of text or bytes.
+const OFFSET: usize = 4;
 
 /// A value's error, which names no value.
 type Refused = Box<dyn Error + Send + Sync>;
@@ -135,28 +139,51 @@ impl Builder {
         }
     }
 
-    /// Whether appending the value `raw` is the binary form of keeps the bytes the column holds
-    /// within `bytes`.
-    pub(super) fn fits(&self, raw: Option<&[u8]>, bytes: usize) -> bool {
-        let size = raw.map_or(0, <[u8]>::len);
-        let (held, adding) = match self {
-            Self::Text(builder) => (builder.values_slice().len(), size),
+    /// The bytes a value of `size` bytes of binary form, or a null where it is none, takes once
+    /// appended: a value of text or bytes its own and the four of its offset, any other the
+    /// bytes of its Arrow type's slot, a boolean one.
+    pub(super) fn width(&self, size: Option<usize>) -> usize {
+        match self {
+            Self::Text(_) | Self::Bytea(_) => OFFSET + size.unwrap_or_default(),
             // A jsonb value's version byte is not kept.
-            Self::Jsonb(builder) => (builder.values_slice().len(), size.saturating_sub(1)),
-            Self::Bytea(builder) => (builder.values_slice().len(), size),
-            Self::Boolean(_)
-            | Self::SmallInt(_)
-            | Self::Integer(_)
-            | Self::BigInt(_)
-            | Self::Real(_)
-            | Self::Double(_)
-            | Self::Numeric { .. }
-            | Self::Uuid(_)
-            | Self::Date(_)
-            | Self::Time(_)
-            | Self::Timestamp(_) => return true,
-        };
-        held + adding <= bytes
+            Self::Jsonb(_) => OFFSET + size.unwrap_or_default().saturating_sub(1),
+            Self::Boolean(_) => 1,
+            Self::SmallInt(_) => 2,
+            Self::Integer(_) | Self::Real(_) | Self::Date(_) => 4,
+            Self::BigInt(_) | Self::Double(_) | Self::Time(_) | Self::Timestamp(_) => 8,
+            Self::Numeric {
+                builder: Decimals::Narrow(_),
+                ..
+            }
+            | Self::Uuid(_) => 16,
+            Self::Numeric {
+                builder: Decimals::Wide(_),
+                ..
+            } => 32,
+        }
+    }
+
+    /// Whether `raw` is the binary form of a value of `special`, which the column's Arrow type
+    /// does not hold: an infinite date, an infinite timestamp or one past Arrow's microseconds,
+    /// a numeric's `NaN` or infinity, or the JSON string an array whose lower bound is not 1 is
+    /// selected as, where its JSON would be an array.
+    pub(super) fn special(&self, special: Special, raw: &[u8]) -> bool {
+        match (self, special) {
+            (Self::Date(_), Special::Infinite) => {
+                raw == i32::MAX.to_be_bytes() || raw == i32::MIN.to_be_bytes()
+            }
+            (Self::Timestamp(_), Special::Infinite) => {
+                <[u8; 8]>::try_from(raw).is_ok_and(|bytes| {
+                    let micros = i64::from_be_bytes(bytes);
+                    micros == i64::MIN || micros > i64::MAX - POSTGRES_EPOCH_MICROS
+                })
+            }
+            (Self::Numeric { .. }, Special::NotANumber) => {
+                matches!(raw.get(4..6), Some([0xc0 | 0xd0 | 0xf0, 0]))
+            }
+            (Self::Text(_), Special::LowerBound) => raw.first() == Some(&b'"'),
+            _ => false,
+        }
     }
 
     /// Appends the value `raw` is the binary form of, or a null where it is none.

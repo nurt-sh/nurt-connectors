@@ -18,6 +18,11 @@
 mod decode;
 mod encode;
 mod numeric;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the source, which reads tables by it, comes next")
+)]
+mod read;
 #[cfg(test)]
 mod tests;
 
@@ -34,9 +39,17 @@ use serde::Deserialize;
         reason = "only the read-back, behind `certify`, and the fuzz targets read tables yet"
     )
 )]
-pub(crate) use decode::Decoder;
+pub(crate) use decode::{Column, Decoder};
 pub(crate) use encode::{TYPE_UNSTORABLE, encode, storable};
 pub(crate) use numeric::{numeric_from_sql, numeric_to_sql};
+#[cfg_attr(
+    not(test),
+    expect(
+        unused_imports,
+        reason = "the source, which reads tables by them, comes next"
+    )
+)]
+pub(crate) use read::{CatalogColumn, Reading, Selected, Special, reading, selected};
 
 /// What binary `COPY` data starts with: its signature, no flags and no header extension.
 pub(crate) const COPY_HEADER: &[u8] = b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0";

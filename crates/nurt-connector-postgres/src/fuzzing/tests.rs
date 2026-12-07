@@ -37,7 +37,7 @@ fn a_column_of_any_type_reads_into_the_batch_made_for_it() {
         data.extend((-1_i32).to_be_bytes());
     }
     data.extend(COPY_TRAILER);
-    let mut decoder = Decoder::new(&columns, 10);
+    let mut decoder = Decoder::new(&columns, 10, usize::MAX);
     assert!(
         decoder
             .push(Bytes::from(data))
@@ -47,6 +47,68 @@ fn a_column_of_any_type_reads_into_the_batch_made_for_it() {
     let batch = decoder.finish().expect("a valid stream").expect("one row");
     assert_eq!(batch.num_rows(), 1);
     assert_eq!(batch.num_columns(), TYPES.len());
+}
+
+/// What a decoder of a `text` column, then one of `declared`, makes of a row of `key` and
+/// `value`, its batches' values taking at most `bytes`.
+fn keyed(
+    declared: &str,
+    key: &[u8],
+    value: &[u8],
+    bytes: usize,
+) -> Result<Option<arrow_array::RecordBatch>, nurt_connector::ConnectorError> {
+    let columns = [
+        Native::declared("text").expect("a type"),
+        Native::declared(declared).expect("a type"),
+    ];
+    let mut data = COPY_HEADER.to_vec();
+    data.extend(2_i16.to_be_bytes());
+    for field in [key, value] {
+        data.extend(i32::try_from(field.len()).expect("short").to_be_bytes());
+        data.extend(field);
+    }
+    data.extend(COPY_TRAILER);
+    let mut decoder = Decoder::new(&columns, 10, bytes);
+    assert!(decoder.push(Bytes::from(data))?.is_none());
+    decoder.finish()
+}
+
+#[test]
+fn a_decoder_refuses_special_values_naming_the_row_by_its_text() {
+    let infinite_day = i32::MAX.to_be_bytes();
+    let infinite_instant = i64::MIN.to_be_bytes();
+    let nan = [0, 0, 0, 0, 0xc0, 0, 0, 0];
+    let specials: [(&str, &[u8]); 6] = [
+        ("date", &infinite_day),
+        ("timestamp without time zone", &infinite_instant),
+        ("timestamp with time zone", &infinite_instant),
+        ("numeric(10,2)", &nan),
+        ("numeric(60,2)", &nan),
+        ("json", b"\"[0:1]\""),
+    ];
+    for (declared, value) in specials {
+        let error = keyed(declared, b"k7", value, usize::MAX).expect_err(declared);
+        assert_eq!(error.code(), Some("value_unrepresentable"), "{declared}");
+        assert!(
+            error.to_string().contains("(\"k7\")"),
+            "{declared}: {error}"
+        );
+    }
+    // `jsonb`, read as a document and never as an array, holds strings.
+    let batch = keyed("jsonb", b"k7", b"\x01\"a\"", usize::MAX).expect("a string");
+    assert_eq!(batch.expect("a row").num_rows(), 1);
+}
+
+#[test]
+fn a_decoder_refuses_a_row_past_its_bytes() {
+    // The key's two bytes and the four of its offset, and the value's eight: fourteen.
+    let value = 7_i64.to_be_bytes();
+    let batch = keyed("bigint", b"k7", &value, 13);
+    let error = batch.expect_err("a row past the limit");
+    assert_eq!(error.code(), Some("limit_exceeded"));
+    assert!(error.to_string().contains("(\"k7\")"), "{error}");
+    let batch = keyed("bigint", b"k7", &value, 14).expect("a row within the limit");
+    assert_eq!(batch.expect("a row").num_rows(), 1);
 }
 
 #[test]

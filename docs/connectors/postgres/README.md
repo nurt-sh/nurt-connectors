@@ -7,7 +7,7 @@ which is to read tables in full, incrementally and by change data capture, is to
 | Page | What it says |
 |---|---|
 | [The destination](destination.md) | Setting up the database and its role, with the exact grants; every configuration field; the tables it keeps; what each write mode makes; its errors, limits and placements |
-| [Types](types.md) | What each logical type lands as, the widenings it makes in place, and the values it refuses, with their codes |
+| [Types](types.md) | What each logical type lands as, the widenings it makes in place, and the values it refuses, with their codes; then what each Postgres type is read as, and the values a read refuses |
 
 To see it load, run the example [`postgres-load`](../../../examples/rust/postgres-load): the
 reference generator's rows loaded into a Postgres in a container, once in each write mode.

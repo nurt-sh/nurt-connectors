@@ -19,7 +19,7 @@ use nurt_testkit::drawn::{Encoding, Shape};
 use tokio::runtime::Runtime;
 use tokio_postgres::Client;
 
-use super::super::{COPY_HEADER, COPY_TRAILER, Decoder, Native, encode, storable};
+use super::super::{COPY_HEADER, COPY_TRAILER, Column, Decoder, Native, encode, storable};
 use crate::connect::tests::server::connected;
 
 /// The settings the expected texts are written for.
@@ -96,7 +96,16 @@ async fn copy_out(
         .await
         .expect("a COPY out");
     let mut stream = pin!(stream);
-    let mut decoder = Decoder::new(Arc::clone(schema), columns.to_vec(), rows);
+    let fields = schema.fields().iter();
+    let read: Vec<Column> = fields
+        .zip(columns)
+        .map(|(field, native)| Column {
+            field: field.as_ref().clone(),
+            native: *native,
+            special: None,
+        })
+        .collect();
+    let mut decoder = Decoder::new(read, rows, usize::MAX, Vec::new());
     let mut batches = Vec::new();
     while let Some(chunk) = stream.next().await {
         let mut chunk = chunk.expect("a chunk");

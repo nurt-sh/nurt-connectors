@@ -16,6 +16,7 @@ use serde_json::json;
 use super::{copied, decoded, reading, typed};
 use crate::destination::dialect::Postgres;
 use crate::destination::{PostgresDestination, PostgresDestinationConfig};
+use crate::types::Column as Decoded;
 use crate::types::{COPY_HEADER, COPY_TRAILER, Decoder, Native};
 
 fn column(name: &str, declared: &str) -> Column {
@@ -50,7 +51,8 @@ fn a_column_is_read_into_the_type_its_own_type_names() {
         column("at", "timestamp with time zone"),
         column("amount", "numeric(40,2)"),
     ];
-    let (schema, natives) = typed("t", &columns).expect("types the destination declares");
+    let (schema, read) = typed("t", &columns).expect("types the destination declares");
+    let natives: Vec<Native> = read.iter().map(|column| column.native).collect();
     assert_eq!(
         natives,
         [
@@ -69,6 +71,12 @@ fn a_column_is_read_into_the_type_its_own_type_names() {
         Field::new("amount", DataType::Decimal256(40, 2), true),
     ]);
     assert_eq!(*schema, expected);
+    // The decoder reads into the schema's own fields, which name no extension, and refuses no
+    // special value: what is read back is what the destination wrote.
+    for (column, field) in read.iter().zip(expected.fields()) {
+        assert_eq!(&column.field, field.as_ref());
+        assert_eq!(column.special, None);
+    }
 }
 
 #[test]
@@ -100,6 +108,17 @@ fn bigints() -> SchemaRef {
     Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, true)]))
 }
 
+/// A decoder of the ids of [`bigints`], as the read-back makes one, into batches of at most
+/// `rows` rows.
+fn ids_decoder(rows: usize) -> Decoder {
+    let id = Decoded {
+        field: bigints().field(0).clone(),
+        native: Native::BigInt,
+        special: None,
+    };
+    Decoder::new(vec![id], rows, usize::MAX, Vec::new())
+}
+
 fn ids(batch: &RecordBatch) -> Vec<i64> {
     batch
         .column(0)
@@ -112,7 +131,7 @@ fn ids(batch: &RecordBatch) -> Vec<i64> {
 /// of each batch it sent, in order.
 async fn read(chunks: Vec<Result<Bytes>>, rows: usize) -> (Result<usize>, Vec<Vec<i64>>) {
     let (sent, mut batches) = PublishedRows::channel();
-    let decoder = Decoder::new(bigints(), vec![Native::BigInt], rows);
+    let decoder = ids_decoder(rows);
     let reading = async move { decoded(stream::iter(chunks), decoder, &sent).await };
     let gathering = async {
         let mut gathered = Vec::new();
@@ -179,7 +198,7 @@ async fn data_that_ends_inside_a_row_is_refused() {
 async fn a_read_whose_reader_has_gone_stops() {
     let (sent, batches) = PublishedRows::channel();
     drop(batches);
-    let decoder = Decoder::new(bigints(), vec![Native::BigInt], 2);
+    let decoder = ids_decoder(2);
     let chunks = stream::iter(vec![Ok(Bytes::from(data(1..=5)))]);
     let stopped = decoded(chunks, decoder, &sent)
         .await

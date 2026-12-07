@@ -36,8 +36,12 @@ const COLUMNS: u8 = 6;
 const ROWS: u8 = 32;
 const CUTS: u8 = 4;
 
-/// What the input holds before the stream: the rows of a batch, the columns, and where the stream
-/// is cut; the rest of the input is the stream, header and all.
+/// The most bytes a batch's values take, which the high bits of the byte of the rows draw: no
+/// limit but Arrow's where they are clear, and from a few bytes to more than an input holds.
+const BYTES: [usize; 8] = [usize::MAX, 8, 24, 64, 256, 1024, 4096, 65_536];
+
+/// What the input holds before the stream: the rows and bytes of a batch, the columns, and where
+/// the stream is cut; the rest of the input is the stream, header and all.
 struct Draw<'a> {
     rest: &'a [u8],
 }
@@ -94,9 +98,11 @@ fn push(decoder: &mut Decoder, chunk: Bytes, rows: usize) -> bool {
 
 fuzz_target!(|input: &[u8]| {
     let mut draw = Draw { rest: input };
-    let Some(rows) = draw.byte().map(|byte| 1 + usize::from(byte % ROWS)) else {
+    let Some(sizes) = draw.byte() else {
         return;
     };
+    let rows = 1 + usize::from(sizes % ROWS);
+    let bytes = BYTES[usize::from(sizes / ROWS)];
     let Some(count) = draw.byte().map(|byte| 1 + byte % COLUMNS) else {
         return;
     };
@@ -120,7 +126,7 @@ fuzz_target!(|input: &[u8]| {
     let stream = Bytes::copy_from_slice(draw.rest);
     let mut at: Vec<usize> = at.into_iter().map(|cut| cut % (stream.len() + 1)).collect();
     at.sort_unstable();
-    let mut decoder = Decoder::new(&columns, rows);
+    let mut decoder = Decoder::new(&columns, rows, bytes);
     let mut from = 0;
     for to in at.into_iter().chain([stream.len()]) {
         if !push(&mut decoder, stream.slice(from..to), rows) {

@@ -8,10 +8,11 @@ use std::sync::Arc;
 use nurt_connector::{DecimalType, Field, Fields, LogicalType, TimeUnit};
 
 use crate::destination::capabilities;
+use crate::types::decode::LIMIT_EXCEEDED;
 use crate::types::encode::{
     TEXT_UNSTORABLE, TYPE_UNSTORABLE, VALUE_OUT_OF_RANGE, VALUE_UNREPRESENTABLE,
 };
-use crate::types::{self, JsonColumn, Native};
+use crate::types::{self, CatalogColumn, JsonColumn, Native, Selected, Special, reading};
 
 /// The guide's page of types, from the crate's directory.
 const GUIDE: &str = "../../docs/connectors/postgres/types.md";
@@ -21,6 +22,12 @@ const TYPES: &str = "| Logical type | Column type | Values |";
 
 /// The header row of the table of refused values.
 const REFUSALS: &str = "| A value | Refused as |";
+
+/// The header row of the table of how each Postgres type is read.
+const READS: &str = "| Postgres type | Lands as | Read by | Refused |";
+
+/// The header row of the table of values a read refuses.
+const READ_REFUSALS: &str = "| A value read | Refused as |";
 
 /// What the configuration's `json` names, the default first.
 const JSON: [JsonColumn; 2] = [JsonColumn::Jsonb, JsonColumn::Json];
@@ -216,6 +223,213 @@ fn rendered_refusals() -> String {
     table
 }
 
+/// A column of `declared`, its type's `typtype` and `typcategory`, as discovery states it.
+fn stated(declared: &str, typtype: u8, category: u8) -> CatalogColumn {
+    CatalogColumn {
+        name: "c".to_owned(),
+        declared: declared.to_owned(),
+        typtype,
+        category,
+        not_null: false,
+    }
+}
+
+/// A type the guide shows the read direction of: as the guide names it, as `format_type`
+/// prints it, its `typtype` and `typcategory`, and whether it is read as text.
+type ReadType = (&'static str, &'static str, u8, u8, bool);
+
+/// The types the guide shows the read direction of, in the order it lists them; a type the
+/// guide names by its own name is named as `format_type` prints it.
+const READ_TYPES: &[ReadType] = &[
+    ("boolean", "boolean", b'b', b'B', false),
+    ("smallint", "smallint", b'b', b'N', false),
+    ("integer", "integer", b'b', b'N', false),
+    ("bigint", "bigint", b'b', b'N', false),
+    ("real", "real", b'b', b'N', false),
+    ("double precision", "double precision", b'b', b'N', false),
+    ("oid", "oid", b'b', b'N', false),
+    ("numeric(10,2)", "numeric(10,2)", b'b', b'N', false),
+    ("numeric", "numeric", b'b', b'N', false),
+    ("numeric(80,2)", "numeric(80,2)", b'b', b'N', false),
+    ("money", "money", b'b', b'N', false),
+    ("text", "text", b'b', b'S', false),
+    (
+        "character varying(10)",
+        "character varying(10)",
+        b'b',
+        b'S',
+        false,
+    ),
+    ("character(5)", "character(5)", b'b', b'S', false),
+    ("name", "name", b'b', b'S', false),
+    ("\"char\"", "\"char\"", b'b', b'Z', false),
+    ("bytea", "bytea", b'b', b'U', false),
+    ("uuid", "uuid", b'b', b'U', false),
+    ("json", "json", b'b', b'U', false),
+    ("jsonb", "jsonb", b'b', b'U', false),
+    ("date", "date", b'b', b'D', false),
+    (
+        "time without time zone",
+        "time without time zone",
+        b'b',
+        b'D',
+        false,
+    ),
+    (
+        "time(3) without time zone",
+        "time(3) without time zone",
+        b'b',
+        b'D',
+        false,
+    ),
+    (
+        "timestamp without time zone",
+        "timestamp without time zone",
+        b'b',
+        b'D',
+        false,
+    ),
+    (
+        "timestamp with time zone",
+        "timestamp with time zone",
+        b'b',
+        b'D',
+        false,
+    ),
+    (
+        "time with time zone",
+        "time with time zone",
+        b'b',
+        b'D',
+        false,
+    ),
+    ("interval", "interval", b'b', b'T', false),
+    ("bit(3)", "bit(3)", b'b', b'V', false),
+    ("bit varying", "bit varying", b'b', b'V', false),
+    ("inet", "inet", b'b', b'I', false),
+    ("cidr", "cidr", b'b', b'I', false),
+    ("macaddr", "macaddr", b'b', b'U', false),
+    ("macaddr8", "macaddr8", b'b', b'U', false),
+    ("point", "point", b'b', b'G', false),
+    ("line", "line", b'b', b'G', false),
+    ("lseg", "lseg", b'b', b'G', false),
+    ("box", "box", b'b', b'G', false),
+    ("path", "path", b'b', b'G', false),
+    ("polygon", "polygon", b'b', b'G', false),
+    ("circle", "circle", b'b', b'G', false),
+    ("tsvector", "tsvector", b'b', b'U', false),
+    ("tsquery", "tsquery", b'b', b'U', false),
+    ("xml", "xml", b'b', b'U', false),
+    ("pg_lsn", "pg_lsn", b'b', b'U', false),
+    ("regclass", "regclass", b'b', b'N', false),
+    ("xid8", "xid8", b'b', b'U', false),
+    ("An enum", "mood", b'e', b'E', false),
+    ("A range, as `int4range`", "int4range", b'r', b'R', false),
+    (
+        "A multirange, as `int4multirange`",
+        "int4multirange",
+        b'm',
+        b'R',
+        false,
+    ),
+    (
+        "A type of an extension, as `hstore`, `ltree`, `citext` or PostGIS's `geometry`",
+        "hstore",
+        b'b',
+        b'U',
+        false,
+    ),
+    (
+        "An array of any type and dimension, as `integer[]`",
+        "integer[]",
+        b'b',
+        b'A',
+        false,
+    ),
+    ("int2vector", "int2vector", b'b', b'A', false),
+    ("oidvector", "oidvector", b'b', b'A', false),
+    ("A composite type", "pair", b'c', b'C', false),
+    ("Any column `as_text` lists", "date", b'b', b'D', true),
+];
+
+/// The expression the guide says a column is read by.
+fn read_by(selected: Selected) -> &'static str {
+    match selected {
+        Selected::Native(_) => "Its binary form",
+        Selected::BigInt => "`::bigint`",
+        Selected::Text => "`::text`",
+        Selected::Number => "`::numeric::text`",
+        Selected::Json | Selected::Array => "`to_json`",
+    }
+}
+
+/// The special values the guide says a read of a column landing as `logical` refuses.
+fn refused(special: Option<Special>, logical: &LogicalType) -> &'static str {
+    match (special, logical) {
+        (None, _) => "None",
+        (Some(Special::Infinite), LogicalType::Date) => "`infinity`, `-infinity`",
+        (Some(Special::Infinite), _) => {
+            "`infinity`, `-infinity`, and an instant after 294247-01-10 04:00:54.775807"
+        }
+        (Some(Special::NotANumber), _) => "`NaN`",
+        (Some(Special::LowerBound), _) => "An array whose lower bound is not 1",
+    }
+}
+
+/// The read direction of the type table as the guide shows it: each type, the logical type it
+/// lands as, the expression it is read by and the values a read refuses, each from
+/// [`reading`].
+fn rendered_reads() -> String {
+    let mut table = format!("{READS}\n|---|---|---|---|\n");
+    for &(shown, declared, typtype, category, as_text) in READ_TYPES {
+        let read = reading(&stated(declared, typtype, category), as_text);
+        let logical = read.field.logical_type();
+        let named = if shown.starts_with(char::is_uppercase) {
+            shown.to_owned()
+        } else {
+            format!("`{shown}`")
+        };
+        let by = read_by(read.selected);
+        let refused = refused(read.special, logical);
+        writeln!(table, "| {named} | `{logical}` | {by} | {refused} |")
+            .expect("a string takes text");
+    }
+    table
+}
+
+/// The refusals of values read as the guide shows them: what is refused, as this test keeps it,
+/// then its kind and its code, as the code names it.
+fn rendered_read_refusals() -> String {
+    let refusals = [
+        (
+            "`infinity` or `-infinity`, of a `date` or a timestamp",
+            VALUE_UNREPRESENTABLE,
+        ),
+        (
+            "A timestamp after 294247-01-10 04:00:54.775807, past the microseconds since 1970 \
+             a 64-bit integer counts",
+            VALUE_UNREPRESENTABLE,
+        ),
+        (
+            "`NaN`, of a `numeric` of a precision",
+            VALUE_UNREPRESENTABLE,
+        ),
+        (
+            "An array whose lower bound is not 1, in any dimension",
+            VALUE_UNREPRESENTABLE,
+        ),
+        (
+            "A row whose values take more bytes than a batch may hold",
+            LIMIT_EXCEEDED,
+        ),
+    ];
+    let mut table = format!("{READ_REFUSALS}\n|---|---|\n");
+    for (value, code) in refusals {
+        writeln!(table, "| {value} | `Data`, `{code}` |").expect("a string takes text");
+    }
+    table
+}
+
 /// The table of `text` whose header row is `header`: that row and every row after it.
 fn shown(text: &str, header: &str) -> String {
     let rows = text
@@ -244,6 +458,22 @@ fn the_type_table_in_the_guide_is_the_code_s() {
     let place = path.display();
     assert_eq!(shown(&guide, TYPES), rendered_types(), "{place}");
     assert_eq!(shown(&guide, REFUSALS), rendered_refusals(), "{place}");
+}
+
+/// The guide's table of how each Postgres type is read is rendered from [`reading`], and its
+/// table of the values a read refuses is the text [`rendered_read_refusals`] keeps, with the
+/// codes the decoder refuses with.
+#[test]
+fn the_read_table_in_the_guide_is_the_code_s() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(GUIDE);
+    let guide = std::fs::read_to_string(&path).expect("the guide's page of types");
+    let place = path.display();
+    assert_eq!(shown(&guide, READS), rendered_reads(), "{place}");
+    assert_eq!(
+        shown(&guide, READ_REFUSALS),
+        rendered_read_refusals(),
+        "{place}"
+    );
 }
 
 #[test]

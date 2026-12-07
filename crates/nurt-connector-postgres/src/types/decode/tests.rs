@@ -9,13 +9,14 @@ use arrow_array::{
 use arrow_buffer::i256;
 use arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use bytes::{Bytes, BytesMut};
-use nurt_connector::{ConnectorErrorKind, LogicalType};
+use nurt_connector::{ConnectorError, ConnectorErrorKind, LimitExceeded, LogicalType};
 use proptest::prelude::*;
 
-use super::Decoder;
 use super::builder::Builder;
+use super::{Column, Decoder, LIMIT_EXCEEDED};
+use crate::types::encode::VALUE_UNREPRESENTABLE;
 use crate::types::{COPY_HEADER, COPY_TRAILER, numeric_to_sql};
-use crate::types::{Native, encode};
+use crate::types::{CatalogColumn, Native, Special, encode, reading};
 
 fn numeric(precision: u8, scale: u8) -> Native {
     Native::Numeric { precision, scale }
@@ -56,13 +57,32 @@ fn schema(fields: Vec<Field>) -> SchemaRef {
     Arc::new(Schema::new(fields))
 }
 
+/// The columns of `schema`'s fields, of `natives`, refusing no special value.
+fn plain(schema: &SchemaRef, natives: &[Native]) -> Vec<Column> {
+    let fields = schema.fields().iter();
+    fields
+        .zip(natives)
+        .map(|(field, native)| Column {
+            field: field.as_ref().clone(),
+            native: *native,
+            special: None,
+        })
+        .collect()
+}
+
+/// A decoder of `natives` into batches of `schema` of at most `rows` rows, as the read-back makes
+/// one: refusing no special value, naming no key, and bound by no limit but Arrow's.
+fn plain_decoder(schema: &SchemaRef, natives: &[Native], rows: usize) -> Decoder {
+    Decoder::new(plain(schema, natives), rows, usize::MAX, Vec::new())
+}
+
 /// What a decoder of `columns` into `schema` makes of `data`, pushed whole.
 fn decoded(
     schema: &SchemaRef,
     columns: &[Native],
     data: &[u8],
 ) -> nurt_connector::Result<Option<RecordBatch>> {
-    let mut decoder = Decoder::new(Arc::clone(schema), columns.to_vec(), 1_000);
+    let mut decoder = plain_decoder(schema, columns, 1_000);
     if let Some(batch) = decoder.push(Bytes::copy_from_slice(data))? {
         panic!("a batch of {} rows filled early", batch.num_rows());
     }
@@ -277,14 +297,14 @@ proptest! {
         let whole = decoded(batch.schema_ref(), &columns, &data).expect("whole data");
         prop_assert_eq!(whole.as_ref(), (!rows.is_empty()).then_some(&batch));
         for cut in 0..=data.len() {
-            let mut decoder = Decoder::new(batch.schema(), columns.clone(), 1_000);
+            let mut decoder = plain_decoder(batch.schema_ref(), &columns, 1_000);
             for chunk in [&data[..cut], &data[cut..]] {
                 let answered = decoder.push(Bytes::copy_from_slice(chunk)).expect("a chunk");
                 prop_assert!(answered.is_none());
             }
             prop_assert_eq!(decoder.finish().expect("whole data"), whole.clone(), "cut at {}", cut);
         }
-        let mut decoder = Decoder::new(batch.schema(), columns.clone(), 1_000);
+        let mut decoder = plain_decoder(batch.schema_ref(), &columns, 1_000);
         for byte in &data {
             prop_assert!(decoder.push(Bytes::copy_from_slice(&[*byte])).expect("a byte").is_none());
         }
@@ -317,7 +337,7 @@ fn values(batch: &RecordBatch) -> Vec<i64> {
 #[test]
 fn a_batch_holds_at_most_its_rows() {
     // A chunk of five rows answers a batch of two; empty chunks answer the next.
-    let mut decoder = Decoder::new(bigints(), vec![Native::BigInt], 2);
+    let mut decoder = plain_decoder(&bigints(), &[Native::BigInt], 2);
     let first = decoder
         .push(Bytes::from(counted(5)))
         .expect("data")
@@ -330,7 +350,7 @@ fn a_batch_holds_at_most_its_rows() {
     assert_eq!(values(&last), [4]);
 
     // A batch that fills on the last row leaves nothing for the end.
-    let mut decoder = Decoder::new(bigints(), vec![Native::BigInt], 2);
+    let mut decoder = plain_decoder(&bigints(), &[Native::BigInt], 2);
     let only = decoder
         .push(Bytes::from(counted(2)))
         .expect("data")
@@ -339,7 +359,7 @@ fn a_batch_holds_at_most_its_rows() {
     assert_eq!(decoder.finish().expect("data"), None);
 
     // No rows, no batch.
-    let decoder = Decoder::new(bigints(), vec![Native::BigInt], 2);
+    let decoder = plain_decoder(&bigints(), &[Native::BigInt], 2);
     let mut decoder = decoder;
     assert!(
         decoder
@@ -350,7 +370,7 @@ fn a_batch_holds_at_most_its_rows() {
     assert_eq!(decoder.finish().expect("data"), None);
 
     // Rows past a batch no push answered are an error, not a batch too long.
-    let mut decoder = Decoder::new(bigints(), vec![Native::BigInt], 2);
+    let mut decoder = plain_decoder(&bigints(), &[Native::BigInt], 2);
     assert!(
         decoder
             .push(Bytes::from(counted(4)))
@@ -363,7 +383,7 @@ fn a_batch_holds_at_most_its_rows() {
     // A batch fills at one row as well, as soon as its last tuple is whole.
     let data = counted(1);
     let (tuple, trailer) = data.split_at(data.len() - COPY_TRAILER.len());
-    let mut decoder = Decoder::new(bigints(), vec![Native::BigInt], 1);
+    let mut decoder = plain_decoder(&bigints(), &[Native::BigInt], 1);
     let first = decoder.push(Bytes::copy_from_slice(tuple)).expect("data");
     assert_eq!(values(&first.expect("a batch")), [0]);
     assert!(
@@ -377,7 +397,7 @@ fn a_batch_holds_at_most_its_rows() {
 
 #[test]
 fn batches_of_no_rows_are_refused() {
-    let mut decoder = Decoder::new(bigints(), vec![Native::BigInt], 0);
+    let mut decoder = plain_decoder(&bigints(), &[Native::BigInt], 0);
     let error = decoder
         .push(Bytes::from(counted(1)))
         .expect_err("no rows a batch");
@@ -401,7 +421,7 @@ fn a_decoder_refuses_what_is_not_copy_data() {
         data[at] ^= 1;
         failure(&data);
     }
-    let mut decoder = Decoder::new(bigints(), vec![Native::BigInt], 1_000);
+    let mut decoder = plain_decoder(&bigints(), &[Native::BigInt], 1_000);
     assert!(
         decoder
             .push(Bytes::from_static(b"not copy data at all"))
@@ -410,7 +430,7 @@ fn a_decoder_refuses_what_is_not_copy_data() {
     // A header is judged as soon as all of it came.
     let mut wrong = COPY_HEADER.to_vec();
     wrong[0] = b'Q';
-    let mut decoder = Decoder::new(bigints(), vec![Native::BigInt], 1_000);
+    let mut decoder = plain_decoder(&bigints(), &[Native::BigInt], 1_000);
     assert!(decoder.push(Bytes::from(wrong)).is_err());
 
     // A field of a length no field has: past 1 GiB, or below -1, refused before its bytes come.
@@ -418,7 +438,7 @@ fn a_decoder_refuses_what_is_not_copy_data() {
         let mut data = COPY_HEADER.to_vec();
         data.extend(1_i16.to_be_bytes());
         data.extend(length.to_be_bytes());
-        let mut decoder = Decoder::new(bigints(), vec![Native::BigInt], 1_000);
+        let mut decoder = plain_decoder(&bigints(), &[Native::BigInt], 1_000);
         let error = decoder
             .push(Bytes::from(data))
             .expect_err("a length refused");
@@ -428,7 +448,7 @@ fn a_decoder_refuses_what_is_not_copy_data() {
     let mut data = COPY_HEADER.to_vec();
     data.extend(1_i16.to_be_bytes());
     data.extend((1_i32 << 30).to_be_bytes());
-    let mut decoder = Decoder::new(bigints(), vec![Native::BigInt], 1_000);
+    let mut decoder = plain_decoder(&bigints(), &[Native::BigInt], 1_000);
     assert!(
         decoder
             .push(Bytes::from(data))
@@ -599,11 +619,7 @@ fn a_decoder_reads_batch_after_batch() {
         Some(0_i64.to_be_bytes().to_vec()),
     ];
     let data = stream(&[tuple.clone(), tuple.clone(), tuple]);
-    let mut decoder = Decoder::new(
-        Arc::clone(&schema),
-        vec![numeric(10, 2), Native::TimestampTz],
-        1,
-    );
+    let mut decoder = plain_decoder(&schema, &[numeric(10, 2), Native::TimestampTz], 1);
     let mut batches = vec![
         decoder
             .push(Bytes::from(data))
@@ -725,8 +741,25 @@ fn single_field(rows: &[&[u8]]) -> Vec<u8> {
     stream(&tuples)
 }
 
+/// A decoder of one column `v` of `native`, in `data_type` of the extension `extension` names,
+/// into batches whose values take at most `bytes`.
+fn bounded(
+    native: Native,
+    data_type: DataType,
+    extension: Option<&LogicalType>,
+    bytes: usize,
+) -> Decoder {
+    let field = extended(Field::new("v", data_type, true), extension);
+    let column = Column {
+        field,
+        native,
+        special: None,
+    };
+    Decoder::new(vec![column], 1_000, bytes, Vec::new())
+}
+
 #[test]
-fn a_batch_ends_before_a_column_of_bytes_overflows() {
+fn a_batch_ends_before_its_values_pass_its_bytes() {
     let json = Some(&LogicalType::Json);
     let kinds = [
         (Native::Text, DataType::Utf8, None, &b""[..]),
@@ -735,16 +768,15 @@ fn a_batch_ends_before_a_column_of_bytes_overflows() {
         (Native::Bytea, DataType::Binary, None, &b""[..]),
     ];
     for (native, data_type, extension, version) in kinds {
-        let schema = schema(vec![extended(Field::new("v", data_type, true), extension)]);
         let value = |text: &str| [version, text.as_bytes()].concat();
         let (five, more, one) = (value("aaaaa"), value("bbbbb"), value("c"));
-        // A column of ten bytes a batch: two values fill it to the byte, a third waits.
-        let mut decoder = Decoder::new(Arc::clone(&schema), vec![native], 1_000);
-        decoder.bytes = 10;
+        // A value of text or bytes takes its bytes and the four of its offset: two of five fill
+        // eighteen bytes to the byte, and a third waits for the next batch.
+        let mut decoder = bounded(native, data_type.clone(), extension, 18);
         let data = single_field(&[&five, &more, &one]);
         let first = decoder.push(Bytes::from(data)).expect("data");
         assert_eq!(
-            first.expect("a batch before the overflow").num_rows(),
+            first.expect("a batch before the limit").num_rows(),
             2,
             "{native}"
         );
@@ -754,27 +786,88 @@ fn a_batch_ends_before_a_column_of_bytes_overflows() {
         );
         let last = decoder.finish().expect("data").expect("the rest");
         assert_eq!(last.num_rows(), 1, "{native}");
-        // A value of more bytes than a batch's column holds is an error, not an endless wait.
-        let mut decoder = Decoder::new(Arc::clone(&schema), vec![native], 1_000);
-        decoder.bytes = 4;
+        // A null takes its offset alone.
+        let mut decoder = bounded(native, data_type.clone(), extension, 8);
+        let first = decoder
+            .push(Bytes::from(stream(&[vec![None], vec![None], vec![None]])))
+            .expect("data");
+        assert_eq!(first.expect("two nulls").num_rows(), 2, "{native}");
+        // A value of more bytes than a batch holds is refused, not waited for without end.
+        let mut decoder = bounded(native, data_type, extension, 8);
         let error = decoder
             .push(Bytes::from(single_field(&[&five])))
             .expect_err("too long");
-        assert_eq!(error.kind(), ConnectorErrorKind::Internal, "{native}");
+        assert_eq!(error.kind(), ConnectorErrorKind::Data, "{native}");
+        assert_eq!(error.code(), Some(LIMIT_EXCEEDED), "{native}");
     }
-    // Columns of fixed width count no bytes.
-    let mut decoder = Decoder::new(bigints(), vec![Native::BigInt], 1_000);
-    decoder.bytes = 0;
-    assert!(
-        decoder
-            .push(Bytes::from(counted(3)))
-            .expect("data")
-            .is_none()
-    );
-    assert_eq!(
-        decoder.finish().expect("data").expect("a batch").num_rows(),
-        3
-    );
+}
+
+#[test]
+fn values_of_a_fixed_width_take_their_width() {
+    let micro = TimeUnit::Microsecond;
+    let widths = [
+        (Native::Boolean, DataType::Boolean, vec![1], 1),
+        (Native::SmallInt, DataType::Int16, vec![0; 2], 2),
+        (Native::Integer, DataType::Int32, vec![0; 4], 4),
+        (Native::Real, DataType::Float32, vec![0; 4], 4),
+        (Native::Date, DataType::Date32, vec![0; 4], 4),
+        (Native::BigInt, DataType::Int64, vec![0; 8], 8),
+        (Native::Double, DataType::Float64, vec![0; 8], 8),
+        (Native::Time, DataType::Time64(micro), vec![0; 8], 8),
+        (
+            Native::Timestamp,
+            DataType::Timestamp(micro, None),
+            vec![0; 8],
+            8,
+        ),
+        (Native::Uuid, DataType::FixedSizeBinary(16), vec![0; 16], 16),
+        // A zero is eight bytes of numeric, and sixteen or thirty-two of a decimal.
+        (numeric(5, 0), DataType::Decimal128(5, 0), vec![0; 8], 16),
+        (numeric(39, 0), DataType::Decimal256(39, 0), vec![0; 8], 32),
+    ];
+    for (native, data_type, value, width) in widths {
+        // Three of a width fill a batch of three widths, and a fourth waits; a null takes its
+        // slot as a value does.
+        let mut decoder = bounded(native, data_type, None, 3 * width);
+        let tuples = [
+            vec![Some(value.clone())],
+            vec![None],
+            vec![Some(value.clone())],
+            vec![Some(value)],
+        ];
+        let first = decoder.push(Bytes::from(stream(&tuples))).expect("data");
+        assert_eq!(first.expect("a full batch").num_rows(), 3, "{native}");
+        assert!(decoder.push(Bytes::new()).expect("data").is_none());
+        let last = decoder.finish().expect("data").expect("the fourth");
+        assert_eq!(last.num_rows(), 1, "{native}");
+    }
+}
+
+#[test]
+fn every_column_of_a_row_counts_toward_a_batch() {
+    // A row of a bigint and three bytes of text takes 8 + 4 + 3 bytes: two take thirty.
+    let fields = vec![
+        Field::new("n", DataType::Int64, true),
+        Field::new("t", DataType::Utf8, true),
+    ];
+    let schema = schema(fields);
+    let columns = plain(&schema, &[Native::BigInt, Native::Text]);
+    let row = vec![Some(0_i64.to_be_bytes().to_vec()), Some(b"abc".to_vec())];
+    let data = stream(&[row.clone(), row.clone(), row]);
+    for (bytes, first) in [(30, 2), (29, 1), (45, 3)] {
+        let mut decoder = Decoder::new(columns.clone(), 1_000, bytes, Vec::new());
+        let answered = decoder.push(Bytes::from(data.clone())).expect("data");
+        let rows = match answered {
+            Some(batch) => batch.num_rows(),
+            None => decoder.finish().expect("data").expect("a batch").num_rows(),
+        };
+        assert_eq!(rows, first, "a batch of {bytes} bytes");
+    }
+    // A row of fifteen bytes is not one of fourteen.
+    let mut decoder = Decoder::new(columns, 1_000, 14, Vec::new());
+    let error = decoder.push(Bytes::from(data)).expect_err("a row too long");
+    assert_eq!(error.code(), Some(LIMIT_EXCEEDED));
+    assert!(error.to_string().contains("\"t\""), "{error}");
 }
 
 #[test]
@@ -805,4 +898,350 @@ fn an_instant_arrow_cannot_hold_is_refused_as_such() {
         let message = instant(infinity);
         assert!(message.contains("calendar"), "{message}");
     }
+}
+
+/// A key field `k` of text, then `v` of `native`, in `data_type`, refusing `special`.
+fn keyed(native: Native, data_type: DataType, special: Option<Special>) -> Vec<Column> {
+    let key = Column {
+        field: Field::new("k", DataType::Utf8, false),
+        native: Native::Text,
+        special: None,
+    };
+    let value = Column {
+        field: Field::new("v", data_type, true),
+        native,
+        special,
+    };
+    vec![key, value]
+}
+
+/// What a decoder of `columns`, keyed by the first, makes of one row of `key` and `value`.
+fn read_row(
+    columns: Vec<Column>,
+    key: &str,
+    value: &[u8],
+) -> nurt_connector::Result<Option<RecordBatch>> {
+    let mut decoder = Decoder::new(columns, 1_000, usize::MAX, vec![0]);
+    let data = stream(&[vec![Some(key.as_bytes().to_vec()), Some(value.to_vec())]]);
+    if let Some(batch) = decoder.push(Bytes::from(data))? {
+        panic!("a batch of {} rows filled early", batch.num_rows());
+    }
+    decoder.finish()
+}
+
+/// Asserts that `error` refuses a value as one its column's type in Arrow does not hold, naming
+/// the column, `v`, the row's key, `7`, what the value is, `what`, and the way out.
+fn unrepresentable(error: &ConnectorError, what: &str) {
+    assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
+    assert_eq!(error.code(), Some(VALUE_UNREPRESENTABLE), "{error}");
+    let message = error.to_string();
+    for named in ["column \"v\"", "keyed (\"7\")", what, "`as_text`"] {
+        assert!(message.contains(named), "{message}");
+    }
+}
+
+/// What an error says an infinite date or timestamp holds.
+const INFINITY: &str = "holds an infinity, or an instant after 294247-01-10";
+
+fn utc() -> DataType {
+    DataType::Timestamp(TimeUnit::Microsecond, Some(Arc::from("UTC")))
+}
+
+#[test]
+fn an_infinite_date_is_refused_naming_its_column_and_key() {
+    let infinite = Some(Special::Infinite);
+    for days in [i32::MAX, i32::MIN] {
+        let columns = keyed(Native::Date, DataType::Date32, infinite);
+        let read = read_row(columns, "7", &days.to_be_bytes());
+        unrepresentable(&read.expect_err("an infinite date"), INFINITY);
+    }
+    let instants = [
+        (
+            Native::Timestamp,
+            DataType::Timestamp(TimeUnit::Microsecond, None),
+        ),
+        (Native::TimestampTz, utc()),
+    ];
+    for (native, data_type) in instants {
+        for micros in [i64::MAX, i64::MIN] {
+            let columns = keyed(native, data_type.clone(), infinite);
+            let read = read_row(columns, "7", &micros.to_be_bytes());
+            unrepresentable(&read.expect_err("an infinite instant"), INFINITY);
+        }
+    }
+    // The first and last days of Postgres's calendar read as themselves.
+    for days in [-2_451_545_i32, 2_145_031_948] {
+        let columns = keyed(Native::Date, DataType::Date32, infinite);
+        let batch = read_row(columns, "7", &days.to_be_bytes());
+        let batch = batch.expect("a day").expect("a row");
+        let dates = batch.column(1).as_any().downcast_ref::<Date32Array>();
+        assert_eq!(dates.expect("dates").value(0), days + 10_957);
+    }
+}
+
+#[test]
+fn a_timestamp_past_arrow_is_refused_as_unrepresentable() {
+    // Postgres's instants after 294247-01-10 04:00:54.775807 are past the microseconds since
+    // 1970 that Arrow counts in 64 bits.
+    let last = i64::MAX - 946_684_800_000_000;
+    let first = -211_813_488_000_000_000_i64;
+    let instants = [
+        (
+            Native::Timestamp,
+            DataType::Timestamp(TimeUnit::Microsecond, None),
+        ),
+        (Native::TimestampTz, utc()),
+    ];
+    for (native, data_type) in instants {
+        let columns = || keyed(native, data_type.clone(), Some(Special::Infinite));
+        for micros in [first, last] {
+            let batch = read_row(columns(), "7", &micros.to_be_bytes());
+            let batch = batch.expect("an instant Arrow holds").expect("a row");
+            let instants = batch.column(1).as_any();
+            let instants = instants.downcast_ref::<TimestampMicrosecondArray>();
+            let value = instants.expect("instants").value(0);
+            assert_eq!(value, micros + 946_684_800_000_000);
+        }
+        let past = read_row(columns(), "7", &(last + 1).to_be_bytes());
+        unrepresentable(&past.expect_err("an instant past Arrow's"), INFINITY);
+    }
+}
+
+#[test]
+fn a_numeric_nan_and_infinities_are_refused() {
+    let columns = || {
+        let data_type = DataType::Decimal128(10, 2);
+        keyed(numeric(10, 2), data_type, Some(Special::NotANumber))
+    };
+    // NaN, Infinity and -Infinity, each a sign word and no digits.
+    for sign in [0xc000_u16, 0xd000, 0xf000] {
+        let mut value = vec![0, 0, 0, 0];
+        value.extend(sign.to_be_bytes());
+        value.extend([0, 0]);
+        let read = read_row(columns(), "7", &value);
+        unrepresentable(
+            &read.expect_err("a number that is not finite"),
+            "holds NaN or an infinity",
+        );
+    }
+    // 5 and -5: one digit of weight 0, of either sign.
+    for (sign, expected) in [(0x0000_u16, 500), (0x4000, -500)] {
+        let mut value = vec![0, 1, 0, 0];
+        value.extend(sign.to_be_bytes());
+        value.extend([0, 0, 0, 5]);
+        let batch = read_row(columns(), "7", &value)
+            .expect("a number")
+            .expect("a row");
+        let decimals = batch.column(1).as_any();
+        let decimals = decimals.downcast_ref::<Decimal128Array>();
+        assert_eq!(decimals.expect("decimals").value(0), expected);
+    }
+}
+
+#[test]
+fn an_array_whose_lower_bound_is_not_one_is_refused() {
+    let columns = || {
+        let field = extended(
+            Field::new("v", DataType::Utf8, true),
+            Some(&LogicalType::Json),
+        );
+        let mut columns = keyed(Native::Json, DataType::Utf8, Some(Special::LowerBound));
+        columns[1].field = field;
+        columns
+    };
+    // What an array's expression selects in place of one whose lower bound is not 1: the JSON
+    // text of its dimensions.
+    let read = read_row(columns(), "7", b"\"[0:1]\"");
+    unrepresentable(
+        &read.expect_err("an array counted from 0"),
+        "an array whose lower bound is not 1",
+    );
+    for array in ["[]", "[1,2]", "[[1,null],[3,4]]"] {
+        let batch = read_row(columns(), "7", array.as_bytes()).expect("an array");
+        let batch = batch.expect("a row");
+        let texts = batch.column(1).as_any().downcast_ref::<StringArray>();
+        assert_eq!(texts.expect("texts").value(0), array);
+    }
+}
+
+#[test]
+fn a_special_is_refused_as_such_only_where_its_column_names_it() {
+    // A column of no special refuses the values its type does not hold as data Postgres does not
+    // write, as the read-back of tables only the destination writes does.
+    let date = keyed(Native::Date, DataType::Date32, None);
+    let error = read_row(date, "7", &i32::MAX.to_be_bytes()).expect_err("an infinity");
+    assert_eq!(error.kind(), ConnectorErrorKind::Internal, "{error}");
+    let decimal = DataType::Decimal128(10, 2);
+    let nan = [0, 0, 0, 0, 0xc0, 0, 0, 0];
+    let error = read_row(keyed(numeric(10, 2), decimal, None), "7", &nan).expect_err("a NaN");
+    assert_eq!(error.kind(), ConnectorErrorKind::Internal, "{error}");
+    // And a JSON string where no array is read is the JSON it is.
+    let json = keyed(Native::Json, DataType::Utf8, None);
+    let batch = read_row(json, "7", b"\"[0:1]\"")
+        .expect("a string")
+        .expect("a row");
+    let texts = batch.column(1).as_any().downcast_ref::<StringArray>();
+    assert_eq!(texts.expect("texts").value(0), "\"[0:1]\"");
+}
+
+#[test]
+fn uuid_and_json_columns_carry_their_extension_names() {
+    let columns = [
+        ("u", "uuid", b'U', LogicalType::Uuid),
+        ("j", "json", b'U', LogicalType::Json),
+        ("b", "jsonb", b'U', LogicalType::Json),
+        ("a", "integer[]", b'A', LogicalType::Json),
+        ("t", "text", b'S', LogicalType::Utf8),
+    ];
+    let mut read = Vec::new();
+    for (name, declared, category, _) in &columns {
+        let column = CatalogColumn {
+            name: (*name).to_owned(),
+            declared: (*declared).to_owned(),
+            typtype: b'b',
+            category: *category,
+            not_null: false,
+        };
+        read.push(reading(&column, false).column());
+    }
+    let mut decoder = Decoder::new(read, 1_000, usize::MAX, Vec::new());
+    let nulls = vec![None; columns.len()];
+    assert!(
+        decoder
+            .push(Bytes::from(stream(&[nulls])))
+            .expect("data")
+            .is_none()
+    );
+    let batch = decoder.finish().expect("data").expect("a row");
+    for (field, (name, _, _, logical)) in batch.schema().fields().iter().zip(&columns) {
+        let landed = nurt_connector::Field::from_arrow(field).expect("a logical field");
+        assert_eq!(landed.logical_type(), logical, "{name}");
+    }
+}
+
+#[test]
+fn a_value_larger_than_the_frame_is_refused_naming_its_column() {
+    const MIB: usize = 1 << 20;
+    let columns = || keyed(Native::Text, DataType::Utf8, None);
+    // The row's key, then the length of a value of 5 MiB, none of whose bytes come: it is
+    // refused at its length, before they are waited for.
+    let mut data = COPY_HEADER.to_vec();
+    data.extend(2_i16.to_be_bytes());
+    data.extend(1_i32.to_be_bytes());
+    data.push(b'7');
+    data.extend(i32::try_from(5 * MIB).expect("a length").to_be_bytes());
+    let mut decoder = Decoder::new(columns(), 1_000, 4 * MIB, vec![0]);
+    let error = decoder
+        .push(Bytes::from(data))
+        .expect_err("a value past the frame");
+    assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
+    assert_eq!(error.code(), Some(LIMIT_EXCEEDED), "{error}");
+    let message = error.to_string();
+    for named in ["column \"v\"", "keyed (\"7\")", "5242880", "4194304"] {
+        assert!(message.contains(named), "{message}");
+    }
+    // A row of the frame to the byte is read whole: the key's byte and offset, and the value's
+    // offset, take nine bytes of it.
+    let value = vec![b'a'; 4 * MIB - 9];
+    let mut decoder = Decoder::new(columns(), 1_000, 4 * MIB, vec![0]);
+    let data = stream(&[vec![Some(b"7".to_vec()), Some(value.clone())]]);
+    assert!(decoder.push(Bytes::from(data)).expect("a row").is_none());
+    let batch = decoder.finish().expect("data").expect("a row");
+    let texts = batch.column(1).as_any().downcast_ref::<StringArray>();
+    assert_eq!(texts.expect("texts").value(0).len(), value.len());
+}
+
+#[test]
+fn a_refused_row_is_named_by_its_key() {
+    let infinite = |key: Vec<usize>| {
+        let field = |name: &str| Field::new(name, DataType::Utf8, true);
+        let text = |name: &str| Column {
+            field: field(name),
+            native: Native::Text,
+            special: None,
+        };
+        let date = Column {
+            field: Field::new("v", DataType::Date32, true),
+            native: Native::Date,
+            special: Some(Special::Infinite),
+        };
+        Decoder::new(vec![text("a"), text("b"), date], 1_000, usize::MAX, key)
+    };
+    let refused = |mut decoder: Decoder, a: Option<&str>, b: Option<&str>| {
+        let tuple = vec![
+            a.map(|a| a.as_bytes().to_vec()),
+            b.map(|b| b.as_bytes().to_vec()),
+            Some(i32::MAX.to_be_bytes().to_vec()),
+        ];
+        let error = decoder
+            .push(Bytes::from(stream(&[tuple])))
+            .expect_err("an infinity");
+        assert_eq!(error.code(), Some(VALUE_UNREPRESENTABLE));
+        error.to_string()
+    };
+    // A key of two fields, each shown quoted and escaped, and cut past 64 characters.
+    let long = "é".repeat(100);
+    let message = refused(infinite(vec![0, 1]), Some(&long), Some("say \"hi\"\n"));
+    let cut = format!("\"{}\"…", "é".repeat(64));
+    let shown = format!(r#"keyed ({cut}, "say \"hi\"\n")"#);
+    assert!(message.contains(&shown), "{message}");
+    // A field of the key named after the refused one, or out of the row, is not shown.
+    let message = refused(infinite(vec![1, 3]), Some("x"), Some("y"));
+    assert!(message.contains("keyed (\"y\", ?)"), "{message}");
+    // A null in the key, which no primary key holds, shows as one.
+    let message = refused(infinite(vec![0]), None, Some("y"));
+    assert!(message.contains("keyed (null)"), "{message}");
+    // A row of a table with no key is named as one.
+    let message = refused(infinite(Vec::new()), Some("x"), Some("y"));
+    assert!(message.contains("column \"v\" of a row "), "{message}");
+    assert!(!message.contains("keyed"), "{message}");
+}
+
+#[test]
+fn a_row_refused_at_a_length_is_named_by_the_key_before_it() {
+    // The key's fields come before the value, so a value refused at its length is named by them,
+    // and a field of the key after it is not.
+    let columns = vec![
+        Column {
+            field: Field::new("a", DataType::Utf8, true),
+            native: Native::Text,
+            special: None,
+        },
+        Column {
+            field: Field::new("v", DataType::Utf8, true),
+            native: Native::Text,
+            special: None,
+        },
+        Column {
+            field: Field::new("b", DataType::Utf8, true),
+            native: Native::Text,
+            special: None,
+        },
+    ];
+    let mut decoder = Decoder::new(columns, 1_000, 64, vec![0, 2]);
+    let tuple = vec![
+        Some(b"x".to_vec()),
+        Some(vec![b'v'; 100]),
+        Some(b"y".to_vec()),
+    ];
+    let error = decoder
+        .push(Bytes::from(stream(&[tuple])))
+        .expect_err("a value past the limit");
+    assert_eq!(error.code(), Some(LIMIT_EXCEEDED));
+    let message = error.to_string();
+    assert!(message.contains("keyed (\"x\", ?)"), "{message}");
+    assert!(message.contains("holds 100 bytes"), "{message}");
+}
+
+#[test]
+fn the_limit_code_is_the_engines() {
+    let exceeded = LimitExceeded {
+        name: "frame_bytes",
+        limit: 1,
+        actual: 2,
+    };
+    assert_eq!(
+        ConnectorError::exceeds(exceeded).code(),
+        Some(LIMIT_EXCEEDED)
+    );
 }
