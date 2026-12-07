@@ -4,17 +4,20 @@
 //! records of its segments.
 //!
 //! A staging is emptied only where its records name [`EMPTIES_FROM`] rows or more, and its
-//! table's count was checked, which covers an append's emptying as far as the engine flushes a
-//! segment before the commit that publishes it, its contract. The commit reads whether the
-//! catalog records a segment of the table it does not clear, its `others`. Where it records none,
-//! the commit takes, in a savepoint, a lock of the staging against every other session that fails
-//! rather than waits, then reads in a statement of its own, so on a snapshot taken once the lock
-//! was granted, whether that still holds and, for a keyed table, whether the staging holds the
-//! commit's rows as recorded and nothing else, its `deciding`. Where it does, the staging is
-//! emptied. A lock another session holds, as a flush in flight or an autovacuum does, a deciding
-//! read that does not allow emptying, or a refused emptying, as of a role without the privilege,
-//! rolls back to the savepoint, which lets go of the lock, and deletes instead; any other refusal
-//! of the lock ends the commit.
+//! table's count was checked, which covers the rows of an append the commit read. The commit reads
+//! whether the catalog records a segment of the table it does not clear, its `others`. Where it
+//! records none, the commit takes, in a savepoint, a lock of the staging against every other
+//! session that fails rather than waits, then reads in a statement of its own, so on a snapshot
+//! taken once the lock was granted, whether that still holds and, its `deciding`, for an append
+//! whether the records of the commit's segments and its abandoned ones still name the rows the
+//! commit read, and for a keyed table whether the staging holds those rows and nothing else.
+//! Where it does, the staging is emptied. So a flush of one of the commit's own segments that
+//! landed after the commit read their records is never emptied unchecked: the staging is deleted
+//! from instead, and the delete's check against what the commit read refuses the commit. A lock
+//! another session holds, as a flush in flight or an autovacuum does, a deciding read that does
+//! not allow emptying, or a refused emptying, as of a role without the privilege, rolls back to
+//! the savepoint, which lets go of the lock, and deletes instead; any other refusal of the lock
+//! ends the commit.
 //!
 //! A refused statement aborts every one after it until the rollback, so each staging is locked
 //! in turn, in a flight that ends with its deciding read, and its emptying heads the next flight.
@@ -42,13 +45,16 @@ use crate::connect::LOCK_TIMEOUT;
 /// deleting them: below them, deleting the rows takes less than emptying the table, whose cost is
 /// its own whatever its rows, a new file and the catalog's rows.
 ///
-/// Measured on 2026-12-06 by a probe of the clear's statements as the engine plans them at
+/// Measured on 2026-12-06 by a probe of the clear's statements as the engine planned them at
 /// `48f716480`, on a Postgres 18 server started as the bench's, its staging indexed by epoch and
 /// segment and holding one append's rows alone, the clear in a transaction of its own and each
 /// statement timed by `psql` in the server's container, in two rounds by the owner's call: the
-/// clear and its `COMMIT` took 2.3–2.4 ms by `DELETE` and 5.1–6.4 ms by emptying at a hundred
-/// rows, 2.8–3.1 ms and 4.2–6.1 ms at a thousand, and 6.5–7.5 ms and 4.0–4.2 ms at ten thousand,
-/// the smallest of the three sizes at which emptying took less in every round.
+/// clear and its `COMMIT` took 2.3–2.4 ms by `DELETE` and 5.1–6.4 ms by emptying at 100 rows,
+/// 2.8–3.1 ms and 4.2–6.1 ms at 1,000, and 6.5–7.5 ms and 4.0–4.2 ms at 10,000, the smallest of
+/// the three sizes at which emptying took less in every round. The probe's deciding read of an
+/// append read whether the catalog records another segment of the table; the engine's sums the
+/// rows the commit's segments' records name besides, in the same read of the table's records,
+/// which the probe did not time.
 pub(in crate::destination::session) const EMPTIES_FROM: u64 = 10_000;
 
 /// The savepoint a staging table is locked in.
@@ -188,7 +194,9 @@ pub(super) enum Cleared {
     /// or an autovacuum does.
     Locked,
     /// Deleted: read under its lock, the catalog records a segment of its table the commit does
-    /// not clear, or it holds a row the commit's records do not name.
+    /// not clear; or, of an append, the records of the commit's segments name other rows than the
+    /// commit read, as where a flush of one of them landed after the read; or it holds a row the
+    /// commit's records do not name.
     Decided,
     /// Deleted: its emptying was refused, as where the role may not empty it.
     Refused,

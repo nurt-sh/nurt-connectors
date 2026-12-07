@@ -124,14 +124,15 @@ pub(super) async fn derived(
     Ok(())
 }
 
-/// The catalog tables the database holds; a database that takes the name of a catalog table for a
-/// table named otherwise is refused.
+/// What of the catalog the database holds, its tables and their index, which the bootstrap then
+/// creates nothing of and takes no lock on; a database that takes the name of one for a relation
+/// named otherwise is refused.
 pub(super) async fn catalog(
     tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
 ) -> Result<Vec<&'static str>> {
     let mut standing = Vec::new();
-    for name in planner.catalog() {
+    for name in planner.catalog_objects() {
         let resolved = query(tx, &planner.resolves(name)).await?;
         planner.exact(name, &resolved)?;
         if !resolved.is_empty() {

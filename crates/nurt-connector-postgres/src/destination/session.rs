@@ -166,10 +166,11 @@ fn advisory(key: String) -> Statement {
 }
 
 /// Takes the schema's lock, then refuses a `schema` that is missing, or that the role may not use
-/// or create in, and a database that takes the name of a catalog table for another table; then
-/// creates the catalog's tables where they are missing, and refuses a schema where a publication
-/// takes what the destination changes in a table of its own whose replica identity a user took;
-/// returns the tables of the schema without an identity that such a publication takes.
+/// or create in, and a database that takes the name of a catalog table or its index for another
+/// relation; then creates what of the catalog is missing, its tables and their index, and nothing
+/// of what stands, which it so takes no lock on, and refuses a schema where a publication takes
+/// what the destination changes in a table of its own whose replica identity a user took; returns
+/// the tables of the schema without an identity that such a publication takes.
 ///
 /// `check` and `open` both start here, so they refuse alike.
 pub(super) async fn prepared(

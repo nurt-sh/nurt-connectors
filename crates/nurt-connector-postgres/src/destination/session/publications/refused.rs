@@ -17,7 +17,7 @@ mod tests;
 
 use std::fmt::Write as _;
 
-use nurt_connector::sqlgen::{Identity, SqlDialect as _, SqlPlanner, SqlValue, Statement};
+use nurt_connector::sqlgen::{Identity, SqlDialect as _, SqlPlanner, SqlValue};
 use nurt_connector::{ConnectorError, ConnectorErrorKind, PipelineId, Result};
 use tokio_postgres::Client;
 
@@ -177,18 +177,7 @@ async fn refusal(
     let (left, taken): (Vec<&Exposed>, Vec<&Exposed>) =
         exposed.iter().partition(|exposed| exposed.pending);
     if !left.is_empty() {
-        let dialect = planner.dialect();
-        let identities: Vec<Identity> = dialect
-            .identify(&dialect.quote(table))
-            .map(|sql| Identity {
-                table: table.clone(),
-                statement: Statement {
-                    sql,
-                    params: Vec::new(),
-                },
-            })
-            .into_iter()
-            .collect();
+        let identities: Vec<Identity> = planner.identity(table).into_iter().collect();
         let identifiable = !identities.is_empty();
         let held = give(&tx, planner, identities).await?;
         tx.commit()
@@ -208,7 +197,7 @@ async fn refusal(
             write!(
                 message,
                 "; another session held a lock on {table}, left without one: {}",
-                by_hand(*dialect, schema, &[table.as_str()])
+                by_hand(*planner.dialect(), schema, &[table.as_str()])
             )
             .expect("a string takes what is written");
         }

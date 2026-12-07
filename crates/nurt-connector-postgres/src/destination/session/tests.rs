@@ -535,6 +535,38 @@ async fn an_open_waits_for_the_schemas_lock() {
 }
 
 #[tokio::test]
+async fn a_check_and_an_open_wait_for_no_flush_where_the_catalog_stands() {
+    let Some(server) = Server::shared().await else {
+        return;
+    };
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    drop(destination.open(&context("first")).await.expect("an open"));
+    // A flush in flight, which holds the segments' table as its record's insert does until it
+    // commits: creating the catalog's index, or giving the table its identity, would wait for it.
+    let flushing = database.admin().await;
+    flushing
+        .batch_execute("BEGIN; LOCK TABLE _nurt_segments IN ROW EXCLUSIVE MODE")
+        .await
+        .expect("the table is held");
+    let patience = Duration::from_secs(20);
+    time::timeout(patience, destination.check())
+        .await
+        .expect("the check waits for no flush")
+        .expect("the check passes");
+    let opened = time::timeout(patience, destination.open(&context("second"))).await;
+    drop(
+        opened
+            .expect("the open waits for no flush")
+            .expect("an open"),
+    );
+    flushing
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("the flush ends");
+}
+
+#[tokio::test]
 async fn a_schema_change_waits_for_the_schemas_lock() {
     let Some(server) = Server::shared().await else {
         return;

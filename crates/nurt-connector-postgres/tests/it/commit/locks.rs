@@ -187,29 +187,24 @@ async fn a_flush_after_the_empty_stages_into_the_emptied_staging() {
 }
 
 #[tokio::test]
-async fn an_open_of_another_pipeline_while_a_commit_empties_and_a_flush_stages_ends() {
+async fn an_open_of_another_pipeline_while_a_commit_empties_and_a_flush_stages_waits_for_neither() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
     let (stalled, writer) = emptying(postgres).await;
     let flush = flushing(writer);
     waiting(&stalled.database, 2).await;
-    // Another pipeline's open takes a lock of the catalog of staged segments, which the commit,
-    // having forgotten its segment, holds.
+    // Another pipeline's open takes no lock of the catalog of staged segments, which the commit,
+    // having forgotten its segment, holds: where the catalog stands it creates nothing of it.
     let other = connected(config(&stalled.database)).await;
-    let opening = tokio::spawn(async move {
-        let pipeline = PipelineId::parse("other").expect("a pipeline id");
-        let opened = other.open(&OpenContext { pipeline }).await;
-        (other, opened)
-    });
-    waiting(&stalled.database, 3).await;
+    let pipeline = PipelineId::parse("other").expect("a pipeline id");
+    let opened = time::timeout(PATIENCE, other.open(&OpenContext { pipeline })).await;
+    drop(opened.expect("the open waits for neither").expect("the other pipeline opens"));
     end(&stalled.holder).await;
     let (_committing, committed) = ended(stalled.task).await;
     committed.expect("the commit lands");
     let (_writer, flushed) = ended(flush).await;
     flushed.expect("the flush stages");
-    let (_other, opened) = ended(opening).await;
-    opened.expect("the other pipeline opens");
 }
 
 /// The longest a test waits for the server to reach a state it sets up.

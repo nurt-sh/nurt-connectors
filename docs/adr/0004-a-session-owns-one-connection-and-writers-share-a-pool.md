@@ -16,7 +16,7 @@ row type, and two that create one name at once fail on the catalog's unique inde
 wait. `CREATE INDEX IF NOT EXISTS` takes a `SHARE` lock on its table even where the index exists,
 which waits for every transaction writing the table. A commit locks its pipeline's fence row
 `FOR UPDATE`, then the tables it publishes into and the catalog's, while a newer session's open
-locks the catalog's tables, then that fence row.
+that creates the catalog locks its tables, then that fence row.
 
 ## Decision
 
