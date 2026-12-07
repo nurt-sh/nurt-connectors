@@ -70,7 +70,7 @@ criterion = { version = "0.8.2", default-features = false, features = [
 serde = { version = "1.0.229", features = [
   "derive",
 ] } # reads the configuration a pipeline document gives
-serde_json = "1.0.151" # the configuration as JSON, in tests and in the schema's checks
+serde_json = "1.0.157" # the configuration as JSON, in tests and in the schema's checks
 schemars = "1.2.2" # the configuration's JSON Schema, as the engine renders its own
 url = "2.5.8" # parses a connection string's URL
 percent-encoding = "2.3.2" # reads the characters a connection string's user and password escape
