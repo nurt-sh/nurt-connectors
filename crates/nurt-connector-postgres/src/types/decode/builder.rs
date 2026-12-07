@@ -43,6 +43,9 @@ pub(super) enum Builder {
         scale: u8,
         /// What every value's magnitude is below: ten to the column's precision.
         bound: i256,
+        /// The most bytes a value's binary form takes: eight of header, and two for each
+        /// digit of base ten thousand the precision needs, one more where the point splits one.
+        longest: usize,
     },
     /// `text` and `json`, whose binary forms are their text.
     Text(StringBuilder),
@@ -124,6 +127,7 @@ impl Builder {
                     bound: i256::from_i128(10)
                         .checked_pow(u32::from(precision))
                         .expect("ten to a numeric's precision fits 256 bits"),
+                    longest: 8 + 2 * (usize::from(precision) / 4 + 2),
                 }
             }
             Native::Text | Native::Json => Self::Text(StringBuilder::new()),
@@ -163,28 +167,52 @@ impl Builder {
         }
     }
 
-    /// Whether `raw` is the binary form of a value of `special`, which the column's Arrow type
-    /// does not hold: an infinite date, an infinite timestamp or one past Arrow's microseconds,
-    /// a numeric's `NaN` or infinity, or the JSON string an array whose lower bound is not 1 is
-    /// selected as, where its JSON would be an array.
-    pub(super) fn special(&self, special: Special, raw: &[u8]) -> bool {
+    /// Whether a value of `size` bytes of binary form is one Postgres writes of the column's
+    /// type: a value of a fixed width is that wide, and a numeric no longer than its precision
+    /// needs.
+    ///
+    /// A value of text or bytes is bounded by the bytes of a batch instead.
+    pub(super) fn takes(&self, size: usize) -> bool {
+        match self {
+            Self::Boolean(_) => size == 1,
+            Self::SmallInt(_) => size == 2,
+            Self::Integer(_) | Self::Real(_) | Self::Date(_) => size == 4,
+            Self::BigInt(_) | Self::Double(_) | Self::Time(_) | Self::Timestamp(_) => size == 8,
+            Self::Uuid(_) => size == 16,
+            Self::Numeric { longest, .. } => size <= *longest,
+            Self::Text(_) | Self::Jsonb(_) | Self::Bytea(_) => true,
+        }
+    }
+
+    /// What the value `raw` is the binary form of holds, where it is a value of `special`, which
+    /// the column's logical type does not hold: an infinite date or timestamp, a timestamp past
+    /// the microseconds since 1970 that 64 bits count, a numeric's `NaN` or infinity, or the JSON
+    /// string a value is selected as where an array in it counts from another bound.
+    pub(super) fn special(&self, special: Special, raw: &[u8]) -> Option<&'static str> {
+        const INFINITE: &str = "holds `infinity` or `-infinity`";
         match (self, special) {
-            (Self::Date(_), Special::Infinite) => {
-                raw == i32::MAX.to_be_bytes() || raw == i32::MIN.to_be_bytes()
+            (Self::Date(_), Special::OutOfRange) => {
+                (raw == i32::MAX.to_be_bytes() || raw == i32::MIN.to_be_bytes()).then_some(INFINITE)
             }
-            (Self::Timestamp(_), Special::Infinite) => {
-                <[u8; 8]>::try_from(raw).is_ok_and(|bytes| {
-                    let micros = i64::from_be_bytes(bytes);
-                    micros == i64::MIN || micros > i64::MAX - POSTGRES_EPOCH_MICROS
-                })
+            (Self::Timestamp(_), Special::OutOfRange) => {
+                let micros = i64::from_be_bytes(<[u8; 8]>::try_from(raw).ok()?);
+                if micros == i64::MAX || micros == i64::MIN {
+                    Some(INFINITE)
+                } else {
+                    (micros > i64::MAX - POSTGRES_EPOCH_MICROS)
+                        .then_some("holds an instant after 294247-01-10 04:00:54.775807")
+                }
             }
             (Self::Numeric { .. }, Special::NotANumber) => {
                 matches!(raw.get(4..6), Some([0xc0 | 0xd0 | 0xf0, 0]))
+                    .then_some("holds `NaN`, `Infinity` or `-Infinity`")
             }
-            (Self::Text(_), Special::LowerBound | Special::NestedLowerBound) => {
-                raw.first() == Some(&b'"')
+            (Self::Text(_), Special::LowerBound) => {
+                (raw.first() == Some(&b'"')).then_some("holds an array whose lower bound is not 1")
             }
-            _ => false,
+            (Self::Text(_), Special::NestedLowerBound) => (raw.first() == Some(&b'"'))
+                .then_some("holds an array whose lower bound is not 1, or text written as one"),
+            _ => None,
         }
     }
 
@@ -205,6 +233,7 @@ impl Builder {
                 builder,
                 scale,
                 bound,
+                ..
             } => {
                 let value = numeric_from_sql(raw, *scale)?;
                 if !(value < *bound && value > -*bound) {

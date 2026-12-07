@@ -13,7 +13,7 @@ use nurt_connector::ConnectorError;
 
 use crate::ConnectionConfig;
 use crate::connect::login::{Allowed, Follower, Method, Progress, Stop};
-use crate::types::{self, Column, Special};
+use crate::types::{self, BatchLimits, Column, Special};
 
 /// A column type Postgres stores, as `format_type` prints it.
 #[derive(Clone, Copy, Debug)]
@@ -44,7 +44,7 @@ impl Decoder {
         for (index, Native(native)) in columns.iter().enumerate() {
             let special = match native {
                 types::Native::Date | types::Native::Timestamp | types::Native::TimestampTz => {
-                    Some(Special::Infinite)
+                    Some(Special::OutOfRange)
                 }
                 types::Native::Numeric { .. } => Some(Special::NotANumber),
                 types::Native::Json => Some(Special::LowerBound),
@@ -59,7 +59,7 @@ impl Decoder {
                 special,
             });
         }
-        Self(types::Decoder::new(read, rows, bytes, key))
+        Self(types::Decoder::new(read, BatchLimits { rows, bytes }, key))
     }
 
     /// Takes the next chunk of the stream; answers a batch each time one fills, and the next of

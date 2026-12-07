@@ -363,8 +363,8 @@ fn read_by(selected: Selected) -> &'static str {
 fn refused(special: Option<Special>, logical: &LogicalType) -> &'static str {
     match (special, logical) {
         (None, _) => "None",
-        (Some(Special::Infinite), LogicalType::Date) => "`infinity`, `-infinity`",
-        (Some(Special::Infinite), _) => {
+        (Some(Special::OutOfRange), LogicalType::Date) => "`infinity`, `-infinity`",
+        (Some(Special::OutOfRange), _) => {
             "`infinity`, `-infinity`, and an instant after 294247-01-10 04:00:54.775807"
         }
         (Some(Special::NotANumber), _) => "`NaN`",

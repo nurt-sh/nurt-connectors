@@ -139,7 +139,7 @@ fn times_read_as_themselves_at_any_precision() {
             None,
         );
     }
-    let infinite = Some(Special::Infinite);
+    let infinite = Some(Special::OutOfRange);
     reads(
         &base("date"),
         T::Date,
