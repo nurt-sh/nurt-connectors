@@ -69,6 +69,10 @@ pub(crate) struct Tree {
     /// Whether the type, or any type below it, has a cast to `json` or `jsonb` by a function,
     /// which `to_json` calls in place of the type's text.
     pub casts_to_json: bool,
+    /// Whether an array whose output function is not `array_out` lies below the top of the
+    /// type, as `int2vector` and `oidvector` do: each counts from 0, which `to_json` drops and
+    /// its text never shows.
+    pub nests_vector: bool,
 }
 
 /// How a column is read and what it lands as.
@@ -224,9 +228,10 @@ fn text(declared: &str) -> Selected {
 fn chosen(column: &CatalogColumn) -> Selected {
     let declared = column.declared.as_str();
     if column.array || column.typtype == COMPOSITE {
-        return if matches!(declared, "int2vector" | "oidvector") || column.tree.casts_to_json {
-            // The catalog's vectors count from 0, and `to_json` calls a cast to JSON in place of
-            // a type's text.
+        let vectors = matches!(declared, "int2vector" | "oidvector") || column.tree.nests_vector;
+        return if vectors || column.tree.casts_to_json {
+            // The catalog's vectors count from 0, at the top or below it, and `to_json` calls a
+            // cast to JSON in place of a type's text.
             Selected::Text
         } else if column.tree.nests_array {
             Selected::Nested

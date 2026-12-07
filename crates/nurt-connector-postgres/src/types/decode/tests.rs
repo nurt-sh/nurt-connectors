@@ -603,6 +603,7 @@ fn postgres_calendar_reads_to_its_ends() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
 #[should_panic(expected = "column \"n\" is read into another Arrow type than its own")]
 fn a_field_of_another_arrow_type_than_its_type_s_is_a_bug() {
     let schema = schema(vec![Field::new("n", DataType::Int32, true)]);
@@ -610,6 +611,7 @@ fn a_field_of_another_arrow_type_than_its_type_s_is_a_bug() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
 #[should_panic(expected = "a key's fields are read as text")]
 fn a_key_of_another_type_than_text_is_a_bug() {
     let columns = plain(&bigints(), &[Native::BigInt]);
@@ -621,6 +623,7 @@ fn a_key_of_another_type_than_text_is_a_bug() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
 #[should_panic(expected = "a key's fields are read as text")]
 fn a_key_out_of_the_row_is_a_bug() {
     let columns = plain(&bigints(), &[Native::BigInt]);

@@ -206,6 +206,8 @@ impl fmt::Display for Native {
 }
 
 impl Native {
+    /// The logical type a column of this type lands as, read: the inverse of [`native`], and the
+    /// type whose Arrow type the decoder reads the column into.
     #[cfg_attr(
         not(any(test, feature = "certify", feature = "fuzzing")),
         expect(
@@ -213,8 +215,6 @@ impl Native {
             reason = "only the read-back, behind `certify`, and the fuzz targets read tables yet"
         )
     )]
-    /// The logical type a column of this type lands as, read: the inverse of [`native`], and the
-    /// type whose Arrow type the decoder reads the column into.
     pub(crate) fn logical(self) -> LogicalType {
         match self {
             Self::Boolean => LogicalType::Bool,

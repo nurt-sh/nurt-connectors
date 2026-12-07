@@ -130,7 +130,7 @@ ordinary values fit and which holds a few special values that do not: a read ref
 value where it meets one, and the column's text is the way out. Every other type lands as its
 exact text, as its type's output function writes it, and an array or a composite as JSON. A
 column the source's configuration lists in `as_text` lands as its exact text whatever its type,
-special values included.
+special values included; text of any kind is still read in its binary form, which is its text.
 
 | Postgres type | Lands as | Read by | Refused |
 |---|---|---|---|
@@ -191,7 +191,9 @@ special values included.
 | A composite type | `json` | `to_json` | None |
 | An array or a composite holding an array, as an array of composites that hold one | `json` | `to_json` | An array in it whose lower bound is not 1, or text written as one |
 | An array or a composite holding a type cast to JSON by a function, as `hstore[]` | `utf8` | Its output function | None |
-| Any column `as_text` lists | `utf8` | Its output function | None |
+| An array or a composite holding an `int2vector` or an `oidvector` | `utf8` | Its output function | None |
+| Text of any kind `as_text` lists, as `character(5)` | `utf8` | Its binary form | None |
+| Any other column `as_text` lists | `utf8` | Its output function | None |
 
 - **Exact text.** A value's text is what its type's output function writes, as `format('%s', …)`
   calls it, a null kept a null: never a cast to `text`, which a user may have made with a function
@@ -221,12 +223,14 @@ special values included.
   element type and its subscripting, never by its name. A JSON array counts from its first
   element, so an array whose lower bound is not 1 in some dimension, as `[0:1]={1,2}`, is refused
   rather than shifted. The catalog's `int2vector` and `oidvector` are arrays that count from 0,
-  so they land as their text, as `1 2`.
+  so a column of either lands as its text, as `1 2`, and so does an array or a composite that
+  holds one, as `{"1 2"}`: their text shows no bounds, so they could not be found inside JSON.
 - **Composites** land as the JSON object of their fields, as `{"a":1,"b":"x"}`.
 - **Arrays below the top of a value**, in a composite's attribute, as an array's element, or as
   the base of a domain that is either, are refused where one counts from another bound, however
   deep: the read finds the decoration of an array's bounds, as `[0:1]=`, in the value's text,
-  where it is never escaped. Text inside the value written as such a decoration is refused as
+  where it is never escaped. Every array whose text Postgres writes as an array's shows that
+  decoration; the vectors, whose text is their own, make their value land as its text instead. Text inside the value written as such a decoration is refused as
   well, since it cannot be told apart: it is refused, never changed. A column that holds no array
   below its top is not looked into.
 - **A type cast to JSON by a function**, as an extension's `hstore` is, would land as what the
