@@ -41,10 +41,11 @@ async fn a_catalog_past_the_limit_is_refused() {
         message.contains('3') && message.contains('2') && message.contains("schemas"),
         "{message}"
     );
-    let narrowed = config(&database, json!({"schemas": []}));
+    database.schema("empty").await;
+    let narrowed = config(&database, json!({"schemas": ["empty"]}));
     PostgresSource::connected(narrowed, 2)
         .await
-        .expect("no schema");
+        .expect("a schema of no table");
     let source = PostgresSource::connect(
         config(&database, json!({})),
         &nurt_connector::ConnectContext::new(),

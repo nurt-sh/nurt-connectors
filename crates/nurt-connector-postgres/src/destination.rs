@@ -21,14 +21,12 @@ use nurt_connector::{
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::config::reserved;
 use crate::connect::{Dialer, Pool, Purpose, Statements, failed};
 use crate::types;
 use crate::{ConnectionConfig, JsonColumn};
 use dialect::Postgres;
 pub use session::{PostgresSession, PostgresWriter};
-
-/// The code of a schema the destination refuses to write in: one Postgres keeps for itself.
-pub(crate) const SCHEMA_RESERVED: &str = "schema_reserved";
 
 /// The name the server shows for the destination's connections.
 const APPLICATION_NAME: &str = "nurt-postgres-destination";
@@ -143,18 +141,6 @@ fn purpose(schema: &str) -> Purpose {
         search_path: schema.to_owned(),
         read_only: false,
     }
-}
-
-/// Refuses a `schema` that starts with `pg_` or is `information_schema`, which Postgres keeps for
-/// itself, as a `Config` error coded `schema_reserved`.
-fn reserved(schema: &str) -> Result<()> {
-    if schema.starts_with("pg_") || schema == "information_schema" {
-        return Err(ConnectorError::config(format!(
-            "the schema {schema:?} is one Postgres keeps for itself"
-        ))
-        .with_code(SCHEMA_RESERVED));
-    }
-    Ok(())
 }
 
 /// What the destination stores: every type of the native type table, widened in place only where

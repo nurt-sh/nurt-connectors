@@ -37,25 +37,16 @@ fn configured(database: &Database, settings: Value) -> Value {
     Value::Object(value.clone())
 }
 
-/// Runs `sql` as the server's superuser in `database`.
-async fn admin(database: &Database, sql: &str) {
-    database
-        .admin()
-        .await
-        .batch_execute(sql)
-        .await
-        .unwrap_or_else(|error| panic!("{sql}: {error:?}"));
-}
-
 /// Runs `sql` in `database` as its role, made by the superuser and then given to the role.
 async fn given(database: &Database, sql: &str, tables: &[&str]) {
-    admin(database, sql).await;
+    database.execute(sql).await;
     for table in tables {
-        admin(
-            database,
-            &format!("ALTER TABLE {table} OWNER TO \"{}\"", database.user),
-        )
-        .await;
+        database
+            .execute(&format!(
+                "ALTER TABLE {table} OWNER TO \"{}\"",
+                database.user
+            ))
+            .await;
     }
 }
 
@@ -213,9 +204,11 @@ async fn check_passes_where_reading_can() {
     source.check().await.expect("a check of what stands");
     source.check().await.expect("a check again");
     // A table made since the source connected changes nothing of what it read.
-    admin(&database, "CREATE TABLE later (i integer)").await;
+    database.execute("CREATE TABLE later (i integer)").await;
     source.check().await.expect("a table made since");
-    admin(&database, "ALTER TABLE other ADD COLUMN j integer").await;
+    database
+        .execute("ALTER TABLE other ADD COLUMN j integer")
+        .await;
     let error = source.check().await.expect_err("a column added since");
     assert_eq!(error.kind(), ConnectorErrorKind::Transient, "{error}");
     assert_eq!(error.code(), Some("stream_changed"), "{error}");
@@ -232,20 +225,16 @@ async fn check_fails_where_the_role_lost_select() {
     };
     let database = reader(postgres).await;
     let role = &database.user;
-    admin(
-        &database,
-        &format!(
+    database
+        .execute(&format!(
             "CREATE SCHEMA sales; GRANT USAGE ON SCHEMA sales TO \"{role}\"; \
              CREATE TABLE sales.orders (id integer); GRANT SELECT ON sales.orders TO \"{role}\""
-        ),
-    )
-    .await;
+        ))
+        .await;
     let source = connected(&database, json!({})).await;
-    admin(
-        &database,
-        &format!("REVOKE SELECT ON other FROM \"{role}\""),
-    )
-    .await;
+    database
+        .execute(&format!("REVOKE SELECT ON other FROM \"{role}\""))
+        .await;
     let error = source.check().await.expect_err("a table the role lost");
     assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
     assert_eq!(error.code(), Some("permission_denied"), "{error}");
@@ -255,15 +244,15 @@ async fn check_fails_where_the_role_lost_select() {
         "{message}"
     );
     assert!(!message.contains(role.as_str()), "{message}");
-    admin(&database, &format!("GRANT SELECT ON other TO \"{role}\"")).await;
+    database
+        .execute(&format!("GRANT SELECT ON other TO \"{role}\""))
+        .await;
     source.check().await.expect("the grant is back");
 
     // `PUBLIC` keeps `USAGE` on `public`, so the schema the role loses is one of its own.
-    admin(
-        &database,
-        &format!("REVOKE USAGE ON SCHEMA sales FROM \"{role}\""),
-    )
-    .await;
+    database
+        .execute(&format!("REVOKE USAGE ON SCHEMA sales FROM \"{role}\""))
+        .await;
     let error = source.check().await.expect_err("a schema the role lost");
     assert_eq!(error.code(), Some("permission_denied"), "{error}");
     let message = error.to_string();
@@ -272,11 +261,9 @@ async fn check_fails_where_the_role_lost_select() {
         "{message}"
     );
     assert!(message.contains("\"sales\".\"orders\""), "{message}");
-    admin(
-        &database,
-        &format!("GRANT USAGE ON SCHEMA sales TO \"{role}\""),
-    )
-    .await;
+    database
+        .execute(&format!("GRANT USAGE ON SCHEMA sales TO \"{role}\""))
+        .await;
     source.check().await.expect("the grant is back");
 }
 
@@ -295,7 +282,7 @@ async fn check_fails_where_a_table_changed() {
     ] {
         let database = reader(postgres).await;
         let source = connected(&database, json!({})).await;
-        admin(&database, change).await;
+        database.execute(change).await;
         let error = source.check().await.expect_err(change);
         assert_eq!(
             error.kind(),
@@ -307,7 +294,9 @@ async fn check_fails_where_a_table_changed() {
     let database = reader(postgres).await;
     let settings = json!({"tables": {"public": {"kept": {"cursor": "at"}}}});
     let source = connected(&database, settings).await;
-    admin(&database, "ALTER TABLE kept ALTER COLUMN at DROP NOT NULL").await;
+    database
+        .execute("ALTER TABLE kept ALTER COLUMN at DROP NOT NULL")
+        .await;
     let error = source.check().await.expect_err("a cursor made nullable");
     assert_eq!(error.code(), Some("cursor_nullable"), "{error}");
 }
@@ -338,11 +327,9 @@ async fn the_guides_grants_are_what_reading_needs() {
     };
     // The testkit's database grants `PUBLIC` nothing, so the role holds what the guide grants.
     let database = postgres.database().await;
-    admin(
-        &database,
-        "CREATE SCHEMA sales; CREATE TABLE sales.orders (id integer PRIMARY KEY)",
-    )
-    .await;
+    database
+        .execute("CREATE SCHEMA sales; CREATE TABLE sales.orders (id integer PRIMARY KEY)")
+        .await;
     let role = format!("{}_reader", database.user);
     let grants: Vec<String> = guide_grants()
         .iter()
@@ -354,7 +341,7 @@ async fn the_guides_grants_are_what_reading_needs() {
         .collect();
     let (last, first) = grants.split_last().expect("the guide grants something");
     for statement in first {
-        admin(&database, statement).await;
+        database.execute(statement).await;
     }
     let mut configured = configured(
         &database,
@@ -367,7 +354,7 @@ async fn the_guides_grants_are_what_reading_needs() {
         .err()
         .expect("a role without the guide's last grant is refused");
     assert_eq!(error.code(), Some("table_missing"), "{error}");
-    admin(&database, last).await;
+    database.execute(last).await;
     let source = connect(configured).await.expect("a source");
     source
         .check()

@@ -104,6 +104,51 @@ fn batch_rows_past_the_engine_limit_is_refused() {
     }
 }
 
+/// `schemas` lists at least one schema, and none of the system's, which discovery never reads.
+#[test]
+fn schemas_name_at_least_one_schema_and_none_of_the_systems() {
+    let error = config(json!({"host": "h", "schemas": []}))
+        .checked()
+        .expect_err("no schema");
+    assert_eq!(error.kind(), ConnectorErrorKind::Config);
+    assert_eq!(error.code(), Some("schemas_empty"), "{error}");
+    for system in ["pg_catalog", "pg_toast", "information_schema"] {
+        let error = config(json!({"host": "h", "schemas": ["public", system]}))
+            .checked()
+            .expect_err("a system schema");
+        assert_eq!(error.kind(), ConnectorErrorKind::Config);
+        assert_eq!(error.code(), Some("schema_reserved"), "{error}");
+    }
+    for user in ["public", "pg", "PG_catalog", "information_schemas"] {
+        config(json!({"host": "h", "schemas": [user]}))
+            .checked()
+            .unwrap_or_else(|error| panic!("{user}: {error}"));
+    }
+}
+
+/// A name holds no NUL in Postgres, so one that does is refused before any connection, wherever
+/// the configuration names it.
+#[test]
+fn a_name_holding_a_nul_is_refused() {
+    for settings in [
+        json!({"schemas": ["a\u{0}b"]}),
+        json!({"tables": {"a\u{0}b": {"t": {}}}}),
+        json!({"tables": {"public": {"t\u{0}": {}}}}),
+        json!({"tables": {"public": {"t": {"cursor": "\u{0}"}}}}),
+        json!({"tables": {"public": {"t": {"as_text": ["c", "c\u{0}"]}}}}),
+    ] {
+        let mut value = json!({"host": "h"});
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(settings.as_object().unwrap().clone());
+        let error = config(value).checked().expect_err("a NUL");
+        assert_eq!(error.kind(), ConnectorErrorKind::Config, "{settings}");
+        assert_eq!(error.code(), Some("name_invalid"), "{settings}");
+        assert!(!error.to_string().contains('\u{0}'), "{error}");
+    }
+}
+
 /// The host, port, database, user and password are parts of a connection string, which `Debug`
 /// names none of.
 #[test]

@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use connectors_testkit::{Database, Postgres};
+use connectors_testkit::{Database, Postgres, said};
 use nurt_connector::limits::MAX_CATALOG_STREAMS;
 use nurt_connector::{ConnectorError, ConnectorErrorKind, LogicalType, StreamName};
 use serde_json::{Value, json};
@@ -48,23 +48,6 @@ async fn discovered(database: &Database, settings: Value) -> Result<Vec<Table>, 
     discover(&tx, &config, MAX_CATALOG_STREAMS).await
 }
 
-/// What the server said of `error`.
-fn said(error: &tokio_postgres::Error) -> String {
-    error
-        .as_db_error()
-        .map_or_else(|| error.to_string(), |db| db.message().to_owned())
-}
-
-/// Runs `sql` as the server's superuser in `database`.
-async fn admin(database: &Database, sql: &str) {
-    database
-        .admin()
-        .await
-        .batch_execute(sql)
-        .await
-        .unwrap_or_else(|error| panic!("{sql}: {}", said(&error)));
-}
-
 /// Runs `sql` as the database's role, which owns what it creates.
 async fn owned(database: &Database, sql: &str) {
     connected(database)
@@ -72,19 +55,6 @@ async fn owned(database: &Database, sql: &str) {
         .batch_execute(sql)
         .await
         .unwrap_or_else(|error| panic!("{sql}: {}", said(&error)));
-}
-
-/// Makes each schema of `names` as the server's superuser, owned by the database's role.
-async fn schemas(database: &Database, names: &[&str]) {
-    let role = &database.user;
-    for name in names {
-        let quoted = name.replace('"', "\"\"");
-        admin(
-            database,
-            &format!("CREATE SCHEMA \"{quoted}\" AUTHORIZATION \"{role}\""),
-        )
-        .await;
-    }
 }
 
 /// Each table's schema and name, in the order found.
@@ -238,14 +208,12 @@ async fn system_schemas_and_partitions_are_left_out_and_a_partitioned_table_is_o
     )
     .await;
     // A table of a session's own, in a schema of the session's, which discovery leaves out.
-    admin(
-        &database,
-        &format!(
+    database
+        .execute(&format!(
             "GRANT TEMPORARY ON DATABASE \"{}\" TO \"{}\"",
             database.name, database.user
-        ),
-    )
-    .await;
+        ))
+        .await;
     let session = connected(&database).await;
     session
         .batch_execute("CREATE TEMPORARY TABLE scratch (i integer)")
@@ -265,9 +233,8 @@ async fn a_table_the_role_cannot_select_is_left_out() {
         return;
     };
     let role = &database.user;
-    admin(
-        &database,
-        &format!(
+    database
+        .execute(&format!(
             "CREATE TABLE hidden (i integer); \
              CREATE TABLE granted (i integer); \
              GRANT SELECT ON granted TO \"{role}\"; \
@@ -276,9 +243,8 @@ async fn a_table_the_role_cannot_select_is_left_out() {
              CREATE SCHEMA closed; \
              CREATE TABLE closed.t (i integer); \
              GRANT SELECT ON closed.t TO \"{role}\""
-        ),
-    )
-    .await;
+        ))
+        .await;
     let tables = discovered(&database, json!({})).await.expect("discovery");
     assert_eq!(names(&tables), [("public", "granted")]);
 }
@@ -289,23 +255,19 @@ async fn schemas_limit_discovery_and_a_missing_schema_is_refused() {
         return;
     };
     let role = &database.user;
-    admin(
-        &database,
-        &format!(
+    database
+        .execute(&format!(
             "CREATE SCHEMA sales; \
              GRANT USAGE ON SCHEMA sales TO \"{role}\"; \
              CREATE TABLE sales.orders (id integer PRIMARY KEY); \
              GRANT SELECT ON sales.orders TO \"{role}\"; \
              CREATE SCHEMA closed; \
              CREATE TABLE public.listed (id integer)"
-        ),
-    )
-    .await;
-    admin(
-        &database,
-        &format!("GRANT SELECT ON public.listed TO \"{role}\""),
-    )
-    .await;
+        ))
+        .await;
+    database
+        .execute(&format!("GRANT SELECT ON public.listed TO \"{role}\""))
+        .await;
     let everything = discovered(&database, json!({})).await.expect("discovery");
     assert_eq!(
         names(&everything),
@@ -319,10 +281,6 @@ async fn schemas_limit_discovery_and_a_missing_schema_is_refused() {
         .await
         .expect("discovery");
     assert_eq!(names(&both), names(&everything));
-    let none = discovered(&database, json!({"schemas": []}))
-        .await
-        .expect("discovery");
-    assert!(none.is_empty());
     refused(
         discovered(&database, json!({"schemas": ["sales", "nowhere"]})).await,
         "schema_missing",
@@ -349,7 +307,8 @@ async fn names_are_found_exactly() {
     };
     let long = format!("{}a", "ż".repeat(31));
     assert_eq!(long.len(), 63);
-    schemas(&database, &["a", "a.b"]).await;
+    database.schema("a").await;
+    database.schema("a.b").await;
     owned(
         &database,
         &format!(
@@ -411,14 +370,15 @@ async fn a_name_no_stream_can_take_is_refused() {
         "stream_name_invalid",
         &["\"public\".\"left"],
     );
-    let read = discovered(&database, json!({"schemas": []})).await;
-    assert!(read.expect("a discovery of no schema").is_empty());
+    database.schema("other").await;
+    let read = discovered(&database, json!({"schemas": ["other"]})).await;
+    assert!(read.expect("a discovery of another schema").is_empty());
 }
 
 /// Tables in `database` that entries of `tables` find, or would: `t`, `a.b`, `T`, a partition,
 /// and `t` in a schema `other`.
 async fn entries(database: &Database) {
-    schemas(database, &["other"]).await;
+    database.schema("other").await;
     owned(
         database,
         "CREATE TABLE t (k integer PRIMARY KEY, c integer NOT NULL, v interval); \
@@ -594,12 +554,12 @@ async fn an_ordering_refused_otherwise_says_why() {
     let Some((_, database)) = database().await else {
         return;
     };
-    admin(
-        &database,
-        "CREATE SCHEMA closed; CREATE TABLE closed.t (c integer NOT NULL); \
+    database
+        .execute(
+            "CREATE SCHEMA closed; CREATE TABLE closed.t (c integer NOT NULL); \
          CREATE TABLE t (c integer NOT NULL)",
-    )
-    .await;
+        )
+        .await;
     let config = config(&database, json!({}));
     let dialer = Dialer::new(&config.connection).expect("a dialer");
     let mut client = dialer.dial(&purpose()).await.expect("a session");
