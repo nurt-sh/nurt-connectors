@@ -85,7 +85,9 @@ impl Login {
 /// One database of a [`Postgres`] and how to reach it.
 ///
 /// The database is dropped as its last clone is, as a test that made it ends, so a server that
-/// many runs reuse does not keep every database each made.
+/// many runs reuse does not keep every database each made; and with it each role whose name
+/// starts with the database's: its own, each [grantee](Self::grantee), and each a test names after
+/// it, as `{name}_keeper`.
 #[derive(Clone)]
 pub struct Database {
     /// The host to dial.
@@ -437,7 +439,8 @@ impl Database {
     ///
     /// Where the server cannot be reached or refuses the role.
     pub async fn grantee(&self) -> Self {
-        let (user, password) = (format!("nurt_{}_grantee", token()), token());
+        // Named after the database, so the database's drop drops the role.
+        let (user, password) = (format!("{}_grantee_{}", self.name, token()), token());
         let target = Target {
             host: self.host.clone(),
             port: self.port,

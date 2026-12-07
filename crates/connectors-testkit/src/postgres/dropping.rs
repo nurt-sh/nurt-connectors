@@ -6,6 +6,7 @@ use std::thread;
 use std::time::Duration;
 
 use tokio::time;
+use tokio_postgres::error::SqlState;
 
 use super::error::{SetupError, told};
 use super::{Target, connect, say};
@@ -89,7 +90,12 @@ impl Dropping {
     }
 }
 
-/// Drops the database `name` of the server `target` reaches, ending every connection to it.
+/// Drops the database `name` of the server `target` reaches, ending every connection to it, and
+/// then each role whose name starts with the database's: its own, each grantee's, and each a test
+/// named after it.
+///
+/// A role that still owns what another database holds, as a bench's copies of the database it
+/// made them from do, is left to the server, which refuses to drop it (`2BP01`).
 async fn drop_database(target: &Target, name: &str) -> Result<(), SetupError> {
     let parts = target.parts(name);
     let refused = |error: tokio_postgres::Error| SetupError::Server {
@@ -98,5 +104,22 @@ async fn drop_database(target: &Target, name: &str) -> Result<(), SetupError> {
     };
     let client = connect(target, "postgres").await.map_err(refused)?;
     let drop = format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)");
-    client.batch_execute(&drop).await.map_err(refused)
+    client.batch_execute(&drop).await.map_err(refused)?;
+    let roles = client
+        .query(
+            "SELECT rolname::pg_catalog.text FROM pg_catalog.pg_roles \
+             WHERE pg_catalog.starts_with(rolname::pg_catalog.text, $1)",
+            &[&name],
+        )
+        .await
+        .map_err(refused)?;
+    for role in roles {
+        let role: String = role.get(0);
+        let drop = format!("DROP ROLE IF EXISTS \"{}\"", role.replace('"', "\"\""));
+        match client.batch_execute(&drop).await {
+            Err(error) if error.code() == Some(&SqlState::DEPENDENT_OBJECTS_STILL_EXIST) => {}
+            dropped => dropped.map_err(refused)?,
+        }
+    }
+    Ok(())
 }

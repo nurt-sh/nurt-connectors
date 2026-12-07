@@ -114,6 +114,42 @@ async fn a_database_is_dropped_as_its_last_clone_is() {
     assert!(ended.is_err(), "its connections ended with it");
 }
 
+/// A database's roles are dropped with it: its own, each grantee's, and each a test names after
+/// the database, as one that owns a table of it, so a server that many runs reuse does not keep
+/// them.
+#[tokio::test]
+async fn a_databases_roles_are_dropped_with_it() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let looking = postgres.database().await;
+    let admin = looking.admin().await;
+    let database = postgres.database().await;
+    let grantee = database.grantee().await;
+    let keeper = format!("{}_keeper", database.name);
+    database
+        .execute(&format!(
+            "CREATE ROLE \"{keeper}\" NOLOGIN; CREATE TABLE kept (i integer); \
+             ALTER TABLE kept OWNER TO \"{keeper}\""
+        ))
+        .await;
+    let roles = vec![database.user.clone(), grantee.user.clone(), keeper];
+    let counted = async || -> i64 {
+        admin
+            .query_one(
+                "SELECT count(*) FROM pg_roles WHERE rolname = ANY ($1)",
+                &[&roles],
+            )
+            .await
+            .expect("the roles are counted")
+            .get(0)
+    };
+    assert_eq!(counted().await, 3, "{roles:?}");
+    drop(grantee);
+    drop(database);
+    assert_eq!(counted().await, 0, "{roles:?}");
+}
+
 #[tokio::test]
 async fn a_database_is_its_own() {
     let Some(postgres) = Postgres::shared().await else {
