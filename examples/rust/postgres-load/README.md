@@ -94,7 +94,7 @@ destination's role only what the guide's setup grants it.
 [`nurt.yaml`](nurt.yaml) is the program's pipeline. `nurt run` spawns the connectors' binaries,
 in the sandbox on Linux, and grants the destination the network it asks for with
 `access: { network: true }`. Install `nurt` and the reference connectors as the engine's README
-[shows](https://github.com/nurt-sh/nurt/blob/68d0e7ef2012f494df2096afa3df667ccd079808/README.md#from-the-command-line),
+[shows](https://github.com/nurt-sh/nurt/blob/02dd9ebd9fad91128e14946cdbf2ecd315868ce5/README.md#from-the-command-line),
 then build the destination's binary from the repository's root and put it beside them:
 
 ```sh

@@ -18,19 +18,23 @@ publish (`SqlPlanner::clear`):
 - `others`, whether the catalog records a segment of the table outside the commit's and those it
   abandons;
 - `lock`, the dialect's lock that fails rather than waits (`SqlDialect::lock_alone`);
-- `deciding`, the same read under the lock, which for a keyed table also counts the staging, as
-  a whole and in the commit's segments, against their records;
+- `deciding`, the same read under the lock, which for an appending table also sums the rows the
+  records of the commit's and abandoned segments name, against the rows the commit read of them,
+  and for a keyed table counts the staging, as a whole and in the commit's segments, against
+  their records;
 - `empty`, the dialect's emptying (`SqlDialect::empty_table`);
 - `delete`, a delete a generation, each checked against its records (`Clear::removed`).
 
 It rests on a duty every destination keeps: each staged row is recorded in the transaction that
 stages it. A staging the catalog records nothing else of, read under a lock no flush stages past,
 holds only the commit's rows and rows nothing publishes. An append's publish states the rows it
-inserts (`Publish::appends`), which a destination checks: that count covers an appending
-staging's emptying, so where it is not checked the staging is deleted from. It covers it as far
-as the engine's contract holds, that a segment's flush ends before the commit that publishes it:
-a flush of one of the commit's own segments that committed between its insert and its lock would
-be emptied unchecked, where a delete would have refused it.
+inserts (`Publish::appends`), which a destination checks: that count covers the rows of an
+appending staging the commit read, so where it is not checked the staging is deleted from. A
+flush of one of the commit's own segments that commits between the commit's read of their
+records and its lock is caught by `deciding`, which finds other rows recorded of them than the
+commit read: the staging is deleted from, and the delete, checked against what the commit read,
+refuses the commit. The engine flushes a segment before the commit that publishes it, so no load
+meets that; the emptying does not rest on it.
 
 Three facts of Postgres's shape how a destination may run this:
 
@@ -79,7 +83,10 @@ interleaved rounds, on a server started as the bench's. A probe of the clear's s
 timed by `psql` in the server's container on a staging holding one append's rows alone, ran two
 rounds on 2026-12-06, the third left out by the owner's call: the clear and its `COMMIT` took
 2.3–2.4 ms by `DELETE` against 5.1–6.4 ms by emptying at 100 rows, 2.8–3.1 ms against 4.2–6.1 ms
-at 1,000, and 6.5–7.5 ms against 4.0–4.2 ms at 10,000. `EMPTIES_FROM` is 10,000. The probe sent
+at 1,000, and 6.5–7.5 ms against 4.0–4.2 ms at 10,000. `EMPTIES_FROM` is 10,000. The probe's
+`deciding` of an append was `others` read again, as the engine planned it at `48f716480`; the
+engine's sums the rows of the commit's segments' records besides, in the same read of the table's
+records, which the probe did not time. The probe sent
 its statements over the server's socket: behind a network, an emptying's two round trips more
 than a delete's move the size at which it takes less upward.
 

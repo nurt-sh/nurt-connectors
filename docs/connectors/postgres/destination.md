@@ -226,10 +226,10 @@ The destination indexes a staging table by the epoch and segment its rows were s
 `_nurt_segment__…`, while a table appends, and a keyed table and its staging by the key,
 `_nurt_key__…`. A staging table that also carries the destination's index by pipeline, epoch and
 segment, `_nurt_staged__…`, pays for it on every row staged, and no statement reads it: a
-pipeline's open drops it, by the name the destination gave it for the staging of each of its
-tables, so an index of that name the schema holds on another table, as on a renamed copy of a
-staging, is dropped too. It does so in the short transaction it gives tables their identity in,
-and leaves one whose staging another session holds a lock on to a later open. A commit deletes
+pipeline's open drops it from the staging of each of its tables, by the name the destination
+gave it there, and leaves an index of that name the schema holds on another table, as on a
+renamed copy of a staging. It does so in the short transaction it gives tables their identity
+in, and leaves one whose staging another session holds a lock on to a later open. A commit deletes
 from staging what it published and what its abandoned segments staged, once every table is
 published, and a newer session of the pipeline drops what an older one staged and never
 committed. A commit that staged rows into a table that merges
@@ -297,8 +297,7 @@ leaves it dead for autovacuum. It empties one where:
 
 - the segments it clears name at least 10,000 rows of it: below that, deleting them takes less
   than emptying, whose cost is its own whatever the rows;
-- its table's count was checked, which covers its emptying where it appends, as the engine
-  flushes each segment before the commit that publishes it;
+- its table's count was checked, which covers the rows it read of its segments where it appends;
 - the catalog records no segment of the table that the commit does not clear, as one staged
   after it. A load that commits as it goes flushes the segments queued before each commit, so
   most of its commits find one and delete; its last, and a load that commits once, empty.
@@ -311,12 +310,16 @@ the session's after it.
 
 To empty a staging, the commit takes a lock of it against every other session that fails at
 once rather than wait, `LOCK TABLE … IN ACCESS EXCLUSIVE MODE NOWAIT`, in a savepoint, then reads
-the catalog again under it, in a statement of its own, and, where the table merges, counts the
-staging's rows against what its segments recorded: fewer is the `Internal` error above. Where
-another session holds a lock on the staging, as a flush in flight, a reader, a `VACUUM` or an
-autovacuum does, where the read under the lock finds a segment or a row the commit does not
-clear, or where the role lacks `TRUNCATE` on it, the commit rolls back to the savepoint, which
-lets go of the lock, and deletes instead: it never waits to empty. Once the commit holds the lock,
+the catalog again under it, in a statement of its own. Where the table appends, that read also
+sums the rows the records of the commit's segments name, against the rows the commit read of
+them; where it merges, the commit counts the staging's rows against what its segments recorded,
+and fewer is the `Internal` error above. Where another session holds a lock on the staging, as a
+flush in flight, a reader, a `VACUUM` or an autovacuum does, where the read under the lock finds
+a segment or a row the commit does not clear, or other rows recorded of its segments than it
+read, as a flush of one of them that landed after it read them leaves, or where the role lacks
+`TRUNCATE` on it, the commit rolls back to the savepoint, which lets go of the lock, and deletes
+instead: it never waits to empty, and so never empties rows it did not read, whose delete is the
+`Internal` error above. Once the commit holds the lock,
 a flush of the table waits for the commit to end, which is milliseconds after the emptying, and
 for a table that merges also its count, a scan of the whole staging under the lock, about 45 ms
 in a commit of a million staged rows on the server of the
@@ -380,7 +383,7 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
   a merge replaces, a change stream deletes or a history closes; the children a nested merge
   replaces; and the rows emptying a replaced table deletes.
   Deleting a million rows of about 100 bytes logged about 62 MB more and took 0.2 to 0.3 s more
-  on Postgres 18 ([the engine's ADR 0028](https://github.com/nurt-sh/nurt/blob/68d0e7ef2012f494df2096afa3df667ccd079808/docs/adr/0028-portable-sqlgen.md)). A key the destination added instead would cost
+  on Postgres 18 ([the engine's ADR 0028](https://github.com/nurt-sh/nurt/blob/02dd9ebd9fad91128e14946cdbf2ecd315868ce5/docs/adr/0028-portable-sqlgen.md)). A key the destination added instead would cost
   every load at every `wal_level`.
 - **A table without its identity is given it at the next open.** A table of the destination's
   with the default identity and no primary key has none until a session of its pipeline opens.
@@ -506,9 +509,10 @@ counted. A commit reads the columns its updates left unchanged in one statement,
 list holds about twice the table's columns, and Postgres takes at most 1,664 in one; reading them
 a column at a time instead would take a window of the statement for each, past the 64 the engine
 allows. A wider table is refused when its table writer opens, before any of its rows is staged,
-as a `Data` error coded `limit_exceeded` that names those windows, and keeps the rows it holds.
-Every other table, a change stream's history and its log among them, is held only to Postgres's
-own limit of columns ([limits](#limits)).
+as a `Data` error coded `limit_exceeded` that names the columns of a change stream's table, at
+829 or 826, and the columns the table holds; the table keeps the rows it holds. Every other
+table, a change stream's history and its log among them, is held only to Postgres's own limit of
+a table's columns ([limits](#limits)).
 
 ## Errors
 
@@ -579,10 +583,13 @@ types refuse is then refused before it is sent.
   one more for a change stream's history, which stages each change's op. So a table of up to
   1,596 columns, the ones the destination adds among them, or 1,595 for a change stream's
   history, stages and publishes; a merged change stream is held to fewer, 829 or 826, as
-  [above](#what-each-write-mode-makes). A wider table fails where its staging is created or gains
-  columns, refused by Postgres as an `Internal` error with no code: `54011: tables can have at
-  most 1600 columns`. The engine does not refuse such a table before then, as it refuses a change
-  stream's merge: a known limit of the engine.
+  [above](#what-each-write-mode-makes). A wider table is refused where it is created or gains a
+  column, before anything is written, as a `Data` error coded `limit_exceeded` that names the
+  columns of a table, at 1,596, or 1,595 for a change stream's history, and the columns it would
+  hold. Postgres counts a column dropped from a table toward its 1,600 too, which the destination
+  cannot see: a table, or a staging, that a column was dropped from by hand can still be refused
+  by Postgres where it gains a column, or where its staging is created, as an `Internal` error
+  with no code: `54011: tables can have at most 1600 columns`.
 - **A row** holds at most 1,000,000,000 bytes of text and bytes, short of Postgres's own limit of
   a row. A `jsonb` value counts by its text, and Postgres's form of it can be larger, so a row
   near the bound can still pass Postgres's limit, which it refuses as an internal error, `XX000`.

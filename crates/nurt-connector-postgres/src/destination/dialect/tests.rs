@@ -443,15 +443,18 @@ fn a_staging_table_is_emptied_under_a_lock_that_never_waits() {
 fn the_indexes_to_retire_are_read_from_the_catalog_alone_by_their_first_column() {
     let dialect = Postgres::default();
     let led = dialect
-        .indexes_led_by("_nurt_pipeline")
+        .indexes_and_tables_led_by("_nurt_pipeline")
         .expect("a query of the indexes led by a column");
     // It binds nothing, so it is sent as a simple query beside the tables without an identity.
     assert_eq!(led.params, []);
     assert!(led.sql.contains("'_nurt_pipeline'"), "{}", led.sql);
     assert!(led.sql.contains("indkey[0]"), "{}", led.sql);
     assert!(led.sql.contains(CURRENT_SCHEMA), "{}", led.sql);
+    // Each index's name, then its table's.
+    let selected = "SELECT _nurt_i.relname::pg_catalog.text, _nurt_c.relname::pg_catalog.text ";
+    assert!(led.sql.starts_with(selected), "{}", led.sql);
     // A quote in the column ends no literal.
-    let quoted = dialect.indexes_led_by("a'b").expect("a query");
+    let quoted = dialect.indexes_and_tables_led_by("a'b").expect("a query");
     assert!(quoted.sql.contains("'a''b'"), "{}", quoted.sql);
 }
 

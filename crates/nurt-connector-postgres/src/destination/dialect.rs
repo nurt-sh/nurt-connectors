@@ -15,6 +15,9 @@ use crate::types::{self, Native};
 /// The most values one statement binds: the protocol counts them in 16 bits.
 const MAX_PARAMS: usize = 65_535;
 
+/// The most columns a table holds, its dropped ones among them.
+const MAX_TABLE_COLUMNS: usize = 1_600;
+
 /// The prefix of the names Postgres keeps for its own relations.
 const RESERVED_PREFIX: &str = "pg_";
 
@@ -220,6 +223,12 @@ impl SqlDialect for Postgres {
         POSTGRESQL_MAX_COLUMNS
     }
 
+    fn max_table_columns(&self) -> Option<usize> {
+        // Postgres's limit of a table's columns, which a staging's own columns count toward. A
+        // column dropped from a table still counts in Postgres, and the planner does not see it.
+        Some(MAX_TABLE_COLUMNS)
+    }
+
     fn identify(&self, table: &str) -> Option<String> {
         // All its columns: the planner gives none of its tables a key, and a key added for this
         // would cost every load at every `wal_level` (ADR 0028).
@@ -241,17 +250,18 @@ impl SqlDialect for Postgres {
     }
 
     /// The query of the indexes of the tables of the current schema whose first column is named
-    /// `column`, as rows of each index's name: the catalog alone, so it waits for no lock on a
-    /// table.
+    /// `column`, as rows of each index's name and its table's: the catalog alone, so it waits for
+    /// no lock on a table.
     ///
     /// It binds nothing, so an open reads it as a simple query beside the tables without an
     /// identity, in one round trip: `column` is the planner's own name for a staging column,
     /// which it writes as a quoted literal.
-    fn indexes_led_by(&self, column: &str) -> Option<Statement> {
+    fn indexes_and_tables_led_by(&self, column: &str) -> Option<Statement> {
         let column = column.replace('\'', "''");
         Some(Statement {
             sql: format!(
-                "SELECT _nurt_i.relname::pg_catalog.text FROM pg_catalog.pg_index _nurt_x \
+                "SELECT _nurt_i.relname::pg_catalog.text, _nurt_c.relname::pg_catalog.text \
+                 FROM pg_catalog.pg_index _nurt_x \
                  JOIN pg_catalog.pg_class _nurt_i ON _nurt_i.oid = _nurt_x.indexrelid \
                  JOIN pg_catalog.pg_class _nurt_c ON _nurt_c.oid = _nurt_x.indrelid \
                  JOIN pg_catalog.pg_attribute _nurt_a ON _nurt_a.attrelid = _nurt_c.oid \

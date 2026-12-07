@@ -190,6 +190,43 @@ async fn an_open_leaves_another_pipelines_staged_index() {
 }
 
 #[tokio::test]
+async fn an_open_leaves_an_index_of_the_retired_name_on_a_users_copy_of_a_staging() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let destination = connected(&database).await;
+    let mut first = opened(&*destination, "mine").await;
+    created(&mut first, "t").await;
+    // A copy of the staging, indexed under the name the staging's index had: the staging holds
+    // none of that name, and the copy's is the user's.
+    let staging = staging(&database, "t").await;
+    let index = fitted(&database, &format!("_nurt_staged__{staging}")).await;
+    let copied = format!(
+        "CREATE TABLE t_copy (LIKE \"{staging}\"); CREATE INDEX \"{index}\" ON t_copy \
+         (\"_nurt_pipeline\", \"_nurt_epoch\", \"_nurt_segment\")"
+    );
+    database
+        .admin()
+        .await
+        .batch_execute(&copied)
+        .await
+        .expect("the copy is made");
+    drop(opened(&*destination, "mine").await);
+    let kept = database
+        .admin()
+        .await
+        .query(
+            "SELECT 1 FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid \
+             JOIN pg_class r ON r.oid = x.indrelid WHERE i.relname = $1 AND r.relname = 't_copy'",
+            &[&index],
+        )
+        .await
+        .expect("the catalog answers");
+    assert_eq!(kept.len(), 1, "{index} on t_copy");
+}
+
+#[tokio::test]
 async fn a_first_open_beside_a_users_index_led_by_the_pipeline_column_leaves_it() {
     let Some(postgres) = Postgres::shared().await else {
         return;

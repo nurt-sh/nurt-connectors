@@ -1,17 +1,20 @@
 //! A change stream's merge at the widest table Postgres merges one into, its flagged columns read
 //! by number, where deletes remove rows and where they mark them; and one column wider, refused
 //! before anything is staged.
+//!
+//! A table at the widest its staging leaves room for in Postgres's limit of a table's columns,
+//! and one column wider, refused before anything is written.
 
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, BinaryArray, Int8Array, Int64Array, RecordBatch};
 use connectors_testkit::Postgres;
 use nurt_connector::{
-    ChangeColumns, ChangeOp, ConnectorErrorKind, Deletion, Field, LogicalType, TableChange,
-    TableRef,
+    ChangeColumns, ChangeOp, ConnectorErrorKind, Deletion, Field, HistoryColumns, LimitExceeded,
+    LogicalType, TableChange, TableRef, TimeUnit,
 };
 
-use super::{Committing, batch, keyed, seq};
+use super::{Committing, batch, creating, keyed, seq, table};
 
 /// The widest table, in columns, whose change stream Postgres merges with a one-column key,
 /// where it deletes as `deletion` says: the engine's figures (its ADR 0027), the widest whose
@@ -242,8 +245,100 @@ async fn a_change_stream_one_column_wider_is_refused_before_anything_is_staged()
         };
         assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
         assert_eq!(error.code(), Some("limit_exceeded"), "{error}");
+        // Refused as wider than the widest table it merges into, by its columns.
+        let refused = LimitExceeded {
+            name: "columns of a change stream's table",
+            limit: u64::try_from(width).expect("a width"),
+            actual: u64::try_from(width + 1).expect("a width"),
+        };
+        assert_eq!(error.limit(), Some(refused), "{error}");
         assert_eq!(merged(&committing, width).await, kept, "{deletion:?}");
         assert_eq!(committing.staged("orders").await, 0, "{deletion:?}");
         assert!(committing.recorded().await.is_empty(), "{deletion:?}");
+    }
+}
+
+/// The table `name` of `width` columns, plain, or keeping a change stream's history where
+/// `history` is set: its key, sequence and versions' columns first, then integers to the last.
+fn wide(name: &str, history: bool, width: usize) -> (TableRef, Vec<(String, LogicalType)>) {
+    let mut wide = table(name);
+    let mut columns = Vec::new();
+    if history {
+        wide = keyed(name);
+        if let Some(key) = &mut wide.merge {
+            key.changes = Some(ChangeColumns {
+                op: "op".into(),
+                unchanged: None,
+                deletion: Deletion::Hard,
+            });
+            key.history = Some(HistoryColumns {
+                valid_from: "valid_from".into(),
+                valid_to: "valid_to".into(),
+                is_current: "is_current".into(),
+                row_hash: "row_hash".into(),
+            });
+        }
+        let instant = LogicalType::Timestamp(TimeUnit::Microsecond, None);
+        columns.extend([
+            ("id".to_owned(), LogicalType::Int64),
+            ("seq".to_owned(), LogicalType::Binary),
+            ("valid_from".to_owned(), instant.clone()),
+            ("valid_to".to_owned(), instant),
+            ("is_current".to_owned(), LogicalType::Bool),
+            ("row_hash".to_owned(), LogicalType::Binary),
+        ]);
+    }
+    let first = columns.len();
+    columns.extend((first..width).map(|column| (format!("c{column}"), LogicalType::Int64)));
+    (wide, columns)
+}
+
+/// `columns` as a table's creation takes them.
+fn borrowed(columns: &[(String, LogicalType)]) -> Vec<(&str, LogicalType)> {
+    let borrowed = columns
+        .iter()
+        .map(|(name, logical)| (name.as_str(), logical.clone()));
+    borrowed.collect()
+}
+
+#[tokio::test]
+async fn a_table_too_wide_for_its_staging_is_refused_before_anything_is_written() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let mut committing = Committing::new(postgres).await;
+    // Postgres holds 1,600 columns a table: a staging adds four of its own, and a change stream's
+    // history the op of each change besides.
+    for (name, history, widest) in [("plain", false, 1_596), ("versions", true, 1_595)] {
+        let refused = |actual: usize| LimitExceeded {
+            name: "columns of a table",
+            limit: u64::try_from(widest).expect("a width"),
+            actual: u64::try_from(actual).expect("a width"),
+        };
+        let (at_widest, columns) = wide(name, history, widest);
+        committing.create(&at_widest, &borrowed(&columns)).await;
+        let added = TableChange::AddColumn {
+            table: at_widest.clone(),
+            field: Field::new("past", LogicalType::Int64, true),
+        };
+        let session = &mut committing.opened.session;
+        let error = session.apply_schema(&added).await.expect_err("refused");
+        assert_eq!(error.kind(), ConnectorErrorKind::Data, "{name}: {error}");
+        assert_eq!(error.code(), Some("limit_exceeded"), "{name}: {error}");
+        assert_eq!(error.limit(), Some(refused(widest + 1)), "{name}");
+        let wider = format!("{name}_wider");
+        let (created, columns) = wide(&wider, history, widest + 1);
+        let creating = creating(&created, &borrowed(&columns));
+        let error = session.apply_schema(&creating).await.expect_err("refused");
+        assert_eq!(error.code(), Some("limit_exceeded"), "{name}: {error}");
+        assert_eq!(error.limit(), Some(refused(widest + 1)), "{name}");
+        for written in [wider.clone(), format!("_nurt_staging__{wider}")] {
+            assert!(!committing.exists(&written).await, "{written}");
+        }
+        let held = format!(
+            "SELECT count(*)::text FROM pg_attribute WHERE attrelid = '\"{name}\"'::regclass \
+             AND attnum > 0 AND NOT attisdropped"
+        );
+        assert_eq!(committing.rows(&held).await, [widest.to_string()], "{name}");
     }
 }

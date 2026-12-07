@@ -43,7 +43,7 @@ impl Session {
         let kept = Statements::default();
         let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
         let mut standing = Vec::new();
-        for name in planner.catalog() {
+        for name in planner.catalog_objects() {
             let found = answers(&tx, &planner.resolves(name)).await;
             planner
                 .exact(name, &found)

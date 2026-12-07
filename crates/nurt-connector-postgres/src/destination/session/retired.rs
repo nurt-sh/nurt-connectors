@@ -5,11 +5,12 @@
 //!
 //! An open drops it in the transaction it gives tables their identity in, which runs before the
 //! open's and does nothing else ([`identities`](super::identities)). The open reads the indexes of
-//! the schema led by a staging's pipeline column beside the tables without an identity, in one
-//! round trip; where there are none, as once every pipeline of the schema has opened since, that
-//! read is all it does. Only the tables of the pipeline whose staging's index the read names are
-//! checked against their owner records, so an open beside another pipeline's index, or a user's
-//! led by a column of that name, checks none of its own.
+//! the schema led by a staging's pipeline column, each with its table, beside the tables without
+//! an identity, in one round trip; where there are none, as once every pipeline of the schema has
+//! opened since, that read is all it does. Only the tables of the pipeline on whose staging the
+//! read names that index are checked against their owner records, so an open beside another
+//! pipeline's index, or a user's led by a column of that name, checks none of its own; and an
+//! index of that name on another table, as on a user's copy of a staging, is left as it is.
 //!
 //! Dropping an index takes a lock that waits for every flush of the table, so each staging is
 //! locked without waiting, in a savepoint, and one another session holds keeps its index until a
@@ -27,8 +28,9 @@ use crate::connect::LOCK_TIMEOUT;
 const SAVEPOINT: &str = "_nurt_retired";
 
 /// Drops from the staging of each table `pipeline` owns the index the planner retires, where
-/// `listed`, the indexes the dialect finds led by a staging's pipeline column, names it, in `tx`;
-/// returns the stagings another session held a lock on, which keep it until a later open.
+/// `listed`, the indexes the dialect finds led by a staging's pipeline column, each with its
+/// table, names it on that staging, in `tx`; returns the stagings another session held a lock
+/// on, which keep it until a later open.
 pub(super) async fn retire(
     tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,

@@ -69,12 +69,12 @@ What the destination does, as far as it bears on time. The
   - a change stream's commit computes each changed key's row, in one statement that reads the
     table by key, its tombstones and the staged rows and joins nothing it computes with anything
     else it computes, and writes it into staging
-    ([the engine's planner](https://github.com/nurt-sh/nurt/blob/68d0e7ef2012f494df2096afa3df667ccd079808/crates/nurt-connector/src/sqlgen/publish/changes.rs)).
+    ([the engine's planner](https://github.com/nurt-sh/nurt/blob/02dd9ebd9fad91128e14946cdbf2ecd315868ce5/crates/nurt-connector/src/sqlgen/publish/changes.rs)).
     Where its deletes mark rows, a second statement computes the rows a truncate marks. The
     statements after them move rows.
 
   So every row is written twice: the staging design of the engine's
-  [ADR 0006](https://github.com/nurt-sh/nurt/blob/68d0e7ef2012f494df2096afa3df667ccd079808/docs/adr/0006-sql-and-file-connectors.md).
+  [ADR 0006](https://github.com/nurt-sh/nurt/blob/02dd9ebd9fad91128e14946cdbf2ecd315868ce5/docs/adr/0006-sql-and-file-connectors.md).
   A commit publishes all its tables in one transaction, on one connection and one backend.
 - **A commit's clear.** Once every table is published, the commit clears each staging of what it
   published, in the order of its table's name
@@ -114,8 +114,9 @@ What the destination does, as far as it bears on time. The
     catalog records another segment of the table, then a round trip takes the savepoint and the
     lock and reads under it, and the next empties the staging, releases the savepoint, writes the
     state, forgets and lands. Each further staging it empties takes one more.
-  - An open takes 69 round trips on the connection it dials, past its login, its discard of what
-    an older session staged included, for a pipeline that owns three tables.
+  - An open takes 56 round trips on the connection it dials, past its login, its discard of what
+    an older session staged included, for a pipeline that owns three tables, in a schema whose
+    catalog stands, of which it creates nothing.
 
   A test counts each through a proxy
   ([`trips.rs`](../../crates/nurt-connector-postgres/tests/it/trips.rs)). No test counts a
@@ -136,14 +137,27 @@ What the destination does, as far as it bears on time. The
 - **Code.** Every figure of [Results](#results), [Loading at once](#loading-at-once) and
   [Behind a network's latency](#behind-a-networks-latency), and the profiles of
   [Where the time goes](#where-the-time-goes), are of the destination at `8c14879`, tagged
-  `perf/postgres-destination-2026-12-07`, the engine at `48f716480`, measured on 2026-12-07.
-  That commit is outside main, whose destination differs from it only by:
-  - the refactors and tests merged as `c744a4c`, with which a flush, a commit and an open take
-    the round trips, statements and parses `trips.rs` counts at both;
+  `perf/postgres-destination-2026-12-07`, the engine at `48f716480`, measured on 2026-12-07,
+  and hold for that commit. It is outside main, whose destination differs from it, on the paths
+  the cases run, by:
+  - the refactors and tests merged as `c744a4c`, with which a flush and a commit take the round
+    trips, statements and parses `trips.rs` counts at both;
   - a refusal of a staging's lock other than another session's lock, which deleted at `8c14879`
     and ends the commit at main; no measured run met one;
-  - the engine it pins, `68d0e7ef2`, which differs from `48f716480` only in its test harness and
-    its docs.
+  - `bytea_output` set to `hex` among the settings each connection sends at once as it opens;
+  - the engine it pins, `02dd9ebd9`, whose planner plans these differently from `48f716480`'s:
+    - an open, and a `check`, find what stands of the catalog, its tables and their index, and
+      create none of it, where `48f716480`'s created the index again at each, `CREATE INDEX IF
+      NOT EXISTS` on the segments' table, which waited for every flush and commit of the schema
+      writing it: an open takes 56 round trips, 40 statements and 16 parses at main, where the
+      measured runs' took 69, 46 and 23;
+    - an append's deciding read under its staging's lock sums the rows its segments' records
+      name besides, in the same read of the table's records, and deletes where they are not
+      what the commit read;
+    - an open's read of the indexes to retire answers each one's table too, in the same round
+      trip;
+    - a table's columns are counted against Postgres's limit of a table's where it is created
+      or gains a column, in the planner, before anything is sent.
 
   A few side probes name the
   older commit they ran at, `264aa99`: a `COPY` from a file, which no code of the destination's
@@ -154,7 +168,7 @@ What the destination does, as far as it bears on time. The
   to each row it hands a destination: `_nurt_load_epoch`, `_nurt_loaded_at`, and `_nurt_seq`
   where the table merges. Batches of 10 000 rows for the appends and 50 000 for the merge, each
   batch a segment, as in the engine's
-  [SQLite record](https://github.com/nurt-sh/nurt/blob/68d0e7ef2012f494df2096afa3df667ccd079808/docs/perf/sqlite.md).
+  [SQLite record](https://github.com/nurt-sh/nurt/blob/02dd9ebd9fad91128e14946cdbf2ecd315868ce5/docs/perf/sqlite.md).
 - **Cases.**
 
   | Case | What a run times | Baseline |
@@ -276,7 +290,7 @@ the upsert, the same in both rounds; no run saw a checkpoint.
 - **Beside SQLite.** The engine's SQLite destination, whose commits empty a staging that holds
   only their rows, takes 1.74 s and 2.92 s for the two appends, and 8.48 s, in one round, for the
   merge at the code of `48f716480`
-  ([its record](https://github.com/nurt-sh/nurt/blob/68d0e7ef2012f494df2096afa3df667ccd079808/docs/perf/sqlite.md)),
+  ([its record](https://github.com/nurt-sh/nurt/blob/02dd9ebd9fad91128e14946cdbf2ecd315868ce5/docs/perf/sqlite.md)),
   in the engine's process on the performance cores, where this paper's server runs apart on the
   efficient cores, both at energy preference `balance_performance`. That record holds no change
   stream: nothing of SQLite's stands beside `changes/1000`.
@@ -731,8 +745,9 @@ staging; and the commits.
   first flush. Behind 3.5 ms a round trip it took 0.30–0.31 s more for a table that stands, and
   0.39 s for one the run creates, against 0.10 s more for a change stream's flush and commit
   together: a load of few commits pays its latency in its opening. A test counts a session's
-  open: 69 round trips on the connection it dials, past its login
-  ([The system under test](#the-system-under-test)). No test counts a table writer's open, or a
+  open on the connection it dials, past its login: 69 round trips at the measured commit, and 56
+  at main, which creates nothing of a catalog that stands ([Method](#method),
+  [The system under test](#the-system-under-test)). No test counts a table writer's open, or a
   change stream's flush and commit.
 
 ## Limits and open questions
@@ -759,7 +774,7 @@ staging; and the commits.
   but the engine's planner writes the staging table's `CREATE TABLE`
   ([ADR 0005](../adr/0005-staging-by-binary-copy-through-stage-bulk.md)).
 - **An open's round trips.** Behind a network, a load of few commits pays mostly its opening. A
-  session's open takes 69 round trips at main; how to send fewer, and what a table writer's open
+  session's open takes 56 round trips at main; how to send fewer, and what a table writer's open
   takes, are open.
 - **No breakdown of a change stream.** Where a change stream's commit spends its time, and how
   that grows with its changes and its table, are not measured. Nor is a change stream's first
@@ -781,7 +796,7 @@ staging; and the commits.
 - **One partition's writes through one writer.** The engine writes a partition's rows for a table
   through one writer: on its own production path, four partitions through four writers, the most
   one partition spread over four could reach, move 0.98 times what one partition moves
-  ([the engine's ADR 0004](https://github.com/nurt-sh/nurt/blob/68d0e7ef2012f494df2096afa3df667ccd079808/docs/adr/0004-engine-core.md)).
+  ([the engine's ADR 0004](https://github.com/nurt-sh/nurt/blob/02dd9ebd9fad91128e14946cdbf2ecd315868ce5/docs/adr/0004-engine-core.md)).
   Into this destination, four table writers of one table moved 1.47 times the rows of one, which
   passes this paper's rule for asking the engine to spread them.
 - **Several pipelines are not the documented way to load fast.** Four pipelines moved 1.30 times

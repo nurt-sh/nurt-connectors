@@ -27,7 +27,7 @@ mod tests;
 
 use nurt_connector::PipelineId;
 use nurt_connector::prelude::*;
-use nurt_connector::sqlgen::{Identity, SqlDialect as _, SqlPlanner, SqlValue};
+use nurt_connector::sqlgen::{Identity, SqlPlanner, SqlValue};
 use tokio_postgres::Client;
 
 use super::super::database::{Flight, Tx, answered_simply, query, simple, text};
@@ -159,9 +159,9 @@ pub(super) async fn planned(
     planner.identities(&tables, &generations.unwrap_or_default(), lacking)
 }
 
-/// Gives each of `identities` its table's identity in `tx`, each in a savepoint after locking the
-/// table without waiting, sent at once, the catalog's tables last; returns the tables another
-/// session held a lock on, left as they were.
+/// Gives each of `identities` its table's identity in `tx`, each in a savepoint after its lock,
+/// which takes the table without waiting, sent at once, the catalog's tables last; returns the
+/// tables another session held a lock on, left as they were.
 pub(super) async fn give(
     tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
@@ -169,16 +169,24 @@ pub(super) async fn give(
 ) -> Result<Vec<String>> {
     let mut left = Vec::new();
     for identity in ordered(planner, identities) {
-        if !identity.statement.params.is_empty() {
+        let Some(lock) = &identity.lock else {
+            return Err(ConnectorError::internal(format!(
+                "table {}: the dialect plans no lock to give it its identity under",
+                identity.table
+            )));
+        };
+        let statements = [lock, &identity.statement];
+        if statements
+            .iter()
+            .any(|statement| !statement.params.is_empty())
+        {
             return Err(ConnectorError::internal(
-                "the statement giving a table its identity binds values",
+                "the statements giving a table its identity bind values",
             ));
         }
         let given = format!(
-            "SAVEPOINT {SAVEPOINT}; LOCK TABLE {} IN ACCESS EXCLUSIVE MODE NOWAIT; {}; \
-             RELEASE SAVEPOINT {SAVEPOINT}",
-            planner.dialect().quote(&identity.table),
-            identity.statement.sql
+            "SAVEPOINT {SAVEPOINT}; {}; {}; RELEASE SAVEPOINT {SAVEPOINT}",
+            lock.sql, identity.statement.sql
         );
         match simple(tx, &given, "giving a table an identity").await {
             Ok(()) => {}
