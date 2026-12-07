@@ -61,6 +61,9 @@ pub(super) const STANDING: &str = "\
 /// rows that hold a null may stand, and before 18 the catalog holds no such constraint. A
 /// domain's own `NOT NULL` is not counted, as a column of the domain can still read null.
 ///
+/// The primary key is a valid one alone: a primary key added to a partitioned table `ONLY` is not
+/// valid until each partition has its index, and its rows may repeat it until then.
+///
 /// The walk of a type's tree starts once at each type the columns have, and keeps each type
 /// below it once with whether it lies below the top, `UNION` and not `UNION ALL`, so it reads a
 /// type once however many columns, or paths of one type, lead to it.
@@ -74,7 +77,7 @@ pub(super) const COLUMNS: &str = "\
             (SELECT p.place FROM pg_catalog.pg_index i \
                 CROSS JOIN LATERAL pg_catalog.generate_series(0, i.indnkeyatts - 1) \
                     AS p(place) \
-                WHERE i.indrelid = a.attrelid AND i.indisprimary \
+                WHERE i.indrelid = a.attrelid AND i.indisprimary AND i.indisvalid \
                     AND i.indkey[p.place] = a.attnum) AS key_place \
         FROM pg_catalog.pg_attribute a \
         WHERE a.attrelid = ANY ($1::pg_catalog.oid[]) AND a.attnum > 0 AND NOT a.attisdropped \

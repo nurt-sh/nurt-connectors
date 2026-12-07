@@ -194,6 +194,52 @@ async fn oids(database: &Database, tables: &[Table]) {
     }
 }
 
+/// A key is declared only where every row a read reads honours it.
+///
+/// A unique index is no primary key, and a primary key not yet valid on a partitioned table may
+/// stand over rows that repeat it. A table is read alone, without the tables that inherit from
+/// it, so its own key holds, and each child is a stream of its own; a partitioned table is read
+/// whole.
+#[tokio::test]
+async fn a_key_is_declared_only_where_every_row_honours_it() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    owned(
+        &database,
+        "CREATE TABLE unique_only (a integer UNIQUE NOT NULL, b integer); \
+         CREATE TABLE repeated (id integer NOT NULL) PARTITION BY RANGE (id); \
+         CREATE TABLE repeated_low PARTITION OF repeated FOR VALUES FROM (0) TO (10); \
+         INSERT INTO repeated VALUES (1), (1); \
+         ALTER TABLE ONLY repeated ADD PRIMARY KEY (id); \
+         CREATE TABLE parent (id integer PRIMARY KEY, v text); \
+         CREATE TABLE child (extra integer) INHERITS (parent); \
+         INSERT INTO parent VALUES (1, 'p'); INSERT INTO child VALUES (1, 'c', 0)",
+    )
+    .await;
+    let tables = discovered(&database, json!({})).await.expect("discovery");
+    assert_eq!(
+        names(&tables),
+        [
+            ("public", "child"),
+            ("public", "parent"),
+            ("public", "repeated"),
+            ("public", "unique_only"),
+        ]
+    );
+    assert!(found(&tables, "unique_only").key.is_empty());
+    let repeated = found(&tables, "repeated");
+    assert!(repeated.key.is_empty(), "an invalid primary key is none");
+    assert!(!repeated.only(), "a partitioned table is read whole");
+    let parent = found(&tables, "parent");
+    assert_eq!(parent.key, [0]);
+    assert!(parent.only(), "a table is read without its children");
+    let child = found(&tables, "child");
+    assert!(child.key.is_empty());
+    assert!(child.only());
+    assert_eq!(child.columns.len(), 3);
+}
+
 #[tokio::test]
 async fn system_schemas_and_partitions_are_left_out_and_a_partitioned_table_is_one_stream() {
     let Some((_, database)) = database().await else {
