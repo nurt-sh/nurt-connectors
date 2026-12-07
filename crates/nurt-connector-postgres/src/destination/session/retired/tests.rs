@@ -2,39 +2,45 @@
 //! table, `_nurt_staged__…`, which the destination no longer makes: a pipeline's open drops it
 //! from the stagings of its own tables, where it can lock them at once, and keeps the index by
 //! epoch and segment that a commit reads by.
+//!
+//! Each staging and index is named as the planner names it.
 
 use std::time::Duration;
 
-use connectors_testkit::{Database, Postgres};
-use nurt_connector::{
-    ConnectContext, Destination, Field, LogicalType, OpenContext, OpenedSession, PipelineId,
-    SchemaVersion, TableChange, TablePath, TableRef, TableSchema, destination_factory,
-};
-use nurt_connector_postgres::PostgresDestination;
+use connectors_testkit::{Database, Postgres as Server};
+use nurt_connector::prelude::*;
+use nurt_connector::sqlgen::SqlPlanner;
+use nurt_connector::{Field, SchemaVersion, TablePath, TableSchema};
 use tokio::time;
 
-use crate::config;
+use super::super::PostgresSession;
+use super::super::tests::{context, destination};
+use crate::destination::PostgresDestination;
+use crate::destination::dialect::Postgres;
 
 /// The longest an open may take here, which it passes only where it waits for a lock.
 const PATIENCE: Duration = Duration::from_secs(20);
 
-/// The longest name Postgres keeps.
-const MAX_IDENTIFIER: usize = 63;
+/// The planner, which names the stagings and their indexes as an open reads them.
+fn planner() -> SqlPlanner<Postgres> {
+    SqlPlanner::try_new(Postgres::default()).expect("a planner")
+}
 
-/// A destination of `database`.
-async fn connected(database: &Database) -> Box<dyn Destination> {
-    destination_factory::<PostgresDestination>()
-        .connect(config(database), ConnectContext::new())
-        .await
-        .expect("a destination")
+/// The staging table of `name`, as the planner names it.
+fn staging(name: &str) -> String {
+    planner().staging_table(name)
+}
+
+/// The index by pipeline, epoch and segment of the staging of `name`, as an open of the engine
+/// before `48f716480` named it, which the planner retires.
+fn retired(name: &str) -> String {
+    let planner = planner();
+    planner.retired_index_name(&planner.staging_table(name))
 }
 
 /// A session of `pipeline`, opened within [`PATIENCE`].
-async fn opened(destination: &dyn Destination, pipeline: &str) -> OpenedSession {
-    let context = OpenContext {
-        pipeline: PipelineId::parse(pipeline).expect("a pipeline id"),
-    };
-    time::timeout(PATIENCE, destination.open(&context))
+async fn opened(destination: &PostgresDestination, pipeline: &str) -> Opened<PostgresSession> {
+    time::timeout(PATIENCE, destination.open(&context(pipeline)))
         .await
         .expect("the open waits for no lock")
         .expect("an open session")
@@ -42,7 +48,7 @@ async fn opened(destination: &dyn Destination, pipeline: &str) -> OpenedSession 
 
 /// Creates the appending table `name` in `opened`'s session and opens a table writer of it, which
 /// indexes its staging.
-async fn created(opened: &mut OpenedSession, name: &str) {
+async fn created(opened: &mut Opened<PostgresSession>, name: &str) {
     let table = TableRef {
         path: TablePath::new([name]).expect("a table path"),
         name: name.into(),
@@ -63,54 +69,10 @@ async fn created(opened: &mut OpenedSession, name: &str) {
     drop(opened.session.writer(&table).await.expect("a table writer"));
 }
 
-/// `derived`, a name the planner derives, as it cuts one past Postgres's longest: the prefix of
-/// cut names and the SHA-256 of the whole, in base 32, which the server computes.
-async fn fitted(database: &Database, derived: &str) -> String {
-    if derived.len() <= MAX_IDENTIFIER {
-        return derived.to_owned();
-    }
-    let digest: Vec<u8> = database
-        .admin()
-        .await
-        .query_one("SELECT sha256(convert_to($1, 'UTF8'))", &[&derived])
-        .await
-        .expect("the digest")
-        .get(0);
-    format!("_nurt_fit_{}", base32(&digest))
-}
-
-/// `bytes` in the base 32 of the planner's cut names: `a` to `z`, then `2` to `7`, unpadded.
-fn base32(bytes: &[u8]) -> String {
-    let digit = |bits: u32| match u8::try_from(bits & 31).expect("five bits") {
-        letter @ 0..26 => char::from(b'a' + letter),
-        number => char::from(b'2' + (number - 26)),
-    };
-    let mut text = String::new();
-    let (mut held, mut bits) = (0_u32, 0_u32);
-    for byte in bytes {
-        held = (held << 8) | u32::from(*byte);
-        bits += 8;
-        while bits >= 5 {
-            bits -= 5;
-            text.push(digit(held >> bits));
-        }
-    }
-    if bits > 0 {
-        text.push(digit(held << (5 - bits)));
-    }
-    text
-}
-
-/// The staging table of `name`, as the planner names it.
-async fn staging(database: &Database, name: &str) -> String {
-    fitted(database, &format!("_nurt_staging__{name}")).await
-}
-
 /// Makes on the staging of `name` the index by pipeline, epoch and segment, under the name an
 /// open of the engine before `48f716480` gave it; returns that name.
 async fn made_before(database: &Database, name: &str) -> String {
-    let staging = staging(database, name).await;
-    let index = fitted(database, &format!("_nurt_staged__{staging}")).await;
+    let (staging, index) = (staging(name), retired(name));
     database
         .admin()
         .await
@@ -123,9 +85,8 @@ async fn made_before(database: &Database, name: &str) -> String {
     index
 }
 
-/// The names of the indexes of the staging of `name`, in order.
-async fn indexes(database: &Database, name: &str) -> Vec<String> {
-    let staging = staging(database, name).await;
+/// The names of the indexes of the table `table`, in order.
+async fn indexes_of(database: &Database, table: &str) -> Vec<String> {
     database
         .admin()
         .await
@@ -133,7 +94,7 @@ async fn indexes(database: &Database, name: &str) -> Vec<String> {
             "SELECT i.relname::text FROM pg_index x \
              JOIN pg_class i ON i.oid = x.indexrelid JOIN pg_class r ON r.oid = x.indrelid \
              WHERE r.relname = $1 ORDER BY 1",
-            &[&staging],
+            &[&table],
         )
         .await
         .expect("the catalog answers")
@@ -142,16 +103,21 @@ async fn indexes(database: &Database, name: &str) -> Vec<String> {
         .collect()
 }
 
+/// The names of the indexes of the staging of `name`, in order.
+async fn indexes(database: &Database, name: &str) -> Vec<String> {
+    indexes_of(database, &staging(name)).await
+}
+
 #[tokio::test]
 async fn an_open_drops_the_staged_index_a_database_made_before_and_keeps_the_new() {
-    let Some(postgres) = Postgres::shared().await else {
+    let Some(server) = Server::shared().await else {
         return;
     };
-    let database = postgres.database().await;
-    let destination = connected(&database).await;
+    let database = server.database().await;
+    let destination = destination(&database).await;
     // A name whose staging's retired index, but not its staging, is cut to Postgres's longest.
     let long = "orders_by_region_and_by_customer_segment";
-    let mut first = opened(&*destination, "mine").await;
+    let mut first = opened(&destination, "mine").await;
     for name in ["t", long] {
         created(&mut first, name).await;
     }
@@ -161,10 +127,13 @@ async fn an_open_drops_the_staged_index_a_database_made_before_and_keeps_the_new
         let index = made_before(&database, name).await;
         assert!(indexes(&database, name).await.contains(&index), "{index}");
     }
-    let staged = staging(&database, long).await;
-    let cut = fitted(&database, &format!("_nurt_staged__{staged}")).await;
-    assert!(cut.starts_with("_nurt_fit_"), "{cut}");
-    drop(opened(&*destination, "mine").await);
+    assert!(
+        !staging(long).starts_with("_nurt_fit_"),
+        "{}",
+        staging(long)
+    );
+    assert!(retired(long).starts_with("_nurt_fit_"), "{}", retired(long));
+    drop(opened(&destination, "mine").await);
     for (name, kept) in ["t", long].into_iter().zip(kept) {
         assert_eq!(indexes(&database, name).await, kept, "{name}");
     }
@@ -172,36 +141,35 @@ async fn an_open_drops_the_staged_index_a_database_made_before_and_keeps_the_new
 
 #[tokio::test]
 async fn an_open_leaves_another_pipelines_staged_index() {
-    let Some(postgres) = Postgres::shared().await else {
+    let Some(server) = Server::shared().await else {
         return;
     };
-    let database = postgres.database().await;
-    let destination = connected(&database).await;
-    let mut theirs = opened(&*destination, "theirs").await;
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    let mut theirs = opened(&destination, "theirs").await;
     created(&mut theirs, "u").await;
-    let mut mine = opened(&*destination, "mine").await;
+    let mut mine = opened(&destination, "mine").await;
     created(&mut mine, "t").await;
     let index = made_before(&database, "u").await;
-    drop(opened(&*destination, "mine").await);
+    drop(opened(&destination, "mine").await);
     assert!(indexes(&database, "u").await.contains(&index));
     // Its own open drops it.
-    drop(opened(&*destination, "theirs").await);
+    drop(opened(&destination, "theirs").await);
     assert!(!indexes(&database, "u").await.contains(&index));
 }
 
 #[tokio::test]
 async fn an_open_leaves_an_index_of_the_retired_name_on_a_users_copy_of_a_staging() {
-    let Some(postgres) = Postgres::shared().await else {
+    let Some(server) = Server::shared().await else {
         return;
     };
-    let database = postgres.database().await;
-    let destination = connected(&database).await;
-    let mut first = opened(&*destination, "mine").await;
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    let mut first = opened(&destination, "mine").await;
     created(&mut first, "t").await;
     // A copy of the staging, indexed under the name the staging's index had: the staging holds
     // none of that name, and the copy's is the user's.
-    let staging = staging(&database, "t").await;
-    let index = fitted(&database, &format!("_nurt_staged__{staging}")).await;
+    let (staging, index) = (staging("t"), retired("t"));
     let copied = format!(
         "CREATE TABLE t_copy (LIKE \"{staging}\"); CREATE INDEX \"{index}\" ON t_copy \
          (\"_nurt_pipeline\", \"_nurt_epoch\", \"_nurt_segment\")"
@@ -212,26 +180,16 @@ async fn an_open_leaves_an_index_of_the_retired_name_on_a_users_copy_of_a_stagin
         .batch_execute(&copied)
         .await
         .expect("the copy is made");
-    drop(opened(&*destination, "mine").await);
-    let kept = database
-        .admin()
-        .await
-        .query(
-            "SELECT 1 FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid \
-             JOIN pg_class r ON r.oid = x.indrelid WHERE i.relname = $1 AND r.relname = 't_copy'",
-            &[&index],
-        )
-        .await
-        .expect("the catalog answers");
-    assert_eq!(kept.len(), 1, "{index} on t_copy");
+    drop(opened(&destination, "mine").await);
+    assert_eq!(indexes_of(&database, "t_copy").await, [index]);
 }
 
 #[tokio::test]
 async fn a_first_open_beside_a_users_index_led_by_the_pipeline_column_leaves_it() {
-    let Some(postgres) = Postgres::shared().await else {
+    let Some(server) = Server::shared().await else {
         return;
     };
-    let database = postgres.database().await;
+    let database = server.database().await;
     // Before any pipeline opens, so no table of the destination's catalog stands.
     let users = "CREATE TABLE audit (id bigint PRIMARY KEY, \"_nurt_pipeline\" text); \
                  CREATE INDEX audit_by_pipeline ON audit (\"_nurt_pipeline\")";
@@ -241,28 +199,23 @@ async fn a_first_open_beside_a_users_index_led_by_the_pipeline_column_leaves_it(
         .batch_execute(users)
         .await
         .expect("a table of the user's");
-    let destination = connected(&database).await;
-    drop(opened(&*destination, "mine").await);
-    let kept = database
-        .admin()
-        .await
-        .query(
-            "SELECT 1 FROM pg_class WHERE relname = 'audit_by_pipeline'",
-            &[],
-        )
-        .await
-        .expect("the catalog answers");
-    assert_eq!(kept.len(), 1);
+    let destination = destination(&database).await;
+    drop(opened(&destination, "mine").await);
+    let kept = indexes_of(&database, "audit").await;
+    assert!(
+        kept.iter().any(|index| index == "audit_by_pipeline"),
+        "{kept:?}"
+    );
 }
 
 #[tokio::test]
 async fn an_open_that_may_not_drop_a_staged_index_fails_and_keeps_it() {
-    let Some(postgres) = Postgres::shared().await else {
+    let Some(server) = Server::shared().await else {
         return;
     };
-    let database = postgres.database().await;
-    let destination = connected(&database).await;
-    let mut first = opened(&*destination, "mine").await;
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    let mut first = opened(&destination, "mine").await;
     created(&mut first, "t").await;
     let index = made_before(&database, "t").await;
     // Another role's now, the destination's keeping every privilege on it, so it locks the
@@ -279,10 +232,7 @@ async fn an_open_that_may_not_drop_a_staged_index_fails_and_keeps_it() {
         .batch_execute(&handed)
         .await
         .expect("the staging changes hands");
-    let context = OpenContext {
-        pipeline: PipelineId::parse("mine").expect("a pipeline id"),
-    };
-    let Err(refused) = time::timeout(PATIENCE, destination.open(&context))
+    let Err(refused) = time::timeout(PATIENCE, destination.open(&context("mine")))
         .await
         .expect("the open waits for no lock")
     else {
@@ -294,12 +244,12 @@ async fn an_open_that_may_not_drop_a_staged_index_fails_and_keeps_it() {
 
 #[tokio::test]
 async fn an_open_leaves_a_staging_another_session_holds_to_a_later_open() {
-    let Some(postgres) = Postgres::shared().await else {
+    let Some(server) = Server::shared().await else {
         return;
     };
-    let database = postgres.database().await;
-    let destination = connected(&database).await;
-    let mut first = opened(&*destination, "mine").await;
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    let mut first = opened(&destination, "mine").await;
     created(&mut first, "t").await;
     let index = made_before(&database, "t").await;
     // A reader of the staging, whose lock the drop's would wait for.
@@ -308,12 +258,12 @@ async fn an_open_leaves_a_staging_another_session_holds_to_a_later_open() {
         .batch_execute("BEGIN; SELECT count(*) FROM \"_nurt_staging__t\"")
         .await
         .expect("the staging is read");
-    drop(opened(&*destination, "mine").await);
+    drop(opened(&destination, "mine").await);
     assert!(indexes(&database, "t").await.contains(&index), "kept");
     reader
         .batch_execute("ROLLBACK")
         .await
         .expect("the reader ends");
-    drop(opened(&*destination, "mine").await);
+    drop(opened(&destination, "mine").await);
     assert!(!indexes(&database, "t").await.contains(&index), "dropped");
 }

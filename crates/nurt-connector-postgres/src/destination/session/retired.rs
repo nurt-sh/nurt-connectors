@@ -16,6 +16,9 @@
 //! locked without waiting, in a savepoint, and one another session holds keeps its index until a
 //! later open, which slows its staging and changes no row a commit reads.
 
+#[cfg(test)]
+mod tests;
+
 use nurt_connector::PipelineId;
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{SqlPlanner, SqlValue};
