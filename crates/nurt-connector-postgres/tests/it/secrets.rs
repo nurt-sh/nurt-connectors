@@ -889,6 +889,38 @@ async fn no_secret_leaves_the_connector() {
     );
 }
 
+/// The role the scan plants is named after its database: what the testkit says of a refused
+/// statement leaves its name out, and the database's drop drops it, so a server that many runs
+/// reuse does not keep it.
+#[tokio::test]
+async fn the_planted_role_goes_with_its_database() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let looking = postgres.database().await;
+    let admin = looking.admin().await;
+    let database = postgres.database().await;
+    let proxy = Proxy::before(&database).await;
+    // Where the planted host cannot be listened on, the scan says so.
+    let Ok(planted) = Planted::new(&database, &proxy).await else {
+        return;
+    };
+    let user = planted.user.clone();
+    let refused = (database.admin().await)
+        .batch_execute(&format!("SELECT '{user}'::text::integer"))
+        .await
+        .expect_err("the server refuses the cast");
+    let said = database.said(&refused);
+    assert!(!said.contains(&user), "{said}");
+    drop((planted, proxy, database));
+    let left: i64 = admin
+        .query_one("SELECT count(*) FROM pg_roles WHERE rolname = $1", &[&user])
+        .await
+        .expect("the roles are counted")
+        .get(0);
+    assert_eq!(left, 0, "the planted role is left");
+}
+
 /// Every boundary but the panicking binary's, the role set up for each as it needs; the shipped
 /// binary certified at `shipped`.
 async fn boundaries(
