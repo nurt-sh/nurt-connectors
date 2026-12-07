@@ -23,5 +23,5 @@ pub mod certify;
 mod postgres;
 
 pub use postgres::{
-    Armed, ClientCertificate, Counts, Cut, Database, Held, Login, Postgres, Proxy, Refused,
+    Armed, ClientCertificate, Counts, Cut, Database, Held, Login, Postgres, Proxy, Refused, said,
 };

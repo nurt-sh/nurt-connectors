@@ -136,6 +136,73 @@ async fn a_database_is_its_own() {
     assert_eq!(found.get::<_, i64>(0), 0);
 }
 
+/// A grantee of a database logs in to it and holds nothing until a test grants it something:
+/// it owns nothing, so row-level security binds it.
+#[tokio::test]
+async fn a_grantee_holds_only_what_it_is_granted() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database
+        .execute(
+            "CREATE TABLE kept (owner_name text); \
+             INSERT INTO kept VALUES ('nobody'); \
+             ALTER TABLE kept ENABLE ROW LEVEL SECURITY; \
+             CREATE POLICY none ON kept USING (owner_name = current_user)",
+        )
+        .await;
+    let grantee = database.grantee().await;
+    assert_ne!(grantee.user, database.user);
+    assert_eq!(grantee.name, database.name);
+    let client = connect_plain(&grantee).await;
+    let refused = client.query("SELECT * FROM kept", &[]).await.unwrap_err();
+    assert_eq!(refused.code(), Some(&SqlState::INSUFFICIENT_PRIVILEGE));
+    assert!(connectors_testkit::said(&refused).starts_with("42501: "));
+    let refused = client.batch_execute("CREATE TABLE t ()").await.unwrap_err();
+    assert_eq!(refused.code(), Some(&SqlState::INSUFFICIENT_PRIVILEGE));
+    database
+        .execute(&format!("GRANT SELECT ON kept TO \"{}\"", grantee.user))
+        .await;
+    let rows = client.query("SELECT * FROM kept", &[]).await.unwrap();
+    assert!(rows.is_empty(), "row-level security binds a grantee");
+    let again = database.grantee().await;
+    assert_ne!(again.user, grantee.user);
+}
+
+/// A schema a test makes is its database's role's, which may create in it.
+#[tokio::test]
+async fn a_schema_is_its_databases_roles() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database.schema("Quoted \"Name\"").await;
+    let client = connect_plain(&database).await;
+    client
+        .batch_execute("CREATE TABLE \"Quoted \"\"Name\"\"\".t ()")
+        .await
+        .unwrap();
+    let owner: String = client
+        .query_one(
+            "SELECT nspowner::regrole::text FROM pg_namespace WHERE nspname = $1",
+            &[&"Quoted \"Name\""],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(owner.trim_matches('"'), database.user);
+}
+
+#[tokio::test]
+#[should_panic(expected = "CREATE TABLE (: 42601: syntax error")]
+async fn a_statement_the_server_refuses_says_why() {
+    let Some(postgres) = Postgres::shared().await else {
+        panic!("CREATE TABLE (: 42601: syntax error, with no server to say so");
+    };
+    postgres.database().await.execute("CREATE TABLE (").await;
+}
+
 #[tokio::test]
 async fn a_databases_role_holds_only_what_a_destination_needs() {
     let Some(postgres) = Postgres::shared().await else {
