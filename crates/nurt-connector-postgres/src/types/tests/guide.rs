@@ -295,23 +295,31 @@ const READ_BASES: [&str; 46] = [
     "xid8",
 ];
 
+/// The tree of a type holding an array below its top.
+const HOLDING_AN_ARRAY: Tree = Tree {
+    nests_array: true,
+    casts_to_json: false,
+    nests_vector: false,
+};
+
+/// The tree of a type holding a type with a function cast to JSON.
+const HOLDING_A_CAST: Tree = Tree {
+    nests_array: false,
+    casts_to_json: true,
+    nests_vector: false,
+};
+
+/// The tree of a type holding an `int2vector` or an `oidvector` below its top.
+const HOLDING_A_VECTOR: Tree = Tree {
+    nests_array: false,
+    casts_to_json: false,
+    nests_vector: true,
+};
+
 /// The columns the guide shows the read direction of after the base types, each as the guide
 /// names it, as discovery states it, and whether it is read as text.
 fn read_others() -> Vec<(&'static str, CatalogColumn, bool)> {
-    let holding = |column: CatalogColumn| CatalogColumn {
-        tree: Tree {
-            nests_array: true,
-            ..column.tree
-        },
-        ..column
-    };
-    let casting = |column: CatalogColumn| CatalogColumn {
-        tree: Tree {
-            casts_to_json: true,
-            ..column.tree
-        },
-        ..column
-    };
+    let below = |column: CatalogColumn, tree: Tree| CatalogColumn { tree, ..column };
     vec![
         ("An enum", stated("mood", b'e'), false),
         ("A range, as `int4range`", stated("int4range", b'r'), false),
@@ -336,15 +344,29 @@ fn read_others() -> Vec<(&'static str, CatalogColumn, bool)> {
         ("A composite type", stated("pair", b'c'), false),
         (
             "An array or a composite holding an array, as an array of composites that hold one",
-            holding(array("holder[]")),
+            below(array("holder[]"), HOLDING_AN_ARRAY),
             false,
         ),
         (
             "An array or a composite holding a type cast to JSON by a function, as `hstore[]`",
-            casting(array("hstore[]")),
+            below(array("hstore[]"), HOLDING_A_CAST),
             false,
         ),
-        ("Any column `as_text` lists", stated("date", b'b'), true),
+        (
+            "An array or a composite holding an `int2vector` or an `oidvector`",
+            below(stated("ids", b'c'), HOLDING_A_VECTOR),
+            false,
+        ),
+        (
+            "Text of any kind `as_text` lists, as `character(5)`",
+            stated("character(5)", b'b'),
+            true,
+        ),
+        (
+            "Any other column `as_text` lists",
+            stated("date", b'b'),
+            true,
+        ),
     ]
 }
 

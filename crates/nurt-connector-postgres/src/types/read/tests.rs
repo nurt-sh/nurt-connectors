@@ -55,6 +55,15 @@ fn casting(column: CatalogColumn) -> CatalogColumn {
     CatalogColumn { tree, ..column }
 }
 
+/// `column`, whose type holds below its top an array whose text shows no bounds.
+fn vectoring(column: CatalogColumn) -> CatalogColumn {
+    let tree = Tree {
+        nests_vector: true,
+        ..column.tree
+    };
+    CatalogColumn { tree, ..column }
+}
+
 fn decimal(precision: u8, scale: u8) -> LogicalType {
     LogicalType::Decimal(DecimalType::new(precision, scale).expect("a valid decimal"))
 }
@@ -252,6 +261,20 @@ fn a_value_holding_a_type_cast_to_json_reads_as_its_text() {
         casting(array("hstore[]")),
         casting(composite("tagged")),
         casting(holding(composite("tagged"))),
+    ];
+    for column in &columns {
+        reads_as_text(column);
+    }
+}
+
+#[test]
+fn a_value_holding_an_array_whose_text_shows_no_bounds_reads_as_its_text() {
+    // An `int2vector` or an `oidvector` below the top counts from 0, which `to_json` drops and
+    // its text never shows.
+    let columns = [
+        vectoring(array("int2vector[]")),
+        vectoring(composite("vectors")),
+        vectoring(holding(composite("vectors"))),
     ];
     for column in &columns {
         reads_as_text(column);

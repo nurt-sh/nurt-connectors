@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use std::mem;
 use std::pin::pin;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use arrow_array::cast::AsArray as _;
 use arrow_array::types::{
@@ -28,10 +29,14 @@ use crate::types::{BatchLimits, CatalogColumn, Decoder, Reading, Tree, reading, 
 ///
 /// Its type is printed as `format_type` prints it, a domain resolved through its bases to the
 /// first type that is none, with the precision the innermost domain gives it. Beside it come
-/// that type's `typtype`, and whether it is an array. Then two facts about the type's tree, the
+/// that type's `typtype`, and whether it is an array. Then three facts about the type's tree, the
 /// types below it through domains' bases, arrays' elements and composites' attributes: whether
-/// an array lies below its top, and whether any type in it has a function cast to `json` or
-/// `jsonb`. Last, whether the column holds no nulls.
+/// an array lies below its top, whether any type in it has a function cast to `json` or `jsonb`,
+/// and whether an array whose output is not `array_out` lies below its top. Last, whether the
+/// column holds no nulls.
+///
+/// The walk keeps each type once with whether it lies below the top, `UNION` and not `UNION ALL`,
+/// so it reads a type once however many paths lead to it.
 const COLUMN: &str = "\
     WITH RECURSIVE resolved(type, typmod, depth) AS ( \
         SELECT a.atttypid, a.atttypmod, 0 FROM pg_attribute a \
@@ -43,7 +48,7 @@ const COLUMN: &str = "\
     tree(type, nested) AS ( \
         SELECT a.atttypid, false FROM pg_attribute a \
         WHERE a.attrelid = 't'::regclass AND a.attname = $1 \
-        UNION ALL \
+        UNION \
         SELECT below.type, tree.nested OR below.deeper FROM tree \
         JOIN pg_type t ON t.oid = tree.type \
         CROSS JOIN LATERAL ( \
@@ -62,6 +67,9 @@ const COLUMN: &str = "\
             AND n.typelem <> 0 AND n.typsubscript = 'array_subscript_handler'::regproc), \
         EXISTS (SELECT 1 FROM tree JOIN pg_cast c ON c.castsource = tree.type \
             WHERE c.casttarget IN ('json'::regtype, 'jsonb'::regtype) AND c.castmethod = 'f'), \
+        EXISTS (SELECT 1 FROM tree JOIN pg_type n ON n.oid = tree.type WHERE tree.nested \
+            AND n.typelem <> 0 AND n.typsubscript = 'array_subscript_handler'::regproc \
+            AND n.typoutput <> 'array_out'::regproc), \
         a.attnotnull \
     FROM resolved r JOIN pg_type b ON b.oid = r.type \
     JOIN pg_attribute a ON a.attrelid = 't'::regclass AND a.attname = $1 \
@@ -112,8 +120,9 @@ async fn catalog(client: &Client, name: &str) -> CatalogColumn {
         tree: Tree {
             nests_array: row.get(3),
             casts_to_json: row.get(4),
+            nests_vector: row.get(5),
         },
-        not_null: row.get(5),
+        not_null: row.get(6),
     }
 }
 
@@ -932,6 +941,84 @@ async fn the_catalogs_vectors_count_from_zero_and_land_as_their_text() {
         let (_, landed) = read(&client, false, usize::MAX).await;
         assert_eq!(shown(&landed.expect(declared)), [Some("1 2".to_owned())]);
     }
+}
+
+#[tokio::test]
+async fn a_value_holding_a_vector_below_its_top_lands_as_its_text() {
+    let Some((client, _database)) = client().await else {
+        return;
+    };
+    // `int2vector` and `oidvector` count from 0, and their text shows no bounds: below the top
+    // of a value, `to_json` would shift them with no error, and the guard of bounds finds none.
+    client
+        .batch_execute(
+            "CREATE TYPE ids AS (v int2vector); \
+             CREATE TYPE oids AS (v oidvector)",
+        )
+        .await
+        .expect("composites of vectors");
+    let vectors = [
+        ("int2vector[]", "ARRAY['1 2'::int2vector]", "{\"1 2\"}"),
+        ("ids", "ROW('1 2'::int2vector)", "(\"1 2\")"),
+        ("oids", "ROW('7 8'::oidvector)", "(\"7 8\")"),
+    ];
+    for (declared, value, text) in vectors {
+        table(&client, declared, &[value]).await;
+        let column = catalog(&client, "v").await;
+        assert!(column.tree.nests_vector, "{declared}");
+        let (reading, landed) = read(&client, false, usize::MAX).await;
+        assert_eq!(
+            reading.field.logical_type(),
+            &LogicalType::Utf8,
+            "{declared}"
+        );
+        let landed = shown(&landed.expect(declared));
+        assert_eq!(landed, [Some(text.to_owned())], "{declared}");
+        assert_eq!(landed, answers(&client, "v").await, "{declared}");
+    }
+    // An array of the catalog's own, as `integer[]` is, holds none.
+    table(&client, "integer[][]", &["'{{1}}'"]).await;
+    assert!(!catalog(&client, "v").await.tree.nests_vector);
+}
+
+/// The attributes each level of [`a_deep_composite_is_discovered_quickly`]'s types holds.
+const ATTRIBUTES: usize = 40;
+
+#[tokio::test]
+async fn a_deep_composite_is_discovered_quickly() {
+    let Some((client, _database)) = client().await else {
+        return;
+    };
+    // Four levels of composites, each of 40 attributes of the level below, the lowest of
+    // arrays: 40 to the fourth paths through the type, and a handful of types.
+    let mut types = String::new();
+    for level in 0..4 {
+        let below = if level == 0 {
+            "integer[]".to_owned()
+        } else {
+            format!("level{}", level - 1)
+        };
+        let attributes: Vec<String> = (0..ATTRIBUTES)
+            .map(|attribute| format!("a{attribute} {below}"))
+            .collect();
+        writeln!(
+            types,
+            "CREATE TYPE level{level} AS ({});",
+            attributes.join(", ")
+        )
+        .expect("a string takes text");
+    }
+    client.batch_execute(&types).await.expect("deep composites");
+    table(&client, "level3", &[]).await;
+    let started = Instant::now();
+    let column = catalog(&client, "v").await;
+    let took = started.elapsed();
+    assert!(column.tree.nests_array);
+    assert!(!column.tree.casts_to_json && !column.tree.nests_vector);
+    assert!(
+        took < Duration::from_secs(2),
+        "discovering a deep composite took {took:?}"
+    );
 }
 
 #[tokio::test]
