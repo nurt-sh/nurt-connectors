@@ -7,7 +7,7 @@ use nurt_connector::{ConnectorError, Result};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Row, Transaction};
 
-use super::TableKind;
+use super::{TableKind, queries};
 use crate::connect::{CONNECTION_LOST, failed, quoted};
 
 /// The prefix the engine keeps for the names of its own tables, in any case: a destination's
@@ -154,6 +154,16 @@ pub(super) async fn refused(
         class: code.code().get(..2).unwrap_or_default().to_owned(),
         why,
     }))
+}
+
+/// Whether the relation `oid` exists now, past `tx`'s snapshot: a relation dropped since the
+/// snapshot was taken is still in it, and is gone from the server's lookups.
+pub(super) async fn exists(tx: &Transaction<'_>, oid: u32) -> Result<bool> {
+    let row = tx
+        .query_one(queries::EXISTS, &[&oid])
+        .await
+        .map_err(failed("reading a view"))?;
+    Ok(row.get(0))
 }
 
 /// Why the server refuses a view's query.

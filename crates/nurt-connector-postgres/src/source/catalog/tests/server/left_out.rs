@@ -4,11 +4,16 @@
 //! Each test discovers as a grantee, a role that owns nothing, which row-level security binds
 //! and which holds only what the test grants it.
 
+use std::time::Duration;
+
 use connectors_testkit::Database;
 use nurt_connector::ConnectorErrorKind;
 use serde_json::json;
 
-use super::{database, discovered, names, owned, refused};
+use super::super::super::{STREAM_CHANGED, Table, holds, snapshot};
+use super::{config, database, discovered, names, owned, refused};
+use crate::connect::Dialer;
+use crate::source::purpose;
 
 /// Relations of `owner`'s database, each granted to `grantee`, which a read could not read
 /// whole, beside three it can: `plain`, the view `seen` and the materialized view `filled`.
@@ -130,8 +135,8 @@ async fn a_tables_entry_naming_what_is_left_out_says_why() {
 }
 
 /// A view the server refuses to run for any reason a statement is refused for is left out, as
-/// one whose query divides by zero, or whose owner row security binds; a `tables` entry naming
-/// one says the server's reason.
+/// one whose query divides by zero, whose owner row security binds, or whose query names a table
+/// that is gone; a `tables` entry naming one says the server's reason.
 #[tokio::test]
 async fn a_view_the_server_refuses_to_run_is_left_out() {
     let Some((_, owner)) = database().await else {
@@ -149,7 +154,10 @@ async fn a_view_the_server_refuses_to_run_is_left_out() {
              GRANT SELECT ON guarded TO \"{keeper}\"; \
              CREATE VIEW bound AS SELECT owner_name FROM guarded; \
              ALTER VIEW bound OWNER TO \"{keeper}\"; \
-             GRANT SELECT ON plain, broken, bound TO \"{role}\"",
+             CREATE FUNCTION counted() RETURNS bigint LANGUAGE plpgsql IMMUTABLE \
+                 AS $$ BEGIN RETURN (SELECT count(*) FROM nowhere); END $$; \
+             CREATE VIEW naming AS SELECT counted() AS n; \
+             GRANT SELECT ON plain, broken, bound, naming TO \"{role}\"",
             role = grantee.user
         ))
         .await;
@@ -158,6 +166,8 @@ async fn a_view_the_server_refuses_to_run_is_left_out() {
     for (table, why) in [
         ("broken", "whose query the server refuses: 22012"),
         ("bound", "as where row security binds the view's owner"),
+        // A table its query names is gone, not the view: the view is left out.
+        ("naming", "whose query the server refuses: 42P01"),
     ] {
         let settings = json!({"tables": {"public": {table: {}}}});
         refused(
@@ -187,4 +197,95 @@ async fn a_view_whose_query_ends_the_session_fails_discovery() {
         .expect_err("a lost session");
     assert_eq!(error.kind(), ConnectorErrorKind::Transient, "{error}");
     assert_eq!(error.code(), Some("connection_lost"), "{error}");
+}
+
+/// What `probing` gives, run while the view `name` of `database` is locked: the view is dropped
+/// once a session waits on its lock, so it is gone between the catalog's read and its probe.
+///
+/// # Panics
+///
+/// Where no session waits on the lock within ten seconds.
+async fn dropped_as_probed<T>(
+    database: &Database,
+    name: &str,
+    probing: impl Future<Output = T>,
+) -> T {
+    let mut admin = database.admin().await;
+    let tx = admin.transaction().await.expect("a transaction");
+    tx.batch_execute(&format!("LOCK TABLE {name} IN ACCESS EXCLUSIVE MODE"))
+        .await
+        .expect("the view is locked");
+    let dropping = async move {
+        let waiting = "SELECT EXISTS (SELECT FROM pg_catalog.pg_locks \
+            WHERE relation = pg_catalog.to_regclass($1) AND NOT granted)";
+        for _ in 0..1_000 {
+            let row = tx.query_one(waiting, &[&name]).await.expect("the locks");
+            if row.get::<_, bool>(0) {
+                tx.batch_execute(&format!("DROP VIEW {name}"))
+                    .await
+                    .expect("the view is dropped");
+                return tx.commit().await.expect("the drop commits");
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no session waited on the lock of {name}");
+    };
+    tokio::join!(probing, dropping).0
+}
+
+/// A view dropped as discovery runs it fails discovery as `stream_changed`, transient: the view
+/// vanished, and connecting again finds the catalog without it.
+#[tokio::test]
+async fn a_view_dropped_as_discovery_runs_it_fails_as_transient() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    owned(
+        &database,
+        "CREATE TABLE plain (i integer); CREATE VIEW going AS SELECT 1 AS i",
+    )
+    .await;
+    let discovering = discovered(&database, json!({}));
+    let error = dropped_as_probed(&database, "going", discovering)
+        .await
+        .expect_err("a view gone as it is run");
+    assert_eq!(
+        (error.kind(), error.code()),
+        (ConnectorErrorKind::Transient, Some(STREAM_CHANGED)),
+        "{error}"
+    );
+    assert!(
+        error.to_string().contains("\"public\".\"going\""),
+        "{error}"
+    );
+    let tables = discovered(&database, json!({})).await.expect("discovery");
+    assert_eq!(names(&tables), [("public", "plain")]);
+}
+
+/// A view dropped as `check` runs it is `stream_changed`, a `Config` error: the source reads it as
+/// it found it as it connected, until it connects again.
+#[tokio::test]
+async fn a_view_dropped_as_check_runs_it_is_changed() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    owned(&database, "CREATE VIEW going AS SELECT 1 AS i").await;
+    let tables = discovered(&database, json!({})).await.expect("discovery");
+    let held: Vec<&Table> = tables.iter().collect();
+    let config = config(&database, json!({}));
+    let dialer = Dialer::new(&config.connection).expect("a dialer");
+    let mut client = dialer.dial(&purpose()).await.expect("a session");
+    let tx = snapshot(&mut client).await.expect("a snapshot");
+    let error = dropped_as_probed(&database, "going", holds(&tx, &held))
+        .await
+        .expect_err("a view gone as it is run");
+    assert_eq!(
+        (error.kind(), error.code()),
+        (ConnectorErrorKind::Config, Some(STREAM_CHANGED)),
+        "{error}"
+    );
+    assert!(
+        error.to_string().contains("\"public\".\"going\""),
+        "{error}"
+    );
 }

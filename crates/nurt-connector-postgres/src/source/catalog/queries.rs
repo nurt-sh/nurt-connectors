@@ -44,6 +44,15 @@ pub(super) const STANDING: &str = "\
     LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
     ORDER BY h.place";
 
+/// Whether the relation `$1` exists now, past the transaction's snapshot, which still holds a
+/// relation dropped since it was taken.
+///
+/// `has_table_privilege` looks the relation up in the server's cache of the catalog, as a
+/// statement's lookup of a name does, which holds each change committed by then, and answers null
+/// for an oid no relation has.
+pub(super) const EXISTS: &str =
+    "SELECT pg_catalog.has_table_privilege($1::pg_catalog.oid, 'SELECT') IS NOT NULL";
+
 /// The columns of the relations `$1` names, by relation and then `attnum`, as the catalog states
 /// each.
 ///

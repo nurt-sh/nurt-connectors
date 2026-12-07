@@ -123,7 +123,9 @@ pub(crate) async fn snapshot(client: &mut Client) -> Result<Transaction<'_>> {
 /// out, saying why, or a column it names that is missing, or a cursor that may hold nulls or is
 /// of a type Postgres does not order.
 ///
-/// More tables than `most`, the streams a catalog holds, are refused as `limit_exceeded`.
+/// More tables than `most`, the streams a catalog holds, are refused as `limit_exceeded`. A view
+/// the server refuses to run is left out, unless it was dropped since `tx`'s snapshot: that is
+/// `stream_changed`, transient, which connecting again mends.
 pub(crate) async fn discover(
     tx: &Transaction<'_>,
     config: &PostgresSourceConfig,
@@ -145,6 +147,10 @@ pub(crate) async fn discover(
             continue;
         }
         if let Some(refusal) = relations::refused(tx, &relation.schema, &relation.name).await? {
+            // Dropped since the catalog was read: connecting again finds the catalog without it.
+            if !relations::exists(tx, relation.oid).await? {
+                return Err(vanished(&named(&relation.schema, &relation.name)));
+            }
             tracing::warn!(
                 "discovery leaves out the view {}, whose query the server refuses with an error \
                  of SQLSTATE class {}",
@@ -410,8 +416,9 @@ fn denied(message: String) -> ConnectorError {
     ConnectorError::config(message).with_code(PERMISSION_DENIED)
 }
 
-/// The refusal of `named`, a table or a column it reads that vanished while the source read the
-/// catalog as it connected: a `Transient` error, since connecting again finds it as it stands.
+/// The refusal of `named`, a table or a view, or a column it reads, that vanished while the source
+/// read the catalog as it connected: a `Transient` error, since connecting again finds it as it
+/// stands.
 fn vanished(named: &str) -> ConnectorError {
     ConnectorError::new(
         ConnectorErrorKind::Transient,

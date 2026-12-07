@@ -172,14 +172,14 @@ or the column:
 
 The source runs each view for no row as it discovers, and leaves out a view the server refuses to
 run, whatever the statement is refused for: a missing privilege, a lock not had in time, a value
-its query cannot compute, a foreign server that does not answer. It logs a warning naming the view
-and the class of the refusal's `SQLSTATE`, and a `tables` entry naming the view is `table_missing`,
-with the server's reason. A connection lost as it runs one, or ended by the server's
-administrator, fails the connection as transient.
+its query cannot compute, a table its query names that is gone, a foreign server that does not
+answer. It logs a warning naming the view and the class of the refusal's `SQLSTATE`, and a
+`tables` entry naming the view is `table_missing`, with the server's reason. A connection lost as
+it runs one, or ended by the server's administrator, fails the connection as transient.
 
-A table, or its cursor column, dropped while the source reads the catalog fails the connection as
-`stream_changed`, which is transient here: connecting again reads it as it stands. After the
-source connected, the same code is a `Config` error (above).
+A table or a view, or a table's cursor column, dropped while the source reads the catalog fails
+the connection as `stream_changed`, which is transient here: connecting again reads the catalog
+as it stands. After the source connected, the same code is a `Config` error (above).
 
 The configuration's own refusals come before any connection, each a `Config` error:
 
