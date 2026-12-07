@@ -3,6 +3,10 @@
 use std::sync::Arc;
 
 use connectors_testkit::{Cut, Database, Postgres, Proxy};
+use nurt_connector::sqlgen::{
+    CATALOG_EPOCHS, CATALOG_GENERATIONS, CATALOG_OWNERS, CATALOG_SEGMENTS, CATALOG_STATE,
+    CATALOG_TABLES,
+};
 use nurt_connector::{
     ConnectContext, ConnectorError, ConnectorErrorKind, DecimalType, Destination, Field,
     LogicalType, OpenContext, OpenedSession, PipelineId, SchemaVersion, TableChange, TablePath,
@@ -295,6 +299,54 @@ async fn check_passes_exactly_when_open_does() {
             assert_eq!(kept(&database).await, 0, "{name}: nothing is left behind");
         }
     }
+}
+
+/// The tables of the destination's catalog.
+const CATALOG: [&str; 6] = [
+    CATALOG_EPOCHS,
+    CATALOG_STATE,
+    CATALOG_TABLES,
+    CATALOG_OWNERS,
+    CATALOG_GENERATIONS,
+    CATALOG_SEGMENTS,
+];
+
+#[tokio::test]
+async fn check_and_open_need_to_read_and_write_a_catalog_another_role_made() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let destination = connected(&database).await;
+    drop(opened(&*destination, "first").await);
+    // Another role's catalog now, which the role the destination logs in as may not touch.
+    for table in CATALOG {
+        execute(
+            &database,
+            &format!("ALTER TABLE {table} OWNER TO CURRENT_USER"),
+        )
+        .await;
+    }
+    let checked = destination.check().await.expect_err("refused");
+    assert_eq!(checked.kind(), ConnectorErrorKind::Config, "{checked}");
+    assert_eq!(checked.code(), Some("permission_denied"), "{checked}");
+    let message = checked.to_string();
+    assert!(
+        message.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE \"public\"."),
+        "{message}"
+    );
+    assert!(!message.contains(&database.user), "{message}");
+    let Err(opening) = open(&*destination, "second").await else {
+        panic!("the open is refused as the check is");
+    };
+    assert_eq!(opening.code(), checked.code(), "{opening}");
+    // Granted what a run does to the catalog, the role checks and opens on it.
+    let tables = CATALOG.join(", ");
+    let user = &database.user;
+    let granted = format!("GRANT SELECT, INSERT, UPDATE, DELETE ON {tables} TO \"{user}\"");
+    execute(&database, &granted).await;
+    destination.check().await.expect("a granted role passes");
+    drop(opened(&*destination, "second").await);
 }
 
 /// A check whose connection is lost as it rolls back what it made fails: it passes only once the

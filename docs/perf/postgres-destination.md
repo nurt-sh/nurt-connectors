@@ -114,7 +114,7 @@ What the destination does, as far as it bears on time. The
     catalog records another segment of the table, then a round trip takes the savepoint and the
     lock and reads under it, and the next empties the staging, releases the savepoint, writes the
     state, forgets and lands. Each further staging it empties takes one more.
-  - An open takes 56 round trips on the connection it dials, past its login, its discard of what
+  - An open takes 50 round trips on the connection it dials, past its login, its discard of what
     an older session staged included, for a pipeline that owns three tables, in a schema whose
     catalog stands, of which it creates nothing.
 
@@ -145,19 +145,23 @@ What the destination does, as far as it bears on time. The
   - a refusal of a staging's lock other than another session's lock, which deleted at `8c14879`
     and ends the commit at main; no measured run met one;
   - `bytea_output` set to `hex` among the settings each connection sends at once as it opens;
+  - an open, and a `check`, read what stands of the catalog, its tables and their index, and
+    what the role may do to each of its tables, in one round trip, where `8c14879` read each
+    name in a round trip of its own;
   - the engine it pins, `02dd9ebd9`, whose planner plans these differently from `48f716480`'s:
-    - an open, and a `check`, find what stands of the catalog, its tables and their index, and
-      create none of it, where `48f716480`'s created the index again at each, `CREATE INDEX IF
-      NOT EXISTS` on the segments' table, which waited for every flush and commit of the schema
-      writing it: an open takes 56 round trips, 40 statements and 16 parses at main, where the
-      measured runs' took 69, 46 and 23;
+    - an open, and a `check`, create none of what stands of the catalog, where `48f716480`'s
+      planned its seven statements again at each, the six tables' `CREATE TABLE IF NOT EXISTS`
+      and the index's `CREATE INDEX IF NOT EXISTS` on the segments' table, which waited for
+      every flush and commit of the schema writing it;
     - an append's deciding read under its staging's lock sums the rows its segments' records
       name besides, in the same read of the table's records, and deletes where they are not
       what the commit read;
     - an open's read of the indexes to retire answers each one's table too, in the same round
       trip;
     - a table's columns are counted against Postgres's limit of a table's where it is created
-      or gains a column, in the planner, before anything is sent.
+      or gains a column, in the planner, before anything is sent;
+  - with the open's two above, an open takes 50 round trips, 41 statements and 17 parses at main,
+    where the measured runs' took 69, 46 and 23.
 
   A few side probes name the
   older commit they ran at, `264aa99`: a `COPY` from a file, which no code of the destination's
@@ -745,7 +749,7 @@ staging; and the commits.
   first flush. Behind 3.5 ms a round trip it took 0.30–0.31 s more for a table that stands, and
   0.39 s for one the run creates, against 0.10 s more for a change stream's flush and commit
   together: a load of few commits pays its latency in its opening. A test counts a session's
-  open on the connection it dials, past its login: 69 round trips at the measured commit, and 56
+  open on the connection it dials, past its login: 69 round trips at the measured commit, and 50
   at main, which creates nothing of a catalog that stands ([Method](#method),
   [The system under test](#the-system-under-test)). No test counts a table writer's open, or a
   change stream's flush and commit.
@@ -774,7 +778,7 @@ staging; and the commits.
   but the engine's planner writes the staging table's `CREATE TABLE`
   ([ADR 0005](../adr/0005-staging-by-binary-copy-through-stage-bulk.md)).
 - **An open's round trips.** Behind a network, a load of few commits pays mostly its opening. A
-  session's open takes 56 round trips at main; how to send fewer, and what a table writer's open
+  session's open takes 50 round trips at main; how to send fewer, and what a table writer's open
   takes, are open.
 - **No breakdown of a change stream.** Where a change stream's commit spends its time, and how
   that grows with its changes and its table, are not measured. Nor is a change stream's first

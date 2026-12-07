@@ -38,6 +38,10 @@ GRANT USAGE, CREATE ON SCHEMA loads TO nurt_loader;
   tables that has the default identity and no primary key ([publications](#publications)), which
   takes the table's owner: a table of the pipeline's whose ownership was moved to another role
   fails that open as `permission_denied`.
+- **A catalog another role made**, as where two roles load into one schema, takes `SELECT`,
+  `INSERT`, `UPDATE` and `DELETE` on each of its tables ([the catalog](#the-catalog)) for each
+  role that does not own it: `check` and an open refuse a role that lacks one as
+  `permission_denied`, naming the table and the `GRANT`.
 - **`CONNECT`** is every role's by default; the grant matters where it was revoked from `PUBLIC`.
 - **The schema `public`** takes the same grants: `GRANT USAGE, CREATE ON SCHEMA public TO
   nurt_loader`. Since Postgres 15 no role but its owner may create in it unless granted.
@@ -59,7 +63,8 @@ within one transaction it rolls back:
 - the role holds `USAGE` and `CREATE` on it, or `permission_denied`, with the `GRANT` that is
   missing;
 - no table takes a name the destination keeps for its catalog, or `table_name_clash`;
-- the catalog's tables can be created;
+- what of the catalog is missing can be created, and the role may read and write what stands,
+  or `permission_denied`, with the `GRANT` that is missing;
 - no publication publishes deletes from a table of the destination's own whose replica identity
   was taken from it, or the updates of `_nurt_epochs` or `_nurt_tables`, which the destination
   updates, or `publication_needs_identity` ([publications](#publications)).

@@ -1,12 +1,13 @@
 //! Who owns a destination table, and how the database takes its name: the check every change of
 //! a table starts from, in the transaction that makes the change.
 
-use nurt_connector::sqlgen::{Owned, SqlPlanner, Standing};
+use nurt_connector::sqlgen::{Owned, SqlDialect as _, SqlPlanner, SqlValue, Standing, Statement};
 use nurt_connector::{ConnectorError, Epoch, PipelineId, Result, TableRef};
 
-use super::super::database::{Tx, columns, query, run_all, text};
-use super::super::dialect::Postgres;
+use super::super::database::{Flight, Tx, columns, integer, query, run_all, text};
+use super::super::dialect::{CURRENT_SCHEMA, Postgres};
 use super::commit::fence;
+use crate::connect::PERMISSION_DENIED;
 
 /// How the table `name` stands in `tx`: who owns it and what the database takes its name for.
 pub(super) async fn standing<'t>(
@@ -125,21 +126,89 @@ pub(super) async fn derived(
 }
 
 /// What of the catalog the database holds, its tables and their index, which the bootstrap then
-/// creates nothing of and takes no lock on; a database that takes the name of one for a relation
-/// named otherwise is refused.
+/// creates nothing of and takes no lock on, read in one round trip with what the role may do to
+/// each catalog table that stands.
+///
+/// A database that takes the name of one for a relation named otherwise is refused, and so is a
+/// catalog table that stands where the role lacks any of [`CATALOG_GRANTS`] on it, as a `Config`
+/// error coded `permission_denied` that names the table, quoted in `schema`, and the `GRANT`: the
+/// creation of what stands, which checks no privilege, would not, and a run would fail at its
+/// first write to it.
 pub(super) async fn catalog(
     tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
+    schema: &str,
 ) -> Result<Vec<&'static str>> {
+    let mut reading = Flight::default();
+    let objects = planner.catalog_objects();
+    let resolving = objects.map(|name| reading.query(planner.resolves(name)));
+    let granting = reading.query(catalog_grants(planner.catalog()));
+    let mut answers = reading.send(tx).await?;
     let mut standing = Vec::new();
-    for name in planner.catalog_objects() {
-        let resolved = query(tx, &planner.resolves(name)).await?;
+    for (name, place) in objects.into_iter().zip(resolving) {
+        let resolved = answers.rows(place);
         planner.exact(name, &resolved)?;
         if !resolved.is_empty() {
             standing.push(name);
         }
     }
+    for row in answers.rows(granting) {
+        let [table, held @ ..] = &row[..] else {
+            return Err(ConnectorError::internal(
+                "the answer about a catalog table's grants is not its name and its grants",
+            ));
+        };
+        let mut lacking = Vec::new();
+        for (grant, held) in CATALOG_GRANTS.iter().zip(held) {
+            if integer(held)? == 0 {
+                lacking.push(*grant);
+            }
+        }
+        if !lacking.is_empty() {
+            let dialect = planner.dialect();
+            let table = text(table)?;
+            return Err(ConnectorError::config(format!(
+                "the role the connection logs in as lacks {} on the destination's table {table} \
+                 in the schema {schema:?}: GRANT {} ON TABLE {}.{} TO it",
+                lacking.join(", "),
+                CATALOG_GRANTS.join(", "),
+                dialect.quote(schema),
+                dialect.quote(&table)
+            ))
+            .with_code(PERMISSION_DENIED));
+        }
+    }
     Ok(standing)
+}
+
+/// What a run does to each table of the catalog.
+const CATALOG_GRANTS: [&str; 4] = ["SELECT", "INSERT", "UPDATE", "DELETE"];
+
+/// The query of each of `tables` that stands as an ordinary table of the current schema, as rows
+/// of its name and, for each of [`CATALOG_GRANTS`], 1 where the role holds it and 0 where it does
+/// not: the catalog alone, so it waits for no lock on a table.
+fn catalog_grants(tables: [&str; 6]) -> Statement {
+    let held = CATALOG_GRANTS.map(|grant| {
+        format!(
+            "CASE WHEN pg_catalog.has_table_privilege(_nurt_c.oid, '{grant}') THEN 1 ELSE 0 END"
+        )
+    });
+    let listed: Vec<String> = (1..=tables.len())
+        .map(|at| format!("${at}::pg_catalog.text"))
+        .collect();
+    Statement {
+        sql: format!(
+            "SELECT _nurt_c.relname::pg_catalog.text, {} FROM pg_catalog.pg_class _nurt_c \
+             WHERE _nurt_c.relnamespace = {CURRENT_SCHEMA} AND _nurt_c.relkind = 'r' \
+             AND _nurt_c.relname IN ({}) ORDER BY 1",
+            held.join(", "),
+            listed.join(", ")
+        ),
+        params: tables
+            .iter()
+            .map(|table| SqlValue::Text((*table).to_owned()))
+            .collect(),
+    }
 }
 
 /// Removes what sessions of `pipeline` older than `epoch` staged in the tables it owns, and
