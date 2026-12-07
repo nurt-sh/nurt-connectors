@@ -7,8 +7,8 @@ use nurt_connector::{ConnectorError, Result};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Row, Transaction};
 
-use super::{TableKind, queries};
-use crate::connect::{CONNECTION_LOST, failed, quoted};
+use super::{TableKind, named, queries};
+use crate::connect::{failed, quoted, transient};
 
 /// The prefix the engine keeps for the names of its own tables, in any case: a destination's
 /// catalog and staging tables.
@@ -117,9 +117,10 @@ pub(super) fn kind(relkind: &str) -> Result<TableKind> {
 /// `tx` rolls back to whether or not the server refuses: nothing where it runs, or why it refuses.
 ///
 /// A view runs its query with its owner's privileges, or the role's where it is
-/// `security_invoker`, so selecting from it is not enough. Any refusal of the statement is the
-/// view's own, as a missing privilege, a lock not had in time, or a value its query cannot
-/// compute; a connection lost is an error.
+/// `security_invoker`, so selecting from it is not enough. A refusal a retry mends, as a lock not
+/// had in time or a connection lost, is an error, transient: the view is the source's, and
+/// connecting again runs it. Any other refusal is the view's own, as a missing privilege or a
+/// value its query cannot compute.
 ///
 /// Rolling back to the savepoint releases the locks the statement took, of the view, of each
 /// relation it reads and of their indexes, which `tx` would otherwise hold to its end: a catalog
@@ -141,10 +142,11 @@ pub(super) async fn refused(
     let Some(code) = error.code().cloned() else {
         return Err(failed("reading a view")(error));
     };
-    let said = failed("it is a view whose query the server refuses")(error);
-    if said.code() == Some(CONNECTION_LOST) {
-        return Err(said);
+    if transient(code.code()) {
+        let running = format!("running the view {} for no row", named(schema, name));
+        return Err(failed(running)(error));
     }
+    let said = failed("it is a view whose query the server refuses")(error);
     tx.batch_execute("ROLLBACK TO SAVEPOINT nurt_view; RELEASE SAVEPOINT nurt_view")
         .await
         .map_err(failed("reading a view"))?;

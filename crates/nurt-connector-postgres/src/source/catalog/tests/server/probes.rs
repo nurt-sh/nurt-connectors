@@ -2,12 +2,13 @@
 //! changes as they read: a view's probe holds no lock once it has run.
 
 use connectors_testkit::Database;
+use nurt_connector::ConnectorErrorKind;
 use nurt_connector::limits::MAX_CATALOG_STREAMS;
 use serde_json::json;
 use tokio_postgres::{Client, Transaction};
 
 use super::super::super::{Table, discover, holds, snapshot};
-use super::{config, database, owned};
+use super::{config, database, discovered, owned};
 use crate::connect::Dialer;
 use crate::source::purpose;
 
@@ -62,4 +63,38 @@ async fn a_view_probe_leaves_no_lock_behind() {
     let tx = snapshot(&mut client).await.expect("a snapshot");
     holds(&tx, &held).await.expect("the tables stand");
     assert_eq!(locked(&tx).await, 0, "locks held after check");
+}
+
+/// A view's probe refused for a reason a retry mends, as a lock not had in time on a table the
+/// view reads, which another session holds, fails discovery as transient, naming the view: the
+/// view is the source's, and connecting again runs it.
+#[tokio::test]
+async fn a_view_probe_a_retry_mends_fails_as_transient() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    owned(
+        &database,
+        "CREATE TABLE held (i integer); CREATE VIEW waiting AS SELECT i FROM held",
+    )
+    .await;
+    let mut admin = database.admin().await;
+    let holding = admin.transaction().await.expect("a transaction");
+    holding
+        .batch_execute("LOCK TABLE held IN ACCESS EXCLUSIVE MODE")
+        .await
+        .expect("the table is held");
+    let error = discovered(&database, json!({ "timeouts": { "lock": "200ms" } }))
+        .await
+        .expect_err("a lock not had in time");
+    assert_eq!(
+        (error.kind(), error.code()),
+        (ConnectorErrorKind::Transient, Some("lock_timeout")),
+        "{error}"
+    );
+    assert!(
+        error.to_string().contains("\"public\".\"waiting\""),
+        "{error}"
+    );
+    holding.rollback().await.expect("the table is let go");
 }

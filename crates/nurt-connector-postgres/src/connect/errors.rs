@@ -162,10 +162,10 @@ pub(super) enum Failure<'a> {
 }
 
 /// `error` as the connector's error for `what` was being done, which the message starts with.
-pub(crate) fn failed(what: &'static str) -> impl Fn(Error) -> ConnectorError {
+pub(crate) fn failed(what: impl AsRef<str>) -> impl Fn(Error) -> ConnectorError {
     move |error| match error.as_db_error() {
         Some(db) => classify(
-            what,
+            what.as_ref(),
             Failure::Server {
                 sqlstate: db.code().code(),
                 message: db.message(),
@@ -178,11 +178,18 @@ pub(crate) fn failed(what: &'static str) -> impl Fn(Error) -> ConnectorError {
                 },
             },
         ),
-        None if lost(&error) => classify(what, Failure::Lost(&described(&error))),
+        None if lost(&error) => classify(what.as_ref(), Failure::Lost(&described(&error))),
         // The driver's own line only: the cause of a value it could not encode is the value's
         // type's to word.
-        None => classify(what, Failure::Driver(&error.to_string())),
+        None => classify(what.as_ref(), Failure::Driver(&error.to_string())),
     }
+}
+
+/// Whether the server's refusal `sqlstate` is one a retry mends, as [`failed`] classes it: a
+/// connection lost, a lock or a statement past its timeout, a server out of resources, a deadlock
+/// or a serialization failure.
+pub(crate) fn transient(sqlstate: &str) -> bool {
+    kind_and_code(sqlstate).0 == ConnectorErrorKind::Transient
 }
 
 /// Whether a statement its connection kept prepared, refused with `sqlstate`, was refused for

@@ -66,7 +66,9 @@ TLS, the login and the database's encoding, then in one snapshot of the catalog:
 - the role may still use each table's schema and select from each table, and row-level security
   does not bind it, or `permission_denied`, with the `GRANT` that is missing where one mends it;
 - the server still runs each view's query, each materialized view still holds data, and no table
-  became a partition, or `stream_changed`, saying why.
+  became a partition, or `stream_changed`, saying why. A view's query refused for a reason a
+  retry mends, as [a refused discovery](#refused-discoveries) lists them, fails `check` as
+  transient.
 
 The source reads each table as it found it as it connected, whatever attempt of a run reads it,
 so `stream_changed` after the source connected is a `Config` error: connect the source again, as
@@ -171,11 +173,14 @@ or the column:
 | `limit_exceeded` | More tables than a catalog holds, 65,536: list fewer schemas in `schemas` |
 
 The source runs each view for no row as it discovers, and leaves out a view the server refuses to
-run, whatever the statement is refused for: a missing privilege, a lock not had in time, a value
-its query cannot compute, a table its query names that is gone, a foreign server that does not
-answer. It logs a warning naming the view and the class of the refusal's `SQLSTATE`, and a
-`tables` entry naming the view is `table_missing`, with the server's reason. A connection lost as
-it runs one, or ended by the server's administrator, fails the connection as transient.
+run for a reason of the view's own: a missing privilege, a value its query cannot compute, a
+table its query names that is gone, a feature the server does not support. It logs a warning
+naming the view and the class of the refusal's `SQLSTATE`, and a `tables` entry naming the view
+is `table_missing`, with the server's reason. A refusal a retry mends fails the connection as
+transient instead, naming the view: a lock not had in time, a statement past its timeout, a
+server out of resources, a deadlock or a serialization failure, and a connection lost, whether
+the source's own, one ended by the server's administrator, or one the view's query opens to a
+foreign server.
 
 A table or a view, or a table's cursor column, dropped while the source reads the catalog fails
 the connection as `stream_changed`, which is transient here: connecting again reads the catalog
