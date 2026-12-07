@@ -12,7 +12,7 @@ use nurt_connector::text::shown;
 use nurt_connector::{ConnectorError, Result};
 use tokio_postgres::Transaction;
 
-use super::relations::{self, LeftOut, viewable};
+use super::relations::{self, LeftOut};
 use super::{
     Attribute, NAME_BYTES, Table, TableKind, changed, columns, denied, key, named, queries,
 };
@@ -21,7 +21,8 @@ use crate::types::CatalogColumn;
 
 /// Refuses what of `held`, the tables a source found as it connected, no longer stands as it found
 /// it, or a read could no longer read whole: one the role may no longer read, as
-/// `permission_denied`, naming the grant, and one that is gone or changed, as `stream_changed`.
+/// `permission_denied`, naming the grant, and one that is gone or changed, or a view the server
+/// no longer runs, as `stream_changed`.
 pub(crate) async fn holds(tx: &Transaction<'_>, held: &[&Table]) -> Result<()> {
     let oids: Vec<u32> = held.iter().map(|table| table.oid).collect();
     let rows = tx
@@ -37,14 +38,12 @@ pub(crate) async fn holds(tx: &Transaction<'_>, held: &[&Table]) -> Result<()> {
         if relation.schema != table.schema || relation.name != table.name {
             return Err(changed(&named, "it was renamed"));
         }
-        if relation.left_out.is_none()
-            && relation.kind == TableKind::View
-            && !viewable(tx, &relation.schema, &relation.name).await?
-        {
-            relation.left_out = Some(LeftOut::View);
+        if relation.left_out.is_none() && relation.kind == TableKind::View {
+            let refusal = relations::refused(tx, &relation.schema, &relation.name).await?;
+            relation.left_out = refusal.map(|refusal| LeftOut::View(refusal.why));
         }
         if let Some(left_out) = relation.left_out {
-            return Err(refused(table, left_out));
+            return Err(refused(table, &left_out));
         }
     }
     let mut by_table: BTreeMap<u32, Vec<Attribute>> = BTreeMap::new();
@@ -99,7 +98,7 @@ fn unchanged(table: &Table, now: &[Attribute]) -> Result<()> {
 }
 
 /// The refusal of `table`, which a read could no longer read whole, as `left_out` says.
-fn refused(table: &Table, left_out: LeftOut) -> ConnectorError {
+fn refused(table: &Table, left_out: &LeftOut) -> ConnectorError {
     let named = named(&table.schema, &table.name);
     match left_out {
         LeftOut::Schema => {
@@ -117,11 +116,7 @@ fn refused(table: &Table, left_out: LeftOut) -> ConnectorError {
              would hold only the rows a policy lets the role see: give the role BYPASSRLS, or turn \
              the table's row-level security off"
         )),
-        LeftOut::View => denied(format!(
-            "the role may no longer run the query of the view {named}: grant what it reads to the \
-             view's owner, or to the role where the view is security_invoker"
-        )),
-        LeftOut::Reserved | LeftOut::Partition | LeftOut::Unpopulated => {
+        LeftOut::Reserved | LeftOut::Partition | LeftOut::Unpopulated | LeftOut::View(_) => {
             changed(&named, left_out.why())
         }
     }

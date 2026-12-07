@@ -45,8 +45,8 @@ GRANT SELECT ON ALL TABLES IN SCHEMA sales TO nurt_reader;
   (`42501`), never cut. A role with `BYPASSRLS`, or a table's owner where the table does not
   `FORCE` its row-level security, reads such a table whole.
 - **A view** runs its query with its owner's privileges, or with the role's where it is
-  `security_invoker`: a view whose query the role may not run is not found, though the role may
-  select from the view.
+  `security_invoker`: a view whose query the role may not run, as where row security binds the
+  view's owner, is not found, though the role may select from the view.
 
 A test of this repository runs the block above on a database whose `PUBLIC` holds no grant, and
 checks that the source refuses an entry of `tables` for `sales.orders` before the last grant, and
@@ -63,16 +63,16 @@ TLS, the login and the database's encoding, then in one snapshot of the catalog:
   held none, and the primary key is the same, or `stream_changed`, whether or not `tables` names
   the column. A column added since, which a read of the columns found never meets, or one made
   `NOT NULL`, passes;
-- the role may still use each table's schema and select from each table, row-level security does
-  not bind it, and it may still run each view's query, or `permission_denied`, with the `GRANT`
-  that is missing where one mends it;
-- each materialized view still holds data, and no table became a partition, or `stream_changed`.
+- the role may still use each table's schema and select from each table, and row-level security
+  does not bind it, or `permission_denied`, with the `GRANT` that is missing where one mends it;
+- the server still runs each view's query, each materialized view still holds data, and no table
+  became a partition, or `stream_changed`, saying why.
 
 The source reads each table as it found it as it connected, whatever attempt of a run reads it,
-so `stream_changed` is a `Config` error: connect the source again, as a new run of its pipeline
-does, to read the table as it stands. The codes of a `tables` entry, as `column_missing` and
-`cursor_nullable`, are those of a connection alone. A table made since the source connected
-changes nothing `check` says.
+so `stream_changed` after the source connected is a `Config` error: connect the source again, as
+a new run of its pipeline does, to read the table as it stands. The codes of a `tables` entry,
+as `column_missing` and `cursor_nullable`, are those of a connection alone. A table made since
+the source connected changes nothing `check` says.
 
 ## Configuration
 
@@ -118,7 +118,7 @@ with `pg_` and `information_schema`:
 
 - each table, partitioned table, view and materialized view a read can read whole: the role may
   use its schema and select from it, row-level security does not bind the role on it, it holds
-  data, as a materialized view never refreshed does not, and, a view, the role may run its query;
+  data, as a materialized view never refreshed does not, and, a view, the server runs its query;
 - each one's columns, in the table's order, each landing as its type's row of
   [the type table](types.md#reading-a-table) says, or as its text where `as_text` lists it;
 - each one's primary key, its columns in the key's own order, those it only includes left out,
@@ -170,9 +170,16 @@ or the column:
 | `stream_name_invalid` | A table's name, or its schema's, holds a character no stream's name may, one that acts on a terminal, or reorders or hides text: rename the table, or revoke the role's `SELECT` on it |
 | `limit_exceeded` | More tables than a catalog holds, 65,536: list fewer schemas in `schemas` |
 
-A view whose query fails for another reason than a missing privilege fails the connection as the
-server refuses it. A table, or its cursor column, dropped while the source reads the catalog fails
-it as `stream_changed`: connect the source again.
+The source runs each view for no row as it discovers, and leaves out a view the server refuses to
+run, whatever the statement is refused for: a missing privilege, a lock not had in time, a value
+its query cannot compute, a foreign server that does not answer. It logs a warning naming the view
+and the class of the refusal's `SQLSTATE`, and a `tables` entry naming the view is `table_missing`,
+with the server's reason. A connection lost as it runs one, or ended by the server's
+administrator, fails the connection as transient.
+
+A table, or its cursor column, dropped while the source reads the catalog fails the connection as
+`stream_changed`, which is transient here: connecting again reads it as it stands. After the
+source connected, the same code is a `Config` error (above).
 
 The configuration's own refusals come before any connection, each a `Config` error:
 

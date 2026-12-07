@@ -8,7 +8,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::{Row, Transaction};
 
 use super::TableKind;
-use crate::connect::{failed, quoted};
+use crate::connect::{CONNECTION_LOST, failed, quoted};
 
 /// The prefix the engine keeps for the names of its own tables, in any case: a destination's
 /// catalog and staging tables.
@@ -29,7 +29,7 @@ pub(super) struct Relation {
 }
 
 /// Why a relation of the catalog is no stream.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum LeftOut {
     /// Its name starts with the engine's reserved prefix.
     Reserved,
@@ -43,13 +43,13 @@ pub(super) enum LeftOut {
     Partition,
     /// It is a materialized view that holds no data until it is refreshed.
     Unpopulated,
-    /// It is a view whose query the role may not run.
-    View,
+    /// It is a view whose query the server refuses to run, for the reason it holds.
+    View(String),
 }
 
 impl LeftOut {
     /// Why a relation left out so is no stream, in words a message ends with.
-    pub(super) fn why(self) -> &'static str {
+    pub(super) fn why(&self) -> &str {
         match self {
             Self::Reserved => {
                 "its name starts with _nurt_, which the engine keeps for tables of its own"
@@ -62,7 +62,7 @@ impl LeftOut {
             }
             Self::Partition => "it is a partition, which its partitioned table is read with",
             Self::Unpopulated => "it is a materialized view that holds no data until refreshed",
-            Self::View => "it is a view whose query the role may not run",
+            Self::View(why) => why,
         }
     }
 }
@@ -113,26 +113,54 @@ pub(super) fn kind(relkind: &str) -> Result<TableKind> {
     })
 }
 
-/// Whether the role may run the query of the view `schema`.`name`: Postgres says so as it runs
-/// the view for no row, in a savepoint `tx` rolls back to where it refuses.
+/// What the server says of the view `schema`.`name` as it runs it for no row, in a savepoint
+/// `tx` rolls back to where the server refuses: nothing where it runs, or why it refuses.
 ///
 /// A view runs its query with its owner's privileges, or the role's where it is
-/// `security_invoker`, so selecting from it is not enough. Any refusal but a missing privilege is
-/// an error.
-pub(super) async fn viewable(tx: &Transaction<'_>, schema: &str, name: &str) -> Result<bool> {
+/// `security_invoker`, so selecting from it is not enough. Any refusal of the statement is the
+/// view's own, as a missing privilege, a lock not had in time, or a value its query cannot
+/// compute; a connection lost is an error.
+pub(super) async fn refused(
+    tx: &Transaction<'_>,
+    schema: &str,
+    name: &str,
+) -> Result<Option<Refusal>> {
     let probe = format!(
         "SAVEPOINT nurt_view; SELECT * FROM {}.{} LIMIT 0; RELEASE SAVEPOINT nurt_view",
         quoted(schema),
         quoted(name)
     );
     let Err(error) = tx.batch_execute(&probe).await else {
-        return Ok(true);
+        return Ok(None);
     };
+    let Some(code) = error.code().cloned() else {
+        return Err(failed("reading a view")(error));
+    };
+    let said = failed("it is a view whose query the server refuses")(error);
+    if said.code() == Some(CONNECTION_LOST) {
+        return Err(said);
+    }
     tx.batch_execute("ROLLBACK TO SAVEPOINT nurt_view; RELEASE SAVEPOINT nurt_view")
         .await
         .map_err(failed("reading a view"))?;
-    if error.code() == Some(&SqlState::INSUFFICIENT_PRIVILEGE) {
-        return Ok(false);
-    }
-    Err(failed("reading a view")(error))
+    let why = if code == SqlState::INSUFFICIENT_PRIVILEGE {
+        "it is a view whose query the role may not run, as where row security binds the view's \
+         owner"
+            .to_owned()
+    } else {
+        said.to_string()
+    };
+    Ok(Some(Refusal {
+        class: code.code().get(..2).unwrap_or_default().to_owned(),
+        why,
+    }))
+}
+
+/// Why the server refuses a view's query.
+#[derive(Debug)]
+pub(super) struct Refusal {
+    /// The class of the refusal's `SQLSTATE`, as `42` or `22`.
+    pub(super) class: String,
+    /// Why, in words that end a message: the condition the server names, and no value.
+    pub(super) why: String,
 }

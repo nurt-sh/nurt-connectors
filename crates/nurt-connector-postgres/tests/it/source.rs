@@ -274,8 +274,8 @@ async fn check_fails_where_the_role_lost_select() {
 }
 
 /// A relation a read could no longer read whole fails `check`: one row-level security came to
-/// bind, or a view whose query the role may no longer run, as `permission_denied`; and a
-/// materialized view emptied, or a table made a partition, as `stream_changed`.
+/// bind, as `permission_denied`; and a view the server no longer runs, a materialized view
+/// emptied, or a table made a partition, as `stream_changed`.
 #[tokio::test]
 async fn check_fails_where_a_read_could_no_longer_read_whole() {
     let Some(postgres) = Postgres::shared().await else {
@@ -289,10 +289,11 @@ async fn check_fails_where_a_read_could_no_longer_read_whole() {
             "CREATE TABLE secret (owner_name text); \
              CREATE TABLE base (i integer); \
              CREATE VIEW seen AS SELECT i FROM base; \
+             CREATE VIEW shown AS SELECT i FROM base; \
              CREATE MATERIALIZED VIEW filled AS SELECT 1 AS i; \
              CREATE TABLE measured (at integer) PARTITION BY RANGE (at); \
              CREATE TABLE loose (at integer); \
-             GRANT SELECT ON secret, seen, filled, loose TO \"{role}\""
+             GRANT SELECT ON secret, seen, shown, filled, loose TO \"{role}\""
         ))
         .await;
     let keeper = format!("{}_keeper", owner.name);
@@ -303,9 +304,14 @@ async fn check_fails_where_a_read_could_no_longer_read_whole() {
             "row-level security",
         ),
         (
+            "CREATE OR REPLACE VIEW shown AS SELECT (1 / 0)::integer AS i".to_owned(),
+            "stream_changed",
+            "whose query the server refuses: 22012",
+        ),
+        (
             format!("CREATE ROLE \"{keeper}\"; ALTER VIEW seen OWNER TO \"{keeper}\""),
-            "permission_denied",
-            "\"public\".\"seen\"",
+            "stream_changed",
+            "as where row security binds the view's owner",
         ),
         (
             "REFRESH MATERIALIZED VIEW filled WITH NO DATA".to_owned(),

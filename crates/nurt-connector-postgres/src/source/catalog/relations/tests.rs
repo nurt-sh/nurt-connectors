@@ -24,9 +24,9 @@ fn each_reason_says_why_in_words_of_its_own() {
         LeftOut::RowSecurity,
         LeftOut::Partition,
         LeftOut::Unpopulated,
-        LeftOut::View,
+        LeftOut::View("the view's own words".to_owned()),
     ];
-    let mut said: Vec<&str> = reasons.iter().map(|reason| reason.why()).collect();
+    let mut said: Vec<&str> = reasons.iter().map(LeftOut::why).collect();
     said.sort_unstable();
     said.dedup();
     assert_eq!(said.len(), reasons.len());

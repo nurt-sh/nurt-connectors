@@ -17,14 +17,14 @@ pub(crate) mod tests;
 use std::collections::BTreeMap;
 
 use nurt_connector::text::shown;
-use nurt_connector::{COLUMN_MISSING, ConnectorError, Result, StreamName};
+use nurt_connector::{COLUMN_MISSING, ConnectorError, ConnectorErrorKind, Result, StreamName};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
 
 use super::{PostgresSourceConfig, TableConfig};
 use crate::connect::{PERMISSION_DENIED, SCHEMA_MISSING, failed, quoted};
 use crate::types::{CatalogColumn, LIMIT_EXCEEDED, Reading, Tree, reading};
-use relations::{LeftOut, Relation, viewable};
+use relations::{LeftOut, Relation};
 pub(crate) use standing::holds;
 
 /// The code of a table the configuration's `tables` names that discovery did not find.
@@ -141,11 +141,17 @@ pub(crate) async fn discover(
         .map(relations::relation)
         .collect::<Result<Vec<Relation>>>()?;
     for relation in &mut relations {
-        if relation.left_out.is_none()
-            && relation.kind == TableKind::View
-            && !viewable(tx, &relation.schema, &relation.name).await?
-        {
-            relation.left_out = Some(LeftOut::View);
+        if relation.left_out.is_some() || relation.kind != TableKind::View {
+            continue;
+        }
+        if let Some(refusal) = relations::refused(tx, &relation.schema, &relation.name).await? {
+            tracing::warn!(
+                "discovery leaves out the view {}, whose query the server refuses with an error \
+                 of SQLSTATE class {}",
+                named(&relation.schema, &relation.name),
+                refusal.class
+            );
+            relation.left_out = Some(LeftOut::View(refusal.why));
         }
     }
     for (schema, tables) in &config.tables {
@@ -158,7 +164,7 @@ pub(crate) async fn discover(
                     "it does not exist, or is no table, partitioned table, view or materialized \
                      view of a schema discovery reads"
                 }
-                Some(relation) => match relation.left_out {
+                Some(relation) => match &relation.left_out {
                     Some(left_out) => left_out.why(),
                     None => continue,
                 },
@@ -379,7 +385,7 @@ async fn ordered(tx: &Transaction<'_>, table: &Table, cursor: usize) -> Result<(
             .with_code(CURSOR_UNORDERED))
         }
         Some(code) if *code == SqlState::UNDEFINED_TABLE || *code == SqlState::UNDEFINED_COLUMN => {
-            Err(changed(&named, "it, or a column it reads, is gone"))
+            Err(vanished(&named))
         }
         _ => Err(failed("ordering by the cursor")(error)),
     }
@@ -402,6 +408,19 @@ fn missing(schema: &str, name: &str, why: &str) -> ConnectorError {
 /// A `Config` error coded `permission_denied`, saying `message`.
 fn denied(message: String) -> ConnectorError {
     ConnectorError::config(message).with_code(PERMISSION_DENIED)
+}
+
+/// The refusal of `named`, a table or a column it reads that vanished while the source read the
+/// catalog as it connected: a `Transient` error, since connecting again finds it as it stands.
+fn vanished(named: &str) -> ConnectorError {
+    ConnectorError::new(
+        ConnectorErrorKind::Transient,
+        format!(
+            "the table {named} changed as the source connected: it, or a column it reads, is \
+             gone; connecting again reads it as it stands"
+        ),
+    )
+    .with_code(STREAM_CHANGED)
 }
 
 /// The refusal of `named`, a table that changed as `why` says since the source read the catalog.

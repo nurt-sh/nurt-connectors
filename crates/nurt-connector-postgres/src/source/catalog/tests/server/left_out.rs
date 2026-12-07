@@ -5,6 +5,7 @@
 //! and which holds only what the test grants it.
 
 use connectors_testkit::Database;
+use nurt_connector::ConnectorErrorKind;
 use serde_json::json;
 
 use super::{database, discovered, names, owned, refused};
@@ -124,17 +125,62 @@ async fn a_tables_entry_naming_what_is_left_out_says_why() {
     }
 }
 
-/// A view whose query fails for a reason other than a missing privilege fails discovery, as
-/// the server says.
+/// A view the server refuses to run for any reason a statement is refused for is left out, as
+/// one whose query divides by zero, or whose owner row security binds; a `tables` entry naming
+/// one says the server's reason.
 #[tokio::test]
-async fn a_view_refused_otherwise_fails_discovery() {
+async fn a_view_the_server_refuses_to_run_is_left_out() {
+    let Some((_, owner)) = database().await else {
+        return;
+    };
+    let grantee = owner.grantee().await;
+    let keeper = format!("{}_keeper", owner.name);
+    owner
+        .execute(&format!(
+            "CREATE TABLE plain (i integer); \
+             CREATE VIEW broken AS SELECT 1 / 0 AS x; \
+             CREATE ROLE \"{keeper}\" NOLOGIN; \
+             CREATE TABLE guarded (owner_name text); \
+             ALTER TABLE guarded ENABLE ROW LEVEL SECURITY; \
+             GRANT SELECT ON guarded TO \"{keeper}\"; \
+             CREATE VIEW bound AS SELECT owner_name FROM guarded; \
+             ALTER VIEW bound OWNER TO \"{keeper}\"; \
+             GRANT SELECT ON plain, broken, bound TO \"{role}\"",
+            role = grantee.user
+        ))
+        .await;
+    let tables = discovered(&grantee, json!({})).await.expect("discovery");
+    assert_eq!(names(&tables), [("public", "plain")]);
+    for (table, why) in [
+        ("broken", "whose query the server refuses: 22012"),
+        ("bound", "as where row security binds the view's owner"),
+    ] {
+        let settings = json!({"tables": {"public": {table: {}}}});
+        refused(
+            discovered(&grantee, settings).await,
+            "table_missing",
+            &[&format!("\"public\".\"{table}\""), why],
+        );
+    }
+}
+
+/// A view whose query ends the session, as one whose planning terminates its own backend, fails
+/// the connection, as transient: a view is left out only where the server refuses its statement.
+#[tokio::test]
+async fn a_view_whose_query_ends_the_session_fails_discovery() {
     let Some((_, database)) = database().await else {
         return;
     };
-    owned(&database, "CREATE VIEW broken AS SELECT 1 / 0 AS x").await;
+    owned(
+        &database,
+        "CREATE FUNCTION ending() RETURNS integer LANGUAGE plpgsql IMMUTABLE \
+             AS $$ BEGIN PERFORM pg_terminate_backend(pg_backend_pid()); RETURN 1; END $$; \
+         CREATE VIEW ends AS SELECT ending() AS x",
+    )
+    .await;
     let error = discovered(&database, json!({}))
         .await
-        .expect_err("a broken view");
-    assert_eq!(error.code(), Some("value_refused"), "{error}");
-    assert!(error.to_string().contains("22012"), "{error}");
+        .expect_err("a lost session");
+    assert_eq!(error.kind(), ConnectorErrorKind::Transient, "{error}");
+    assert_eq!(error.code(), Some("connection_lost"), "{error}");
 }
