@@ -160,6 +160,28 @@ async fn a_relation_dropped_past_the_snapshot_fails_discovery_as_transient() {
     assert_eq!(names(&tables), [("public", "kept")]);
 }
 
+/// A schema `schemas` lists, dropped after the snapshot began, is `schema_missing`, as connecting
+/// again would find it: the snapshot still holds it, and the server answers no privilege of it.
+#[tokio::test]
+async fn a_listed_schema_dropped_past_the_snapshot_is_missing() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    database.schema("doomed").await;
+    let config = config(&database, json!({ "schemas": ["doomed"] }));
+    let mut client = session(&database).await;
+    let tx = begun_before(&mut client, &database, "DROP SCHEMA doomed").await;
+    let error = discover(&tx, &config, MAX_CATALOG_STREAMS)
+        .await
+        .expect_err("a schema gone");
+    assert_eq!(
+        (error.kind(), error.code()),
+        (ConnectorErrorKind::Config, Some("schema_missing")),
+        "{error}"
+    );
+    assert!(error.to_string().contains("\"doomed\""), "{error}");
+}
+
 /// A relation dropped after the snapshot began that discovery leaves out whatever the role may do
 /// with it, a partition or a name the engine keeps, is left out as before: a partition dropped
 /// as old data is, or a destination's staging table, fails no connection.

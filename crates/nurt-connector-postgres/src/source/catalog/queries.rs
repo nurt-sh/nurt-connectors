@@ -3,11 +3,13 @@
 //! Each names the catalog's relations, functions and types in `pg_catalog`, as the destination's
 //! reads of its own catalog do, so no schema a session's `search_path` reaches stands in for one.
 
-/// Each schema of `$1`, in its order: its name, whether it exists, and whether the role may use
-/// it.
+/// Each schema of `$1`, in its order: its name, and whether the role may use it, null where it
+/// does not exist.
+///
+/// The privilege is looked up past the snapshot, so it is null too for a schema the snapshot holds
+/// that was dropped since it began: it does not exist either.
 pub(super) const SCHEMAS: &str = "\
-    SELECT s.name, n.oid IS NOT NULL, \
-        COALESCE(pg_catalog.has_schema_privilege(n.oid, 'USAGE'), false) \
+    SELECT s.name, pg_catalog.has_schema_privilege(n.oid, 'USAGE') \
     FROM pg_catalog.unnest($1::pg_catalog.text[]) WITH ORDINALITY AS s(name, place) \
     LEFT JOIN pg_catalog.pg_namespace n ON n.nspname = s.name \
     ORDER BY s.place";

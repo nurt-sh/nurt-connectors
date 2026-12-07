@@ -210,14 +210,15 @@ async fn usable(tx: &Transaction<'_>, schemas: &[String]) -> Result<()> {
         .await
         .map_err(failed("reading the schemas"))?;
     for row in rows {
-        let (schema, exists, usage): (String, bool, bool) = (row.get(0), row.get(1), row.get(2));
-        if !exists {
+        let (schema, usage): (String, Option<bool>) = (row.get(0), row.get(1));
+        // None where the schema does not exist, or was dropped since the snapshot began.
+        let Some(usage) = usage else {
             return Err(ConnectorError::config(format!(
                 "the schema {} that schemas lists does not exist",
                 shown(quoted(&schema), NAME_BYTES)
             ))
             .with_code(SCHEMA_MISSING));
-        }
+        };
         if !usage {
             return Err(denied(format!(
                 "the role may not use the schema {schema}: GRANT USAGE ON SCHEMA {schema} to it",

@@ -190,7 +190,8 @@ connection as `stream_changed`, transient, naming the relation; so does a view d
 discovery runs it, and a table or its cursor column dropped before discovery orders by the
 cursor. Connecting again reads the catalog as it stands. A partition, a materialized view that
 holds no data, or a relation whose name starts with `_nurt_`, dropped so, is left out as it
-would be anyway. A relation dropped after discovery read it is in the catalog as found, and
+would be anyway. A schema that `schemas` lists, dropped so, is `schema_missing`, as connecting
+again would find it. A relation dropped after discovery read it is in the catalog as found, and
 `check` then says `stream_changed`, a `Config` error (above).
 
 The configuration's own refusals come before any connection, each a `Config` error:
