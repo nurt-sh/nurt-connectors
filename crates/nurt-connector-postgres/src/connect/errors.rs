@@ -29,6 +29,9 @@ pub(crate) const LOCK_TIMEOUT: &str = "lock_timeout";
 pub(crate) const DISK_FULL: &str = "disk_full";
 /// The code of a server that holds as many connections as it allows.
 pub(crate) const TOO_MANY_CONNECTIONS: &str = "too_many_connections";
+/// The code of a server out of another resource: its memory, the shared memory it keeps locks in,
+/// or a limit it is configured with.
+pub(crate) const OUT_OF_RESOURCES: &str = "out_of_resources";
 /// The code of a statement that ran longer than the session allows.
 pub(crate) const STATEMENT_TIMEOUT: &str = "statement_timeout";
 /// The code of a statement sent into a transaction an earlier error aborted, which a new
@@ -239,6 +242,7 @@ fn kind_and_code(sqlstate: &str) -> (ConnectorErrorKind, Option<&'static str>) {
         ("55P03", _) => (Transient, Some(LOCK_TIMEOUT)),
         ("53100", _) => (Transient, Some(DISK_FULL)),
         ("53300", _) => (Transient, Some(TOO_MANY_CONNECTIONS)),
+        (_, "53") => (Transient, Some(OUT_OF_RESOURCES)),
         ("57014", _) => (Transient, Some(STATEMENT_TIMEOUT)),
         // An earlier error is classified where it arrives, so this comes only where the driver
         // lost that error: the transaction is dead, and a new attempt runs it again.
