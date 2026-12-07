@@ -49,7 +49,7 @@ pub(crate) use numeric::{numeric_from_sql, numeric_to_sql};
         reason = "the source, which reads tables by them, comes next"
     )
 )]
-pub(crate) use read::{CatalogColumn, Reading, Selected, Special, reading, selected};
+pub(crate) use read::{CatalogColumn, Reading, Selected, Special, Tree, reading, selected};
 
 /// What binary `COPY` data starts with: its signature, no flags and no header extension.
 pub(crate) const COPY_HEADER: &[u8] = b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0";

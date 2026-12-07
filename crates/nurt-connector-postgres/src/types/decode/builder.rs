@@ -181,7 +181,9 @@ impl Builder {
             (Self::Numeric { .. }, Special::NotANumber) => {
                 matches!(raw.get(4..6), Some([0xc0 | 0xd0 | 0xf0, 0]))
             }
-            (Self::Text(_), Special::LowerBound) => raw.first() == Some(&b'"'),
+            (Self::Text(_), Special::LowerBound | Special::NestedLowerBound) => {
+                raw.first() == Some(&b'"')
+            }
             _ => false,
         }
     }

@@ -326,6 +326,10 @@ fn refusal(special: Special) -> &'static str {
         Special::LowerBound => {
             "holds an array whose lower bound is not 1, which a JSON array does not keep"
         }
+        Special::NestedLowerBound => {
+            "holds an array whose lower bound is not 1, or text written as one, which a JSON \
+             array does not keep"
+        }
     }
 }
 

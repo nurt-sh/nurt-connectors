@@ -16,7 +16,7 @@ use super::builder::Builder;
 use super::{Column, Decoder, LIMIT_EXCEEDED};
 use crate::types::encode::VALUE_UNREPRESENTABLE;
 use crate::types::{COPY_HEADER, COPY_TRAILER, numeric_to_sql};
-use crate::types::{CatalogColumn, Native, Special, encode, reading};
+use crate::types::{CatalogColumn, Native, Special, Tree, encode, reading};
 
 fn numeric(precision: u8, scale: u8) -> Native {
     Native::Numeric { precision, scale }
@@ -1087,19 +1087,20 @@ fn a_special_is_refused_as_such_only_where_its_column_names_it() {
 #[test]
 fn uuid_and_json_columns_carry_their_extension_names() {
     let columns = [
-        ("u", "uuid", b'U', LogicalType::Uuid),
-        ("j", "json", b'U', LogicalType::Json),
-        ("b", "jsonb", b'U', LogicalType::Json),
-        ("a", "integer[]", b'A', LogicalType::Json),
-        ("t", "text", b'S', LogicalType::Utf8),
+        ("u", "uuid", false, LogicalType::Uuid),
+        ("j", "json", false, LogicalType::Json),
+        ("b", "jsonb", false, LogicalType::Json),
+        ("a", "integer[]", true, LogicalType::Json),
+        ("t", "text", false, LogicalType::Utf8),
     ];
     let mut read = Vec::new();
-    for (name, declared, category, _) in &columns {
+    for (name, declared, array, _) in &columns {
         let column = CatalogColumn {
             name: (*name).to_owned(),
             declared: (*declared).to_owned(),
             typtype: b'b',
-            category: *category,
+            array: *array,
+            tree: Tree::default(),
             not_null: false,
         };
         read.push(reading(&column, false).column());

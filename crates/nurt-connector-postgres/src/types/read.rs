@@ -8,7 +8,9 @@
 //! names, lands as its text, special values included. Every other type lands as its text, and an
 //! array or a composite as JSON.
 //!
-//! A column is told by its type's `typtype` and `typcategory` first, then by its name as
+//! A value is read as its text by its type's output function, never by a cast a user may have
+//! made, and as JSON by `to_json` only where no type in it has a function cast to JSON, which
+//! `to_json` would call. A column is told by its type's kind first, then by its name as
 //! `format_type` prints it, so a type of another schema that bears a name of the table's is read
 //! as its text, never as the type it shares a name with.
 
@@ -28,11 +30,17 @@ const COMPOSITE: u8 = b'c';
 /// The `typtype` of a base type, which an array's type is too.
 const BASE: u8 = b'b';
 
-/// The `typcategory` of an array, and of the catalog's vectors.
-const ARRAY: u8 = b'A';
-
 /// What every dimension of an array counted from 1 shows in `array_dims`.
 const ONE_BASED: &str = r"^(\[1:[0-9]+\])+$";
+
+/// What the text of an array, or of any value holding one, shows where a lower bound is not 1:
+/// the decoration of its dimensions, which `array_out` writes then, and which neither it nor
+/// `record_out` escapes, however deep the array lies.
+const DECORATED: &str = r"\[-?[0-9]+:-?[0-9]+\](\[-?[0-9]+:-?[0-9]+\])*=";
+
+/// What an array or a composite is selected as in place of a value that holds an array whose
+/// lower bound is not 1: a JSON string, which the JSON of neither is.
+const REFUSED: &str = r#"'""'::json"#;
 
 /// What discovery knows of a column, as the catalog states it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,10 +52,25 @@ pub(crate) struct CatalogColumn {
     /// The resolved type's `typtype`: `b` for a base type, `c` composite, `d` domain, `e` enum, `m`
     /// multirange, `p` pseudo-type, `r` range.
     pub typtype: u8,
-    /// The resolved type's `typcategory`, `A` for an array.
-    pub category: u8,
+    /// Whether the resolved type is an array: its `typelem` is set and its `typsubscript` is
+    /// `array_subscript_handler`.
+    pub array: bool,
+    /// What the resolved type holds below it.
+    pub tree: Tree,
     /// Whether the column holds no nulls.
     pub not_null: bool,
+}
+
+/// What a column's type holds, found by walking its tree: a domain's base, an array's element
+/// and a composite's attributes, each in turn, however deep.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Tree {
+    /// Whether an array lies below the top of the type: in a composite's attribute, as an
+    /// array's element, or as the base of a domain that is either.
+    pub nests_array: bool,
+    /// Whether the type, or any type below it, has a cast to `json` or `jsonb` by a function,
+    /// which `to_json` calls in place of the type's text.
+    pub casts_to_json: bool,
 }
 
 /// How a column is read and what it lands as.
@@ -69,16 +92,20 @@ pub(crate) enum Selected {
     Native(Native),
     /// The column as a `bigint`: an `oid`, whose binary form is unsigned.
     BigInt,
-    /// The column's text, `::text`.
+    /// The column's text, as its type's output function writes it: `format('%s', …)`, a null
+    /// kept a null.
     Text,
     /// The text of the number a `money` value is, `::numeric::text`: the text of `money` itself
     /// follows the server's `lc_monetary`.
     Number,
-    /// The column as JSON, `to_json`: a composite.
+    /// The column as JSON, `to_json`: a composite that holds no array.
     Json,
-    /// An array as JSON, `to_json`, or as the JSON text of its dimensions where a lower bound is
-    /// not 1, which JSON's arrays do not keep and the decoder refuses.
+    /// An array that holds no other as JSON, `to_json`, or as a JSON string where a lower bound
+    /// is not 1, which JSON's arrays do not keep and the decoder refuses.
     Array,
+    /// An array or a composite that holds an array below its top as JSON, `to_json`, or as a
+    /// JSON string where its text shows a lower bound that is not 1, which the decoder refuses.
+    Nested,
 }
 
 /// The special values of a column's type that the type it lands as does not hold.
@@ -92,6 +119,9 @@ pub(crate) enum Special {
     NotANumber,
     /// An array whose lower bound is not 1 in some dimension.
     LowerBound,
+    /// A value holding an array whose lower bound is not 1, or holding text that reads as the
+    /// decoration of one.
+    NestedLowerBound,
 }
 
 impl Selected {
@@ -101,7 +131,7 @@ impl Selected {
             Self::Native(native) => native,
             Self::BigInt => Native::BigInt,
             Self::Text | Self::Number => Native::Text,
-            Self::Json | Self::Array => Native::Json,
+            Self::Json | Self::Array | Self::Nested => Native::Json,
         }
     }
 
@@ -111,7 +141,7 @@ impl Selected {
             Self::Native(native) => native.logical(),
             Self::BigInt => LogicalType::Int64,
             Self::Text | Self::Number => LogicalType::Utf8,
-            Self::Json | Self::Array => LogicalType::Json,
+            Self::Json | Self::Array | Self::Nested => LogicalType::Json,
         }
     }
 
@@ -123,6 +153,7 @@ impl Selected {
             }
             Self::Native(Native::Numeric { .. }) => Some(Special::NotANumber),
             Self::Array => Some(Special::LowerBound),
+            Self::Nested => Some(Special::NestedLowerBound),
             Self::Native(_) | Self::BigInt | Self::Text | Self::Number | Self::Json => None,
         }
     }
@@ -170,6 +201,9 @@ impl Native {
 
 /// How `column` is read: as `as_text` says, as its exact text, or as the type table reads its
 /// type.
+///
+/// Read as text, a column is its type's own text, which its input function reads back: the text
+/// a key or a cursor is read as.
 pub(crate) fn reading(column: &CatalogColumn, as_text: bool) -> Reading {
     let selected = if as_text {
         text(&column.declared)
@@ -190,39 +224,52 @@ pub(crate) fn selected(quoted: &str, reading: &Reading) -> String {
     match reading.selected {
         Selected::Native(_) => quoted.to_owned(),
         Selected::BigInt => format!("{quoted}::bigint"),
-        Selected::Text => format!("{quoted}::text"),
+        Selected::Text => format!(
+            "CASE WHEN {quoted} IS NOT DISTINCT FROM NULL THEN NULL ELSE format('%s', {quoted}) END"
+        ),
         Selected::Number => format!("{quoted}::numeric::text"),
         Selected::Json => format!("to_json({quoted})"),
         Selected::Array => format!(
             "CASE WHEN array_dims({quoted}) COLLATE \"C\" !~ '{ONE_BASED}' \
-             THEN to_json(array_dims({quoted})) ELSE to_json({quoted}) END"
+             THEN {REFUSED} ELSE to_json({quoted}) END"
+        ),
+        Selected::Nested => format!(
+            "CASE WHEN format('%s', {quoted}) COLLATE \"C\" ~ '{DECORATED}' \
+             THEN {REFUSED} ELSE to_json({quoted}) END"
         ),
     }
 }
 
 /// How a column of `declared` is read as its text: as itself where its binary form is its text,
-/// since `::text` cuts a `character`'s padding, a `money` as its number, whose text no locale
-/// shapes, and by `::text` otherwise.
+/// since `::text` cuts a `character`'s padding, and by its output function otherwise.
 fn text(declared: &str) -> Selected {
     if textual(declared) {
         Selected::Native(Native::Text)
-    } else if declared == "money" {
-        Selected::Number
     } else {
         Selected::Text
     }
 }
 
-/// How the type table reads `column`: by its type's kind and category, then its name.
+/// How the type table reads `column`: by its type's kind, then its name.
 fn chosen(column: &CatalogColumn) -> Selected {
     let declared = column.declared.as_str();
-    match (column.typtype, column.category) {
-        // The catalog's vectors count from 0.
-        (_, ARRAY) if matches!(declared, "int2vector" | "oidvector") => Selected::Text,
-        (_, ARRAY) => Selected::Array,
-        (COMPOSITE, _) => Selected::Json,
-        (BASE, _) => named(declared),
-        _ => Selected::Text,
+    if column.array || column.typtype == COMPOSITE {
+        return if matches!(declared, "int2vector" | "oidvector") || column.tree.casts_to_json {
+            // The catalog's vectors count from 0, and `to_json` calls a cast to JSON in place of
+            // a type's text.
+            Selected::Text
+        } else if column.tree.nests_array {
+            Selected::Nested
+        } else if column.array {
+            Selected::Array
+        } else {
+            Selected::Json
+        };
+    }
+    if column.typtype == BASE {
+        named(declared)
+    } else {
+        Selected::Text
     }
 }
 
@@ -241,10 +288,10 @@ fn named(declared: &str) -> Selected {
             return Selected::Native(native);
         }
     }
-    if declared == "oid" {
-        Selected::BigInt
-    } else {
-        text(declared)
+    match declared {
+        "oid" => Selected::BigInt,
+        "money" => Selected::Number,
+        _ => text(declared),
     }
 }
 

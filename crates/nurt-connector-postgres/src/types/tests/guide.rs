@@ -12,7 +12,7 @@ use crate::types::decode::LIMIT_EXCEEDED;
 use crate::types::encode::{
     TEXT_UNSTORABLE, TYPE_UNSTORABLE, VALUE_OUT_OF_RANGE, VALUE_UNREPRESENTABLE,
 };
-use crate::types::{self, CatalogColumn, JsonColumn, Native, Selected, Special, reading};
+use crate::types::{self, CatalogColumn, JsonColumn, Native, Selected, Special, Tree, reading};
 
 /// The guide's page of types, from the crate's directory.
 const GUIDE: &str = "../../docs/connectors/postgres/types.md";
@@ -223,143 +223,139 @@ fn rendered_refusals() -> String {
     table
 }
 
-/// A column of `declared`, its type's `typtype` and `typcategory`, as discovery states it.
-fn stated(declared: &str, typtype: u8, category: u8) -> CatalogColumn {
+/// A column of `declared`, whose resolved type's `typtype` is `typtype`, as discovery states it:
+/// no array, holding nothing below it.
+fn stated(declared: &str, typtype: u8) -> CatalogColumn {
     CatalogColumn {
         name: "c".to_owned(),
         declared: declared.to_owned(),
         typtype,
-        category,
+        array: false,
+        tree: Tree::default(),
         not_null: false,
     }
 }
 
-/// A type the guide shows the read direction of: as the guide names it, as `format_type`
-/// prints it, its `typtype` and `typcategory`, and whether it is read as text.
-type ReadType = (&'static str, &'static str, u8, u8, bool);
+/// A column of the array type `declared`, as discovery states it.
+fn array(declared: &str) -> CatalogColumn {
+    CatalogColumn {
+        array: true,
+        ..stated(declared, b'b')
+    }
+}
 
-/// The types the guide shows the read direction of, in the order it lists them; a type the
-/// guide names by its own name is named as `format_type` prints it.
-const READ_TYPES: &[ReadType] = &[
-    ("boolean", "boolean", b'b', b'B', false),
-    ("smallint", "smallint", b'b', b'N', false),
-    ("integer", "integer", b'b', b'N', false),
-    ("bigint", "bigint", b'b', b'N', false),
-    ("real", "real", b'b', b'N', false),
-    ("double precision", "double precision", b'b', b'N', false),
-    ("oid", "oid", b'b', b'N', false),
-    ("numeric(10,2)", "numeric(10,2)", b'b', b'N', false),
-    ("numeric", "numeric", b'b', b'N', false),
-    ("numeric(80,2)", "numeric(80,2)", b'b', b'N', false),
-    ("money", "money", b'b', b'N', false),
-    ("text", "text", b'b', b'S', false),
-    (
-        "character varying(10)",
-        "character varying(10)",
-        b'b',
-        b'S',
-        false,
-    ),
-    ("character(5)", "character(5)", b'b', b'S', false),
-    ("name", "name", b'b', b'S', false),
-    ("\"char\"", "\"char\"", b'b', b'Z', false),
-    ("bytea", "bytea", b'b', b'U', false),
-    ("uuid", "uuid", b'b', b'U', false),
-    ("json", "json", b'b', b'U', false),
-    ("jsonb", "jsonb", b'b', b'U', false),
-    ("date", "date", b'b', b'D', false),
-    (
-        "time without time zone",
-        "time without time zone",
-        b'b',
-        b'D',
-        false,
-    ),
-    (
-        "time(3) without time zone",
-        "time(3) without time zone",
-        b'b',
-        b'D',
-        false,
-    ),
-    (
-        "timestamp without time zone",
-        "timestamp without time zone",
-        b'b',
-        b'D',
-        false,
-    ),
-    (
-        "timestamp with time zone",
-        "timestamp with time zone",
-        b'b',
-        b'D',
-        false,
-    ),
-    (
-        "time with time zone",
-        "time with time zone",
-        b'b',
-        b'D',
-        false,
-    ),
-    ("interval", "interval", b'b', b'T', false),
-    ("bit(3)", "bit(3)", b'b', b'V', false),
-    ("bit varying", "bit varying", b'b', b'V', false),
-    ("inet", "inet", b'b', b'I', false),
-    ("cidr", "cidr", b'b', b'I', false),
-    ("macaddr", "macaddr", b'b', b'U', false),
-    ("macaddr8", "macaddr8", b'b', b'U', false),
-    ("point", "point", b'b', b'G', false),
-    ("line", "line", b'b', b'G', false),
-    ("lseg", "lseg", b'b', b'G', false),
-    ("box", "box", b'b', b'G', false),
-    ("path", "path", b'b', b'G', false),
-    ("polygon", "polygon", b'b', b'G', false),
-    ("circle", "circle", b'b', b'G', false),
-    ("tsvector", "tsvector", b'b', b'U', false),
-    ("tsquery", "tsquery", b'b', b'U', false),
-    ("xml", "xml", b'b', b'U', false),
-    ("pg_lsn", "pg_lsn", b'b', b'U', false),
-    ("regclass", "regclass", b'b', b'N', false),
-    ("xid8", "xid8", b'b', b'U', false),
-    ("An enum", "mood", b'e', b'E', false),
-    ("A range, as `int4range`", "int4range", b'r', b'R', false),
-    (
-        "A multirange, as `int4multirange`",
-        "int4multirange",
-        b'm',
-        b'R',
-        false,
-    ),
-    (
-        "A type of an extension, as `hstore`, `ltree`, `citext` or PostGIS's `geometry`",
-        "hstore",
-        b'b',
-        b'U',
-        false,
-    ),
-    (
-        "An array of any type and dimension, as `integer[]`",
-        "integer[]",
-        b'b',
-        b'A',
-        false,
-    ),
-    ("int2vector", "int2vector", b'b', b'A', false),
-    ("oidvector", "oidvector", b'b', b'A', false),
-    ("A composite type", "pair", b'c', b'C', false),
-    ("Any column `as_text` lists", "date", b'b', b'D', true),
+/// The base types the guide shows the read direction of first, each named as `format_type`
+/// prints it, in the order it lists them.
+const READ_BASES: [&str; 46] = [
+    "boolean",
+    "smallint",
+    "integer",
+    "bigint",
+    "real",
+    "double precision",
+    "oid",
+    "numeric(10,2)",
+    "numeric",
+    "numeric(80,2)",
+    "money",
+    "text",
+    "character varying(10)",
+    "character(5)",
+    "name",
+    "\"char\"",
+    "bytea",
+    "uuid",
+    "json",
+    "jsonb",
+    "date",
+    "time without time zone",
+    "time(3) without time zone",
+    "timestamp without time zone",
+    "timestamp with time zone",
+    "time with time zone",
+    "interval",
+    "bit(3)",
+    "bit varying",
+    "inet",
+    "cidr",
+    "macaddr",
+    "macaddr8",
+    "point",
+    "line",
+    "lseg",
+    "box",
+    "path",
+    "polygon",
+    "circle",
+    "tsvector",
+    "tsquery",
+    "xml",
+    "pg_lsn",
+    "regclass",
+    "xid8",
 ];
+
+/// The columns the guide shows the read direction of after the base types, each as the guide
+/// names it, as discovery states it, and whether it is read as text.
+fn read_others() -> Vec<(&'static str, CatalogColumn, bool)> {
+    let holding = |column: CatalogColumn| CatalogColumn {
+        tree: Tree {
+            nests_array: true,
+            ..column.tree
+        },
+        ..column
+    };
+    let casting = |column: CatalogColumn| CatalogColumn {
+        tree: Tree {
+            casts_to_json: true,
+            ..column.tree
+        },
+        ..column
+    };
+    vec![
+        ("An enum", stated("mood", b'e'), false),
+        ("A range, as `int4range`", stated("int4range", b'r'), false),
+        (
+            "A multirange, as `int4multirange`",
+            stated("int4multirange", b'm'),
+            false,
+        ),
+        (
+            "A type of an extension, as `hstore`, `ltree`, `citext` or PostGIS's `geometry`",
+            stated("hstore", b'b'),
+            false,
+        ),
+        ("Any other type", stated("widget", b'b'), false),
+        (
+            "An array of any type and dimension, as `integer[]`",
+            array("integer[]"),
+            false,
+        ),
+        ("int2vector", array("int2vector"), false),
+        ("oidvector", array("oidvector"), false),
+        ("A composite type", stated("pair", b'c'), false),
+        (
+            "An array or a composite holding an array, as an array of composites that hold one",
+            holding(array("holder[]")),
+            false,
+        ),
+        (
+            "An array or a composite holding a type cast to JSON by a function, as `hstore[]`",
+            casting(array("hstore[]")),
+            false,
+        ),
+        ("Any column `as_text` lists", stated("date", b'b'), true),
+    ]
+}
 
 /// The expression the guide says a column is read by.
 fn read_by(selected: Selected) -> &'static str {
     match selected {
         Selected::Native(_) => "Its binary form",
         Selected::BigInt => "`::bigint`",
-        Selected::Text => "`::text`",
+        Selected::Text => "Its output function",
         Selected::Number => "`::numeric::text`",
-        Selected::Json | Selected::Array => "`to_json`",
+        Selected::Json | Selected::Array | Selected::Nested => "`to_json`",
     }
 }
 
@@ -373,6 +369,9 @@ fn refused(special: Option<Special>, logical: &LogicalType) -> &'static str {
         }
         (Some(Special::NotANumber), _) => "`NaN`",
         (Some(Special::LowerBound), _) => "An array whose lower bound is not 1",
+        (Some(Special::NestedLowerBound), _) => {
+            "An array in it whose lower bound is not 1, or text written as one"
+        }
     }
 }
 
@@ -381,8 +380,9 @@ fn refused(special: Option<Special>, logical: &LogicalType) -> &'static str {
 /// [`reading`].
 fn rendered_reads() -> String {
     let mut table = format!("{READS}\n|---|---|---|---|\n");
-    for &(shown, declared, typtype, category, as_text) in READ_TYPES {
-        let read = reading(&stated(declared, typtype, category), as_text);
+    let bases = READ_BASES.map(|declared| (declared, stated(declared, b'b'), false));
+    for (shown, column, as_text) in bases.into_iter().chain(read_others()) {
+        let read = reading(&column, as_text);
         let logical = read.field.logical_type();
         let named = if shown.starts_with(char::is_uppercase) {
             shown.to_owned()
@@ -416,6 +416,11 @@ fn rendered_read_refusals() -> String {
         ),
         (
             "An array whose lower bound is not 1, in any dimension",
+            VALUE_UNREPRESENTABLE,
+        ),
+        (
+            "A value holding such an array below its top, in a composite's attribute or as an \
+             array's element, or holding text written as one",
             VALUE_UNREPRESENTABLE,
         ),
         (
