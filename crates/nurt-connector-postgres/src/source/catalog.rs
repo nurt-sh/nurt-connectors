@@ -386,7 +386,7 @@ async fn ordered(tx: &Transaction<'_>, table: &Table, cursor: usize) -> Result<(
 }
 
 /// `schema` and `name` as SQL names the table: each a quoted identifier.
-fn named(schema: &str, name: &str) -> String {
+pub(super) fn named(schema: &str, name: &str) -> String {
     shown(format!("{}.{}", quoted(schema), quoted(name)), NAME_BYTES)
 }
 

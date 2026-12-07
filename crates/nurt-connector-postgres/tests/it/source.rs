@@ -470,6 +470,7 @@ async fn a_failed_login_names_no_secret() {
             database.user.as_str(),
             database.name.as_str(),
             &database.port.to_string(),
+            "localhost",
         ] {
             assert!(!text.contains(part), "{part} in {text}");
         }

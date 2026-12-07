@@ -9,7 +9,7 @@ use nurt_connector::prelude::*;
 use nurt_connector::{Checkpointing, ReadMode, TableSchema};
 
 use super::PostgresSource;
-use super::catalog::Table;
+use super::catalog::{Table, named};
 
 /// A table the source discovered, which it offers as one stream.
 #[derive(Clone, Debug)]
@@ -87,9 +87,8 @@ impl ReadStream<PostgresSource> for QueriedTable {
         Err(ConnectorError::new(
             ConnectorErrorKind::Unsupported,
             format!(
-                "the source discovers the table {}.{} and reads no table yet",
-                crate::connect::quoted(&self.table.schema),
-                crate::connect::quoted(&self.table.name)
+                "the source discovers the table {} and reads no table yet",
+                named(&self.table.schema, &self.table.name)
             ),
         ))
     }

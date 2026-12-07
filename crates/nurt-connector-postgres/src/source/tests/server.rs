@@ -41,7 +41,9 @@ async fn a_catalog_past_the_limit_is_refused() {
     assert_eq!(error.code(), Some(LIMIT_EXCEEDED), "{error}");
     let message = error.to_string();
     assert!(
-        message.contains('3') && message.contains('2') && message.contains("schemas"),
+        message.contains("3 tables")
+            && message.contains("the 2 streams")
+            && message.contains("schemas"),
         "{message}"
     );
     database.schema("empty").await;
