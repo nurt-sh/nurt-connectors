@@ -7,7 +7,6 @@
 
 mod commit;
 mod identities;
-mod names;
 pub(super) mod owners;
 mod publications;
 mod retired;

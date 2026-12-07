@@ -27,12 +27,11 @@ mod tests;
 
 use nurt_connector::PipelineId;
 use nurt_connector::prelude::*;
-use nurt_connector::sqlgen::{Identity, SqlPlanner, SqlValue};
+use nurt_connector::sqlgen::{CATALOG_GENERATIONS, CATALOG_OWNERS, Identity, SqlPlanner, SqlValue};
 use tokio_postgres::Client;
 
 use super::super::database::{Flight, Tx, answered_simply, query, simple, text};
 use super::super::dialect::Postgres;
-use super::names::{GENERATIONS, OWNERS};
 use super::retired::retire;
 use super::{begin, pipeline_lock, schema_lock};
 use crate::connect::{LOCK_TIMEOUT, Statements, failed};
@@ -91,11 +90,16 @@ pub(super) async fn identify(
     reading.run_kept(schema_lock(schema));
     let lacking = reading.query(unidentified);
     let listed = reading.query(unretired);
-    let read = [OWNERS, GENERATIONS].map(|table| reading.query(planner.resolves(table)));
+    let read =
+        [CATALOG_OWNERS, CATALOG_GENERATIONS].map(|table| reading.query(planner.resolves(table)));
     let mut answers = reading.send(&tx).await?;
     let (lacking, listed) = (answers.rows(lacking), answers.rows(listed));
     let mut stands = [false; 2];
-    for ((table, place), stand) in [OWNERS, GENERATIONS].into_iter().zip(read).zip(&mut stands) {
+    for ((table, place), stand) in [CATALOG_OWNERS, CATALOG_GENERATIONS]
+        .into_iter()
+        .zip(read)
+        .zip(&mut stands)
+    {
         let resolved = answers.rows(place);
         planner.exact(table, &resolved)?;
         *stand = !resolved.is_empty();
