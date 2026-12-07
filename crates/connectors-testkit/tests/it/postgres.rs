@@ -158,7 +158,7 @@ async fn a_grantee_holds_only_what_it_is_granted() {
     let client = connect_plain(&grantee).await;
     let refused = client.query("SELECT * FROM kept", &[]).await.unwrap_err();
     assert_eq!(refused.code(), Some(&SqlState::INSUFFICIENT_PRIVILEGE));
-    assert!(connectors_testkit::said(&refused).starts_with("42501: "));
+    assert!(database.said(&refused).starts_with("42501: "));
     let refused = client.batch_execute("CREATE TABLE t ()").await.unwrap_err();
     assert_eq!(refused.code(), Some(&SqlState::INSUFFICIENT_PRIVILEGE));
     database
@@ -192,6 +192,50 @@ async fn a_schema_is_its_databases_roles() {
         .unwrap()
         .get(0);
     assert_eq!(owner.trim_matches('"'), database.user);
+}
+
+/// What `database`'s [`Database::execute`] of `statement`, which the server refuses, panics with.
+async fn refusal(database: &Database, statement: String) -> String {
+    let database = database.clone();
+    let ran = tokio::spawn(async move { database.execute(&statement).await }).await;
+    let panic = ran
+        .expect_err("the server refuses the statement")
+        .into_panic();
+    *panic.downcast::<String>().expect("the panic says why")
+}
+
+/// A statement a test runs that the server refuses says why, its `SQLSTATE` and what is left of
+/// the statement and the server's message once each of the database's secrets, and each name and
+/// literal the statement quotes, are left out: the database's name, its role and password, and a
+/// password the statement plants.
+#[tokio::test]
+async fn a_refused_statement_names_no_secret() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let planted = "canary-planted-6f1d";
+    let (name, user, password) = (&database.name, &database.user, &database.password);
+    let cast = format!("SELECT '{planted} {user} {password}'::text::integer");
+    let named = format!("SELECT * FROM \"{name}\"");
+    let refused = [
+        (refusal(&database, cast).await, "22P02"),
+        (refusal(&database, named).await, "42P01"),
+    ];
+    for (said, sqlstate) in refused {
+        assert!(said.contains(sqlstate), "{said}");
+        for secret in [planted, name.as_str(), user.as_str(), password.as_str()] {
+            assert!(!said.contains(secret), "{said}");
+        }
+    }
+    let admin = database.admin().await;
+    let refused = admin
+        .batch_execute(&format!("SELECT '{password}'::text::integer"))
+        .await
+        .expect_err("the server refuses the cast");
+    let said = database.said(&refused);
+    assert!(said.starts_with("22P02: "), "{said}");
+    assert!(!said.contains(password.as_str()), "{said}");
 }
 
 #[tokio::test]

@@ -17,7 +17,7 @@ pub use self::certificates::ClientCertificate;
 pub(crate) use self::container::Purpose;
 use self::container::{Container, as_asked, find_runtime, requested_major, start};
 use self::dropping::Dropping;
-use self::error::{SetupError, quoted, told};
+use self::error::{SetupError, left_out, quoted, told};
 use self::target::{Credentials, Target, attached, connect};
 pub use self::{
     error::Refused,
@@ -381,13 +381,39 @@ impl Database {
     ///
     /// # Panics
     ///
-    /// Where the server cannot be reached, and where it refuses a statement, with the statements
-    /// and what the server said, as [`said`] words it.
+    /// Where the server cannot be reached, and where it refuses a statement, as
+    /// [`refused`](Self::refused) words it.
     pub async fn execute(&self, statements: &str) {
         let admin = self.admin().await;
         if let Err(error) = admin.batch_execute(statements).await {
-            panic!("{statements}: {}", said(&error));
+            panic!("{}", self.refused(statements, &error));
         }
+    }
+
+    /// What the server said of `error`, its `SQLSTATE` and message, or, where it did not answer,
+    /// the client's words and their causes, with this database's secrets left out: the server's
+    /// host, port, superuser and password, the database's name, and its role and the role's
+    /// password, and so each role a test names after the database.
+    pub fn said(&self, error: &tokio_postgres::Error) -> String {
+        told(error, &self.parts())
+    }
+
+    /// What a test shows of `statements`, which the server refused with `error`: the statements
+    /// and what the server said, as [`said`](Self::said) words it, with each name and literal the
+    /// statements quote also left out, as a password a statement sets is.
+    pub fn refused(&self, statements: &str, error: &tokio_postgres::Error) -> String {
+        let mut parts = self.parts();
+        parts.extend(quoted(statements));
+        let shown = left_out(statements.to_owned(), &parts);
+        format!("{shown}: {}", told(error, &parts))
+    }
+
+    /// What names this database and its secrets: the server's host, port, superuser and password,
+    /// the database's name, and its role and the role's password.
+    fn parts(&self) -> Vec<String> {
+        let mut parts = self.dropping.target.parts(&self.name);
+        parts.extend([self.user.clone(), self.password.clone()]);
+        parts
     }
 
     /// Makes the schema `name`, owned by this database's role, which may then create in it.
@@ -440,12 +466,6 @@ impl Database {
             ..self.clone()
         }
     }
-}
-
-/// What the server said of `error`, its `SQLSTATE` and message, or, where it did not answer, the
-/// client's words and their causes: what a test shows of a statement that failed.
-pub fn said(error: &tokio_postgres::Error) -> String {
-    told(error, &[])
 }
 
 /// `name` as one quoted identifier.

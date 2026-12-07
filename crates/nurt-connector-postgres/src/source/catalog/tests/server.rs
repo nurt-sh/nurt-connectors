@@ -6,7 +6,7 @@ mod probes;
 
 use std::fs;
 
-use connectors_testkit::{Database, Postgres, said};
+use connectors_testkit::{Database, Postgres};
 use nurt_connector::limits::MAX_CATALOG_STREAMS;
 use nurt_connector::{ConnectorError, ConnectorErrorKind, LogicalType, StreamName};
 use serde_json::{Value, json};
@@ -57,7 +57,7 @@ async fn owned(database: &Database, sql: &str) {
         .await
         .batch_execute(sql)
         .await
-        .unwrap_or_else(|error| panic!("{sql}: {}", said(&error)));
+        .unwrap_or_else(|error| panic!("{}", database.refused(sql, &error)));
 }
 
 /// Each table's schema and name, in the order found.
