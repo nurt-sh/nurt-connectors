@@ -542,6 +542,51 @@ async fn at_repeatable_read_a_clear_would_empty_a_flush_that_committed_after_its
     }
 }
 
+#[tokio::test]
+async fn an_appends_deciding_read_finds_a_flush_of_its_own_segment_that_landed_after_its_read() {
+    let Some(server) = Server::shared().await else {
+        return;
+    };
+    let table = TableRef {
+        merge: None,
+        ..merged()
+    };
+    let database = server.database().await;
+    let destination = destination(&database).await;
+    let mut opened = destination.open(&context(PIPELINE)).await.expect("an open");
+    created(&database, &mut opened.session, &table).await;
+    stage(&mut opened.session, &table, 1, rows(&[1, 2], "first", 1)).await;
+    let planner = SqlPlanner::try_new(Postgres::default()).expect("a planner");
+    let mut client = connect_server::connected(&database).await;
+    let kept = Statements::default();
+    let tx = Tx::new(client.transaction().await.expect("a transaction"), &kept);
+    let segments = SegmentSet::from_iter([SegmentId(1)]);
+    let clear = clear_of(&tx, &planner, &opened, &segments).await;
+    assert_eq!(answered(&tx, &clear.others).await, 0);
+    // A flush of the commit's own segment lands once the commit has read its records: the
+    // catalog records no other segment, and the records of the commit's name more rows.
+    stage(&mut opened.session, &table, 1, rows(&[3, 4], "late", 1)).await;
+    let lock = clear.lock.as_ref().expect("a lock");
+    run(&tx, lock).await.expect("the lock is granted");
+    // Whether another segment is recorded, read again, would empty the late rows unchecked.
+    assert_eq!(answered(&tx, &clear.others).await, 0);
+    let decided = answered(&tx, &clear.deciding).await;
+    assert_eq!(decided, 1, "the read under the lock deletes");
+    assert!(!clear.empties(decided).expect("an answer"));
+    // The delete removes the late rows too, which the commit did not read: refused.
+    let [removal] = &clear.delete[..] else {
+        panic!(
+            "one delete, of the table's one generation: {:?}",
+            clear.delete
+        );
+    };
+    let removed = run(&tx, &removal.statement).await.expect("the delete runs");
+    assert_eq!(removed, 4);
+    let refused = clear.removed(removal, removed).expect_err("refused");
+    assert_eq!(refused.kind(), ConnectorErrorKind::Internal, "{refused}");
+    tx.rollback().await.expect("the clear rolls back");
+}
+
 /// The lines `EXPLAIN ANALYZE` prints of `deciding` in `tx`, run without timing.
 async fn analyzed(tx: &Tx<'_>, deciding: &Statement) -> Vec<String> {
     let explain = Statement {
