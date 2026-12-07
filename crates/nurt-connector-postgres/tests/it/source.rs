@@ -210,7 +210,7 @@ async fn check_passes_where_reading_can() {
         .execute("ALTER TABLE other ADD COLUMN j integer")
         .await;
     let error = source.check().await.expect_err("a column added since");
-    assert_eq!(error.kind(), ConnectorErrorKind::Transient, "{error}");
+    assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
     assert_eq!(error.code(), Some("stream_changed"), "{error}");
     assert!(
         error.to_string().contains("\"public\".\"other\""),
@@ -223,15 +223,18 @@ async fn check_fails_where_the_role_lost_select() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
-    let database = reader(postgres).await;
-    let role = &database.user;
+    // The tables are the superuser's, and the source reads them as a grantee, which owns none.
+    let database = postgres.database().await;
+    let grantee = database.grantee().await;
+    let role = &grantee.user;
     database
         .execute(&format!(
-            "CREATE SCHEMA sales; GRANT USAGE ON SCHEMA sales TO \"{role}\"; \
+            "CREATE TABLE other (i integer); GRANT SELECT ON other TO \"{role}\"; \
+             CREATE SCHEMA sales; GRANT USAGE ON SCHEMA sales TO \"{role}\"; \
              CREATE TABLE sales.orders (id integer); GRANT SELECT ON sales.orders TO \"{role}\""
         ))
         .await;
-    let source = connected(&database, json!({})).await;
+    let source = connected(&grantee, json!({})).await;
     database
         .execute(&format!("REVOKE SELECT ON other FROM \"{role}\""))
         .await;
@@ -267,6 +270,65 @@ async fn check_fails_where_the_role_lost_select() {
     source.check().await.expect("the grant is back");
 }
 
+/// A relation a read could no longer read whole fails `check`: one row-level security came to
+/// bind, or a view whose query the role may no longer run, as `permission_denied`; and a
+/// materialized view emptied, or a table made a partition, as `stream_changed`.
+#[tokio::test]
+async fn check_fails_where_a_read_could_no_longer_read_whole() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let owner = postgres.database().await;
+    let grantee = owner.grantee().await;
+    let role = &grantee.user;
+    owner
+        .execute(&format!(
+            "CREATE TABLE secret (owner_name text); \
+             CREATE TABLE base (i integer); \
+             CREATE VIEW seen AS SELECT i FROM base; \
+             CREATE MATERIALIZED VIEW filled AS SELECT 1 AS i; \
+             CREATE TABLE measured (at integer) PARTITION BY RANGE (at); \
+             CREATE TABLE loose (at integer); \
+             GRANT SELECT ON secret, seen, filled, loose TO \"{role}\""
+        ))
+        .await;
+    let keeper = format!("{}_keeper", owner.name);
+    for (change, code, said) in [
+        (
+            "ALTER TABLE secret ENABLE ROW LEVEL SECURITY".to_owned(),
+            "permission_denied",
+            "row-level security",
+        ),
+        (
+            format!("CREATE ROLE \"{keeper}\"; ALTER VIEW seen OWNER TO \"{keeper}\""),
+            "permission_denied",
+            "\"public\".\"seen\"",
+        ),
+        (
+            "REFRESH MATERIALIZED VIEW filled WITH NO DATA".to_owned(),
+            "stream_changed",
+            "holds no data",
+        ),
+        (
+            "ALTER TABLE measured ATTACH PARTITION loose FOR VALUES FROM (0) TO (10)".to_owned(),
+            "stream_changed",
+            "partition",
+        ),
+    ] {
+        let source = connected(&grantee, json!({})).await;
+        source.check().await.expect("a check of what stands");
+        owner.execute(&change).await;
+        let error = source.check().await.expect_err(&change);
+        assert_eq!(
+            error.kind(),
+            ConnectorErrorKind::Config,
+            "{change}: {error}"
+        );
+        assert_eq!(error.code(), Some(code), "{change}: {error}");
+        assert!(error.to_string().contains(said), "{change}: {error}");
+    }
+}
+
 /// A table dropped, renamed or retyped since the source connected fails `check` as
 /// `stream_changed`, which a new attempt discovers again; so does a cursor made nullable.
 #[tokio::test]
@@ -274,11 +336,18 @@ async fn check_fails_where_a_table_changed() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
-    for change in [
-        "DROP TABLE other",
-        "ALTER TABLE other RENAME TO moved",
-        "ALTER TABLE other ALTER COLUMN i TYPE bigint",
-        "ALTER TABLE kept DROP CONSTRAINT kept_pkey",
+    for (change, said) in [
+        ("DROP TABLE other", "it is gone"),
+        ("ALTER TABLE other RENAME TO moved", "it was renamed"),
+        ("ALTER SCHEMA public RENAME TO moved", "it was renamed"),
+        (
+            "ALTER TABLE other ALTER COLUMN i TYPE bigint",
+            "\"public\".\"other\"",
+        ),
+        (
+            "ALTER TABLE kept DROP CONSTRAINT kept_pkey",
+            "\"public\".\"kept\"",
+        ),
     ] {
         let database = reader(postgres).await;
         let source = connected(&database, json!({})).await;
@@ -286,10 +355,13 @@ async fn check_fails_where_a_table_changed() {
         let error = source.check().await.expect_err(change);
         assert_eq!(
             error.kind(),
-            ConnectorErrorKind::Transient,
+            ConnectorErrorKind::Config,
             "{change}: {error}"
         );
         assert_eq!(error.code(), Some("stream_changed"), "{change}: {error}");
+        let message = error.to_string();
+        assert!(message.contains(said), "{change}: {message}");
+        assert!(message.contains("connect the source again"), "{message}");
     }
     let database = reader(postgres).await;
     let settings = json!({"tables": {"public": {"kept": {"cursor": "at"}}}});

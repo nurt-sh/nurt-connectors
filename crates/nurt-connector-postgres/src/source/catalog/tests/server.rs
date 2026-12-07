@@ -1,6 +1,8 @@
 //! Discovery against a server, the testkit's, which these skip where none can run: each test
 //! makes a database of its own, whose role holds `CONNECT`, and `USAGE` and `CREATE` on `public`.
 
+mod left_out;
+
 use std::fs;
 
 use connectors_testkit::{Database, Postgres, said};
@@ -550,7 +552,7 @@ fn probed(schema: &str, name: &str, column: &str) -> Table {
 /// again, and a schema the role may not use is as the server refuses it.
 #[tokio::test]
 async fn an_ordering_refused_otherwise_says_why() {
-    use ConnectorErrorKind::{Config, Transient};
+    use ConnectorErrorKind::Config;
     let Some((_, database)) = database().await else {
         return;
     };
@@ -564,8 +566,8 @@ async fn an_ordering_refused_otherwise_says_why() {
     let dialer = Dialer::new(&config.connection).expect("a dialer");
     let mut client = dialer.dial(&purpose()).await.expect("a session");
     for (schema, name, column, kind, code) in [
-        ("public", "gone", "c", Transient, STREAM_CHANGED),
-        ("public", "t", "gone", Transient, STREAM_CHANGED),
+        ("public", "gone", "c", Config, STREAM_CHANGED),
+        ("public", "t", "gone", Config, STREAM_CHANGED),
         ("closed", "t", "c", Config, "permission_denied"),
     ] {
         let tx = snapshot(&mut client).await.expect("a snapshot");
@@ -573,6 +575,12 @@ async fn an_ordering_refused_otherwise_says_why() {
             .await
             .expect_err("a refused ordering");
         assert_eq!((error.kind(), error.code()), (kind, Some(code)), "{error}");
+        let said = if code == STREAM_CHANGED {
+            "it, or a column it reads, is gone"
+        } else {
+            "permission denied for schema"
+        };
+        assert!(error.to_string().contains(said), "{error}");
     }
 }
 

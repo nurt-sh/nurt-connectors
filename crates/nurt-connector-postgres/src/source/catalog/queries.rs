@@ -12,31 +12,33 @@ pub(super) const SCHEMAS: &str = "\
     LEFT JOIN pg_catalog.pg_namespace n ON n.nspname = s.name \
     ORDER BY s.place";
 
-/// The tables, partitioned tables, views and materialized views the role may read, of the
-/// schemas `$1` names, or of every schema but the system's where it is null: their oid, schema,
-/// name and `relkind`, by schema and then name, as their bytes order them.
+/// The tables, partitioned tables, views and materialized views of the schemas `$1` names, or of
+/// every schema but the system's where it is null, by schema and then name, as their bytes order
+/// them.
 ///
-/// A partition is read with its partitioned table, and is left out.
+/// Each row holds the relation's oid, schema, name and `relkind`, then whether the role may use
+/// its schema and select from it, whether row-level security binds the role on it, whether it is
+/// a partition, and whether it holds data, as a materialized view never refreshed does not:
+/// discovery leaves out each relation a read could not read whole.
 pub(super) const RELATIONS: &str = "\
     SELECT c.oid, n.nspname::pg_catalog.text, c.relname::pg_catalog.text, \
-        c.relkind::pg_catalog.text \
+        c.relkind::pg_catalog.text, pg_catalog.has_schema_privilege(n.oid, 'USAGE'), \
+        pg_catalog.has_table_privilege(c.oid, 'SELECT'), pg_catalog.row_security_active(c.oid), \
+        c.relispartition, c.relispopulated \
     FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-    WHERE c.relkind IN ('r', 'p', 'v', 'm') AND NOT c.relispartition \
+    WHERE c.relkind IN ('r', 'p', 'v', 'm') \
         AND CASE WHEN $1::pg_catalog.text[] IS NULL \
             THEN n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' \
             ELSE n.nspname = ANY ($1::pg_catalog.text[]) END \
-        AND pg_catalog.has_schema_privilege(n.oid, 'USAGE') \
-        AND pg_catalog.has_table_privilege(c.oid, 'SELECT') \
     ORDER BY n.nspname COLLATE \"C\", c.relname COLLATE \"C\"";
 
-/// Each relation of `$1`, in its order, as it stands: its oid, schema, name and `relkind`, as
-/// [`RELATIONS`] reads them, then whether it exists, and whether the role may use its schema and
-/// select from it.
+/// Each relation of `$1`, in its order, as it stands: the columns of [`RELATIONS`], then whether
+/// it still exists, where the others are null.
 pub(super) const STANDING: &str = "\
     SELECT h.oid, n.nspname::pg_catalog.text, c.relname::pg_catalog.text, \
-        c.relkind::pg_catalog.text, c.oid IS NOT NULL, \
-        COALESCE(pg_catalog.has_schema_privilege(n.oid, 'USAGE'), false), \
-        COALESCE(pg_catalog.has_table_privilege(c.oid, 'SELECT'), false) \
+        c.relkind::pg_catalog.text, pg_catalog.has_schema_privilege(n.oid, 'USAGE'), \
+        pg_catalog.has_table_privilege(c.oid, 'SELECT'), pg_catalog.row_security_active(c.oid), \
+        c.relispartition, c.relispopulated, c.oid IS NOT NULL \
     FROM pg_catalog.unnest($1::pg_catalog.oid[]) WITH ORDINALITY AS h(oid, place) \
     LEFT JOIN pg_catalog.pg_class c ON c.oid = h.oid \
     LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \

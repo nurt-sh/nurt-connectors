@@ -1,24 +1,31 @@
 //! Discovery: the tables of a database a source reads, each with its columns, its key and the
 //! settings its configuration gives it, all read from the system's catalog in one snapshot.
 //!
-//! A table is found where the role may select from it and use its schema, in the schemas the
-//! configuration names, or in every schema but the system's. Each entry of the configuration's
-//! `tables` must find its table, and each column an entry names must be one of its table's.
+//! A table is found where a read can read it whole, in the schemas the configuration names, or
+//! in every schema but the system's: the role may use its schema and select from it, row-level
+//! security does not bind the role on it, it holds data, and, a view, the role may run its query.
+//! A partition is read with its partitioned table, and a name the engine keeps is left out. Each
+//! entry of the configuration's `tables` must find its table, and each column an entry names must
+//! be one of its table's.
 
 mod queries;
+mod relations;
+mod standing;
 #[cfg(test)]
 pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 
 use nurt_connector::text::shown;
-use nurt_connector::{COLUMN_MISSING, ConnectorError, ConnectorErrorKind, Result, StreamName};
+use nurt_connector::{COLUMN_MISSING, ConnectorError, Result, StreamName};
 use tokio_postgres::error::SqlState;
-use tokio_postgres::{Client, GenericClient, IsolationLevel, Row, Transaction};
+use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
 
 use super::{PostgresSourceConfig, TableConfig};
 use crate::connect::{PERMISSION_DENIED, SCHEMA_MISSING, failed, quoted};
 use crate::types::{CatalogColumn, LIMIT_EXCEEDED, Reading, Tree, reading};
+use relations::{LeftOut, Relation, viewable};
+pub(crate) use standing::holds;
 
 /// The code of a table the configuration's `tables` names that discovery did not find.
 pub(crate) const TABLE_MISSING: &str = "table_missing";
@@ -28,8 +35,8 @@ pub(crate) const CURSOR_NULLABLE: &str = "cursor_nullable";
 pub(crate) const CURSOR_UNORDERED: &str = "cursor_unordered";
 /// The code of a table whose name no stream can take.
 pub(crate) const STREAM_NAME_INVALID: &str = "stream_name_invalid";
-/// The code of a table that changed since the source connected, which a new attempt discovers
-/// again.
+/// The code of a table that changed since the source connected: the source reads it as it was
+/// then, until it is connected again.
 pub(crate) const STREAM_CHANGED: &str = "stream_changed";
 
 /// The most bytes of a table's name an error shows.
@@ -70,14 +77,6 @@ pub(crate) struct Table {
     pub cursor: Option<usize>,
 }
 
-/// A relation as the catalog names it.
-struct Relation {
-    oid: u32,
-    schema: String,
-    name: String,
-    kind: TableKind,
-}
-
 /// A column of a relation, as the catalog states it.
 #[derive(Debug)]
 pub(crate) struct Attribute {
@@ -102,8 +101,9 @@ pub(crate) async fn snapshot(client: &mut Client) -> Result<Transaction<'_>> {
 
 /// The tables `config` has the source read, by schema and then name as their bytes order them,
 /// read in `tx`, or a `Config` error naming what of `config` the catalog refuses: a schema that is
-/// missing or not the role's to use, a `tables` entry that finds no table, or a column it names
-/// that is missing, or a cursor that may hold nulls or is of a type Postgres does not order.
+/// missing or not the role's to use, a `tables` entry that finds no table or one discovery leaves
+/// out, saying why, or a column it names that is missing, or a cursor that may hold nulls or is
+/// of a type Postgres does not order.
 ///
 /// More tables than `most`, the streams a catalog holds, are refused as `limit_exceeded`.
 pub(crate) async fn discover(
@@ -118,17 +118,37 @@ pub(crate) async fn discover(
         .query(queries::RELATIONS, &[&config.schemas])
         .await
         .map_err(failed("discovering the tables"))?;
-    let relations: Vec<Relation> = rows.iter().map(relation).collect();
+    let mut relations = rows
+        .iter()
+        .map(relations::relation)
+        .collect::<Result<Vec<Relation>>>()?;
+    for relation in &mut relations {
+        if relation.left_out.is_none()
+            && relation.kind == TableKind::View
+            && !viewable(tx, &relation.schema, &relation.name).await?
+        {
+            relation.left_out = Some(LeftOut::View);
+        }
+    }
     for (schema, tables) in &config.tables {
         for name in tables.keys() {
             let found = relations
                 .iter()
-                .any(|relation| relation.schema == *schema && relation.name == *name);
-            if !found {
-                return Err(missing(schema, name));
-            }
+                .find(|relation| relation.schema == *schema && relation.name == *name);
+            let why = match found {
+                None => {
+                    "it does not exist, or is no table, partitioned table, view or materialized \
+                     view of a schema discovery reads"
+                }
+                Some(relation) => match relation.left_out {
+                    Some(left_out) => left_out.why(),
+                    None => continue,
+                },
+            };
+            return Err(missing(schema, name, why));
         }
     }
+    relations.retain(|relation| relation.left_out.is_none());
     if relations.len() > most {
         return Err(ConnectorError::config(format!(
             "the role may read {} tables, over the {most} streams a catalog holds: list the \
@@ -163,22 +183,6 @@ async fn usable(tx: &Transaction<'_>, schemas: &[String]) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// The relation `row` names in its first columns: oid, schema, name and `relkind`.
-fn relation(row: &Row) -> Relation {
-    let kind: String = row.get(3);
-    Relation {
-        oid: row.get(0),
-        schema: row.get(1),
-        name: row.get(2),
-        kind: match kind.as_str() {
-            "p" => TableKind::Partitioned,
-            "v" => TableKind::View,
-            "m" => TableKind::Materialized,
-            _ => TableKind::Table,
-        },
-    }
 }
 
 /// The columns of the relations `tables` names, by relation and then in each relation's order,
@@ -252,6 +256,7 @@ fn table(
         schema,
         name,
         kind,
+        left_out: _,
     } = relation;
     let stream = StreamName::with_namespace(&schema, &name).map_err(|error| {
         ConnectorError::config(format!(
@@ -349,59 +354,17 @@ async fn ordered(tx: &Transaction<'_>, table: &Table, cursor: usize) -> Result<(
     match error.code() {
         Some(code) if *code == SqlState::UNDEFINED_FUNCTION => {
             Err(ConnectorError::config(format!(
-                "the cursor {} of {named} is of a type Postgres does not order: name a column of a \
-             type with a default btree ordering",
+                "the cursor {} of {named} is of a type Postgres does not order: name a column of \
+                 a type with a default btree ordering",
                 shown(&column, NAME_BYTES),
             ))
             .with_code(CURSOR_UNORDERED))
         }
         Some(code) if *code == SqlState::UNDEFINED_TABLE || *code == SqlState::UNDEFINED_COLUMN => {
-            Err(changed(&named))
+            Err(changed(&named, "it, or a column it reads, is gone"))
         }
         _ => Err(failed("ordering by the cursor")(error)),
     }
-}
-
-/// Refuses what of `held`, the tables a source found as it connected, no longer stands as it found
-/// it: a table that is gone or changed, as `stream_changed`, which a new attempt discovers again,
-/// or one the role may no longer read, as `permission_denied`, naming the grant.
-pub(crate) async fn holds(
-    tx: &Transaction<'_>,
-    held: &[&Table],
-    settings: &BTreeMap<String, BTreeMap<String, TableConfig>>,
-) -> Result<()> {
-    let oids: Vec<u32> = held.iter().map(|table| table.oid).collect();
-    let rows = tx
-        .query(queries::STANDING, &[&oids])
-        .await
-        .map_err(failed("reading the tables"))?;
-    let mut relations = Vec::with_capacity(rows.len());
-    for (table, row) in held.iter().zip(&rows) {
-        let named = named(&table.schema, &table.name);
-        if !row.get::<_, bool>(4) {
-            return Err(changed(&named));
-        }
-        if !row.get::<_, bool>(5) {
-            let schema = shown(quoted(&table.schema), NAME_BYTES);
-            return Err(denied(format!(
-                "the role may no longer use the schema of {named}: GRANT USAGE ON SCHEMA {schema} \
-                 to it"
-            )));
-        }
-        if !row.get::<_, bool>(6) {
-            return Err(denied(format!(
-                "the role may no longer select from {named}: GRANT SELECT ON TABLE {named} to it"
-            )));
-        }
-        relations.push(relation(row));
-    }
-    let standing = described(tx, relations, settings).await?;
-    for (table, now) in held.iter().zip(&standing) {
-        if *table != now {
-            return Err(changed(&named(&table.schema, &table.name)));
-        }
-    }
-    Ok(())
 }
 
 /// `schema` and `name` as SQL names the table: each a quoted identifier.
@@ -409,12 +372,10 @@ fn named(schema: &str, name: &str) -> String {
     shown(format!("{}.{}", quoted(schema), quoted(name)), NAME_BYTES)
 }
 
-/// The refusal of a `tables` entry, `schema` and `name`, that finds no table.
-fn missing(schema: &str, name: &str) -> ConnectorError {
+/// The refusal of a `tables` entry, `schema` and `name`, that finds no stream, for `why`.
+fn missing(schema: &str, name: &str, why: &str) -> ConnectorError {
     ConnectorError::config(format!(
-        "the table {} that tables names is not one discovery found: it does not exist, is a \
-         partition, which its partitioned table is read with, lies in a schema schemas does not \
-         list, or the role may not select from it or use its schema",
+        "the table {} that tables names is no stream of the source's: {why}",
         named(schema, name)
     ))
     .with_code(TABLE_MISSING)
@@ -425,14 +386,14 @@ fn denied(message: String) -> ConnectorError {
     ConnectorError::config(message).with_code(PERMISSION_DENIED)
 }
 
-/// The refusal of `named`, a table that changed since the source read the catalog.
-fn changed(named: &str) -> ConnectorError {
-    ConnectorError::new(
-        ConnectorErrorKind::Transient,
-        format!(
-            "the table {named} changed since the source read the catalog: a new attempt reads it \
-             as it stands"
-        ),
-    )
+/// The refusal of `named`, a table that changed as `why` says since the source read the catalog.
+///
+/// The source reads each table as it was then, whatever attempt reads it, so it is a `Config`
+/// error: the source must be connected again, as a new run of its pipeline does.
+fn changed(named: &str, why: &str) -> ConnectorError {
+    ConnectorError::config(format!(
+        "the table {named} changed since the source connected: {why}; connect the source again, \
+         as a new run of its pipeline does, to read it as it stands"
+    ))
     .with_code(STREAM_CHANGED)
 }
