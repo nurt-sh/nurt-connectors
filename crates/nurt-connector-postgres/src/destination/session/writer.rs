@@ -7,9 +7,9 @@ mod tests;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 
-use arrow_array::RecordBatch;
 use bytes::{BufMut as _, Bytes, BytesMut};
 use futures_util::{Sink, SinkExt as _};
+use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{
     self, BulkStage, Column, Owned, SqlDialect as _, SqlPlanner, SqlValue, Statement,

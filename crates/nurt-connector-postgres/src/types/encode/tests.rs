@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
-use arrow_array::builder::{FixedSizeBinaryBuilder, StringDictionaryBuilder};
-use arrow_array::types::{ArrowDictionaryKeyType, Int8Type};
-use arrow_array::{
+use bytes::BytesMut;
+use nurt_connector::arrow_array::builder::{FixedSizeBinaryBuilder, StringDictionaryBuilder};
+use nurt_connector::arrow_array::types::{ArrowDictionaryKeyType, Int8Type};
+use nurt_connector::arrow_array::{
     ArrayRef, BinaryArray, BinaryViewArray, BooleanArray, Date32Array, Date64Array,
     Decimal128Array, Decimal256Array, DictionaryArray, DurationMicrosecondArray,
     FixedSizeBinaryArray, Float32Array, Float64Array, Int8Array, Int16Array, Int32Array,
@@ -11,9 +12,8 @@ use arrow_array::{
     Time64NanosecondArray, TimestampMicrosecondArray, TimestampMillisecondArray,
     TimestampNanosecondArray, TimestampSecondArray, new_empty_array,
 };
-use arrow_buffer::{ArrowNativeType as _, i256};
-use arrow_schema::{DataType, Field, Schema};
-use bytes::BytesMut;
+use nurt_connector::arrow_buffer::{ArrowNativeType as _, i256};
+use nurt_connector::arrow_schema::{DataType, Field, Schema};
 use nurt_connector::{ConnectorError, ConnectorErrorKind, DecimalType, LogicalType, TimeUnit};
 
 use super::values::length;
@@ -1046,7 +1046,7 @@ fn keyed<K: ArrowDictionaryKeyType>(keys: Vec<Option<usize>>, values: &ArrayRef)
 
 #[test]
 fn a_dictionary_of_any_key_type_is_read() {
-    use arrow_array::types::{
+    use nurt_connector::arrow_array::types::{
         Int16Type, Int32Type, Int64Type, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
     };
     let values: ArrayRef = Arc::new(StringArray::from(vec!["x", "y"]));

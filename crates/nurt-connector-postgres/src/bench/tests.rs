@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray};
+use nurt_connector::arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray};
 
 use super::copy;
 use crate::types::{COPY_HEADER, COPY_TRAILER};

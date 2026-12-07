@@ -4,11 +4,11 @@
 use std::fs;
 use std::time::Duration;
 
-use arrow_array::RecordBatch;
-use arrow_array::cast::AsArray as _;
-use arrow_array::types::Int64Type;
-use arrow_schema::{DataType, TimeUnit as ArrowTimeUnit};
 use connectors_testkit::{Database, Postgres as Server};
+use nurt_connector::arrow_array::RecordBatch;
+use nurt_connector::arrow_array::cast::AsArray as _;
+use nurt_connector::arrow_array::types::Int64Type;
+use nurt_connector::arrow_schema::{DataType, TimeUnit as ArrowTimeUnit};
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::SqlPlanner;
 use nurt_connector::{

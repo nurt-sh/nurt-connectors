@@ -1106,9 +1106,6 @@ dependencies = [
 name = "nurt-connector-postgres"
 version = "0.0.0"
 dependencies = [
- "arrow-array",
- "arrow-buffer",
- "arrow-schema",
  "bytes",
  "futures-util",
  "nurt-connector",
@@ -1131,7 +1128,6 @@ dependencies = [
 name = "nurt-connectors-fuzz"
 version = "0.0.0"
 dependencies = [
- "arrow-array",
  "bytes",
  "libfuzzer-sys",
  "nurt-connector-postgres",

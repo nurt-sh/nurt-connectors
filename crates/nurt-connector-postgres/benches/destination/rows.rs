@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use arrow_array::{
+use nurt_connector::arrow_array::{
     ArrayRef, BinaryArray, Int8Array, Int64Array, RecordBatch, TimestampMicrosecondArray,
 };
 use nurt_connector::{

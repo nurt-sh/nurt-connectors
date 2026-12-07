@@ -5,11 +5,11 @@
 
 use std::sync::Arc;
 
-use arrow_array::{
+use connectors_testkit::Postgres;
+use nurt_connector::arrow_array::{
     BinaryArray, BooleanArray, Int8Array, Int64Array, RecordBatch, StringArray,
     TimestampMicrosecondArray,
 };
-use connectors_testkit::Postgres;
 use nurt_connector::{
     ChangeColumns, ChangeOp, ChildTable, ConnectorErrorKind, Deletion, GenerationId,
     HistoryColumns, LogicalType, MergeKey, RootKey, TableRef, TimeUnit,

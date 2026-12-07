@@ -1,20 +1,20 @@
 //! The Arrow arrays a column's values arrive in, each read as one Rust type whatever its
 //! width: integers, floats, times and instants, text, bytes, decimals and dictionary keys.
 
-use arrow_array::cast::AsArray as _;
-use arrow_array::types::{
+use nurt_connector::DecimalType;
+use nurt_connector::arrow_array::cast::AsArray as _;
+use nurt_connector::arrow_array::types::{
     Int8Type, Int16Type, Int32Type, Int64Type, Time32MillisecondType, Time32SecondType,
     Time64MicrosecondType, Time64NanosecondType, TimestampMicrosecondType,
     TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType, UInt8Type, UInt16Type,
     UInt32Type, UInt64Type,
 };
-use arrow_array::{
+use nurt_connector::arrow_array::{
     Array, BinaryArray, BinaryViewArray, FixedSizeBinaryArray, LargeBinaryArray, LargeStringArray,
     StringArray, StringViewArray,
 };
-use arrow_buffer::{ScalarBuffer, i256};
-use arrow_schema::{DataType, TimeUnit};
-use nurt_connector::DecimalType;
+use nurt_connector::arrow_buffer::{ScalarBuffer, i256};
+use nurt_connector::arrow_schema::{DataType, TimeUnit};
 
 use super::Refusal;
 use crate::types::Native;

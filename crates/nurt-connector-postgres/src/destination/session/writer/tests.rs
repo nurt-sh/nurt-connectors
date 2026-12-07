@@ -5,13 +5,13 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use arrow_array::types::Int32Type;
-use arrow_array::{
-    ArrayRef, BinaryArray, Date32Array, DictionaryArray, Int64Array, RecordBatch, StringArray,
-};
-use arrow_schema::{Field, Schema};
 use bytes::{Bytes, BytesMut};
 use futures_util::Sink;
+use nurt_connector::arrow_array::types::Int32Type;
+use nurt_connector::arrow_array::{
+    ArrayRef, BinaryArray, Date32Array, DictionaryArray, Int64Array, RecordBatch, StringArray,
+};
+use nurt_connector::arrow_schema::{Field, Schema};
 use nurt_connector::sqlgen::{BulkStage, Column, SqlValue};
 use nurt_connector::{
     ChangeColumns, ConnectorError, ConnectorErrorKind, Deletion, MergeKey, SchemaVersion,

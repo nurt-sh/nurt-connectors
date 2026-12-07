@@ -5,8 +5,8 @@ mod warm;
 use std::sync::Arc;
 use std::time::Duration;
 
-use arrow_array::{ArrayRef, Int64Array, RecordBatch};
 use connectors_testkit::{Database, Postgres as Server};
+use nurt_connector::arrow_array::{ArrayRef, Int64Array, RecordBatch};
 use nurt_connector::prelude::*;
 use nurt_connector::{SchemaVersion, SegmentId, TablePath};
 use tokio::time;

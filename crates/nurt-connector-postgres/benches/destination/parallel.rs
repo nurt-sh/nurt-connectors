@@ -8,9 +8,9 @@
 
 use std::time::{Duration, Instant};
 
-use arrow_array::RecordBatch;
 use bytes::Bytes;
 use connectors_testkit::Database;
+use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::{Destination, DestinationWriter, Epoch, LogicalType, SegmentId, TableRef};
 use tokio::task::JoinSet;
 use tokio_postgres::Client;

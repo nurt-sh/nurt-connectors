@@ -8,6 +8,7 @@
 use std::time::Duration;
 
 use connectors_testkit::{Database, Postgres};
+use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::{
     CommitMeta, ConnectorError, GenerationId, LogicalType, OpenContext, PipelineId, Receipt,
     TableRef,
@@ -27,7 +28,7 @@ use super::{
 const ALONE: i64 = 10_000;
 
 /// A batch of [`ALONE`] ids and their names, from `first`.
-fn alone(first: i64) -> arrow_array::RecordBatch {
+fn alone(first: i64) -> RecordBatch {
     let ids: Vec<i64> = (first..first + ALONE).collect();
     named(&ids)
 }
@@ -199,7 +200,11 @@ async fn an_open_of_another_pipeline_while_a_commit_empties_and_a_flush_stages_w
     let other = connected(config(&stalled.database)).await;
     let pipeline = PipelineId::parse("other").expect("a pipeline id");
     let opened = time::timeout(PATIENCE, other.open(&OpenContext { pipeline })).await;
-    drop(opened.expect("the open waits for neither").expect("the other pipeline opens"));
+    drop(
+        opened
+            .expect("the open waits for neither")
+            .expect("the other pipeline opens"),
+    );
     end(&stalled.holder).await;
     let (_committing, committed) = ended(stalled.task).await;
     committed.expect("the commit lands");

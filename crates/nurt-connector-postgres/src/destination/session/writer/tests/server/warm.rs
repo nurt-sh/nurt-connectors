@@ -5,8 +5,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use arrow_array::{ArrayRef, Int32Array, RecordBatch};
 use connectors_testkit::{Database, Postgres as Server};
+use nurt_connector::arrow_array::{ArrayRef, Int32Array, RecordBatch};
 use nurt_connector::prelude::*;
 use nurt_connector::{Field, LogicalType, SegmentId, TableSchema};
 use tokio::time;

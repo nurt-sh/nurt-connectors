@@ -4,8 +4,10 @@
 
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, BinaryArray, Int8Array, Int64Array, RecordBatch, StringArray};
 use connectors_testkit::Postgres;
+use nurt_connector::arrow_array::{
+    ArrayRef, BinaryArray, Int8Array, Int64Array, RecordBatch, StringArray,
+};
 use nurt_connector::{
     ChangeColumns, ChangeOp, ConnectorErrorKind, Deletion, LogicalType, TableRef,
 };

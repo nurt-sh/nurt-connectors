@@ -7,8 +7,8 @@ use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::Arc;
 
-use arrow_array::RecordBatch;
 use nurt_certify::{ConnectorRef, Identity, Remote, Target};
+use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::testing::Probe;
 use nurt_connector::{
     BoxFuture, ConnectContext, ConnectorId, PublishedReader, PublishedRows, ReadBack, Result,

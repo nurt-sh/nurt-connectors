@@ -10,10 +10,10 @@ mod tests;
 use std::pin::pin;
 use std::sync::Arc;
 
-use arrow_array::RecordBatch;
-use arrow_schema::{Field, Schema, SchemaRef};
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _};
+use nurt_connector::arrow_array::RecordBatch;
+use nurt_connector::arrow_schema::{Field, Schema, SchemaRef};
 use nurt_connector::sqlgen::{Column, SqlDialect as _, SqlPlanner};
 use nurt_connector::{ConnectorError, ConnectorErrorKind, PublishedRows, Result};
 use tokio_postgres::IsolationLevel;

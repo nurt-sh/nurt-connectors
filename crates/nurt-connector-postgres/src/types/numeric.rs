@@ -6,8 +6,8 @@ mod tests;
 
 use std::error::Error;
 
-use arrow_buffer::i256;
 use bytes::{BufMut as _, BytesMut};
+use nurt_connector::arrow_buffer::i256;
 
 /// The sign of a numeric's binary form where it is negative.
 const NUMERIC_NEGATIVE: u16 = 0x4000;

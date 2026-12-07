@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
-use arrow_array::builder::FixedSizeBinaryBuilder;
-use arrow_array::{
+use bytes::{Bytes, BytesMut};
+use nurt_connector::arrow_array::builder::FixedSizeBinaryBuilder;
+use nurt_connector::arrow_array::{
     Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, Decimal256Array,
     Float32Array, Float64Array, Int16Array, Int32Array, Int64Array, RecordBatch, StringArray,
     Time64MicrosecondArray, TimestampMicrosecondArray,
 };
-use arrow_buffer::i256;
-use arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
-use bytes::{Bytes, BytesMut};
+use nurt_connector::arrow_buffer::i256;
+use nurt_connector::arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use nurt_connector::{ConnectorError, ConnectorErrorKind, LimitExceeded, LogicalType};
 use proptest::prelude::*;
 

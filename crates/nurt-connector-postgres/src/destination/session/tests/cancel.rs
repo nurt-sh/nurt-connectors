@@ -11,9 +11,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use arrow_array::{ArrayRef, Int64Array, RecordBatch};
 use bytes::Bytes;
 use connectors_testkit::{Database, Postgres as Server, Proxy};
+use nurt_connector::arrow_array::{ArrayRef, Int64Array, RecordBatch};
 use nurt_connector::prelude::*;
 use nurt_connector::{
     CommitKey, CommitMeta, Epoch, SegmentId, SegmentSet, StateChange, StateRecord,

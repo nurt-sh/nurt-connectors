@@ -8,7 +8,7 @@
 
 use bytes::Bytes;
 use libfuzzer_sys::fuzz_target;
-use nurt_connector_postgres::fuzzing::{Column, Decoder, bytes_held};
+use nurt_connector_postgres::fuzzing::{Column, Decoder, RecordBatch, bytes_held};
 
 /// The types of a column a byte draws from, as `format_type` prints them; the last is a numeric,
 /// whose parameters the next two bytes draw.
@@ -75,7 +75,7 @@ fn column(draw: &mut Draw<'_>) -> Option<Column> {
 
 /// Checks a batch as its buffers hold it, not as it claims to, and its values against the bytes
 /// a batch may hold.
-fn check(batch: &arrow_array::RecordBatch, rows: usize, bytes: usize) {
+fn check(batch: &RecordBatch, rows: usize, bytes: usize) {
     let held = bytes_held(batch);
     assert!(held <= bytes, "a batch of {held} bytes of values, past {bytes}");
     assert!(

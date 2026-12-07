@@ -9,11 +9,11 @@ use std::mem;
 use std::pin::pin;
 use std::sync::Arc;
 
-use arrow_array::{Array as _, ArrayRef, Int64Array, RecordBatch};
-use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use bytes::{Bytes, BytesMut};
 use connectors_testkit::{Database, Postgres as Server};
 use futures_util::{SinkExt as _, StreamExt as _};
+use nurt_connector::arrow_array::{Array as _, ArrayRef, Int64Array, RecordBatch};
+use nurt_connector::arrow_schema::{DataType, Field, Schema, SchemaRef};
 use nurt_connector::{DecimalType, LogicalType};
 use nurt_testkit::drawn::{Encoding, Shape};
 use tokio::runtime::Runtime;

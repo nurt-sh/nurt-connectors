@@ -6,15 +6,17 @@
 #[cfg(test)]
 mod tests;
 
-use arrow_array::RecordBatch;
-use arrow_array::cast::AsArray as _;
-use arrow_schema::DataType;
 use bytes::Bytes;
 use nurt_connector::ConnectorError;
+use nurt_connector::arrow_array::cast::AsArray as _;
+use nurt_connector::arrow_schema::DataType;
 
 use crate::ConnectionConfig;
 use crate::connect::login::{Allowed, Follower, Method, Progress, Stop};
 use crate::types::{self, BatchLimits, CatalogColumn, Tree, reading};
+
+/// The batch a decoder answers, the SDK's, which a target reads without naming Arrow itself.
+pub use nurt_connector::arrow_array::RecordBatch;
 
 /// A column as a source reads it: of a base type `format_type` names, or an array of one.
 #[derive(Clone, Debug)]

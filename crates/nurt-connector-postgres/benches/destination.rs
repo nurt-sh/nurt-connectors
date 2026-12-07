@@ -164,11 +164,11 @@ use std::env;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use arrow_array::RecordBatch;
 use bytes::Bytes;
 use connectors_testkit::bench::{Memory, MemoryEvents};
 use connectors_testkit::{Database, Postgres, Proxy};
 use criterion::{BenchmarkId, Criterion, SamplingMode, Throughput};
+use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::{ChangeOp, DELETED_AT_COLUMN, LogicalType};
 use tokio::runtime::Runtime;
 use tokio_postgres::Client;

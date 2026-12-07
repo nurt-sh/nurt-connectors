@@ -1,5 +1,5 @@
-use arrow_array::RecordBatch;
 use bytes::Bytes;
+use nurt_connector::arrow_array::RecordBatch;
 
 use super::{Column, Decoder, Inspector, Verdict, bytes_held, resolve};
 use crate::ConnectionConfig;

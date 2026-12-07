@@ -8,9 +8,9 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, Int64Array, RecordBatch};
 use bytes::Bytes;
 use connectors_testkit::{Database, Postgres as Server};
+use nurt_connector::arrow_array::{ArrayRef, Int64Array, RecordBatch};
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{SqlValue, Statement};
 use nurt_connector::{CommitKey, CommitMeta, SegmentId, SegmentSet, StateChange, StateRecord};

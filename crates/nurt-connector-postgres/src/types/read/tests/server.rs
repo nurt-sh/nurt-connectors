@@ -8,15 +8,15 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use arrow_array::cast::AsArray as _;
-use arrow_array::types::{
+use connectors_testkit::{Database, Postgres as Server};
+use futures_util::StreamExt as _;
+use nurt_connector::arrow_array::cast::AsArray as _;
+use nurt_connector::arrow_array::types::{
     Date32Type, Decimal128Type, Decimal256Type, Float32Type, Float64Type, Int16Type, Int32Type,
     Int64Type, Time64MicrosecondType, TimestampMicrosecondType,
 };
-use arrow_array::{Array, ArrayRef, RecordBatch};
-use arrow_schema::{DataType, TimeUnit};
-use connectors_testkit::{Database, Postgres as Server};
-use futures_util::StreamExt as _;
+use nurt_connector::arrow_array::{Array, ArrayRef, RecordBatch};
+use nurt_connector::arrow_schema::{DataType, TimeUnit};
 use nurt_connector::{ConnectorError, ConnectorErrorKind, LogicalType};
 use tokio_postgres::{Client, SimpleQueryMessage};
 

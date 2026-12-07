@@ -5,10 +5,10 @@
 use std::pin::pin;
 use std::time::{Duration, Instant};
 
-use arrow_array::RecordBatch;
 use bytes::Bytes;
 use connectors_testkit::Database;
 use futures_util::SinkExt as _;
+use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::{
     CommitKey, CommitMeta, ConnectContext, Destination, DestinationWriter, Epoch, LogicalType,
     OpenContext, OpenedSession, PipelineId, SegmentId, SegmentSet, TableChange, TableRef,

@@ -6,8 +6,8 @@
 #[cfg(test)]
 mod tests;
 
-use arrow_array::RecordBatch;
 use bytes::{Bytes, BytesMut};
+use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::{ConnectorError, Result};
 
 use crate::types::{self, COPY_HEADER, COPY_TRAILER, TYPE_UNSTORABLE};

@@ -15,9 +15,9 @@
 
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, BinaryArray, Int64Array, RecordBatch, StringArray};
 use bytes::Bytes;
 use connectors_testkit::{Counts, Postgres, Proxy};
+use nurt_connector::arrow_array::{ArrayRef, BinaryArray, Int64Array, RecordBatch, StringArray};
 use nurt_connector::{
     CommitKey, CommitMeta, ConnectContext, Destination, DestinationWriter, Field, LogicalType,
     MergeKey, OpenContext, OpenedSession, PipelineId, SchemaVersion, SegmentId, SegmentSet,
