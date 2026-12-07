@@ -1,0 +1,672 @@
+//! Discovery against a server, the testkit's, which these skip where none can run: each test
+//! makes a database of its own, whose role holds `CONNECT`, and `USAGE` and `CREATE` on `public`.
+
+use std::fs;
+
+use connectors_testkit::{Database, Postgres};
+use nurt_connector::limits::MAX_CATALOG_STREAMS;
+use nurt_connector::{ConnectorError, ConnectorErrorKind, LogicalType, StreamName};
+use serde_json::{Value, json};
+
+use super::super::{STREAM_CHANGED, Table, TableKind, discover, ordered, snapshot};
+use crate::PostgresSourceConfig;
+use crate::connect::Dialer;
+use crate::connect::tests::server::connected;
+use crate::source::purpose;
+use crate::types::{CatalogColumn, Tree, reading};
+
+/// A fresh database of the shared server, and the server; none where no server can run.
+async fn database() -> Option<(&'static Postgres, Database)> {
+    let server = Postgres::shared().await?;
+    Some((server, server.database().await))
+}
+
+/// The source's configuration that reaches `database` over TLS as its role, with `settings`,
+/// an object of the source's own fields, merged in.
+pub(crate) fn config(database: &Database, settings: Value) -> PostgresSourceConfig {
+    let mut value = json!({
+        "host": "localhost",
+        "port": database.port,
+        "database": database.name,
+        "user": database.user,
+        "password": database.password,
+        "tls": { "ca": fs::read_to_string(&database.ca).expect("the CA file") },
+    });
+    let (Value::Object(value), Value::Object(settings)) = (&mut value, settings) else {
+        panic!("settings are an object");
+    };
+    value.extend(settings);
+    serde_json::from_value(Value::Object(value.clone())).expect("a configuration")
+}
+
+/// What discovery finds in `database` under `settings`, in one snapshot of a session of the
+/// source's.
+async fn discovered(database: &Database, settings: Value) -> Result<Vec<Table>, ConnectorError> {
+    let config = config(database, settings);
+    let mut client = Dialer::new(&config.connection)?.dial(&purpose()).await?;
+    let tx = snapshot(&mut client).await?;
+    discover(&tx, &config, MAX_CATALOG_STREAMS).await
+}
+
+/// What the server said of `error`.
+fn said(error: &tokio_postgres::Error) -> String {
+    error
+        .as_db_error()
+        .map_or_else(|| error.to_string(), |db| db.message().to_owned())
+}
+
+/// Runs `sql` as the server's superuser in `database`.
+async fn admin(database: &Database, sql: &str) {
+    database
+        .admin()
+        .await
+        .batch_execute(sql)
+        .await
+        .unwrap_or_else(|error| panic!("{sql}: {}", said(&error)));
+}
+
+/// Runs `sql` as the database's role, which owns what it creates.
+async fn owned(database: &Database, sql: &str) {
+    connected(database)
+        .await
+        .batch_execute(sql)
+        .await
+        .unwrap_or_else(|error| panic!("{sql}: {}", said(&error)));
+}
+
+/// Makes each schema of `names` as the server's superuser, owned by the database's role.
+async fn schemas(database: &Database, names: &[&str]) {
+    let role = &database.user;
+    for name in names {
+        let quoted = name.replace('"', "\"\"");
+        admin(
+            database,
+            &format!("CREATE SCHEMA \"{quoted}\" AUTHORIZATION \"{role}\""),
+        )
+        .await;
+    }
+}
+
+/// Each table's schema and name, in the order found.
+fn names(tables: &[Table]) -> Vec<(&str, &str)> {
+    tables
+        .iter()
+        .map(|table| (table.schema.as_str(), table.name.as_str()))
+        .collect()
+}
+
+/// The table `name` of `public` among `tables`.
+fn found<'a>(tables: &'a [Table], name: &str) -> &'a Table {
+    tables
+        .iter()
+        .find(|table| table.schema == "public" && table.name == name)
+        .unwrap_or_else(|| panic!("{name} is found"))
+}
+
+/// Each column of `table`: its name, its type as the catalog prints it, what it lands as, and
+/// whether it lands nullable.
+fn columns(table: &Table) -> Vec<(&str, &str, LogicalType, bool)> {
+    table
+        .columns
+        .iter()
+        .map(|(column, reading)| {
+            (
+                column.name.as_str(),
+                column.declared.as_str(),
+                reading.field.logical_type().clone(),
+                reading.field.is_nullable(),
+            )
+        })
+        .collect()
+}
+
+/// The refusal of a discovery, which must be a `Config` error coded `code` that says each of
+/// `said`.
+fn refused(result: Result<Vec<Table>, ConnectorError>, code: &str, said: &[&str]) {
+    let error = result.expect_err("discovery is refused");
+    assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
+    assert_eq!(error.code(), Some(code), "{error}");
+    let message = error.to_string();
+    for part in said {
+        assert!(message.contains(part), "{part} in {message}");
+    }
+}
+
+#[tokio::test]
+async fn every_readable_table_view_and_materialized_view_is_found_with_its_key() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    owned(
+        &database,
+        "CREATE TABLE keyed (b text, a integer, c numeric(10,2) NOT NULL, PRIMARY KEY (a, b)); \
+         CREATE TABLE included (id bigint, note text, PRIMARY KEY (id) INCLUDE (note)); \
+         CREATE TABLE keyless (x date, y jsonb); \
+         CREATE VIEW seen AS SELECT a, c FROM keyed; \
+         CREATE MATERIALIZED VIEW kept AS SELECT id FROM included; \
+         CREATE SEQUENCE counted; \
+         CREATE INDEX ON keyless (x)",
+    )
+    .await;
+    let tables = discovered(&database, json!({})).await.expect("discovery");
+    assert_eq!(
+        names(&tables),
+        [
+            ("public", "included"),
+            ("public", "kept"),
+            ("public", "keyed"),
+            ("public", "keyless"),
+            ("public", "seen"),
+        ]
+    );
+    let decimal = LogicalType::Decimal(nurt_connector::DecimalType::new(10, 2).unwrap());
+    let keyed = found(&tables, "keyed");
+    assert_eq!(keyed.kind, TableKind::Table);
+    assert_eq!(
+        columns(keyed),
+        [
+            ("b", "text", LogicalType::Utf8, false),
+            ("a", "integer", LogicalType::Int32, false),
+            ("c", "numeric(10,2)", decimal.clone(), false),
+        ]
+    );
+    assert_eq!(keyed.key, [1, 0], "the key in its own order");
+    assert_eq!(keyed.cursor, None);
+    let included = found(&tables, "included");
+    assert_eq!(included.key, [0], "an included column is no key's");
+    let keyless = found(&tables, "keyless");
+    assert_eq!(
+        columns(keyless),
+        [
+            ("x", "date", LogicalType::Date, true),
+            ("y", "jsonb", LogicalType::Json, true),
+        ]
+    );
+    assert!(keyless.key.is_empty());
+    views(&tables, &decimal);
+    oids(&database, &tables).await;
+}
+
+/// The view `seen` and the materialized view `kept` among `tables`, which hold no key and whose
+/// columns may hold nulls.
+fn views(tables: &[Table], decimal: &LogicalType) {
+    let seen = found(tables, "seen");
+    assert_eq!(seen.kind, TableKind::View);
+    assert_eq!(
+        columns(seen),
+        [
+            ("a", "integer", LogicalType::Int32, true),
+            ("c", "numeric(10,2)", decimal.clone(), true),
+        ]
+    );
+    assert!(seen.key.is_empty());
+    let kept = found(tables, "kept");
+    assert_eq!(kept.kind, TableKind::Materialized);
+    assert_eq!(columns(kept), [("id", "bigint", LogicalType::Int64, true)]);
+}
+
+/// Each of `tables` holds the oid the catalog of `database` gives its schema and name.
+async fn oids(database: &Database, tables: &[Table]) {
+    let admin = database.admin().await;
+    for table in tables {
+        let oid: u32 = admin
+            .query_one(
+                "SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = $1 AND c.relname = $2",
+                &[&table.schema, &table.name],
+            )
+            .await
+            .expect("the table's oid")
+            .get(0);
+        assert_eq!(table.oid, oid, "{}", table.name);
+    }
+}
+
+#[tokio::test]
+async fn system_schemas_and_partitions_are_left_out_and_a_partitioned_table_is_one_stream() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    owned(
+        &database,
+        "CREATE TABLE measured (at date NOT NULL, v integer, PRIMARY KEY (at)) \
+             PARTITION BY RANGE (at); \
+         CREATE TABLE measured_2026 PARTITION OF measured \
+             FOR VALUES FROM ('2026-01-01') TO ('2027-01-01'); \
+         CREATE TABLE measured_2027 PARTITION OF measured \
+             FOR VALUES FROM ('2027-01-01') TO ('2028-01-01')",
+    )
+    .await;
+    // A table of a session's own, in a schema of the session's, which discovery leaves out.
+    admin(
+        &database,
+        &format!(
+            "GRANT TEMPORARY ON DATABASE \"{}\" TO \"{}\"",
+            database.name, database.user
+        ),
+    )
+    .await;
+    let session = connected(&database).await;
+    session
+        .batch_execute("CREATE TEMPORARY TABLE scratch (i integer)")
+        .await
+        .expect("a temporary table");
+    let tables = discovered(&database, json!({})).await.expect("discovery");
+    assert_eq!(names(&tables), [("public", "measured")]);
+    let measured = &tables[0];
+    assert_eq!(measured.kind, TableKind::Partitioned);
+    assert_eq!(measured.key, [0]);
+    drop(session);
+}
+
+#[tokio::test]
+async fn a_table_the_role_cannot_select_is_left_out() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    let role = &database.user;
+    admin(
+        &database,
+        &format!(
+            "CREATE TABLE hidden (i integer); \
+             CREATE TABLE granted (i integer); \
+             GRANT SELECT ON granted TO \"{role}\"; \
+             CREATE TABLE partly (a integer, b integer); \
+             GRANT SELECT (a) ON partly TO \"{role}\"; \
+             CREATE SCHEMA closed; \
+             CREATE TABLE closed.t (i integer); \
+             GRANT SELECT ON closed.t TO \"{role}\""
+        ),
+    )
+    .await;
+    let tables = discovered(&database, json!({})).await.expect("discovery");
+    assert_eq!(names(&tables), [("public", "granted")]);
+}
+
+#[tokio::test]
+async fn schemas_limit_discovery_and_a_missing_schema_is_refused() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    let role = &database.user;
+    admin(
+        &database,
+        &format!(
+            "CREATE SCHEMA sales; \
+             GRANT USAGE ON SCHEMA sales TO \"{role}\"; \
+             CREATE TABLE sales.orders (id integer PRIMARY KEY); \
+             GRANT SELECT ON sales.orders TO \"{role}\"; \
+             CREATE SCHEMA closed; \
+             CREATE TABLE public.listed (id integer)"
+        ),
+    )
+    .await;
+    admin(
+        &database,
+        &format!("GRANT SELECT ON public.listed TO \"{role}\""),
+    )
+    .await;
+    let everything = discovered(&database, json!({})).await.expect("discovery");
+    assert_eq!(
+        names(&everything),
+        [("public", "listed"), ("sales", "orders")]
+    );
+    let sales = discovered(&database, json!({"schemas": ["sales"]}))
+        .await
+        .expect("discovery");
+    assert_eq!(names(&sales), [("sales", "orders")]);
+    let both = discovered(&database, json!({"schemas": ["sales", "public"]}))
+        .await
+        .expect("discovery");
+    assert_eq!(names(&both), names(&everything));
+    let none = discovered(&database, json!({"schemas": []}))
+        .await
+        .expect("discovery");
+    assert!(none.is_empty());
+    refused(
+        discovered(&database, json!({"schemas": ["sales", "nowhere"]})).await,
+        "schema_missing",
+        &["\"nowhere\""],
+    );
+    refused(
+        discovered(&database, json!({"schemas": ["Sales"]})).await,
+        "schema_missing",
+        &["\"Sales\""],
+    );
+    refused(
+        discovered(&database, json!({"schemas": ["closed"]})).await,
+        "permission_denied",
+        &["GRANT USAGE ON SCHEMA \"closed\""],
+    );
+}
+
+/// Names a user writes: quotes, upper case, a keyword, a dot inside a name, 63 bytes of
+/// multi-byte text.
+#[tokio::test]
+async fn names_are_found_exactly() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    let long = format!("{}a", "ż".repeat(31));
+    assert_eq!(long.len(), 63);
+    schemas(&database, &["a", "a.b"]).await;
+    owned(
+        &database,
+        &format!(
+            "CREATE TABLE \"Quoted \"\"Name\"\"\" (\"Quoted \"\"Name\"\"\" integer); \
+             CREATE TABLE \"select\" (\"select\" integer, \"from\" text); \
+             CREATE TABLE \"a.b\" (\"a.b\" integer); \
+             CREATE TABLE \"{long}\" (\"{long}\" integer); \
+             CREATE TABLE \"SELECT\" (i integer); \
+             CREATE TABLE a.\"b.c\" (i integer); \
+             CREATE TABLE \"a.b\".c (i integer)"
+        ),
+    )
+    .await;
+    let tables = discovered(&database, json!({})).await.expect("discovery");
+    let mut expected = vec![
+        ("a", "b.c"),
+        ("a.b", "c"),
+        ("public", "Quoted \"Name\""),
+        ("public", "SELECT"),
+        ("public", "a.b"),
+        ("public", "select"),
+        ("public", long.as_str()),
+    ];
+    expected.sort_unstable();
+    assert_eq!(names(&tables), expected);
+    for table in &tables {
+        assert_eq!(
+            table.stream,
+            StreamName::with_namespace(&table.schema, &table.name).unwrap()
+        );
+    }
+    let select = found(&tables, "select");
+    let names: Vec<&str> = select
+        .columns
+        .iter()
+        .map(|(column, reading)| {
+            assert_eq!(reading.field.name(), column.name);
+            column.name.as_str()
+        })
+        .collect();
+    assert_eq!(names, ["select", "from"]);
+    assert_eq!(found(&tables, &long).columns[0].0.name, long);
+    assert_eq!(
+        found(&tables, "Quoted \"Name\"").columns[0].0.name,
+        "Quoted \"Name\""
+    );
+}
+
+/// A name a stream cannot take, as one holding a character that reorders text, refuses
+/// discovery, which names the table as SQL quotes it.
+#[tokio::test]
+async fn a_name_no_stream_can_take_is_refused() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    owned(&database, "CREATE TABLE \"left\u{202e}right\" (i integer)").await;
+    refused(
+        discovered(&database, json!({})).await,
+        "stream_name_invalid",
+        &["\"public\".\"left"],
+    );
+    let read = discovered(&database, json!({"schemas": []})).await;
+    assert!(read.expect("a discovery of no schema").is_empty());
+}
+
+/// Tables in `database` that entries of `tables` find, or would: `t`, `a.b`, `T`, a partition,
+/// and `t` in a schema `other`.
+async fn entries(database: &Database) {
+    schemas(database, &["other"]).await;
+    owned(
+        database,
+        "CREATE TABLE t (k integer PRIMARY KEY, c integer NOT NULL, v interval); \
+         CREATE TABLE \"a.b\" (k integer PRIMARY KEY, v interval); \
+         CREATE TABLE \"T\" (k integer); \
+         CREATE TABLE measured (at date NOT NULL) PARTITION BY RANGE (at); \
+         CREATE TABLE measured_2026 PARTITION OF measured \
+             FOR VALUES FROM ('2026-01-01') TO ('2027-01-01'); \
+         CREATE TABLE other.t (k integer)",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_tables_entry_finds_its_table() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    entries(&database).await;
+    let tables = discovered(
+        &database,
+        json!({"tables": {"public": {
+            "a.b": {"as_text": ["k"]},
+            "t": {"cursor": "c", "as_text": ["v"]},
+        }}}),
+    )
+    .await
+    .expect("discovery");
+    let dotted = found(&tables, "a.b");
+    assert_eq!(dotted.columns[0].1.field.logical_type(), &LogicalType::Utf8);
+    assert_eq!(dotted.columns[1].1.field.logical_type(), &LogicalType::Utf8);
+    assert_eq!(dotted.cursor, None);
+    let t = found(&tables, "t");
+    assert_eq!(t.cursor, Some(1));
+    assert_eq!(t.columns[1].1.field.logical_type(), &LogicalType::Int32);
+    assert_eq!(t.columns[2].1.field.logical_type(), &LogicalType::Utf8);
+    assert_eq!(found(&tables, "T").cursor, None);
+}
+
+#[tokio::test]
+async fn a_tables_entry_that_finds_nothing_is_refused() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    entries(&database).await;
+    for (settings, said) in [
+        (json!({"public": {"missing": {}}}), "\"public\".\"missing\""),
+        (json!({"public": {"A.B": {}}}), "\"public\".\"A.B\""),
+        (
+            json!({"public": {"measured_2026": {}}}),
+            "\"measured_2026\"",
+        ),
+        (json!({"nowhere": {"t": {}}}), "\"nowhere\".\"t\""),
+    ] {
+        let result = discovered(&database, json!({ "tables": settings })).await;
+        refused(result, "table_missing", &[said]);
+    }
+    let outside = json!({"schemas": ["public"], "tables": {"other": {"t": {}}}});
+    refused(
+        discovered(&database, outside).await,
+        "table_missing",
+        &["\"other\".\"t\""],
+    );
+    for (setting, column) in [
+        (json!({"cursor": "missing"}), "\"missing\""),
+        (json!({"as_text": ["v", "missing"]}), "\"missing\""),
+        (json!({"cursor": "C"}), "\"C\""),
+    ] {
+        let settings = json!({"tables": {"public": {"t": setting}}});
+        refused(
+            discovered(&database, settings).await,
+            "column_missing",
+            &[column, "\"public\".\"t\""],
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_nullable_cursor_is_refused() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    owned(
+        &database,
+        "CREATE TABLE t (k integer PRIMARY KEY, nullable timestamptz, kept timestamptz NOT NULL); \
+         CREATE VIEW v AS SELECT kept FROM t",
+    )
+    .await;
+    let cursor =
+        |table: &str, column: &str| json!({"tables": {"public": {table: {"cursor": column}}}});
+    discovered(&database, cursor("t", "kept"))
+        .await
+        .expect("a cursor that holds no null");
+    discovered(&database, cursor("t", "k"))
+        .await
+        .expect("a key's column holds no null");
+    refused(
+        discovered(&database, cursor("t", "nullable")).await,
+        "cursor_nullable",
+        &["\"nullable\"", "\"public\".\"t\""],
+    );
+    // A view's columns may hold nulls, as the catalog states them, whatever it selects.
+    refused(
+        discovered(&database, cursor("v", "kept")).await,
+        "cursor_nullable",
+        &["\"kept\"", "\"public\".\"v\""],
+    );
+}
+
+#[tokio::test]
+async fn an_unordered_cursor_is_refused() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    owned(
+        &database,
+        "CREATE TYPE mood AS ENUM ('sad', 'ok'); \
+         CREATE DOMAIN moment AS timestamptz; \
+         CREATE TYPE pair AS (a integer, b json); \
+         CREATE TABLE t (k integer PRIMARY KEY, \
+             v varchar(20) NOT NULL, e mood NOT NULL, d moment NOT NULL, n numeric NOT NULL, \
+             i int8 NOT NULL, a integer[] NOT NULL, \
+             j json NOT NULL, x xml NOT NULL, p point NOT NULL, js json[] NOT NULL, \
+             c pair NOT NULL)",
+    )
+    .await;
+    let cursor = |column: &str| json!({"tables": {"public": {"t": {"cursor": column}}}});
+    for column in ["k", "v", "e", "d", "n", "i", "a"] {
+        let tables = discovered(&database, cursor(column))
+            .await
+            .unwrap_or_else(|error| panic!("{column} orders: {error}"));
+        assert!(tables[0].cursor.is_some(), "{column}");
+    }
+    for column in ["j", "x", "p", "js", "c"] {
+        refused(
+            discovered(&database, cursor(column)).await,
+            "cursor_unordered",
+            &[&format!("\"{column}\""), "\"public\".\"t\""],
+        );
+    }
+}
+
+/// A table `schema`.`name` whose cursor is its one column, `column`, an `integer` that holds no
+/// nulls, as discovery could have found it.
+fn probed(schema: &str, name: &str, column: &str) -> Table {
+    let column = CatalogColumn {
+        name: column.to_owned(),
+        declared: "integer".to_owned(),
+        typtype: b'b',
+        array: false,
+        tree: Tree::default(),
+        not_null: true,
+    };
+    let read = reading(&column, false);
+    Table {
+        schema: schema.to_owned(),
+        name: name.to_owned(),
+        oid: 0,
+        stream: StreamName::with_namespace(schema, name).unwrap(),
+        kind: TableKind::Table,
+        columns: vec![(column, read)],
+        key: Vec::new(),
+        cursor: Some(0),
+    }
+}
+
+/// The ordering of a cursor refused for another reason than its type says why: a table or a
+/// column gone since the catalog was read is `stream_changed`, which a new attempt discovers
+/// again, and a schema the role may not use is as the server refuses it.
+#[tokio::test]
+async fn an_ordering_refused_otherwise_says_why() {
+    use ConnectorErrorKind::{Config, Transient};
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    admin(
+        &database,
+        "CREATE SCHEMA closed; CREATE TABLE closed.t (c integer NOT NULL); \
+         CREATE TABLE t (c integer NOT NULL)",
+    )
+    .await;
+    let config = config(&database, json!({}));
+    let dialer = Dialer::new(&config.connection).expect("a dialer");
+    let mut client = dialer.dial(&purpose()).await.expect("a session");
+    for (schema, name, column, kind, code) in [
+        ("public", "gone", "c", Transient, STREAM_CHANGED),
+        ("public", "t", "gone", Transient, STREAM_CHANGED),
+        ("closed", "t", "c", Config, "permission_denied"),
+    ] {
+        let tx = snapshot(&mut client).await.expect("a snapshot");
+        let error = ordered(&tx, &probed(schema, name, column), 0)
+            .await
+            .expect_err("a refused ordering");
+        assert_eq!((error.kind(), error.code()), (kind, Some(code)), "{error}");
+    }
+}
+
+/// On Postgres 18 and later, a not-null constraint added `NOT VALID` marks its column not null
+/// while a null may stand in it: the column lands nullable, and is no cursor.
+#[tokio::test]
+async fn a_not_null_constraint_not_validated_leaves_its_column_nullable() {
+    let Some((server, database)) = database().await else {
+        return;
+    };
+    if server.major() < 18 {
+        eprintln!(
+            "skipped: Postgres {} has no not-null constraint NOT VALID",
+            server.major()
+        );
+        return;
+    }
+    owned(
+        &database,
+        "CREATE TABLE t (k integer PRIMARY KEY, c integer, d integer); \
+         INSERT INTO t VALUES (1, NULL, 1); \
+         ALTER TABLE t ADD CONSTRAINT c_held NOT NULL c NOT VALID; \
+         ALTER TABLE t ADD CONSTRAINT d_held NOT NULL d NOT VALID; \
+         ALTER TABLE t VALIDATE CONSTRAINT d_held",
+    )
+    .await;
+    let marked: bool = database
+        .admin()
+        .await
+        .query_one(
+            "SELECT attnotnull FROM pg_attribute WHERE attrelid = 't'::regclass AND attname = 'c'",
+            &[],
+        )
+        .await
+        .expect("the column's mark")
+        .get(0);
+    assert!(marked, "the catalog marks the column not null");
+    let tables = discovered(&database, json!({})).await.expect("discovery");
+    let t = found(&tables, "t");
+    assert_eq!(
+        columns(t)[1..],
+        [
+            ("c", "integer", LogicalType::Int32, true),
+            ("d", "integer", LogicalType::Int32, false),
+        ]
+    );
+    assert!(!t.columns[1].0.not_null);
+    refused(
+        discovered(
+            &database,
+            json!({"tables": {"public": {"t": {"cursor": "c"}}}}),
+        )
+        .await,
+        "cursor_nullable",
+        &["\"c\""],
+    );
+}

@@ -286,8 +286,8 @@ async fn verify(client: &Client, schema: &str) -> Result<()> {
 fn reaches(current: Option<&str>, schema: &str) -> Result<()> {
     match current {
         Some(current) if current != schema => Err(ConnectorError::config(
-            "the session's bare names reach a schema other than the configured one, as they do \
-             behind a pooler in transaction mode, which the destination does not support: \
+            "the session's bare names reach a schema other than the one it set, as they do \
+             behind a pooler in transaction mode, which the connector does not support: \
              connect to the server directly, or through a pooler in session mode",
         )
         .with_code(errors::SEARCH_PATH_OVERRIDDEN)),
@@ -396,6 +396,6 @@ fn settings(purpose: &Purpose, timeouts: &Timeouts) -> String {
 }
 
 /// `name` as one quoted identifier.
-fn quoted(name: &str) -> String {
+pub(crate) fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }

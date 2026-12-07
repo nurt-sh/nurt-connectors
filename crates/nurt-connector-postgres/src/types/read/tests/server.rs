@@ -21,59 +21,10 @@ use nurt_connector::{ConnectorError, ConnectorErrorKind, LogicalType};
 use tokio_postgres::{Client, SimpleQueryMessage};
 
 use crate::connect::tests::server::connected;
+use crate::source::columns;
 use crate::types::decode::LIMIT_EXCEEDED;
 use crate::types::encode::VALUE_UNREPRESENTABLE;
-use crate::types::{BatchLimits, CatalogColumn, Decoder, Reading, Tree, reading, selected};
-
-/// The catalog's view of a column of `t`, named by `$1`, as discovery reads it.
-///
-/// Its type is printed as `format_type` prints it, a domain resolved through its bases to the
-/// first type that is none, with the precision the innermost domain gives it. Beside it come
-/// that type's `typtype`, and whether it is an array. Then three facts about the type's tree, the
-/// types below it through domains' bases, arrays' elements and composites' attributes: whether
-/// an array lies below its top, whether any type in it has a function cast to `json` or `jsonb`,
-/// and whether an array whose output is not `array_out` lies below its top. Last, whether the
-/// column holds no nulls.
-///
-/// The walk keeps each type once with whether it lies below the top, `UNION` and not `UNION ALL`,
-/// so it reads a type once however many paths lead to it.
-const COLUMN: &str = "\
-    WITH RECURSIVE resolved(type, typmod, depth) AS ( \
-        SELECT a.atttypid, a.atttypmod, 0 FROM pg_attribute a \
-        WHERE a.attrelid = 't'::regclass AND a.attname = $1 \
-        UNION ALL \
-        SELECT d.typbasetype, d.typtypmod, r.depth + 1 FROM resolved r \
-        JOIN pg_type d ON d.oid = r.type WHERE d.typtype = 'd' \
-    ), \
-    tree(type, nested) AS ( \
-        SELECT a.atttypid, false FROM pg_attribute a \
-        WHERE a.attrelid = 't'::regclass AND a.attname = $1 \
-        UNION \
-        SELECT below.type, tree.nested OR below.deeper FROM tree \
-        JOIN pg_type t ON t.oid = tree.type \
-        CROSS JOIN LATERAL ( \
-            SELECT t.typbasetype, false WHERE t.typtype = 'd' \
-            UNION ALL \
-            SELECT t.typelem, true WHERE t.typelem <> 0 \
-                AND t.typsubscript = 'array_subscript_handler'::regproc \
-            UNION ALL \
-            SELECT e.atttypid, true FROM pg_attribute e WHERE t.typtype = 'c' \
-                AND e.attrelid = t.typrelid AND e.attnum > 0 AND NOT e.attisdropped \
-        ) AS below(type, deeper) \
-    ) \
-    SELECT format_type(r.type, r.typmod), b.typtype::text, \
-        b.typelem <> 0 AND b.typsubscript = 'array_subscript_handler'::regproc, \
-        EXISTS (SELECT 1 FROM tree JOIN pg_type n ON n.oid = tree.type WHERE tree.nested \
-            AND n.typelem <> 0 AND n.typsubscript = 'array_subscript_handler'::regproc), \
-        EXISTS (SELECT 1 FROM tree JOIN pg_cast c ON c.castsource = tree.type \
-            WHERE c.casttarget IN ('json'::regtype, 'jsonb'::regtype) AND c.castmethod = 'f'), \
-        EXISTS (SELECT 1 FROM tree JOIN pg_type n ON n.oid = tree.type WHERE tree.nested \
-            AND n.typelem <> 0 AND n.typsubscript = 'array_subscript_handler'::regproc \
-            AND n.typoutput <> 'array_out'::regproc), \
-        a.attnotnull \
-    FROM resolved r JOIN pg_type b ON b.oid = r.type \
-    JOIN pg_attribute a ON a.attrelid = 't'::regclass AND a.attname = $1 \
-    ORDER BY r.depth DESC LIMIT 1";
+use crate::types::{BatchLimits, CatalogColumn, Decoder, Reading, reading, selected};
 
 /// The most rows of the batches a case is read in, more than any case holds.
 const ROWS: usize = 1_000;
@@ -105,25 +56,19 @@ async fn table(client: &Client, declared: &str, values: &[&str]) {
     }
 }
 
-/// Column `name` of `t`, as the catalog states it.
+/// Column `name` of `t`, as discovery reads it from the catalog.
 async fn catalog(client: &Client, name: &str) -> CatalogColumn {
-    let row = client
-        .query_one(COLUMN, &[&name])
+    let table: u32 = client
+        .query_one("SELECT 't'::regclass::oid", &[])
         .await
-        .expect("the column's type");
-    let typtype: String = row.get(1);
-    CatalogColumn {
-        name: name.to_owned(),
-        declared: row.get(0),
-        typtype: typtype.as_bytes()[0],
-        array: row.get(2),
-        tree: Tree {
-            nests_array: row.get(3),
-            casts_to_json: row.get(4),
-            nests_vector: row.get(5),
-        },
-        not_null: row.get(6),
-    }
+        .expect("the table's oid")
+        .get(0);
+    let attributes = columns(client, &[table]).await.expect("the columns");
+    attributes
+        .into_iter()
+        .map(|attribute| attribute.column)
+        .find(|column| column.name == name)
+        .unwrap_or_else(|| panic!("a column {name}"))
 }
 
 /// How `t`'s `v` is read, `as_text` or not, and what it lands as, in order of `k`: its values,

@@ -12,16 +12,12 @@
     not(any(test, feature = "certify", feature = "fuzzing")),
     expect(
         dead_code,
-        reason = "only the read-back, behind `certify`, and the fuzz targets read tables yet"
+        reason = "the read-back, behind `certify`, and the fuzz targets decode; Task 3's read too"
     )
 )]
 mod decode;
 mod encode;
 mod numeric;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the source, which reads tables by it, comes next")
-)]
 mod read;
 #[cfg(test)]
 mod tests;
@@ -33,24 +29,23 @@ use nurt_connector::{DecimalType, LogicalType, TimeUnit};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+pub(crate) use decode::LIMIT_EXCEEDED;
 #[cfg_attr(
     not(any(test, feature = "certify", feature = "fuzzing")),
     expect(
         unused_imports,
-        reason = "only the read-back, behind `certify`, and the fuzz targets read tables yet"
+        reason = "the read-back, behind `certify`, and the fuzz targets decode; Task 3's read too"
     )
 )]
 pub(crate) use decode::{BatchLimits, Column, Decoder};
 pub(crate) use encode::{TYPE_UNSTORABLE, encode, storable};
 pub(crate) use numeric::{numeric_from_sql, numeric_to_sql};
+pub(crate) use read::{CatalogColumn, Reading, Tree, reading};
 #[cfg_attr(
     not(test),
-    expect(
-        unused_imports,
-        reason = "the source, which reads tables by them, comes next"
-    )
+    expect(unused_imports, reason = "Task 3's read selects each column by them")
 )]
-pub(crate) use read::{CatalogColumn, Reading, Selected, Special, Tree, reading, selected};
+pub(crate) use read::{Selected, Special, selected};
 
 /// What binary `COPY` data starts with: its signature, no flags and no header extension.
 pub(crate) const COPY_HEADER: &[u8] = b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0";
@@ -208,13 +203,6 @@ impl fmt::Display for Native {
 impl Native {
     /// The logical type a column of this type lands as, read: the inverse of [`native`], and the
     /// type whose Arrow type the decoder reads the column into.
-    #[cfg_attr(
-        not(any(test, feature = "certify", feature = "fuzzing")),
-        expect(
-            dead_code,
-            reason = "only the read-back, behind `certify`, and the fuzz targets read tables yet"
-        )
-    )]
     pub(crate) fn logical(self) -> LogicalType {
         match self {
             Self::Boolean => LogicalType::Bool,
