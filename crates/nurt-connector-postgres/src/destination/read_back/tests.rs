@@ -17,7 +17,7 @@ use super::{copied, decoded, reading, typed};
 use crate::destination::dialect::Postgres;
 use crate::destination::{PostgresDestination, PostgresDestinationConfig};
 use crate::types::Column as Decoded;
-use crate::types::{COPY_HEADER, COPY_TRAILER, Decoder, Native};
+use crate::types::{BatchLimits, COPY_HEADER, COPY_TRAILER, Decoder, Native};
 
 fn column(name: &str, declared: &str) -> Column {
     Column {
@@ -116,7 +116,14 @@ fn ids_decoder(rows: usize) -> Decoder {
         native: Native::BigInt,
         special: None,
     };
-    Decoder::new(vec![id], rows, usize::MAX, Vec::new())
+    Decoder::new(
+        vec![id],
+        BatchLimits {
+            rows,
+            bytes: usize::MAX,
+        },
+        Vec::new(),
+    )
 }
 
 fn ids(batch: &RecordBatch) -> Vec<i64> {

@@ -22,7 +22,7 @@ use tokio_postgres::{Client, SimpleQueryMessage};
 use crate::connect::tests::server::connected;
 use crate::types::decode::LIMIT_EXCEEDED;
 use crate::types::encode::VALUE_UNREPRESENTABLE;
-use crate::types::{CatalogColumn, Decoder, Reading, Tree, reading, selected};
+use crate::types::{BatchLimits, CatalogColumn, Decoder, Reading, Tree, reading, selected};
 
 /// The catalog's view of a column of `t`, named by `$1`, as discovery reads it.
 ///
@@ -139,7 +139,11 @@ async fn read(
         .await
         .unwrap_or_else(|error| panic!("{statement}: {error}"));
     let mut stream = pin!(stream);
-    let mut decoder = Decoder::new(vec![key.column(), value.column()], ROWS, bytes, vec![0]);
+    let mut decoder = Decoder::new(
+        vec![key.column(), value.column()],
+        BatchLimits { rows: ROWS, bytes },
+        vec![0],
+    );
     let mut batches: Vec<RecordBatch> = Vec::new();
     while let Some(chunk) = stream.next().await {
         let mut chunk = chunk.expect("a chunk");

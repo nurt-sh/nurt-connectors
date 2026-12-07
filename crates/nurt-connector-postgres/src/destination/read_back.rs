@@ -23,7 +23,7 @@ use super::dialect::Postgres;
 use super::session::owners;
 use crate::connect::{Dialer, Purpose, Statements, failed};
 use crate::types::Column as Decoded;
-use crate::types::{Decoder, declared};
+use crate::types::{BatchLimits, Decoder, declared};
 
 /// The most rows a batch read back holds.
 const BATCH_ROWS: usize = 8_192;
@@ -68,7 +68,14 @@ pub(super) async fn published(
     let chunks = chunks.map(|chunk| chunk.map_err(failed("reading a table back")));
     // No limit but Arrow's: the batches stay in this process, and a refused row has no key to
     // name, since only the destination wrote it.
-    let decoder = Decoder::new(read, BATCH_ROWS, usize::MAX, Vec::new());
+    let decoder = Decoder::new(
+        read,
+        BatchLimits {
+            rows: BATCH_ROWS,
+            bytes: usize::MAX,
+        },
+        Vec::new(),
+    );
     if decoded(chunks, decoder, rows).await? == 0 {
         rows.send(RecordBatch::new_empty(schema)).await?;
     }

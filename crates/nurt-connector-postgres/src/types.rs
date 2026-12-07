@@ -39,7 +39,7 @@ use serde::Deserialize;
         reason = "only the read-back, behind `certify`, and the fuzz targets read tables yet"
     )
 )]
-pub(crate) use decode::{Column, Decoder};
+pub(crate) use decode::{BatchLimits, Column, Decoder};
 pub(crate) use encode::{TYPE_UNSTORABLE, encode, storable};
 pub(crate) use numeric::{numeric_from_sql, numeric_to_sql};
 #[cfg_attr(

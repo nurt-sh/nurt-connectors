@@ -111,10 +111,10 @@ pub(crate) enum Selected {
 /// The special values of a column's type that the type it lands as does not hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Special {
-    /// `infinity` and `-infinity`, of a date or a timestamp, and an instant after
-    /// 294247-01-10 04:00:54.775807, past the microseconds since 1970 that Arrow counts in 64
-    /// bits.
-    Infinite,
+    /// A date or a timestamp outside the range of its logical type: `infinity` and `-infinity`,
+    /// and an instant after 294247-01-10 04:00:54.775807, past the microseconds since 1970 that
+    /// 64 bits count.
+    OutOfRange,
     /// `NaN`, `Infinity` and `-Infinity`, of a numeric.
     NotANumber,
     /// An array whose lower bound is not 1 in some dimension.
@@ -149,7 +149,7 @@ impl Selected {
     fn special(self) -> Option<Special> {
         match self {
             Self::Native(Native::Date | Native::Timestamp | Native::TimestampTz) => {
-                Some(Special::Infinite)
+                Some(Special::OutOfRange)
             }
             Self::Native(Native::Numeric { .. }) => Some(Special::NotANumber),
             Self::Array => Some(Special::LowerBound),
