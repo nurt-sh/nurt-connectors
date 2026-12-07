@@ -148,6 +148,37 @@ pub(super) async fn serialize(tx: &Tx<'_>, schema: &str) -> Result<()> {
     run_kept(tx, &schema_lock(schema)).await.map(drop)
 }
 
+/// The text that runs `statement`, a change of the table `table`, in the savepoint `savepoint`
+/// after `lock`, the table's lock that fails rather than waits, and then releases the savepoint:
+/// one simple query, whose refused lock the caller rolls back to the savepoint, `doing` what the
+/// statement does.
+///
+/// # Errors
+///
+/// `Internal`, where the dialect plans no lock, or where either statement binds a value, which a
+/// simple query cannot carry.
+fn savepointed(
+    savepoint: &str,
+    (table, doing): (&str, &str),
+    lock: Option<&Statement>,
+    statement: &Statement,
+) -> Result<String> {
+    let Some(lock) = lock else {
+        return Err(ConnectorError::internal(format!(
+            "table {table}: the dialect plans no lock to take before {doing}"
+        )));
+    };
+    if [lock, statement].iter().any(|sent| !sent.params.is_empty()) {
+        return Err(ConnectorError::internal(format!(
+            "table {table}: the statements {doing} bind values"
+        )));
+    }
+    Ok(format!(
+        "SAVEPOINT {savepoint}; {}; {}; RELEASE SAVEPOINT {savepoint}",
+        lock.sql, statement.sql
+    ))
+}
+
 /// The statement [`serialize`] takes the lock of `schema` with.
 fn schema_lock(schema: &str) -> Statement {
     advisory(format!("{LOCK_NAMESPACE}{schema}"))

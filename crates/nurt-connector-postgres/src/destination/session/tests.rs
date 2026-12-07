@@ -20,7 +20,7 @@ use nurt_connector::{
 use serde_json::{Value, json};
 use tokio::time;
 
-use super::{PostgresSession, Written};
+use super::{PostgresSession, Written, savepointed};
 use crate::connect::Statements;
 use crate::connect::tests::server as connect_server;
 use crate::destination::database::{Tx, run_all};
@@ -94,6 +94,33 @@ fn a_noted_set_is_shared_by_its_clones() {
     let shared = written.clone();
     shared.note(&table("t", None), SegmentId(1), ["a".to_owned()]);
     assert_eq!(written.of(&segments(&[1])).len(), 1);
+}
+
+#[test]
+fn a_change_under_a_lock_is_one_text_in_a_savepoint_that_binds_nothing() {
+    let statement = |sql: &str, params| sqlgen::Statement {
+        sql: sql.to_owned(),
+        params,
+    };
+    let lock = statement("LOCK TABLE t IN ACCESS EXCLUSIVE MODE NOWAIT", Vec::new());
+    let change = statement("ALTER TABLE t REPLICA IDENTITY FULL", Vec::new());
+    let table = ("t", "giving it its identity");
+    let text = savepointed("_nurt_s", table, Some(&lock), &change).expect("a text");
+    assert_eq!(
+        text,
+        "SAVEPOINT _nurt_s; LOCK TABLE t IN ACCESS EXCLUSIVE MODE NOWAIT; \
+         ALTER TABLE t REPLICA IDENTITY FULL; RELEASE SAVEPOINT _nurt_s"
+    );
+    // A dialect that plans no lock, or a statement that binds a value, which a simple query
+    // cannot carry, is the destination's own fault.
+    let unlocked = savepointed("_nurt_s", table, None, &change).expect_err("refused");
+    let bound = statement("SELECT $1", vec![sqlgen::SqlValue::Text("x".to_owned())]);
+    let bound_lock = savepointed("_nurt_s", table, Some(&bound), &change).expect_err("refused");
+    let bound_change = savepointed("_nurt_s", table, Some(&lock), &bound).expect_err("refused");
+    for refused in [unlocked, bound_lock, bound_change] {
+        assert_eq!(refused.kind(), ConnectorErrorKind::Internal, "{refused}");
+        assert!(refused.to_string().contains("table t"), "{refused}");
+    }
 }
 
 fn configuration(database: &Database) -> Value {

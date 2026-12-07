@@ -33,7 +33,7 @@ use tokio_postgres::Client;
 use super::super::database::{Flight, Tx, answered_simply, query, simple, text};
 use super::super::dialect::Postgres;
 use super::retired::retire;
-use super::{begin, pipeline_lock, schema_lock};
+use super::{begin, pipeline_lock, savepointed, schema_lock};
 use crate::connect::{LOCK_TIMEOUT, Statements, failed};
 
 /// The savepoint each table's identity is given in.
@@ -173,25 +173,9 @@ pub(super) async fn give(
 ) -> Result<Vec<String>> {
     let mut left = Vec::new();
     for identity in ordered(planner, identities) {
-        let Some(lock) = &identity.lock else {
-            return Err(ConnectorError::internal(format!(
-                "table {}: the dialect plans no lock to give it its identity under",
-                identity.table
-            )));
-        };
-        let statements = [lock, &identity.statement];
-        if statements
-            .iter()
-            .any(|statement| !statement.params.is_empty())
-        {
-            return Err(ConnectorError::internal(
-                "the statements giving a table its identity bind values",
-            ));
-        }
-        let given = format!(
-            "SAVEPOINT {SAVEPOINT}; {}; {}; RELEASE SAVEPOINT {SAVEPOINT}",
-            lock.sql, identity.statement.sql
-        );
+        let table = (identity.table.as_str(), "giving it its identity");
+        let lock = identity.lock.as_ref();
+        let given = savepointed(SAVEPOINT, table, lock, &identity.statement)?;
         match simple(tx, &given, "giving a table an identity").await {
             Ok(()) => {}
             // The statement after the lock holds it, so it never waits: 55P03 is the lock's.
