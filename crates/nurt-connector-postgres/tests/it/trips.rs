@@ -356,11 +356,12 @@ const OWNED: [&str; 3] = ["a", "b", "c"];
 /// without an identity, which finds none, then the open's transaction and the discard's, each
 /// read and lock of them as before the destination gave its tables an identity, with the read of
 /// the publications that take a table without one. The open resolves each of the catalog's
-/// tables and their index, finds them all, and creates none of them.
+/// tables and their index, and reads what the role may do to each table, in one round trip,
+/// finds them all, and creates none of them.
 const USUAL_OPEN: Counts = Counts {
-    trips: 56,
-    statements: 40,
-    parses: 16,
+    trips: 50,
+    statements: 41,
+    parses: 17,
 };
 
 /// What the same open asks where the schema holds a table without a key that is not the
@@ -368,9 +369,9 @@ const USUAL_OPEN: Counts = Counts {
 /// without an identity and the indexes to retire, then the tables the pipeline owns and their
 /// witnesses at once, whatever their number, and finds none to give an identity to.
 const OPEN_BESIDE_A_KEYLESS_TABLE: Counts = Counts {
-    trips: 60,
-    statements: 56,
-    parses: 19,
+    trips: 55,
+    statements: 57,
+    parses: 20,
 };
 
 /// What an open of the pipeline `tripping` on `destination` asks of its server, which `proxy`
@@ -435,9 +436,9 @@ async fn an_open_takes_its_round_trips_whatever_keyless_table_the_schema_holds()
 /// stagings: a round trip and seven statements fewer than the open beside a table without a key,
 /// which checks each.
 const OPEN_BESIDE_AN_INDEX_TO_RETIRE: Counts = Counts {
-    trips: 59,
-    statements: 49,
-    parses: 18,
+    trips: 54,
+    statements: 50,
+    parses: 19,
 };
 
 #[tokio::test]

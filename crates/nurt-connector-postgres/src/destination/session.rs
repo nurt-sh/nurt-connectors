@@ -165,11 +165,12 @@ fn advisory(key: String) -> Statement {
 }
 
 /// Takes the schema's lock, then refuses a `schema` that is missing, or that the role may not use
-/// or create in, and a database that takes the name of a catalog table or its index for another
-/// relation; then creates what of the catalog is missing, its tables and their index, and nothing
-/// of what stands, which it so takes no lock on, and refuses a schema where a publication takes
-/// what the destination changes in a table of its own whose replica identity a user took; returns
-/// the tables of the schema without an identity that such a publication takes.
+/// or create in, a database that takes the name of a catalog table or its index for another
+/// relation, and a catalog table that stands the role may not read and write; then creates what
+/// of the catalog is missing, its tables and their index, and nothing of what stands, which it so
+/// takes no lock on, and refuses a schema where a publication takes what the destination changes
+/// in a table of its own whose replica identity a user took; returns the tables of the schema
+/// without an identity that such a publication takes.
 ///
 /// `check` and `open` both start here, so they refuse alike.
 pub(super) async fn prepared(
@@ -179,7 +180,7 @@ pub(super) async fn prepared(
 ) -> Result<Vec<Exposed>> {
     serialize(tx, schema).await?;
     granted(tx, planner.dialect(), schema).await?;
-    let standing = catalog(tx, planner).await?;
+    let standing = catalog(tx, planner, schema).await?;
     run_all(tx, &planner.bootstrap(&standing)).await?;
     let exposed = exposed(tx).await?;
     replicable(*planner.dialect(), schema, &exposed)?;
