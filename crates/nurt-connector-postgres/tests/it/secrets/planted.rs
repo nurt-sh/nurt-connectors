@@ -193,6 +193,20 @@ impl Planted {
         own(database, &statement).await;
     }
 
+    /// Makes the view `name` of `public`, which the role may select from and whose query the
+    /// server refuses as it plans it: it casts the planted password, `dsn` and key, written out,
+    /// to an integer, and the server's refusal says the text it could not cast.
+    pub(super) async fn refused_view(&self, database: &Database, name: &str) {
+        let planted = ["password", "dsn", "key"].map(|secret| self.secrets[secret].as_str());
+        let text = planted.join(" ").replace('\'', "''");
+        let user = &self.user;
+        let statement = format!(
+            "CREATE VIEW public.\"{name}\" AS SELECT ('{text}'::text)::integer AS refused; \
+             GRANT SELECT ON public.\"{name}\" TO \"{user}\""
+        );
+        own(database, &statement).await;
+    }
+
     /// The secret `name`, as `plant` puts it into a configuration.
     pub(super) fn secret(&self, name: &str, plant: Plant) -> Value {
         match plant {
