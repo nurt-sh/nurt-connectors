@@ -45,9 +45,10 @@ vocabulary and the definition of done, which `just lint` enforces in part.
   workflow. The recipes keep to bash 3.2, macOS's own (CONTRIBUTING.md).
 - Integration tests need a container runtime. A test that needs a database skips where none can
   start, unless `NURT_REQUIRE_POSTGRES=1` makes it fail. A test that spawns a binary in the
-  sandbox skips where none can be made, unless `NURT_REQUIRE_SANDBOX=1` makes it fail. The check
-  of the shipped binary builds a release, and runs only where `NURT_CHECK_SHIPPED=1` asks, as
-  `just shipped` does. Each case of a bench loads a million rows, so a bench runs its cases as
+  sandbox skips where none can be made, unless `NURT_REQUIRE_SANDBOX=1` makes it fail. `just
+  shipped` runs the engine's check of what each package ships, always, then the release build of
+  its shipped binaries, which runs only where `NURT_CHECK_SHIPPED=1` asks, as `just shipped`
+  does. Each case of a bench loads a million rows, so a bench runs its cases as
   tests only where `NURT_CHECK_BENCHES=1` asks, as `just bench-check` does. The test that fills a
   disk starts a server of its own, whose tables sit on a small tmpfs, and runs only where
   `NURT_TEST_POSTGRES_TMPFS=1` asks. `NURT_POSTGRES_VERSION` picks the server's major. Each
