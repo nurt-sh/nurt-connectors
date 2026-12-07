@@ -114,19 +114,24 @@ pub(super) fn kind(relkind: &str) -> Result<TableKind> {
 }
 
 /// What the server says of the view `schema`.`name` as it runs it for no row, in a savepoint
-/// `tx` rolls back to where the server refuses: nothing where it runs, or why it refuses.
+/// `tx` rolls back to whether or not the server refuses: nothing where it runs, or why it refuses.
 ///
 /// A view runs its query with its owner's privileges, or the role's where it is
 /// `security_invoker`, so selecting from it is not enough. Any refusal of the statement is the
 /// view's own, as a missing privilege, a lock not had in time, or a value its query cannot
 /// compute; a connection lost is an error.
+///
+/// Rolling back to the savepoint releases the locks the statement took, of the view, of each
+/// relation it reads and of their indexes, which `tx` would otherwise hold to its end: a catalog
+/// of thousands of views would run the server out of the memory it keeps locks in.
 pub(super) async fn refused(
     tx: &Transaction<'_>,
     schema: &str,
     name: &str,
 ) -> Result<Option<Refusal>> {
     let probe = format!(
-        "SAVEPOINT nurt_view; SELECT * FROM {}.{} LIMIT 0; RELEASE SAVEPOINT nurt_view",
+        "SAVEPOINT nurt_view; SELECT * FROM {}.{} LIMIT 0; ROLLBACK TO SAVEPOINT nurt_view; \
+         RELEASE SAVEPOINT nurt_view",
         quoted(schema),
         quoted(name)
     );

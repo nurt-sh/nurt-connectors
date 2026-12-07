@@ -2,6 +2,7 @@
 //! makes a database of its own, whose role holds `CONNECT`, and `USAGE` and `CREATE` on `public`.
 
 mod left_out;
+mod probes;
 
 use std::fs;
 
