@@ -85,7 +85,10 @@ impl Table {
     /// view or a materialized view has nothing that inherits from it.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "Task 3's read selects from the table as this says")
+        expect(
+            dead_code,
+            reason = "Task 3's read selects from the table as this says"
+        )
     )]
     pub(crate) fn only(&self) -> bool {
         self.kind == TableKind::Table

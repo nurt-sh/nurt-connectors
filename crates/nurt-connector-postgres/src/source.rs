@@ -7,6 +7,8 @@ mod stream;
 #[cfg(test)]
 mod tests;
 
+use std::num::NonZeroU32;
+
 use nurt_connector::limits::MAX_CATALOG_STREAMS;
 use nurt_connector::prelude::*;
 
@@ -46,7 +48,9 @@ pub struct PostgresSource {
         reason = "Task 3's read of a partition takes its connection here"
     )]
     readers: Pool,
-    config: PostgresSourceConfig,
+    /// The most rows a batch holds.
+    #[expect(dead_code, reason = "Task 3's read cuts its batches at it")]
+    batch_rows: NonZeroU32,
     streams: Vec<QueriedTable>,
 }
 
@@ -62,7 +66,7 @@ impl SourceConnector for PostgresSource {
         let mut client = self.dialer.dial(&purpose()).await?;
         let tx = catalog::snapshot(&mut client).await?;
         let held: Vec<&Table> = self.streams.iter().map(QueriedTable::table).collect();
-        catalog::holds(&tx, &held, &self.config.tables).await?;
+        catalog::holds(&tx, &held).await?;
         tx.rollback().await.map_err(failed("ending a check"))
     }
 
@@ -98,7 +102,7 @@ impl PostgresSource {
         Ok(Self {
             dialer,
             readers,
-            config,
+            batch_rows: config.batch_rows,
             streams,
         })
     }

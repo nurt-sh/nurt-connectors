@@ -193,6 +193,9 @@ async fn reader(postgres: &Postgres) -> Database {
     database
 }
 
+/// `check` passes where every column the source read still stands as it was: a table made since,
+/// a column added since, which a read of the columns it found never meets, and a column made
+/// `NOT NULL`, whose values its field holds, change nothing.
 #[tokio::test]
 async fn check_passes_where_reading_can() {
     let Some(postgres) = Postgres::shared().await else {
@@ -203,19 +206,19 @@ async fn check_passes_where_reading_can() {
     let source = connected(&database, settings.clone()).await;
     source.check().await.expect("a check of what stands");
     source.check().await.expect("a check again");
-    // A table made since the source connected changes nothing of what it read.
-    database.execute("CREATE TABLE later (i integer)").await;
-    source.check().await.expect("a table made since");
-    database
-        .execute("ALTER TABLE other ADD COLUMN j integer")
-        .await;
-    let error = source.check().await.expect_err("a column added since");
-    assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
-    assert_eq!(error.code(), Some("stream_changed"), "{error}");
-    assert!(
-        error.to_string().contains("\"public\".\"other\""),
-        "{error}"
-    );
+    for change in [
+        "CREATE TABLE later (i integer)",
+        "ALTER TABLE other ADD COLUMN j integer",
+        "ALTER TABLE kept ADD COLUMN added text NOT NULL DEFAULT ''",
+        "ALTER TABLE kept ALTER COLUMN v SET NOT NULL",
+        "ALTER TABLE other ALTER COLUMN i SET NOT NULL",
+    ] {
+        database.execute(change).await;
+        source
+            .check()
+            .await
+            .unwrap_or_else(|error| panic!("{change}: {error}"));
+    }
 }
 
 #[tokio::test]
@@ -329,8 +332,10 @@ async fn check_fails_where_a_read_could_no_longer_read_whole() {
     }
 }
 
-/// A table dropped, renamed or retyped since the source connected fails `check` as
-/// `stream_changed`, which a new attempt discovers again; so does a cursor made nullable.
+/// A table dropped or renamed since the source connected, or a column it read dropped, renamed,
+/// retyped or let hold nulls it did not, or a primary key changed, fails `check` as
+/// `stream_changed`, whether or not `tables` names the column: the source must be connected
+/// again.
 #[tokio::test]
 async fn check_fails_where_a_table_changed() {
     let Some(postgres) = Postgres::shared().await else {
@@ -342,15 +347,33 @@ async fn check_fails_where_a_table_changed() {
         ("ALTER SCHEMA public RENAME TO moved", "it was renamed"),
         (
             "ALTER TABLE other ALTER COLUMN i TYPE bigint",
-            "\"public\".\"other\"",
+            "its column \"i\" changed type",
+        ),
+        (
+            "ALTER TABLE other DROP COLUMN i",
+            "its column \"i\" is gone",
+        ),
+        (
+            "ALTER TABLE kept RENAME COLUMN v TO w",
+            "its column \"v\" is gone",
+        ),
+        ("ALTER TABLE kept DROP COLUMN v", "its column \"v\" is gone"),
+        (
+            "ALTER TABLE kept ALTER COLUMN at DROP NOT NULL",
+            "its column \"at\" may hold nulls",
         ),
         (
             "ALTER TABLE kept DROP CONSTRAINT kept_pkey",
-            "\"public\".\"kept\"",
+            "its primary key changed",
+        ),
+        (
+            "ALTER TABLE kept DROP CONSTRAINT kept_pkey, ADD PRIMARY KEY (k, at)",
+            "its primary key changed",
         ),
     ] {
         let database = reader(postgres).await;
-        let source = connected(&database, json!({})).await;
+        let settings = json!({"tables": {"public": {"kept": {"cursor": "at", "as_text": ["v"]}}}});
+        let source = connected(&database, settings).await;
         database.execute(change).await;
         let error = source.check().await.expect_err(change);
         assert_eq!(
@@ -363,14 +386,6 @@ async fn check_fails_where_a_table_changed() {
         assert!(message.contains(said), "{change}: {message}");
         assert!(message.contains("connect the source again"), "{message}");
     }
-    let database = reader(postgres).await;
-    let settings = json!({"tables": {"public": {"kept": {"cursor": "at"}}}});
-    let source = connected(&database, settings).await;
-    database
-        .execute("ALTER TABLE kept ALTER COLUMN at DROP NOT NULL")
-        .await;
-    let error = source.check().await.expect_err("a cursor made nullable");
-    assert_eq!(error.code(), Some("cursor_nullable"), "{error}");
 }
 
 /// The statements of the user's guide that make the source's role, from the first SQL block of
