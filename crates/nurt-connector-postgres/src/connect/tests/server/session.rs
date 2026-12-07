@@ -47,6 +47,16 @@ async fn a_session_is_set_as_its_purpose_says() {
         return;
     };
     let database = postgres.database().await;
+    // A database whose own defaults differ is set all the same.
+    database
+        .admin()
+        .await
+        .batch_execute(&format!(
+            "ALTER DATABASE \"{}\" SET bytea_output = 'escape'",
+            database.name
+        ))
+        .await
+        .expect("a database's default");
     let dialer = Dialer::new(&configuration(&database, "localhost", &trusting(&database)))
         .expect("a dialer");
     let reading = dialer.dial(&purpose(true)).await.expect("a connection");
@@ -68,6 +78,7 @@ async fn a_session_is_set_as_its_purpose_says() {
     assert_eq!(show(&reading, "DateStyle").await, "ISO, MDY");
     assert_eq!(show(&reading, "IntervalStyle").await, "iso_8601");
     assert_eq!(show(&reading, "extra_float_digits").await, "3");
+    assert_eq!(show(&reading, "bytea_output").await, "hex");
     assert_eq!(show(&reading, "jit").await, "off");
     assert_eq!(
         show(&reading, "client_connection_check_interval").await,

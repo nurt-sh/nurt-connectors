@@ -22,7 +22,8 @@ use super::database::{Tx, columns};
 use super::dialect::Postgres;
 use super::session::owners;
 use crate::connect::{Dialer, Purpose, Statements, failed};
-use crate::types::{Decoder, Native, declared};
+use crate::types::Column as Decoded;
+use crate::types::{Decoder, declared};
 
 /// The most rows a batch read back holds.
 const BATCH_ROWS: usize = 8_192;
@@ -59,13 +60,15 @@ pub(super) async fn published(
     if columns.is_empty() {
         return Ok(());
     }
-    let (schema, natives) = typed(&name, &columns)?;
+    let (schema, read) = typed(&name, &columns)?;
     let chunks = tx
         .copy_out(&copied(*planner.dialect(), &name, &columns))
         .await
         .map_err(failed("reading a table back"))?;
     let chunks = chunks.map(|chunk| chunk.map_err(failed("reading a table back")));
-    let decoder = Decoder::new(Arc::clone(&schema), natives, BATCH_ROWS);
+    // No limit but Arrow's: the batches stay in this process, and a refused row has no key to
+    // name, since only the destination wrote it.
+    let decoder = Decoder::new(read, BATCH_ROWS, usize::MAX, Vec::new());
     if decoded(chunks, decoder, rows).await? == 0 {
         rows.send(RecordBatch::new_empty(schema)).await?;
     }
@@ -82,11 +85,12 @@ fn reading(schema: &str) -> Purpose {
 }
 
 /// The schema of batches of `columns`, the columns of `table`, each of the Arrow type its own
-/// type is read into, and those types; an `Unsupported` error naming a column of a type the
-/// destination never declares, which only a writer outside the pipeline adds.
-fn typed(table: &str, columns: &[Column]) -> Result<(SchemaRef, Vec<Native>)> {
+/// type is read into, and the columns the decoder reads them as, refusing no special value; an
+/// `Unsupported` error naming a column of a type the destination never declares, which only a
+/// writer outside the pipeline adds.
+fn typed(table: &str, columns: &[Column]) -> Result<(SchemaRef, Vec<Decoded>)> {
     let mut fields = Vec::with_capacity(columns.len());
-    let mut natives = Vec::with_capacity(columns.len());
+    let mut read = Vec::with_capacity(columns.len());
     for column in columns {
         let Some(native) = declared(&column.declared) else {
             return Err(ConnectorError::new(
@@ -97,10 +101,15 @@ fn typed(table: &str, columns: &[Column]) -> Result<(SchemaRef, Vec<Native>)> {
                 ),
             ));
         };
-        fields.push(Field::new(&column.name, native.data_type(), true));
-        natives.push(native);
+        let field = Field::new(&column.name, native.data_type(), true);
+        fields.push(field.clone());
+        read.push(Decoded {
+            field,
+            native,
+            special: None,
+        });
     }
-    Ok((Arc::new(Schema::new(fields)), natives))
+    Ok((Arc::new(Schema::new(fields)), read))
 }
 
 /// The `COPY` that writes `columns` of `table`, in their order, as binary data: each name a

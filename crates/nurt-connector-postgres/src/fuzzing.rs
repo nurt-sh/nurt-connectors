@@ -6,16 +6,14 @@
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
-
 use arrow_array::RecordBatch;
-use arrow_schema::{Field, Schema};
+use arrow_schema::Field;
 use bytes::Bytes;
 use nurt_connector::ConnectorError;
 
 use crate::ConnectionConfig;
 use crate::connect::login::{Allowed, Follower, Method, Progress, Stop};
-use crate::types;
+use crate::types::{self, Column, Special};
 
 /// A column type Postgres stores, as `format_type` prints it.
 #[derive(Clone, Copy, Debug)]
@@ -33,19 +31,35 @@ impl Native {
 pub struct Decoder(types::Decoder);
 
 impl Decoder {
-    /// A decoder of tuples of `columns`, into batches of at most `rows` rows.
-    pub fn new(columns: &[Native], rows: usize) -> Self {
-        let fields: Vec<Field> = columns
-            .iter()
-            .enumerate()
-            .map(|(index, column)| Field::new(format!("c{index}"), column.0.data_type(), true))
-            .collect();
-        let natives = columns.iter().map(|column| column.0).collect();
-        Self(types::Decoder::new(
-            Arc::new(Schema::new(fields)),
-            natives,
-            rows,
-        ))
+    /// A decoder of tuples of `columns`, into batches of at most `rows` rows whose values take at
+    /// most `bytes` bytes.
+    ///
+    /// It refuses special values as a source's read does: a date's or a timestamp's infinities,
+    /// a numeric's `NaN` and infinities, and a `json` value that is a string, as an array whose
+    /// lower bound is not 1 is read. It names a refused row by its `text` columns, as a read
+    /// names one by its key.
+    pub fn new(columns: &[Native], rows: usize, bytes: usize) -> Self {
+        let mut read = Vec::with_capacity(columns.len());
+        let mut key = Vec::new();
+        for (index, Native(native)) in columns.iter().enumerate() {
+            let special = match native {
+                types::Native::Date | types::Native::Timestamp | types::Native::TimestampTz => {
+                    Some(Special::Infinite)
+                }
+                types::Native::Numeric { .. } => Some(Special::NotANumber),
+                types::Native::Json => Some(Special::LowerBound),
+                _ => None,
+            };
+            if *native == types::Native::Text {
+                key.push(index);
+            }
+            read.push(Column {
+                field: Field::new(format!("c{index}"), native.data_type(), true),
+                native: *native,
+                special,
+            });
+        }
+        Self(types::Decoder::new(read, rows, bytes, key))
     }
 
     /// Takes the next chunk of the stream; answers a batch each time one fills, and the next of

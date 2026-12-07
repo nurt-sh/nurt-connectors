@@ -4,6 +4,11 @@
 //! The bytes come from a server, so each length is checked before it is used and none decides an
 //! allocation: a field longer than 1 GiB, a tuple of another number of fields than the table's, or
 //! a stream that ends inside a tuple is an `Internal` error.
+//!
+//! A value Postgres writes that its column's Arrow type does not hold, a special value of the
+//! column's type, is a `Data` error, coded `value_unrepresentable`, and so is a row whose values
+//! take more bytes than a batch may hold, coded `limit_exceeded`. Each names its column and the
+//! row by its key, never the value.
 mod builder;
 #[cfg(test)]
 mod tests;
@@ -11,36 +16,66 @@ mod tests;
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, RecordBatch};
-use arrow_schema::SchemaRef;
+use arrow_schema::{Field, Schema, SchemaRef};
 use bytes::{Buf as _, Bytes, BytesMut};
 use nurt_connector::{ConnectorError, Result};
 
+use super::encode::VALUE_UNREPRESENTABLE;
+use super::read::Special;
 use super::{COPY_HEADER, COPY_TRAILER, Native};
 use builder::Builder;
 
 /// The longest field read: Postgres stores no value longer.
 const MAX_FIELD: usize = 1 << 30;
 
+/// The code of a row whose values take more bytes than a batch may hold: the engine's for a value
+/// past a limit, which it names only on errors whose message it writes itself.
+pub(crate) const LIMIT_EXCEEDED: &str = "limit_exceeded";
+
+/// The most characters of a key's field an error shows.
+const KEY_CHARACTERS: usize = 64;
+
+/// A column binary `COPY` data holds.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Column {
+    /// The field of the batches' column, of the Arrow type `native` is read into, its metadata
+    /// naming the extension type it is, if any.
+    pub field: Field,
+    /// The type whose binary form the values come in.
+    pub native: Native,
+    /// The special values of that type the field's does not hold, refused as `Data` where they
+    /// are met.
+    ///
+    /// A column of none refuses them as any value its builder does not take, as `Internal`: what
+    /// the destination reads back are values it wrote, and none of them is one.
+    pub special: Option<Special>,
+}
+
 /// Reads binary COPY data, with its header, into batches of at most `rows` rows.
 ///
-/// A batch is answered as soon as it fills, or as soon as the next row would take a column of
-/// text or bytes past what an Arrow array of it holds; where a chunk holds rows past it, they wait,
-/// and [`push`](Self::push) answers the next batch of them when given an empty chunk. Pushing
-/// empty chunks until one answers none leaves only the last batch for [`finish`](Self::finish).
+/// A batch is answered as soon as it fills, or as soon as the next row would take its values past
+/// the bytes a batch may hold; where a chunk holds rows past it, they wait, and
+/// [`push`](Self::push) answers the next batch of them when given an empty chunk. Pushing empty
+/// chunks until one answers none leaves only the last batch for [`finish`](Self::finish).
 ///
 /// After an error the decoder is to be dropped: the row it failed in may be half built.
 #[derive(Debug)]
 pub(crate) struct Decoder {
     schema: SchemaRef,
     builders: Vec<Builder>,
+    specials: Vec<Option<Special>>,
+    /// The fields that hold the row's key, as text, which name a refused row.
+    key: Vec<usize>,
     rows: usize,
     /// The rows the builders hold.
     built: usize,
+    /// The bytes the values of the rows the builders hold take.
+    held: usize,
     /// The bytes of the stream not yet read: a tuple not yet whole, and any after it.
     pending: BytesMut,
     stage: Stage,
-    /// The most bytes a column of text or bytes holds in one batch: what an Arrow array of it
-    /// counts with its 32-bit offsets.
+    /// The most bytes the values of a batch take: the limit asked for, and never more than an
+    /// Arrow array of text or bytes counts with its 32-bit offsets.
     bytes: usize,
 }
 
@@ -57,24 +92,39 @@ enum Stage {
 
 /// The tuple at the start of what is pending.
 enum Tuple {
-    /// A row, of this many bytes.
-    Row(usize),
+    /// A row, of `length` bytes, whose values take `weight` bytes once read.
+    Row { length: usize, weight: usize },
     /// The trailer.
     Trailer,
 }
 
 impl Decoder {
-    /// A decoder of tuples of `columns`, into batches of `schema`, whose types are the columns'
-    /// own: those [`Builder::new`] builds.
-    pub(crate) fn new(schema: SchemaRef, columns: Vec<Native>, rows: usize) -> Self {
+    /// A decoder of tuples of `columns`, into batches of at most `rows` rows whose values take at
+    /// most `bytes` bytes, naming a refused row by the fields `key` lists, its key's text.
+    ///
+    /// A value of text or bytes takes its bytes and the four of its offset, and any other value,
+    /// or a null, the bytes of its Arrow type's slot, a boolean one.
+    pub(crate) fn new(columns: Vec<Column>, rows: usize, bytes: usize, key: Vec<usize>) -> Self {
+        let offsets = usize::try_from(i32::MAX).expect("a 32-bit offset fits a usize");
+        let mut fields = Vec::with_capacity(columns.len());
+        let mut builders = Vec::with_capacity(columns.len());
+        let mut specials = Vec::with_capacity(columns.len());
+        for column in columns {
+            fields.push(column.field);
+            builders.push(Builder::new(column.native));
+            specials.push(column.special);
+        }
         Self {
-            schema,
-            builders: columns.into_iter().map(Builder::new).collect(),
+            schema: Arc::new(Schema::new(fields)),
+            builders,
+            specials,
+            key,
             rows,
             built: 0,
+            held: 0,
             pending: BytesMut::new(),
             stage: Stage::Header,
-            bytes: usize::try_from(i32::MAX).expect("a 32-bit offset fits a usize"),
+            bytes: bytes.min(offsets),
         }
     }
 
@@ -125,17 +175,13 @@ impl Decoder {
                     self.pending.advance(COPY_TRAILER.len());
                     self.stage = Stage::Ended;
                 }
-                Some(Tuple::Row(length)) => {
-                    if !self.fits(length)? {
-                        if self.built == 0 {
-                            return Err(ConnectorError::internal(
-                                "a row of binary COPY data holds more bytes in a column than an \
-                                 Arrow array of it holds",
-                            ));
-                        }
+                Some(Tuple::Row { length, weight }) => {
+                    // A row alone takes no more than a batch holds, so the batch holds some.
+                    if self.held + weight > self.bytes {
                         return self.batch().map(Some);
                     }
                     self.append(length)?;
+                    self.held += weight;
                     self.built += 1;
                     if self.built == self.rows {
                         return self.batch().map(Some);
@@ -153,7 +199,9 @@ impl Decoder {
     }
 
     /// The tuple at the start of what is pending, once all of it is; an error where its field
-    /// count is not the table's or a field's length is not one Postgres writes.
+    /// count is not the table's, a field's length is not one Postgres writes, or its values take
+    /// more bytes than a batch holds, which is told at the length that passes it, before the
+    /// bytes it counts are waited for.
     fn tuple(&self) -> Result<Option<Tuple>> {
         let Some(count) = self.pending.get(..2) else {
             return Ok(None);
@@ -169,53 +217,115 @@ impl Decoder {
             )));
         }
         let mut at = 2;
-        for _ in 0..self.builders.len() {
+        let mut weight = 0;
+        for (index, builder) in self.builders.iter().enumerate() {
             let Some(length) = self.pending.get(at..at + 4) else {
                 return Ok(None);
             };
-            at += 4 + field(i32::from_be_bytes(length.try_into().expect("four bytes")))?
-                .unwrap_or_default();
-        }
-        Ok((self.pending.len() >= at).then_some(Tuple::Row(at)))
-    }
-
-    /// Whether the row of `length` bytes at the start of what is pending fits the builders.
-    fn fits(&self, length: usize) -> Result<bool> {
-        let fields = Fields::of(&self.pending[..length]);
-        for (builder, raw) in self.builders.iter().zip(fields) {
-            if !builder.fits(raw?, self.bytes) {
-                return Ok(false);
+            let size = field(i32::from_be_bytes(length.try_into().expect("four bytes")))?;
+            weight += builder.width(size);
+            if weight > self.bytes {
+                return Err(self.too_long(index, size.unwrap_or_default(), at));
             }
+            at += 4 + size.unwrap_or_default();
         }
-        Ok(true)
+        Ok((self.pending.len() >= at).then_some(Tuple::Row { length: at, weight }))
     }
 
-    /// Appends the row of `length` bytes at the start of what is pending to the builders.
+    /// The `Data` error refusing the row at the start of what is pending, whose field `index`, of
+    /// `size` bytes and whose length starts at `at`, takes its values past a batch's bytes.
+    fn too_long(&self, index: usize, size: usize, at: usize) -> ConnectorError {
+        ConnectorError::data(format!(
+            "{} holds {size} bytes, which take its row past the {} bytes a batch may hold",
+            place(&self.schema, &self.key, index, &self.pending[..at]),
+            self.bytes,
+        ))
+        .with_code(LIMIT_EXCEEDED)
+    }
+
+    /// Appends the row of `length` bytes at the start of what is pending to the builders; a
+    /// `Data` error where a value is a special one its column refuses.
     fn append(&mut self, length: usize) -> Result<()> {
-        let Self {
-            pending, builders, ..
-        } = self;
-        let fields = Fields::of(&pending[..length]);
-        for (index, (builder, raw)) in builders.iter_mut().zip(fields).enumerate() {
-            builder.append(raw?).map_err(|error| {
+        let fields = Fields::of(&self.pending[..length]);
+        for (index, (builder, raw)) in self.builders.iter_mut().zip(fields).enumerate() {
+            let raw = raw?;
+            if let (Some(special), Some(value)) = (self.specials[index], raw)
+                && builder.special(special, value)
+            {
+                return Err(ConnectorError::data(format!(
+                    "{} {}: list the column in its table's `as_text` to read it as its text",
+                    place(&self.schema, &self.key, index, &self.pending[..length]),
+                    refusal(special),
+                ))
+                .with_code(VALUE_UNREPRESENTABLE));
+            }
+            builder.append(raw).map_err(|error| {
                 ConnectorError::internal(format!(
                     "field {index} of a tuple of binary COPY data: {error}"
                 ))
             })?;
         }
-        pending.advance(length);
+        self.pending.advance(length);
         Ok(())
     }
 
     /// The rows built so far, as a batch of the schema.
     fn batch(&mut self) -> Result<RecordBatch> {
         self.built = 0;
+        self.held = 0;
         let columns: Vec<ArrayRef> = self.builders.iter_mut().map(Builder::finish).collect();
         RecordBatch::try_new(Arc::clone(&self.schema), columns).map_err(|error| {
             ConnectorError::internal(format!(
                 "the rows read do not make a batch of the schema they are read in: {error}"
             ))
         })
+    }
+}
+
+/// Column `index` of `schema`, of the row whose fields `tuple` starts with, named by the fields
+/// `key` lists, each of which `tuple` holds or is shown as `?`.
+fn place(schema: &Schema, key: &[usize], index: usize, tuple: &[u8]) -> String {
+    let name = schema.field(index).name();
+    if key.is_empty() {
+        return format!("column {name:?} of a row");
+    }
+    let fields: Vec<Option<&[u8]>> = Fields::of(tuple).map_while(Result::ok).collect();
+    let mut shown = Vec::with_capacity(key.len());
+    for field in key {
+        shown.push(match fields.get(*field) {
+            Some(Some(raw)) => key_text(raw),
+            Some(None) => "null".to_owned(),
+            None => "?".to_owned(),
+        });
+    }
+    format!("column {name:?} of the row keyed ({})", shown.join(", "))
+}
+
+/// The text of a key's field, quoted and escaped, its first [`KEY_CHARACTERS`] characters alone
+/// where it has more.
+fn key_text(raw: &[u8]) -> String {
+    let text = String::from_utf8_lossy(raw);
+    let mut characters = text.chars();
+    let kept: String = characters.by_ref().take(KEY_CHARACTERS).collect();
+    let cut = if characters.next().is_some() {
+        "…"
+    } else {
+        ""
+    };
+    format!("\"{}\"{cut}", kept.escape_debug())
+}
+
+/// What a special value is, as an error refusing it says.
+fn refusal(special: Special) -> &'static str {
+    match special {
+        Special::Infinite => {
+            "holds an infinity, or an instant after 294247-01-10, which Arrow's dates and \
+             timestamps do not hold"
+        }
+        Special::NotANumber => "holds NaN or an infinity, which a decimal does not hold",
+        Special::LowerBound => {
+            "holds an array whose lower bound is not 1, which a JSON array does not keep"
+        }
     }
 }
 
@@ -233,7 +343,7 @@ fn field(length: i32) -> Result<Option<usize>> {
     }
 }
 
-/// The fields of a whole tuple, each its bytes or none where it is null.
+/// The fields of a tuple, each its bytes or none where it is null, as far as they are whole.
 struct Fields<'a> {
     tuple: &'a [u8],
     at: usize,
@@ -256,10 +366,11 @@ impl<'a> Iterator for Fields<'a> {
             Ok(size) => size,
             Err(error) => return Some(Err(error)),
         };
-        Some(Ok(size.map(|size| {
-            let raw = &self.tuple[self.at..self.at + size];
-            self.at += size;
-            raw
-        })))
+        let Some(size) = size else {
+            return Some(Ok(None));
+        };
+        let raw = self.tuple.get(self.at..self.at + size)?;
+        self.at += size;
+        Some(Ok(Some(raw)))
     }
 }

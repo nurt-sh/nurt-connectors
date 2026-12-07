@@ -385,6 +385,7 @@ fn settings(purpose: &Purpose, timeouts: &Timeouts) -> String {
          SET DateStyle TO 'ISO'; \
          SET IntervalStyle TO 'iso_8601'; \
          SET extra_float_digits TO 3; \
+         SET bytea_output TO 'hex'; \
          SET jit TO off",
         schema = quoted(&purpose.search_path),
         name = purpose.application_name.replace('\'', "''"),

@@ -1,14 +1,17 @@
 # Types
 
 How each logical type of the engine lands in a Postgres table, and the values the destination
-refuses. A source's Arrow types reach the destination as the engine's logical types, named here
-as the engine's documents and errors name them. A column type is named as Postgres's
+refuses; then how a column of each Postgres type is read, what it lands as, and the values a
+read refuses. Types reach a destination, and leave a source, as the engine's logical types,
+named here as the engine's documents and errors name them. A column type is named as Postgres's
 `format_type` prints it, which is how `\d` shows it.
 
-A test, `the_type_table_in_the_guide_is_the_code_s`, fails where this page differs from the code:
-it renders the type table from the connector's type table, `types.rs`, and checks the table of
+Two tests fail where this page differs from the code. `the_type_table_in_the_guide_is_the_code_s`
+renders the type table from the connector's type table, `types.rs`, and checks the table of
 refused values against the text it keeps of each refusal, with the code the connector refuses it
-with.
+with. `the_read_table_in_the_guide_is_the_code_s` renders the [read direction](#reading-a-table)
+from how the connector reads each type, `types/read.rs`, and checks the table of values a read
+refuses the same way.
 
 ## The type table
 
@@ -118,3 +121,129 @@ refuses every value its column cannot hold as the value itself:
   its condition alone, since Postgres's text may quote it. A `jsonb` document past Postgres's own
   limits, or a merge key past the size of an index's entry, is refused as
   `program_limit_exceeded`, `54000`, whose text names the limit, not the value, and is kept.
+
+## Reading a table
+
+A column is read by binary `COPY` of an expression of it, and lands as a logical type. A type
+whose every value a logical type holds is read as itself, in its binary form, and so is one whose
+ordinary values fit and which holds a few special values that do not: a read refuses a special
+value where it meets one, and the column's text is the way out. Every other type lands as its
+exact text, and an array or a composite as JSON. A column the source's configuration lists in
+`as_text` lands as its exact text whatever its type, special values included.
+
+| Postgres type | Lands as | Read by | Refused |
+|---|---|---|---|
+| `boolean` | `bool` | Its binary form | None |
+| `smallint` | `int16` | Its binary form | None |
+| `integer` | `int32` | Its binary form | None |
+| `bigint` | `int64` | Its binary form | None |
+| `real` | `float32` | Its binary form | None |
+| `double precision` | `float64` | Its binary form | None |
+| `oid` | `int64` | `::bigint` | None |
+| `numeric(10,2)` | `decimal(10, 2)` | Its binary form | `NaN` |
+| `numeric` | `utf8` | `::text` | None |
+| `numeric(80,2)` | `utf8` | `::text` | None |
+| `money` | `utf8` | `::numeric::text` | None |
+| `text` | `utf8` | Its binary form | None |
+| `character varying(10)` | `utf8` | Its binary form | None |
+| `character(5)` | `utf8` | Its binary form | None |
+| `name` | `utf8` | Its binary form | None |
+| `"char"` | `utf8` | `::text` | None |
+| `bytea` | `binary` | Its binary form | None |
+| `uuid` | `uuid` | Its binary form | None |
+| `json` | `json` | Its binary form | None |
+| `jsonb` | `json` | Its binary form | None |
+| `date` | `date` | Its binary form | `infinity`, `-infinity` |
+| `time without time zone` | `time(Microsecond)` | Its binary form | None |
+| `time(3) without time zone` | `time(Microsecond)` | Its binary form | None |
+| `timestamp without time zone` | `timestamp(Microsecond)` | Its binary form | `infinity`, `-infinity`, and an instant after 294247-01-10 04:00:54.775807 |
+| `timestamp with time zone` | `timestamp(Microsecond, UTC)` | Its binary form | `infinity`, `-infinity`, and an instant after 294247-01-10 04:00:54.775807 |
+| `time with time zone` | `utf8` | `::text` | None |
+| `interval` | `utf8` | `::text` | None |
+| `bit(3)` | `utf8` | `::text` | None |
+| `bit varying` | `utf8` | `::text` | None |
+| `inet` | `utf8` | `::text` | None |
+| `cidr` | `utf8` | `::text` | None |
+| `macaddr` | `utf8` | `::text` | None |
+| `macaddr8` | `utf8` | `::text` | None |
+| `point` | `utf8` | `::text` | None |
+| `line` | `utf8` | `::text` | None |
+| `lseg` | `utf8` | `::text` | None |
+| `box` | `utf8` | `::text` | None |
+| `path` | `utf8` | `::text` | None |
+| `polygon` | `utf8` | `::text` | None |
+| `circle` | `utf8` | `::text` | None |
+| `tsvector` | `utf8` | `::text` | None |
+| `tsquery` | `utf8` | `::text` | None |
+| `xml` | `utf8` | `::text` | None |
+| `pg_lsn` | `utf8` | `::text` | None |
+| `regclass` | `utf8` | `::text` | None |
+| `xid8` | `utf8` | `::text` | None |
+| An enum | `utf8` | `::text` | None |
+| A range, as `int4range` | `utf8` | `::text` | None |
+| A multirange, as `int4multirange` | `utf8` | `::text` | None |
+| A type of an extension, as `hstore`, `ltree`, `citext` or PostGIS's `geometry` | `utf8` | `::text` | None |
+| An array of any type and dimension, as `integer[]` | `json` | `to_json` | An array whose lower bound is not 1 |
+| `int2vector` | `utf8` | `::text` | None |
+| `oidvector` | `utf8` | `::text` | None |
+| A composite type | `json` | `to_json` | None |
+| Any column `as_text` lists | `utf8` | `::text` | None |
+
+- **Exact text.** Every session the connector opens sets `TimeZone` to `UTC`, `DateStyle` to
+  `ISO`, `IntervalStyle` to `iso_8601`, `extra_float_digits` to 3 and `bytea_output` to `hex`,
+  so a value's text, and its text inside JSON, is the same in every database and holds the value
+  whole: a float's shortest text that reads back as it, an interval as `P1DT2H3.5S`, a
+  `time with time zone` with its offset, as `04:05:06.789+02`. `::text` writes an `inet` with its
+  mask, as `10.1.2.3/32`. The exception is a `money` inside an array or a composite: `to_json`
+  writes it as its own text, which follows the server's `lc_monetary`.
+- **Text of every kind** is read as itself, in its binary form, which is its text: a `character`
+  keeps its padding, which `::text` would cut, so `'ab'` in a `character(5)` lands as `ab   `.
+  `"char"`, whose binary form is a byte, is read by `::text`.
+- **Numerics.** A `numeric` of a precision up to 76 digits and a scale from 0 to its precision
+  lands as the decimal of that precision and scale, which holds its every value but `NaN`; it
+  holds no infinity. A `numeric` of no precision, of more than 76 digits, of a negative scale or
+  of a scale past its precision lands as its text, `NaN` and the infinities included.
+- **Money** lands as the text of its number, as `1234.56`: the text of a `money` follows the
+  server's `lc_monetary`, so `as_text` reads it as its number too.
+- **`oid`** is unsigned, so it lands as an `int64`, which holds every one.
+- **Times and timestamps** of any precision land in microseconds, which is what Postgres keeps of
+  them. A timestamp with a time zone is an instant, in `UTC`.
+- **Arrays** of any type and of any dimension land as the JSON `to_json` writes, nulls included:
+  `{{1,2},{NULL,4}}` as `[[1,2],[null,4]]`. A JSON array counts from its first element, so a
+  column's array whose lower bound is not 1 in some dimension, as `[0:1]={1,2}`, is refused
+  rather than shifted. The catalog's `int2vector` and `oidvector` count from 0, so they land as their text,
+  as `1 2`.
+- **Composites** land as the JSON object of their fields, as `{"a":1,"b":"x"}`. Only a column
+  that is itself an array is refused for its lower bound: an array inside a composite, or inside
+  an array of composites, lands as the JSON array of its elements whatever its bounds, so one
+  counted from another bound lands shifted, not refused. `as_text` reads such a column as its
+  text, which keeps the bounds.
+- **Domains** are read as the type they are a domain of, its precision included: a domain over
+  `numeric(10,2)` lands as `decimal(10, 2)`.
+- **Other types**, extensions' among them, are told by their kind and category in the catalog,
+  then by their name, so a type of another schema that bears the name of one of Postgres's own is
+  read as its text, never as the type it shares a name with.
+
+### Values a read refuses
+
+A value a column's type holds and its logical type does not is refused as the read meets it,
+before its batch is pushed:
+
+| A value read | Refused as |
+|---|---|
+| `infinity` or `-infinity`, of a `date` or a timestamp | `Data`, `value_unrepresentable` |
+| A timestamp after 294247-01-10 04:00:54.775807, past the microseconds since 1970 a 64-bit integer counts | `Data`, `value_unrepresentable` |
+| `NaN`, of a `numeric` of a precision | `Data`, `value_unrepresentable` |
+| An array whose lower bound is not 1, in any dimension | `Data`, `value_unrepresentable` |
+| A row whose values take more bytes than a batch may hold | `Data`, `limit_exceeded` |
+
+- Each refusal names the column and the row by its key, never the value: each of the key's
+  values as its text, quoted, and cut past 64 characters. A row of a table with no primary key is
+  named as a row.
+- A special value is never read as a null, or as the largest value its logical type holds. The
+  way out is `as_text`: a column it lists lands as its exact text, `infinity`, `NaN` and
+  `[0:1]={1,2}` included.
+- A batch holds as many rows as its values fit in: a value of text or bytes takes its bytes and
+  four more, any other value the bytes of its slot. A row larger than a batch may hold, as one
+  value larger than the frame the engine reads in, is refused at the length that takes it past,
+  before its bytes are read; it is never cut.
