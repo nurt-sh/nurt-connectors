@@ -704,6 +704,31 @@ fn a_numeric_longer_than_its_precision_allows_is_refused_at_its_length() {
 }
 
 #[test]
+fn a_value_of_text_or_bytes_past_1_gib_is_refused_at_its_length() {
+    // Text and bytes take any length a batch holds, here up to 2 GiB, so only the field's own
+    // limit refuses one past the 1 GiB Postgres stores: at its length, none of its bytes waited
+    // for. A fixed width refuses such a length anyway, so it cannot show the limit.
+    for native in [Native::Text, Native::Json, Native::Jsonb, Native::Bytea] {
+        assert!(
+            at_length(native, native.data_type(), 1 << 30).is_none(),
+            "{native}"
+        );
+        for length in [(1 << 30) + 1, i32::MAX] {
+            let error = at_length(native, native.data_type(), length).expect("a length refused");
+            assert_eq!(error.kind(), ConnectorErrorKind::Internal, "{native}");
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "column \"v\": binary COPY data holds a field of {length} bytes, which no \
+                     field of Postgres has"
+                ),
+                "{native}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_value_postgres_does_not_write_is_refused_naming_its_column() {
     // Text that is not UTF-8, as a database of `SQL_ASCII` holds, after a key.
     let columns = keyed(Native::Text, DataType::Utf8, None);
