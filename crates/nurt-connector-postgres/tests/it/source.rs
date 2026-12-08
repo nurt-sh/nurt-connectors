@@ -181,7 +181,11 @@ async fn connect_builds_one_stream_a_table_with_its_spec() {
         orders.primary_key(),
         Some([ColumnPath::from("id"), ColumnPath::from("line")].as_slice())
     );
-    assert_eq!(orders.read_modes(), [ReadMode::Full, ReadMode::Incremental]);
+    assert_eq!(
+        orders.read_modes(),
+        [ReadMode::Full],
+        "a cursor is read by no read yet"
+    );
     assert_eq!(orders.checkpointing(), Checkpointing::Natural);
     assert!(orders.is_replayable());
     assert_eq!(orders.change_time(), None);

@@ -106,7 +106,7 @@ defaults and refusals. Beside them:
 |---|---|---|
 | `schemas` | every schema but the system's | The schemas whose tables are discovered, each named as the catalog keeps it |
 | `tables` | none | Settings of tables, by schema and then by table, each named as the catalog keeps it |
-| `tables.<schema>.<table>.cursor` | none | The column the table is read in the order of, and read incrementally by: it must hold no nulls, and be of a type Postgres orders |
+| `tables.<schema>.<table>.cursor` | none | The column the table is to be read incrementally by: it must hold no nulls, and be of a type Postgres orders. The source checks it as it connects; no read reads by it yet, so the table is read in full alone |
 | `tables.<schema>.<table>.as_text` | none | The columns read as their exact text, whatever their type ([types](types.md#reading-a-table)) |
 | `readers` | `4` | The most connections reading at once |
 | `batch_rows` | `65536` | The most rows a batch holds, from 1 to 1,048,576, the engine's limit |
@@ -140,9 +140,10 @@ tables that inherit from it, so its rows are its own and its primary key holds o
 table that inherits from it is a stream of its own.
 
 Each is a stream named by its schema and its name, the schema its namespace, ordered by schema
-and then name as their bytes order them. Every stream can be read in full, and one whose table
-`tables` gives a cursor can be read incrementally too. A stream can be read again from any of its
-cursors, and checkpoints where its read chooses.
+and then name as their bytes order them. Every stream is read in full, and in full alone, a table
+`tables` gives a cursor among them: no read yet reads past a cursor value, and a run that asks to
+read a stream incrementally is refused as it starts, as the engine's `read_mode_unsupported`. A
+stream can be read again from any of its cursors, and checkpoints where its read chooses.
 
 A column lands nullable unless the catalog says it holds no nulls: one declared `NOT NULL`, or a
 primary key's. A not-null constraint added `NOT VALID`, which Postgres 18 and later allow, leaves
@@ -219,7 +220,7 @@ its start, and pushes the rows with no checkpoint, so the engine records the par
 the read ends; a read of a table with no row pushes nothing and records nothing. A read cut short,
 by a stop or a fault, leaves no position behind: the next read of the partition reads the table
 from its start again. A table that `tables` gives a cursor is read so too, whole: no read yet
-starts past a cursor value, or past a key.
+starts past a cursor value, or past a key, so its stream offers a full read alone.
 
 A read is one transaction, `REPEATABLE READ` and read only, on one of the source's connections, of
 which at most `readers` are open at once. In turn, it:
