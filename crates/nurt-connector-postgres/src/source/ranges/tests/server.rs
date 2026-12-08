@@ -14,13 +14,14 @@ use nurt_connector::limits::MAX_CATALOG_STREAMS;
 use serde_json::json;
 use tokio_postgres::{Client, IsolationLevel};
 
-use super::super::{Range, rank, split};
+use super::super::{rank, split};
 use crate::connect::Dialer;
 use crate::source::catalog::tests::server::config;
 use crate::source::catalog::{Table, discover, snapshot};
 use crate::source::cursor::Position;
+use crate::source::part::{Part, Range};
 use crate::source::purpose;
-use crate::source::query::{Part, SET_BOUNDS, query};
+use crate::source::query::{SET_BOUNDS, query};
 use crate::types::{BatchLimits, Decoder, reading};
 
 /// A session of the source's own, of `database`.

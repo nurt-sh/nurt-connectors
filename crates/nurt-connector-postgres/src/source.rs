@@ -4,9 +4,11 @@
 mod catalog;
 mod config;
 mod cursor;
+mod part;
 mod query;
 mod ranges;
 mod read;
+mod snapshot;
 mod stream;
 #[cfg(test)]
 mod tests;

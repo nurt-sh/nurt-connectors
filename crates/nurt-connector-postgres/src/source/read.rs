@@ -2,11 +2,8 @@
 //! it no longer stands as the source found it, and runs the partition's `COPY`, decoding its rows
 //! into batches it pushes as they fill.
 //!
-//! The transaction is `REPEATABLE READ` and read only. Its lock comes first, before anything
-//! takes its snapshot, so no change to the table's columns comes between the snapshot the
-//! catalog is read in and the `COPY`: binary `COPY` carries no types, and a column retyped since
-//! the source connected would otherwise be decoded as its old type. A read waits on its stop
-//! wherever it waits on the server, and a stopped read drops its connection, which ends it.
+//! A read waits on its stop wherever it waits on the server, and a stopped read drops its
+//! connection, which ends it.
 //!
 //! A table read by its key is read in its key's order, and checkpointed, at the key of the last
 //! row of each batch, as the next batch is pushed: the last batch goes with no checkpoint after
@@ -26,15 +23,17 @@ use nurt_connector::arrow_array::types::Int64Type;
 use nurt_connector::arrow_array::{Array as _, RecordBatch};
 use nurt_connector::{ConnectorError, Emitter, Limits, Result};
 use serde::Serialize;
+use tokio_postgres::Transaction;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::ToSql;
-use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use super::PostgresSource;
-use super::catalog::{Table, UNPOPULATED, changed, in_sql, named, standing};
-use super::cursor::{Position, outside, unread};
-use super::query::{Part, SET_BOUNDS, Text, array, lock, query, within};
-use crate::connect::{VALUE_REFUSED, commit, failed_on};
+use super::catalog::{self, Table, UNPOPULATED};
+use super::cursor::{self, Position};
+use super::part::Part;
+use super::query::{self, SET_BOUNDS, Text};
+use super::snapshot;
+use crate::connect::{commit, failed_on};
 use crate::types::{BatchLimits, Decoder};
 
 /// Why the relation a read's `COPY` read is not the relation it checked: a materialized view,
@@ -100,14 +99,14 @@ pub(crate) async fn read(
     out: &mut Emitter<Position>,
 ) -> Result<()> {
     from.starts(table, part)?;
-    let subject = format!("table {}", named(&table.schema, &table.name));
-    let query = query(table, part, from, out.excluded())?;
+    let subject = format!("table {}", catalog::named(&table.schema, &table.name));
+    let query = query::query(table, part, from, out.excluded())?;
     let mut pushing = Pushing {
         visible: (query.hidden..query.columns.len()).collect(),
         relation: query.relation.map(|index| (index, i64::from(table.oid))),
         key: table.ranged().then(|| query.key.clone()),
         reached: None,
-        named: named(&table.schema, &table.name),
+        named: catalog::named(&table.schema, &table.name),
         subject: &subject,
     };
     let limits = batch_limits(source.batch_rows, &out.limits(), pushing.visible.len());
@@ -115,9 +114,7 @@ pub(crate) async fn read(
         .await
         .map_err(|error| error.context(&subject))?;
     let ticket = pooled.ticket();
-    let tx = stoppable(out, begin(&mut pooled, &subject)).await?;
-    stoppable(out, locked(&tx, table, &subject)).await?;
-    stoppable(out, checked(&tx, table, &subject)).await?;
+    let tx = stoppable(out, snapshot::taken(&mut pooled, table, &subject)).await?;
     stoppable(out, async {
         tx.batch_execute(UNTIMED)
             .await
@@ -131,7 +128,7 @@ pub(crate) async fn read(
         tx.copy_out(query.sql.as_str())
             .await
             .map_err(|error| match lost(table, error.code()) {
-                Some(why) => changed(&pushing.named, why),
+                Some(why) => catalog::changed(&pushing.named, why),
                 None => failed_on(&subject, "reading the rows")(error),
             })
     })
@@ -167,7 +164,7 @@ fn nothing(pushed: bool, last: Option<&RecordBatch>) -> bool {
 /// column it selects is not one of the relation's its name finds, or it holds no data, in
 /// `check`'s words; none for a relation a lock holds, or another refusal.
 fn lost(table: &Table, code: Option<&SqlState>) -> Option<&'static str> {
-    if lock(table).is_some() {
+    if query::lock(table).is_some() {
         return None;
     }
     match code? {
@@ -186,14 +183,14 @@ fn lost(table: &Table, code: Option<&SqlState>) -> Option<&'static str> {
 /// as SQL names the table, and the server looks it up as it stands.
 async fn resolved(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()> {
     let row = tx
-        .query_one(RESOLVED, &[&in_sql(&table.schema, &table.name)])
+        .query_one(RESOLVED, &[&catalog::in_sql(&table.schema, &table.name)])
         .await
         .map_err(failed_on(subject, "finding the table by its name"))?;
-    let named = named(&table.schema, &table.name);
+    let named = catalog::named(&table.schema, &table.name);
     match row.get::<_, Option<u32>>(0) {
         Some(oid) if oid == table.oid => Ok(()),
-        Some(_) => Err(changed(&named, MADE_AGAIN)),
-        None => Err(changed(&named, GONE)),
+        Some(_) => Err(catalog::changed(&named, MADE_AGAIN)),
+        None => Err(catalog::changed(&named, GONE)),
     }
 }
 
@@ -216,41 +213,30 @@ async fn bounded(
             texts.extend(range.low.iter().chain(&range.high));
         }
         // Each an array of its text alone, as the statement's parameters are typed.
-        let arrays: Vec<String> = texts.iter().map(|text| array(&[text.as_str()])).collect();
+        let arrays: Vec<String> = texts
+            .iter()
+            .map(|text| query::array(&[text.as_str()]))
+            .collect();
         let texts: Vec<Text<'_>> = arrays.iter().map(|array| Text(array)).collect();
         let parameters: Vec<&(dyn ToSql + Sync)> = texts
             .iter()
             .map(|text| text as &(dyn ToSql + Sync))
             .collect();
         let checked = tx
-            .query_one(&within(table, part), &parameters)
+            .query_one(&query::within(table, part), &parameters)
             .await
             .map_err(|error| {
                 let failed = failed_on(subject, "checking where the read resumes")(error);
-                refusing_values(failed, || unread(table))
+                query::refusing_values(failed, || cursor::unread(table))
             })?;
         if !checked.get::<_, bool>(0) {
-            return Err(outside(table));
+            return Err(cursor::outside(table));
         }
     }
     tx.execute(SET_BOUNDS, &[&bounds])
         .await
         .map_err(failed_on(subject, "setting the read's bounds"))?;
     Ok(())
-}
-
-/// `error`, the failure of a statement that read texts a read was given by their columns' types; or
-/// `refusal`, where it is the server's refusal of one of them, `value_refused`: a data exception,
-/// or a constraint, as a domain's, the value broke.
-pub(super) fn refusing_values(
-    error: ConnectorError,
-    refusal: impl FnOnce() -> ConnectorError,
-) -> ConnectorError {
-    if error.code() == Some(VALUE_REFUSED) {
-        refusal()
-    } else {
-        error
-    }
 }
 
 /// How a read pushes the batches it decodes, checkpoints where it stands after them, and names
@@ -324,7 +310,7 @@ impl Pushing<'_> {
                         .context(self.subject)
                 })?;
             if values.values().iter().any(|value| *value != oid) {
-                return Err(changed(&self.named, MADE_AGAIN));
+                return Err(catalog::changed(&self.named, MADE_AGAIN));
             }
         }
         let reached = match &self.key {
@@ -408,60 +394,6 @@ async fn stoppable<C: Serialize, T>(
         biased;
         () = out.stopped() => Err(ConnectorError::stopped()),
         done = future => done,
-    }
-}
-
-/// A transaction of `client` that reads one snapshot and writes nothing, its refusal named by
-/// `subject`.
-pub(super) async fn begin<'a>(client: &'a mut Client, subject: &str) -> Result<Transaction<'a>> {
-    client
-        .build_transaction()
-        .isolation_level(IsolationLevel::RepeatableRead)
-        .read_only(true)
-        .start()
-        .await
-        .map_err(failed_on(subject, "starting the read"))
-}
-
-/// Locks `table` in `tx`, as [`lock`] says, before anything takes the transaction's snapshot.
-///
-/// The lock goes by the table's name, and a lock the server refuses is told as `check` tells why:
-/// the table is gone or renamed, or the role may no longer read it. Where the catalog says
-/// nothing of the sort, the server's refusal is the error, as a lock not had in time, named by
-/// `subject`; so is a refusal that ended the session, as a transaction's timeout does, which
-/// leaves no catalog to read.
-pub(super) async fn locked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()> {
-    let Some(lock) = lock(table) else {
-        return Ok(());
-    };
-    let locking = format!("SAVEPOINT nurt_lock; {lock}; RELEASE SAVEPOINT nurt_lock");
-    let Err(error) = tx.batch_execute(&locking).await else {
-        return Ok(());
-    };
-    let answered = error.code().is_some();
-    let refused = failed_on(subject, "locking the table")(error);
-    if !answered {
-        return Err(refused);
-    }
-    let rolled_back = tx
-        .batch_execute("ROLLBACK TO SAVEPOINT nurt_lock; RELEASE SAVEPOINT nurt_lock")
-        .await;
-    if rolled_back.is_err() {
-        return Err(refused);
-    }
-    checked(tx, table, subject).await?;
-    Err(refused)
-}
-
-/// Refuses `table` in `tx` where `check` would, in `check`'s words, which name it; a failure to
-/// read the catalog named by `subject`.
-pub(super) async fn checked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()> {
-    let standing = standing(tx, &[table])
-        .await
-        .map_err(|error| error.context(subject))?;
-    match standing {
-        Some(refusal) => Err(refusal),
-        None => Ok(()),
     }
 }
 

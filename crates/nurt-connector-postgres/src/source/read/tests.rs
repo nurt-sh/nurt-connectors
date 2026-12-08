@@ -9,11 +9,10 @@ use nurt_connector::arrow_array::{
     ArrayRef, Int64Array, RecordBatch, RecordBatchOptions, StringArray,
 };
 use nurt_connector::arrow_schema::Schema;
-use nurt_connector::{ConnectorError, ConnectorErrorKind, Cursor, Limits, StreamName};
+use nurt_connector::{Cursor, Limits, StreamName};
 use tokio_postgres::error::SqlState;
 
-use super::{batch_limits, fits, last_key, lost, nothing, refusing_values};
-use crate::connect::VALUE_REFUSED;
+use super::{batch_limits, fits, last_key, lost, nothing};
 use crate::source::catalog::{Table, TableKind};
 use crate::source::cursor::Position;
 use crate::types::BatchLimits;
@@ -28,32 +27,6 @@ fn a_checkpoint_goes_where_its_cursor_fits() {
     assert!(fits(&position, limit));
     assert!(fits(&position, limit + 1));
     assert!(!fits(&position, limit - 1));
-}
-
-/// A statement that read texts a read was given, by their columns' types, failed with the
-/// server's refusal of one of them, `value_refused`, gives the read's own refusal of them; any
-/// other failure, as a lost connection or a lock not had, is its own.
-#[test]
-fn a_refused_value_gives_the_read_s_refusal_and_another_failure_its_own() {
-    let refusal = || ConnectorError::data("a key no read sends").with_code("cursor_invalid");
-    let value = ConnectorError::data("22P02").with_code(VALUE_REFUSED);
-    assert_eq!(
-        refusing_values(value, refusal).code(),
-        Some("cursor_invalid")
-    );
-    for (kind, code) in [
-        (ConnectorErrorKind::Transient, Some("connection_lost")),
-        (ConnectorErrorKind::Transient, Some("lock_timeout")),
-        (ConnectorErrorKind::Config, Some("permission_denied")),
-        (ConnectorErrorKind::Internal, None),
-    ] {
-        let mut failure = ConnectorError::new(kind, "a failure");
-        if let Some(code) = code {
-            failure = failure.with_code(code);
-        }
-        let failed = refusing_values(failure, refusal);
-        assert_eq!((failed.kind(), failed.code()), (kind, code));
-    }
 }
 
 /// A read stands, after a batch, past the key of its last row, its texts in the key's order.

@@ -20,63 +20,21 @@ use std::error::Error;
 
 use bytes::{BufMut as _, BytesMut};
 use nurt_connector::limits::QUOTED_BYTES;
-use nurt_connector::{ConnectorError, Exclusion, Partition, PartitionId, Result, text};
+use nurt_connector::{ConnectorError, Exclusion, Result, text};
 use serde_json::{Map, Value};
 use tokio_postgres::types::{Format, IsNull, ToSql, Type, to_sql_checked};
 
-use super::catalog::{Table, TableKind, in_sql, named};
+use super::catalog::{self, Table, TableKind};
 use super::cursor::Position;
-use super::ranges::Range;
-use crate::connect::quoted;
+use super::part::Part;
+use crate::connect::{self, VALUE_REFUSED};
 use crate::types::{CatalogColumn, Column, Tree, reading, selected};
-
-/// The code of a partition no plan of its stream names.
-pub(crate) const PARTITION_INVALID: &str = "partition_invalid";
 
 /// What sets a read's bounds, `$1`, as the setting `nurt.bounds`, for its transaction alone.
 pub(crate) const SET_BOUNDS: &str = "SELECT pg_catalog.set_config('nurt.bounds', $1, true)";
 
 /// The bounds a `COPY` reads, the setting [`SET_BOUNDS`] sets, as JSON.
 const SETTING: &str = "pg_catalog.current_setting('nurt.bounds')::pg_catalog.json";
-
-/// What of a table a partition reads.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Part {
-    /// All of it, in one partition, `whole`, read in one transaction: a table read by its key in
-    /// its key's order.
-    Whole,
-    /// A range of the leading column of its key, of a table read by its key.
-    Range(Range),
-}
-
-impl Part {
-    /// The part of `table` that `partition`, which a plan of its stream named, reads, by its id
-    /// alone: refused as `Data`, coded `partition_invalid`, where no plan names it.
-    pub(crate) fn of(table: &Table, partition: &Partition) -> Result<Self> {
-        let id = partition.id();
-        let whole = PartitionId::whole();
-        if *id == whole {
-            return Ok(Self::Whole);
-        }
-        if table.ranged()
-            && let Some(range) = Range::parse(id)
-        {
-            return Ok(Self::Range(range));
-        }
-        let read = if table.ranged() {
-            ", or by ranges of its key"
-        } else {
-            ""
-        };
-        Err(ConnectorError::data(format!(
-            "the table {} has no partition {}: it is read whole, as the partition {}{read}",
-            named(&table.schema, &table.name),
-            text::quoted(id, QUOTED_BYTES),
-            text::quoted(&whole, QUOTED_BYTES),
-        ))
-        .with_code(PARTITION_INVALID))
-    }
-}
 
 /// The `COPY` a read runs, and how its rows are read.
 #[derive(Debug)]
@@ -160,7 +118,7 @@ pub(crate) fn query(
             return Err(ConnectorError::internal(format!(
                 "the engine excludes the column {} of the key of {}, which a stream's key keeps",
                 text::quoted(column, QUOTED_BYTES),
-                named(&table.schema, &table.name),
+                catalog::named(&table.schema, &table.name),
             )));
         }
     }
@@ -169,12 +127,12 @@ pub(crate) fn query(
     for index in table.key.iter().copied().chain(table.cursor) {
         let (column, _) = &table.columns[index];
         let as_text = reading(column, true);
-        list.push(selected(&quoted(&column.name), &as_text));
+        list.push(selected(&connect::quoted(&column.name), &as_text));
         columns.push(as_text.column());
     }
     let relation = (table.kind == TableKind::Materialized).then(|| {
         let oid = reading(&relation(), false);
-        list.push(selected(&quoted(RELATION), &oid));
+        list.push(selected(&connect::quoted(RELATION), &oid));
         columns.push(oid.column());
         columns.len() - 1
     });
@@ -183,7 +141,7 @@ pub(crate) fn query(
         if excluded.contains(&column.name) {
             continue;
         }
-        list.push(selected(&quoted(&column.name), read));
+        list.push(selected(&connect::quoted(&column.name), read));
         columns.push(read.column());
     }
     // Rows of no column still count, as a keyless table with every column excluded has.
@@ -192,7 +150,11 @@ pub(crate) fn query(
     } else {
         format!(" {}", list.join(", "))
     };
-    let from_table = format!("{}{}", only(table), in_sql(&table.schema, &table.name));
+    let from_table = format!(
+        "{}{}",
+        only(table),
+        catalog::in_sql(&table.schema, &table.name)
+    );
     let bounds = bounds(table, part, from);
     let (with, filter, set) = if bounds.is_empty() {
         (String::new(), String::new(), None)
@@ -224,11 +186,16 @@ fn order(table: &Table) -> String {
     if !table.ranged() {
         return String::new();
     }
-    let relation = in_sql(&table.schema, &table.name);
+    let relation = catalog::in_sql(&table.schema, &table.name);
     let key: Vec<String> = table
         .key
         .iter()
-        .map(|&index| format!("{relation}.{}", quoted(&table.columns[index].0.name)))
+        .map(|&index| {
+            format!(
+                "{relation}.{}",
+                connect::quoted(&table.columns[index].0.name)
+            )
+        })
         .collect();
     format!(" ORDER BY {}", key.join(", "))
 }
@@ -260,7 +227,7 @@ fn bounded(
         let mut texts = Vec::with_capacity(bound.columns.len());
         for (place, &(index, value)) in bound.columns.iter().enumerate() {
             let column = &table.columns[index].0;
-            keys.push(quoted(&column.name));
+            keys.push(connect::quoted(&column.name));
             fields.push(field(column, name, place));
             if !cast(column) {
                 row.insert(column.name.clone(), Value::from(value));
@@ -294,7 +261,10 @@ fn field(column: &CatalogColumn, name: &str, place: usize) -> String {
     if cast(column) {
         format!("({SETTING} -> '{name}' -> 'texts' ->> {place})::pg_catalog.jsonb")
     } else {
-        format!("(\"nurt_bounds\".\"{name}\").{}", quoted(&column.name))
+        format!(
+            "(\"nurt_bounds\".\"{name}\").{}",
+            connect::quoted(&column.name)
+        )
     }
 }
 
@@ -320,9 +290,9 @@ fn only(table: &Table) -> &'static str {
 pub(crate) fn typed(table: &Table, column: usize, n: usize) -> String {
     format!(
         "CASE WHEN false THEN ARRAY[(SELECT {} FROM {}{} LIMIT 0)] ELSE ${n} END",
-        quoted(&table.columns[column].0.name),
+        connect::quoted(&table.columns[column].0.name),
         only(table),
-        in_sql(&table.schema, &table.name)
+        catalog::in_sql(&table.schema, &table.name)
     )
 }
 
@@ -374,6 +344,20 @@ pub(crate) fn within(table: &Table, part: &Part) -> String {
     format!("SELECT {}", conditions.join(" AND "))
 }
 
+/// `error`, the failure of a statement that read texts a read was given by their columns' types; or
+/// `refusal`, where it is the server's refusal of one of them, `value_refused`: a data exception,
+/// or a constraint, as a domain's, the value broke.
+pub(crate) fn refusing_values(
+    error: ConnectorError,
+    refusal: impl FnOnce() -> ConnectorError,
+) -> ConnectorError {
+    if error.code() == Some(VALUE_REFUSED) {
+        refusal()
+    } else {
+        error
+    }
+}
+
 /// A text bound as a parameter of whatever type the server infers for it, sent as text, which
 /// that type's own input function reads.
 #[derive(Debug)]
@@ -420,7 +404,7 @@ pub(crate) fn lock(table: &Table) -> Option<String> {
         TableKind::Table | TableKind::Partitioned | TableKind::View => Some(format!(
             "LOCK TABLE {}{} IN ACCESS SHARE MODE",
             only(table),
-            in_sql(&table.schema, &table.name)
+            catalog::in_sql(&table.schema, &table.name)
         )),
         TableKind::Materialized => None,
     }

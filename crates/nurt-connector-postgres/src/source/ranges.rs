@@ -13,16 +13,16 @@
 mod tests;
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 
 use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::{ConnectorError, Partition, PartitionId, Result, StreamState, text};
 use tokio_postgres::Transaction;
 
 use super::PostgresSource;
-use super::catalog::{Table, TableKind, named};
-use super::query::{PARTITION_INVALID, Text, array, typed};
-use super::read::{begin, checked, locked, refusing_values};
+use super::catalog::{self, Table, TableKind};
+use super::part::{PARTITION_INVALID, Range};
+use super::query::{self, Text};
+use super::snapshot;
 use crate::connect::{commit, failed_on};
 
 /// The bytes of a table a range reads, about: a split reads a table in one range a `RANGE_BYTES`
@@ -34,86 +34,6 @@ pub(crate) const RANGE_BYTES: u64 = 32 << 20;
 /// The engine holds the partitions an attempt's streams read at once to
 /// [`MAX_PLAN_PARTITIONS`](nurt_connector::limits::MAX_PLAN_PARTITIONS), so a table takes few.
 pub(crate) const MAX_RANGES: usize = 32;
-
-/// The most bytes a partition id holds: the engine's limit, which `PartitionId::parse` holds an
-/// id to and no constant names.
-const ID_BYTES: usize = 256;
-
-/// The most bytes one bound takes in an id, escaped: any two such bounds make an id.
-const BOUND_BYTES: usize = (ID_BYTES - "r::".len()) / 2;
-
-/// A range of the leading column of a table's key: from `low` (inclusive) to `high` (exclusive),
-/// each the column's exact text, its type's output, and absent for an open end.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Range {
-    /// Where the range starts: its least key, or none for the start of the key.
-    pub low: Option<String>,
-    /// Where the range ends, past its keys: or none for the end of the key.
-    pub high: Option<String>,
-}
-
-impl Range {
-    /// The partition id that names this range, `r:<low>:<high>`, each bound escaped to printable
-    /// ASCII and an open end left empty; none where it would pass 256 bytes, or where a bound is
-    /// empty, which its id could not tell from an open end.
-    pub(crate) fn id(&self) -> Option<PartitionId> {
-        let [low, high] = [&self.low, &self.high].map(|bound| match bound.as_deref() {
-            Some("") => None,
-            Some(bound) => Some(escaped(bound)),
-            None => Some(String::new()),
-        });
-        let id = format!("r:{}:{}", low?, high?);
-        if id.len() > ID_BYTES {
-            return None;
-        }
-        PartitionId::parse(id).ok()
-    }
-
-    /// The range `id` names, as [`id`](Self::id) writes it; none for an id of another shape, or
-    /// one no range writes.
-    pub(crate) fn parse(id: &PartitionId) -> Option<Self> {
-        let (low, high) = id.as_str().strip_prefix("r:")?.split_once(':')?;
-        // An empty bound is an open end.
-        let open = |bound: String| (!bound.is_empty()).then_some(bound);
-        let range = Self {
-            low: open(unescaped(low)?),
-            high: open(unescaped(high)?),
-        };
-        (range.id().as_ref() == Some(id)).then_some(range)
-    }
-}
-
-/// `bound` as an id holds it: each byte of printable ASCII as itself, but `%` and `:`, and every
-/// other as `%` and its two upper-case hex digits.
-fn escaped(bound: &str) -> String {
-    let mut escaped = String::with_capacity(bound.len());
-    for byte in bound.bytes() {
-        if matches!(byte, b'!'..=b'~') && byte != b'%' && byte != b':' {
-            escaped.push(char::from(byte));
-        } else {
-            write!(escaped, "%{byte:02X}").expect("writing to a string");
-        }
-    }
-    escaped
-}
-
-/// The text `part` of an id holds, as [`escaped`] writes it: none where it holds an escape that
-/// is not one, or bytes that are not UTF-8.
-fn unescaped(part: &str) -> Option<String> {
-    let mut bytes = Vec::with_capacity(part.len());
-    let mut rest = part.as_bytes();
-    while let Some((&byte, after)) = rest.split_first() {
-        if byte == b'%' {
-            let hex = std::str::from_utf8(after.get(..2)?).ok()?;
-            bytes.push(u8::from_str_radix(hex, 16).ok()?);
-            rest = &after[2..];
-        } else {
-            bytes.push(byte);
-            rest = after;
-        }
-    }
-    String::from_utf8(bytes).ok()
-}
 
 /// How many ranges a split reads a table of `size` bytes in: one a [`RANGE_BYTES`], at least one
 /// and at most [`MAX_RANGES`].
@@ -135,7 +55,7 @@ fn points(histogram: &[String], ranges: usize) -> Vec<String> {
     let mut points = Vec::with_capacity(ranges);
     for place in 1..ranges {
         let point = &histogram[place * buckets / ranges];
-        if !point.is_empty() && escaped(point).len() <= BOUND_BYTES {
+        if Range::fits(point) {
             points.push(point.clone());
         }
     }
@@ -249,16 +169,14 @@ pub(crate) async fn planned(
             None => return Err(unplanned(table, id)),
         }
     }
-    let subject = format!("table {}", named(&table.schema, &table.name));
+    let subject = format!("table {}", catalog::named(&table.schema, &table.name));
     let mut pooled = source
         .readers
         .get()
         .await
         .map_err(|error| error.context(&subject))?;
     let ticket = pooled.ticket();
-    let tx = begin(&mut pooled, &subject).await?;
-    locked(&tx, table, &subject).await?;
-    checked(&tx, table, &subject).await?;
+    let tx = snapshot::taken(&mut pooled, table, &subject).await?;
     let fresh = carried.is_empty();
     let ranges = if fresh {
         split(&tx, table, &subject).await?
@@ -278,7 +196,7 @@ pub(crate) async fn planned(
             return Err(ConnectorError::data(format!(
                 "the state of the table {} names ranges of its key that leave out a stretch no \
                  id can name: reset the stream, so a new full read plans it again",
-                named(&table.schema, &table.name)
+                catalog::named(&table.schema, &table.name)
             ))
             .with_code(PARTITION_INVALID));
         };
@@ -292,7 +210,7 @@ fn unplanned(table: &Table, id: &PartitionId) -> ConnectorError {
     ConnectorError::data(format!(
         "the state of the table {} names the partition {}, which no plan of it names: reset the \
          stream, so a new full read plans it again",
-        named(&table.schema, &table.name),
+        catalog::named(&table.schema, &table.name),
         text::quoted(id, QUOTED_BYTES),
     ))
     .with_code(PARTITION_INVALID)
@@ -369,13 +287,13 @@ pub(crate) async fn replanned(
         ConnectorError::data(format!(
             "the state of the table {} names ranges of its key no plan of it names: reset the \
              stream, so a new full read plans it again",
-            named(&table.schema, &table.name)
+            catalog::named(&table.schema, &table.name)
         ))
         .with_code(PARTITION_INVALID)
     };
     let ranks = rank(tx, table, &bounds, subject)
         .await
-        .map_err(|error| refusing_values(error, refused))?;
+        .map_err(|error| query::refusing_values(error, refused))?;
     let places: BTreeMap<String, i64> = bounds.into_iter().zip(ranks).collect();
     let rank = |bound: &str| places.get(bound).copied().unwrap_or_default();
     covered(carried, &rank).ok_or_else(refused)
@@ -398,10 +316,10 @@ async fn rank(
         "SELECT s.place, pg_catalog.dense_rank() OVER (ORDER BY (b.bounds)[s.place]) \
          FROM (SELECT {} AS bounds) AS b, \
              pg_catalog.generate_subscripts(b.bounds, 1) AS s(place)",
-        typed(table, table.key[0], 1)
+        query::typed(table, table.key[0], 1)
     );
     let texts: Vec<&str> = bounds.iter().map(String::as_str).collect();
-    let array = array(&texts);
+    let array = query::array(&texts);
     let rows = tx
         .query(&statement, &[&Text(&array)])
         .await

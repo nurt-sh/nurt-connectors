@@ -12,7 +12,7 @@ use nurt_connector::{Checkpointing, ReadMode, TableSchema};
 use super::PostgresSource;
 use super::catalog::Table;
 use super::cursor::Position;
-use super::query::Part;
+use super::part::Part;
 use super::{ranges, read};
 
 /// A table the source discovered, which it offers as one stream.

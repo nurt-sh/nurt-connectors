@@ -1,12 +1,14 @@
-//! The statements a read runs, as text: what each selects, from where, and the lock it takes.
+//! The statements a read runs, as text: what each selects, from where, and the lock it takes;
+//! and how a refusal of the texts they read by their columns' types is told.
 
 use nurt_connector::arrow_schema::DataType;
-use nurt_connector::{ConnectorErrorKind, Exclusion, Partition, PartitionId, StreamName};
+use nurt_connector::{ConnectorError, ConnectorErrorKind, Exclusion, StreamName};
 
-use super::{PARTITION_INVALID, Part, array, lock, query, typed, within};
+use super::{array, lock, query, refusing_values, typed, within};
+use crate::connect::VALUE_REFUSED;
 use crate::source::catalog::{Table, TableKind};
 use crate::source::cursor::Position;
-use crate::source::ranges::Range;
+use crate::source::part::{Part, Range};
 use crate::types::{CatalogColumn, Tree, reading};
 
 /// A column `name` of `declared`, a base type, that holds no nulls where `not_null` says.
@@ -329,61 +331,6 @@ fn range(low: Option<&str>, high: Option<&str>) -> Range {
     }
 }
 
-/// A partition's id decides what it reads: `whole`, or, of a table read by its key, a range of
-/// its key, by the bounds its id carries; any other id is no partition of the table.
-#[test]
-fn a_partition_s_id_alone_decides_its_part() {
-    let whole = Partition::new(PartitionId::whole());
-    let table = keyed();
-    assert_eq!(Part::of(&table, &whole).unwrap(), Part::Whole);
-    assert_eq!(
-        Part::of(&table, &Partition::single()).unwrap(),
-        Part::Whole,
-        "the id decides, not whether it ends"
-    );
-    let ranged = Partition::new(PartitionId::parse("r:1:20").unwrap());
-    assert_eq!(
-        Part::of(&table, &ranged).unwrap(),
-        Part::Range(range(Some("1"), Some("20")))
-    );
-    let other = Partition::new(PartitionId::parse("r:1:2:3").unwrap());
-    let error = Part::of(&table, &other).unwrap_err();
-    assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
-    assert_eq!(error.code(), Some(PARTITION_INVALID), "{error}");
-    assert_eq!(
-        error.to_string(),
-        "the table \"public\".\"t\" has no partition \"r:1:2:3\": it is read whole, as the \
-         partition \"whole\", or by ranges of its key"
-    );
-    // A table with no key, read by a cursor column, or keyed by an array, is read whole alone.
-    let mut cursored = keyed();
-    cursored.cursor = Some(2);
-    let keyless = table_of_no_key();
-    let mut arrayed = keyed();
-    arrayed.columns[0].0.array = true;
-    for table in [cursored, keyless, arrayed] {
-        let error = Part::of(&table, &ranged).unwrap_err();
-        assert_eq!(error.code(), Some(PARTITION_INVALID), "{error}");
-        assert!(
-            error
-                .to_string()
-                .ends_with("it is read whole, as the partition \"whole\""),
-            "{error}"
-        );
-    }
-}
-
-/// A table `log` of `public` with no key.
-fn table_of_no_key() -> Table {
-    table(
-        "public",
-        "log",
-        TableKind::Table,
-        vec![column("said", "text", false)],
-        &[],
-    )
-}
-
 /// The common table expression that reads the bounds `names` from a row of `from`.
 fn with(names: &[&str], from: &str) -> String {
     let populated: Vec<String> = names
@@ -566,4 +513,30 @@ fn a_key_a_read_resumes_past_is_held_to_its_types_and_its_range() {
             k(3)
         )
     );
+}
+
+/// A statement that read texts a read was given, by their columns' types, failed with the
+/// server's refusal of one of them, `value_refused`, gives the read's own refusal of them; any
+/// other failure, as a lost connection or a lock not had, is its own.
+#[test]
+fn a_refused_value_gives_the_read_s_refusal_and_another_failure_its_own() {
+    let refusal = || ConnectorError::data("a key no read sends").with_code("cursor_invalid");
+    let value = ConnectorError::data("22P02").with_code(VALUE_REFUSED);
+    assert_eq!(
+        refusing_values(value, refusal).code(),
+        Some("cursor_invalid")
+    );
+    for (kind, code) in [
+        (ConnectorErrorKind::Transient, Some("connection_lost")),
+        (ConnectorErrorKind::Transient, Some("lock_timeout")),
+        (ConnectorErrorKind::Config, Some("permission_denied")),
+        (ConnectorErrorKind::Internal, None),
+    ] {
+        let mut failure = ConnectorError::new(kind, "a failure");
+        if let Some(code) = code {
+            failure = failure.with_code(code);
+        }
+        let failed = refusing_values(failure, refusal);
+        assert_eq!((failed.kind(), failed.code()), (kind, code));
+    }
 }

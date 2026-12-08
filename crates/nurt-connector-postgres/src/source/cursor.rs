@@ -7,8 +7,8 @@ mod tests;
 use nurt_connector::{ConnectorError, Result};
 use serde::{Deserialize, Serialize};
 
-use super::catalog::{Table, named};
-use super::query::Part;
+use super::catalog::{self, Table};
+use super::part::Part;
 
 /// The code of a cursor no read of its partition sends: one of another shape than its partition's,
 /// as a cursor past a key for a table read whole.
@@ -93,7 +93,7 @@ pub(crate) fn unread(table: &Table) -> ConnectorError {
 fn invalid(table: &Table, says: &str) -> ConnectorError {
     ConnectorError::data(format!(
         "the table {} {says}",
-        named(&table.schema, &table.name)
+        catalog::named(&table.schema, &table.name)
     ))
     .with_code(CURSOR_INVALID)
 }

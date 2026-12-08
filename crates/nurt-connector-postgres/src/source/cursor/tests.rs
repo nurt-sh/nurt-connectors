@@ -4,8 +4,7 @@ use nurt_connector::{ConnectorErrorKind, Cursor, StreamName};
 
 use super::{CURSOR_INVALID, Position, outside, unread};
 use crate::source::catalog::{Table, TableKind};
-use crate::source::query::Part;
-use crate::source::ranges::Range;
+use crate::source::part::{Part, Range};
 use crate::types::{CatalogColumn, Tree, reading};
 
 /// A table `t` of `public` with no column, which the cursor's checks read only the name of.
