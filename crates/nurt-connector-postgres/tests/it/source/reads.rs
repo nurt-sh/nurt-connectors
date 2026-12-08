@@ -363,6 +363,29 @@ async fn excluded_columns_are_not_read() {
     assert!(batches.iter().all(|batch| batch.num_columns() == 0));
 }
 
+/// An empty table read no row, and is found by its name as it was: a dot, quotes and capitals in
+/// its names find it as SQL names it, never another relation or none.
+#[tokio::test]
+async fn an_empty_table_of_a_quoted_name_reads_no_batch() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database.schema("a.b").await;
+    let table = r#""a.b"."Quoted ""Name""""#;
+    given(
+        &database,
+        &format!("CREATE TABLE {table} (k integer PRIMARY KEY)"),
+        &[table],
+    )
+    .await;
+    let source = connected(&database, json!({})).await;
+    let batches = read(&*source, whole("a.b", "Quoted \"Name\""))
+        .await
+        .batches();
+    assert!(batches.is_empty(), "{batches:?}");
+}
+
 /// A table is read alone: a table that inherits from it is a stream of its own, and its rows are
 /// not the parent's.
 #[tokio::test]
