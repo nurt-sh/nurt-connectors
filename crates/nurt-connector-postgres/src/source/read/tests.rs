@@ -1,14 +1,17 @@
 //! What a read's batches hold, from the source's settings and the limits of whoever takes them,
-//! and when a read asks which relation its table's name finds.
+//! when a read asks which relation its table's name finds, and when its `COPY` says the table is
+//! gone.
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use nurt_connector::Limits;
 use nurt_connector::arrow_array::{RecordBatch, RecordBatchOptions};
 use nurt_connector::arrow_schema::Schema;
+use nurt_connector::{Limits, StreamName};
+use tokio_postgres::error::SqlState;
 
-use super::{batch_limits, nothing};
+use super::{batch_limits, gone, nothing};
+use crate::source::catalog::{Table, TableKind};
 use crate::types::BatchLimits;
 
 fn rows(rows: u32) -> NonZeroU32 {
@@ -86,4 +89,34 @@ fn a_read_of_no_row_is_one_that_pushed_none_and_holds_none() {
     assert!(!nothing(1, None));
     assert!(!nothing(0, Some(&row)));
     assert!(!nothing(2, Some(&row)));
+}
+
+/// The relation `public`.`r` of `kind`, of no column.
+fn relation(kind: TableKind) -> Table {
+    Table {
+        schema: "public".to_owned(),
+        name: "r".to_owned(),
+        oid: 1,
+        stream: StreamName::with_namespace("public", "r").unwrap(),
+        kind,
+        columns: Vec::new(),
+        key: Vec::new(),
+        cursor: None,
+    }
+}
+
+/// A read's `COPY` that finds no relation by its name as it starts says the relation is gone only
+/// of one no lock holds, a materialized view; any other refusal is the server's own.
+#[test]
+fn a_copy_that_finds_no_relation_says_it_is_gone_of_one_no_lock_holds() {
+    let view = relation(TableKind::Materialized);
+    assert!(gone(&view, Some(&SqlState::UNDEFINED_TABLE)));
+    assert!(!gone(&view, Some(&SqlState::UNDEFINED_COLUMN)));
+    assert!(!gone(&view, None));
+    for kind in [TableKind::Table, TableKind::Partitioned, TableKind::View] {
+        assert!(
+            !gone(&relation(kind), Some(&SqlState::UNDEFINED_TABLE)),
+            "{kind:?}"
+        );
+    }
 }

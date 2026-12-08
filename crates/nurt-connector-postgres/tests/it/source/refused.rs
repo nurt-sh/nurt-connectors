@@ -171,6 +171,42 @@ async fn a_materialized_view_made_again_while_a_read_waits_is_refused() {
     }
 }
 
+/// A materialized view, which Postgres does not lock, dropped and not made again while a read of
+/// it waits to run its `COPY`, is refused as `check` refuses it, `stream_changed`, never as a
+/// failure no retry mends.
+///
+/// The `COPY` finds no relation by the view's name as it starts, which aborts the read's
+/// transaction, so nothing more can be asked in it.
+#[tokio::test]
+async fn a_materialized_view_dropped_while_a_read_waits_is_refused_as_check_refuses_it() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = reader(postgres).await;
+    let source = connected(&database, reader_settings()).await;
+    let holder = database.admin().await;
+    holder
+        .batch_execute("BEGIN; DROP MATERIALIZED VIEW shown")
+        .await
+        .expect("a view dropped, held");
+    let committing = async {
+        waiting_for_a_lock(&database).await;
+        holder
+            .batch_execute("COMMIT")
+            .await
+            .expect("the drop commits");
+    };
+    let (read, ()) = tokio::join!(read(&*source, whole("public", "shown")), committing);
+    let error = read.refused();
+    assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
+    assert_eq!(error.code(), Some("stream_changed"), "{error}");
+    named_once(&error, "public", "shown");
+    let message = error.to_string();
+    assert!(message.contains("it is gone"), "{message}");
+    let checked = source.check().await.expect_err("the view is gone");
+    assert_eq!(checked.to_string(), message, "a read refuses as check does");
+}
+
 /// A read of a relation the role may no longer read whole, as [`unreadable`] says, is refused
 /// before any row as `check` refuses it, never read in part: a policy of row-level security added
 /// since the source connected among it, for a role that owns nothing.

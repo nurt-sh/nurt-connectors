@@ -248,13 +248,14 @@ which at most `readers` are open at once. In turn, it:
    asks which relation the table's name finds now, and the transaction ends as the rows do,
    before the last batch is pushed.
 
-A materialized view dropped after the read's check and made again under its name, which no lock
-holds off, has its `COPY` read the new view. Postgres 17 and later make its rows for any snapshot
-to see: a row of another relation than the source found is refused, `stream_changed`, before any
-is pushed, never decoded as the types the source found. Before 17 its rows are none the read's
-snapshot holds, and a view made again with no row has none on any major: the read, having read no
-row, finds the name naming another relation than the source found, and refuses it so too, never
-reporting the view empty.
+A materialized view dropped after the read's check, which no lock holds off, is refused,
+`stream_changed`, before any row is pushed. Not made again, its `COPY` finds no relation by its
+name as it starts, and the read says it is gone, as `check` then says. Made again under its name,
+its `COPY` reads the new view. Postgres 17 and later make its rows for any snapshot to see: a row
+of another relation than the source found is refused before any is pushed, never decoded as the
+types the source found. Before 17 its rows are none the read's snapshot holds, and a view made
+again with no row has none on any major: the read, having read no row, finds the name naming
+another relation than the source found, and refuses it so too, never reporting the view empty.
 
 While a read runs, it holds its `ACCESS SHARE` lock, as `pg_dump` holds its own: each change of
 the relation that takes a stronger one, as `ALTER TABLE` and `DROP TABLE` do, waits until the
@@ -278,7 +279,7 @@ and quotes no value but the key of a refused row.
 
 | Code | Kind | Where |
 |---|---|---|
-| `stream_changed` | `Config` | The table no longer stands as the source found it, or a read could no longer read it whole, as [`check`](#what-check-verifies) says; or a materialized view was made again under its name as the read ran |
+| `stream_changed` | `Config` | The table no longer stands as the source found it, or a read could no longer read it whole, as [`check`](#what-check-verifies) says; or a materialized view was dropped as the read ran, whether or not another was made under its name |
 | `permission_denied` | `Config` | The role may no longer use the table's schema, or select from it, with the `GRANT` that mends it; or row-level security binds the role on it since the source connected, which would have the read hold only the rows a policy lets the role see |
 | `value_unrepresentable` | `Data` | A value the column's type holds and its logical type does not, as an infinite date, [on the types page](types.md#values-a-read-refuses): list the column in `as_text` |
 | `limit_exceeded` | `Data` | A row whose values take more than a frame, which is never cut |

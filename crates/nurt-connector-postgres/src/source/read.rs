@@ -22,6 +22,7 @@ use nurt_connector::arrow_array::cast::AsArray as _;
 use nurt_connector::arrow_array::types::Int64Type;
 use nurt_connector::{ConnectorError, Emitter, Limits, Result};
 use serde::Serialize;
+use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use super::PostgresSource;
@@ -35,6 +36,10 @@ use crate::types::{BatchLimits, Decoder};
 /// which Postgres does not lock, dropped and made again under its name.
 const MADE_AGAIN: &str =
     "it was dropped since the read checked it, and another stands under its name";
+
+/// Why the relation a read reads is not the relation it checked: none bears its name, as `check`
+/// says of a table it no longer finds.
+const GONE: &str = "it is gone";
 
 /// Which relation a name, bound as SQL names a table, finds as the server stands: its oid, or
 /// none.
@@ -101,9 +106,13 @@ pub(crate) async fn read(
     })
     .await?;
     let chunks = stoppable(out, async {
-        tx.copy_out(query.sql.as_str())
-            .await
-            .map_err(failed_on(&subject, "reading the rows"))
+        tx.copy_out(query.sql.as_str()).await.map_err(|error| {
+            if gone(table, error.code()) {
+                changed(&pushing.named, GONE)
+            } else {
+                failed_on(&subject, "reading the rows")(error)
+            }
+        })
     })
     .await?;
     let mut decoder = Decoder::new(query.columns, limits, query.key);
@@ -131,6 +140,12 @@ fn nothing(pushed: usize, last: Option<&RecordBatch>) -> bool {
     pushed == 0 && last.is_none()
 }
 
+/// Whether `code`, the server's refusal of a read's `COPY` as it starts, says that `table` is gone:
+/// a relation no lock holds, as none holds a materialized view, whose name finds none.
+fn gone(table: &Table, code: Option<&SqlState>) -> bool {
+    lock(table).is_none() && code == Some(&SqlState::UNDEFINED_TABLE)
+}
+
 /// Refuses `table` where its name, by which the read's `COPY` found it, finds another relation
 /// now than the source found, or none, as `stream_changed`, never a table reported empty.
 ///
@@ -146,7 +161,7 @@ async fn resolved(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<
     match row.get::<_, Option<u32>>(0) {
         Some(oid) if oid == table.oid => Ok(()),
         Some(_) => Err(changed(&named, MADE_AGAIN)),
-        None => Err(changed(&named, "it is gone")),
+        None => Err(changed(&named, GONE)),
     }
 }
 
