@@ -3,7 +3,11 @@
 
 mod server;
 
-use super::{Histogram, MAX_RANGES, RANGE_BYTES, count, covered, parted, points, splits, weighed};
+use nurt_connector::ConnectorErrorKind;
+
+use super::{
+    Histogram, MAX_RANGES, RANGE_BYTES, count, covered, parted, placed, points, splits, weighed,
+};
 use crate::source::part::{BOUND_BYTES, Range};
 
 fn range(low: Option<&str>, high: Option<&str>) -> Range {
@@ -246,5 +250,26 @@ fn ranges_that_overlap_make_no_plan() {
         vec![range(Some("10"), Some("010"))],
     ] {
         assert_eq!(covered(named.clone(), &integer), None, "{named:?}");
+    }
+}
+
+/// Each bound takes the rank Postgres gives its place, from 1; a place Postgres ranks no bound
+/// at, or a bound it gives no rank, is the source's own failure, never a rank of 0, which would
+/// order the bound before every other.
+#[test]
+fn a_bound_postgres_did_not_rank_is_the_source_s_failure() {
+    assert_eq!(placed(3, [(2, 5), (1, 4), (3, 5)]).unwrap(), [4, 5, 5]);
+    assert_eq!(placed(0, []).unwrap(), Vec::<i64>::new());
+    for ranked in [
+        vec![(1, 4), (3, 5)],
+        vec![(1, 4), (2, 4), (3, 5), (4, 6)],
+        vec![(0, 1), (1, 1), (2, 2), (3, 3)],
+    ] {
+        let error = placed(3, ranked.clone()).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            ConnectorErrorKind::Internal,
+            "{ranked:?}: {error}"
+        );
     }
 }

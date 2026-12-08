@@ -400,7 +400,8 @@ pub(crate) async fn replanned(
         .map(ToOwned::to_owned)
         .zip(ranks)
         .collect();
-    let rank = |bound: &str| places.get(bound).copied().unwrap_or_default();
+    // `covered` asks the rank of a carried range's bound alone, and each of those is ranked.
+    let rank = |bound: &str| places[bound];
     covered(carried, &rank).ok_or_else(refused)
 }
 
@@ -428,15 +429,31 @@ async fn rank(
         .query(&statement, &[&Text(&array)])
         .await
         .map_err(failed_on(subject, "ordering the bounds of its ranges"))?;
-    let mut ranks = vec![0; bounds.len()];
-    for row in rows {
-        let (place, rank): (i32, i64) = (row.get(0), row.get(1));
-        if let Some(slot) = usize::try_from(place - 1)
+    let ranked = rows.iter().map(|row| (row.get(0), row.get(1)));
+    placed(bounds.len(), ranked).map_err(|error| error.context(subject))
+}
+
+/// The rank of each of `count` bounds, from `ranked`, Postgres's rank of the bound at each place,
+/// from 1: refused as `Internal`, the source's own failure, where it ranks a place no bound is
+/// at, or leaves a bound unranked, which no rank stands for.
+fn placed(count: usize, ranked: impl IntoIterator<Item = (i32, i64)>) -> Result<Vec<i64>> {
+    let mut ranks: Vec<Option<i64>> = vec![None; count];
+    for (place, rank) in ranked {
+        let slot = usize::try_from(place)
             .ok()
-            .and_then(|place| ranks.get_mut(place))
-        {
-            *slot = rank;
-        }
+            .and_then(|place| place.checked_sub(1))
+            .and_then(|index| ranks.get_mut(index));
+        let Some(slot) = slot else {
+            return Err(ConnectorError::internal(format!(
+                "ordering the bounds of its ranges: Postgres ranked the place {place} of {count}"
+            )));
+        };
+        *slot = Some(rank);
     }
-    Ok(ranks)
+    let ranks: Option<Vec<i64>> = ranks.into_iter().collect();
+    ranks.ok_or_else(|| {
+        ConnectorError::internal(format!(
+            "ordering the bounds of its ranges: Postgres left a bound of {count} unranked"
+        ))
+    })
 }
