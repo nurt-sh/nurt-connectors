@@ -18,6 +18,7 @@ mod written;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{SqlDialect as _, SqlPlanner, SqlValue, Statement};
 use nurt_connector::{Epoch, GenerationId, MergeKey, PipelineId, SCHEMA_CONFLICT, StateRecord};
@@ -237,9 +238,10 @@ async fn granted(tx: &Tx<'_>, dialect: &Postgres, schema: &str) -> Result<()> {
         params: vec![SqlValue::Text(schema.to_owned())],
     };
     let rows = query(tx, &asked).await?;
+    let named = nurt_connector::text::quoted(schema, QUOTED_BYTES);
     let Some(row) = rows.first() else {
         return Err(
-            ConnectorError::config(format!("the schema {schema:?} does not exist"))
+            ConnectorError::config(format!("the schema {named} does not exist"))
                 .with_code(SCHEMA_MISSING),
         );
     };
@@ -251,7 +253,7 @@ async fn granted(tx: &Tx<'_>, dialect: &Postgres, schema: &str) -> Result<()> {
     for (grant, held) in [("USAGE", usage), ("CREATE", create)] {
         if integer(held)? == 0 {
             return Err(ConnectorError::config(format!(
-                "the role the connection logs in as lacks {grant} on the schema {schema:?}: \
+                "the role the connection logs in as lacks {grant} on the schema {named}: \
                  GRANT {grant} ON SCHEMA {} TO it",
                 dialect.quote(schema)
             ))

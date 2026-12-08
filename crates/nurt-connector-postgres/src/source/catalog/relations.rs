@@ -3,12 +3,13 @@
 #[cfg(test)]
 mod tests;
 
-use nurt_connector::{ConnectorError, RESERVED_PREFIX, Result};
+use nurt_connector::limits::QUOTED_BYTES;
+use nurt_connector::{ConnectorError, RESERVED_PREFIX, Result, text};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Row, Transaction};
 
-use super::{TableKind, named, queries};
-use crate::connect::{failed, quoted, transient};
+use super::{TableKind, in_sql, named, queries};
+use crate::connect::{failed, transient};
 
 /// A relation of the catalog: a table, a partitioned table, a view or a materialized view.
 #[derive(Debug)]
@@ -109,8 +110,8 @@ pub(super) fn kind(relkind: &str) -> Result<TableKind> {
         "m" => TableKind::Materialized,
         other => {
             return Err(ConnectorError::internal(format!(
-                "the catalog answered a relation of the kind {other:?}, which discovery does not \
-                 ask for"
+                "the catalog answered a relation of the kind {}, which discovery does not ask for",
+                text::quoted(other, QUOTED_BYTES)
             )));
         }
     })
@@ -134,10 +135,9 @@ pub(super) async fn refused(
     name: &str,
 ) -> Result<Option<Refusal>> {
     let probe = format!(
-        "SAVEPOINT nurt_view; SELECT * FROM {}.{} LIMIT 0; ROLLBACK TO SAVEPOINT nurt_view; \
+        "SAVEPOINT nurt_view; SELECT * FROM {} LIMIT 0; ROLLBACK TO SAVEPOINT nurt_view; \
          RELEASE SAVEPOINT nurt_view",
-        quoted(schema),
-        quoted(name)
+        in_sql(schema, name)
     );
     let Err(error) = tx.batch_execute(&probe).await else {
         return Ok(None);

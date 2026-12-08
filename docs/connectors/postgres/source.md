@@ -161,7 +161,8 @@ connected: list fewer schemas in `schemas`.
 ### Refused discoveries
 
 A discovery is refused as the source connects, as a `Config` error naming the schema, the table
-or the column:
+or the column, each quoted as the SDK quotes a name, as `"public"."orders"`; a `GRANT` the error
+gives names them as SQL does, to run as it stands:
 
 | Code | Where |
 |---|---|

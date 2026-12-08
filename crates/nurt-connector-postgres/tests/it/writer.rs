@@ -357,7 +357,7 @@ async fn a_flush_stages_all_of_its_batches_or_none() {
     assert!(
         error
             .to_string()
-            .starts_with("table t: column \"name\", row 0: "),
+            .starts_with("table \"t\": column \"name\", row 0: "),
         "{error}"
     );
     assert_eq!(loading.staged_count("t").await, 0);

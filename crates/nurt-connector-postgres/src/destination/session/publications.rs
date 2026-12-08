@@ -49,6 +49,7 @@ mod refused;
 #[cfg(test)]
 mod tests;
 
+use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::sqlgen::{
     CATALOG_EPOCHS, CATALOG_TABLES, SqlDialect as _, SqlPlanner, SqlValue, Statement,
 };
@@ -356,7 +357,8 @@ fn remedy(dialect: Postgres, schema: &str, table: &str) -> String {
 /// The publications `names` as the subject of a sentence about what they publish, each named
 /// once.
 fn publishing(names: &[String]) -> String {
-    let mut quoted: Vec<String> = names.iter().map(|name| format!("{name:?}")).collect();
+    let quote = |name: &String| nurt_connector::text::quoted(name, QUOTED_BYTES);
+    let mut quoted: Vec<String> = names.iter().map(quote).collect();
     quoted.sort();
     quoted.dedup();
     match &quoted[..] {

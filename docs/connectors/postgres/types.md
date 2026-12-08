@@ -111,8 +111,10 @@ whole:
 | A column of an Arrow type its table's column does not hold | `Data`, `type_unstorable` |
 
 - Each refusal names the table, its column and the row's place in its batch, never the value,
-  which may be a secret. A `Data` error ends the run, which the engine does not retry: the same
-  batch fails the same way.
+  which may be a secret: `table "orders": column "note", row 3: …`, each name quoted as the SDK
+  quotes one, `nurt_connector::text::quoted`, so a quote, a run of spaces or a character that
+  hides or reorders text within it is written as an escape. A `Data` error ends the run, which
+  the engine does not retry: the same batch fails the same way.
 - A row past its bytes is refused with the limit, which the error carries, as the row's bytes
   of text and bytes as far as the value that takes it past. That value is refused so whatever
   else would refuse it, as one holding a NUL: of the SDK's codes, a size beyond a limit comes
@@ -263,9 +265,10 @@ before its batch is pushed, coded with `nurt_connector`'s codes as a write's ref
 | A value holding such an array below its top, in a composite's attribute or as an array's element, or holding text written as one | `Data`, `value_unrepresentable` |
 | A row whose values take more bytes than a batch may hold | `Data`, `limit_exceeded` |
 
-- Each refusal names the column and the row by its key, never the value: each of the key's
-  values as its text, quoted, and cut past 64 characters. A row of a table with no primary key is
-  named as a row.
+- Each refusal names the column and the row by its key, never the value: `column "v" of the row
+  keyed ("7")`, each of the key's values as its text, quoted as the SDK quotes a value, and cut
+  within its quotes past 128 bytes, where it ends in `…"`. A row of a table with no primary key
+  is named as a row.
 - A special value is never read as a null, or as the largest value its logical type holds. The
   way out is `as_text`: a column it lists lands as its exact text, `infinity`, `NaN` and
   `[0:1]={1,2}` included.

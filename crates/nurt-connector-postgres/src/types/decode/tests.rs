@@ -1437,10 +1437,11 @@ fn a_refused_row_is_named_by_its_key() {
         assert_eq!(error.code(), Some(VALUE_UNREPRESENTABLE));
         error.to_string()
     };
-    // A key of two fields, each shown quoted and escaped, and cut past 64 characters.
+    // A key of two fields, each quoted and escaped as the SDK quotes a value, and cut within its
+    // quotes past 128 bytes: the opening quote, 61 two-byte characters and the cut's `…"` take 127.
     let long = "é".repeat(100);
     let message = refused(infinite(vec![0, 1]), Some(&long), Some("say \"hi\"\n"));
-    let cut = format!("\"{}\"…", "é".repeat(64));
+    let cut = format!("\"{}…\"", "é".repeat(61));
     let shown = format!(r#"keyed ({cut}, "say \"hi\"\n")"#);
     assert!(message.contains(&shown), "{message}");
     // A null in the key, which no primary key holds, shows as one.

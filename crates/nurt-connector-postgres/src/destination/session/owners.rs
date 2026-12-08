@@ -1,6 +1,7 @@
 //! Who owns a destination table, and how the database takes its name: the check every change of
 //! a table starts from, in the transaction that makes the change.
 
+use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::sqlgen::{Owned, SqlDialect as _, SqlPlanner, Standing, Statement};
 use nurt_connector::{ConnectorError, Epoch, PipelineId, Result, TableRef};
 
@@ -167,10 +168,13 @@ pub(super) async fn catalog(
         if !lacking.is_empty() {
             let dialect = planner.dialect();
             let table = text(table)?;
+            let quoted = |name: &str| nurt_connector::text::quoted(name, QUOTED_BYTES);
             return Err(ConnectorError::config(format!(
-                "the role the connection logs in as lacks {} on the destination's table {table} \
-                 in the schema {schema:?}: GRANT {} ON TABLE {}.{} TO it",
+                "the role the connection logs in as lacks {} on the destination's table {} in \
+                 the schema {}: GRANT {} ON TABLE {}.{} TO it",
                 lacking.join(", "),
+                quoted(&table),
+                quoted(schema),
                 CATALOG_GRANTS.join(", "),
                 dialect.quote(schema),
                 dialect.quote(&table)

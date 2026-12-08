@@ -8,8 +8,9 @@ mod tls;
 use std::fmt;
 use std::time::Duration;
 
+use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::units::{self, DurationText};
-use nurt_connector::{ConnectorError, Secret};
+use nurt_connector::{ConnectorError, Secret, text};
 use percent_encoding::percent_decode_str;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -304,7 +305,10 @@ pub(crate) fn reserved(schema: &str) -> Result<(), ConnectorError> {
     if system(schema) {
         return Err(refusal(
             SCHEMA_RESERVED,
-            format!("the schema {schema:?} is one Postgres keeps for itself"),
+            format!(
+                "the schema {} is one Postgres keeps for itself",
+                text::quoted(schema, QUOTED_BYTES)
+            ),
         ));
     }
     Ok(())

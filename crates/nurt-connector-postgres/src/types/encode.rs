@@ -18,6 +18,8 @@ use nurt_connector::arrow_array::cast::AsArray as _;
 use nurt_connector::arrow_array::{ArrayRef, RecordBatch};
 use nurt_connector::arrow_buffer::NullBuffer;
 use nurt_connector::arrow_schema::Field;
+use nurt_connector::limits::QUOTED_BYTES;
+use nurt_connector::text;
 use nurt_connector::{
     ConnectorError, LimitExceeded, Result, TEXT_UNSTORABLE, TYPE_UNSTORABLE, VALUE_OUT_OF_RANGE,
     VALUE_UNREPRESENTABLE,
@@ -171,9 +173,15 @@ impl Refusal {
     }
 }
 
-/// The value of `column` at `row` of a batch, as a refusal names it.
+/// The value of `column` at `row` of a batch, as a refusal names it: its column quoted as the SDK
+/// quotes a name.
 fn subject(column: &str, row: usize) -> String {
-    format!("column {column:?}, row {row}")
+    format!("{}, row {row}", named(column))
+}
+
+/// `column`, as a refusal names it.
+fn named(column: &str) -> String {
+    format!("column {}", text::quoted(column, QUOTED_BYTES))
 }
 
 /// A batch's column, as it is written.
@@ -206,11 +214,11 @@ impl<'a> Column<'a> {
         let values = Values::new(native, values.as_ref(), extension.as_ref());
         let rows_and_values = rows.zip(values).ok_or_else(|| {
             ConnectorError::data(format!(
-                "column {:?}: its Arrow type {} is not one a column of {native} holds",
-                field.name(),
+                "its Arrow type {} is not one a column of {native} holds",
                 field.data_type()
             ))
             .with_code(TYPE_UNSTORABLE)
+            .context(named(field.name()))
         })?;
         let (rows, values) = rows_and_values;
         Ok(Self {

@@ -16,9 +16,9 @@ pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 
-use nurt_connector::text::shown;
+use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::{
-    COLUMN_MISSING, ConnectorError, ConnectorErrorKind, LimitExceeded, Result, StreamName,
+    COLUMN_MISSING, ConnectorError, ConnectorErrorKind, LimitExceeded, Result, StreamName, text,
 };
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
@@ -40,9 +40,6 @@ pub(crate) const STREAM_NAME_INVALID: &str = "stream_name_invalid";
 /// The code of a table that changed since the source connected: the source reads it as it was
 /// then, until it is connected again.
 pub(crate) const STREAM_CHANGED: &str = "stream_changed";
-
-/// The most bytes of a table's name an error shows.
-const NAME_BYTES: usize = 512;
 
 /// What a relation is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,14 +215,15 @@ async fn usable(tx: &Transaction<'_>, schemas: &[String]) -> Result<()> {
         let Some(usage) = usage else {
             return Err(ConnectorError::config(format!(
                 "the schema {} that schemas lists does not exist",
-                shown(quoted(&schema), NAME_BYTES)
+                text::quoted(&schema, QUOTED_BYTES)
             ))
             .with_code(SCHEMA_MISSING));
         };
         if !usage {
             return Err(denied(format!(
-                "the role may not use the schema {schema}: GRANT USAGE ON SCHEMA {schema} to it",
-                schema = shown(quoted(&schema), NAME_BYTES)
+                "the role may not use the schema {}: GRANT USAGE ON SCHEMA {} to it",
+                text::quoted(&schema, QUOTED_BYTES),
+                quoted(&schema)
             )));
         }
     }
@@ -328,7 +326,7 @@ fn table(
         return Err(ConnectorError::config(format!(
             "the cursor {} of {table} may hold nulls, which a read past a cursor value never \
              reaches: name a column that holds none",
-            shown(quoted(&attributes[cursor].column.name), NAME_BYTES),
+            text::quoted(&attributes[cursor].column.name, QUOTED_BYTES),
         ))
         .with_code(CURSOR_NULLABLE));
     }
@@ -362,7 +360,7 @@ fn index(attributes: &[Attribute], column: &str, as_what: &str, table: &str) -> 
         .ok_or_else(|| {
             ConnectorError::config(format!(
                 "the column {} that tables names {as_what} {table} is not one of its columns",
-                shown(quoted(column), NAME_BYTES),
+                text::quoted(column, QUOTED_BYTES),
             ))
             .with_code(COLUMN_MISSING)
         })
@@ -392,12 +390,12 @@ fn key(attributes: &[Attribute]) -> Vec<usize> {
 /// the table: held to the snapshot's end, it would block an `ALTER TABLE` of the table until
 /// discovery ends.
 async fn ordered(tx: &Transaction<'_>, table: &Table, cursor: usize) -> Result<()> {
-    let column = quoted(&table.columns[cursor].0.name);
+    let column = &table.columns[cursor].0.name;
     let probe = format!(
-        "SAVEPOINT nurt_order; SELECT {column} FROM {}.{} ORDER BY {column} LIMIT 0; \
+        "SAVEPOINT nurt_order; SELECT {column} FROM {} ORDER BY {column} LIMIT 0; \
          ROLLBACK TO SAVEPOINT nurt_order; RELEASE SAVEPOINT nurt_order",
-        quoted(&table.schema),
-        quoted(&table.name)
+        in_sql(&table.schema, &table.name),
+        column = quoted(column),
     );
     let Err(error) = tx.batch_execute(&probe).await else {
         return Ok(());
@@ -408,7 +406,7 @@ async fn ordered(tx: &Transaction<'_>, table: &Table, cursor: usize) -> Result<(
             Err(ConnectorError::config(format!(
                 "the cursor {} of {named} is of a type Postgres does not order: name a column of \
                  a type with a default btree ordering",
-                shown(&column, NAME_BYTES),
+                text::quoted(column, QUOTED_BYTES),
             ))
             .with_code(CURSOR_UNORDERED))
         }
@@ -419,9 +417,16 @@ async fn ordered(tx: &Transaction<'_>, table: &Table, cursor: usize) -> Result<(
     }
 }
 
-/// `schema` and `name` as SQL names the table: each a quoted identifier.
+/// `schema` and `name` as a message names the table: each quoted as the SDK quotes a name.
 pub(super) fn named(schema: &str, name: &str) -> String {
-    shown(format!("{}.{}", quoted(schema), quoted(name)), NAME_BYTES)
+    let [schema, name] = [schema, name].map(|name| text::quoted(name, QUOTED_BYTES));
+    format!("{schema}.{name}")
+}
+
+/// `schema` and `name` as SQL names the table, in a statement that runs or one a message gives
+/// to run: each a quoted identifier.
+pub(super) fn in_sql(schema: &str, name: &str) -> String {
+    format!("{}.{}", quoted(schema), quoted(name))
 }
 
 /// The refusal of a `tables` entry, `schema` and `name`, that finds no stream, for `why`.

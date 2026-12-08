@@ -21,6 +21,8 @@ use std::sync::Arc;
 use bytes::{Buf as _, Bytes, BytesMut};
 use nurt_connector::arrow_array::{ArrayRef, RecordBatch};
 use nurt_connector::arrow_schema::{Field, Schema, SchemaRef};
+use nurt_connector::limits::QUOTED_BYTES;
+use nurt_connector::text;
 use nurt_connector::{ConnectorError, LimitExceeded, Result, VALUE_UNREPRESENTABLE};
 
 use super::read::Special;
@@ -29,9 +31,6 @@ use builder::Builder;
 
 /// The longest field read: Postgres stores no value longer.
 const MAX_FIELD: usize = 1 << 30;
-
-/// The most characters of a key's field an error shows.
-const KEY_CHARACTERS: usize = 64;
 
 /// A column binary `COPY` data holds.
 #[derive(Clone, Debug, PartialEq)]
@@ -328,7 +327,8 @@ impl Decoder {
 }
 
 /// Column `index` of `schema`, of the row whose fields `tuple` starts with, named by the fields
-/// `key` lists, each of which `tuple` holds or is shown as `?`.
+/// `key` lists, each of which `tuple` holds, as its text quoted as the SDK quotes a value, or is
+/// shown as `?`.
 fn place(schema: &Schema, key: &[usize], index: usize, tuple: &[u8]) -> String {
     let column = column(schema, index);
     if key.is_empty() {
@@ -338,7 +338,7 @@ fn place(schema: &Schema, key: &[usize], index: usize, tuple: &[u8]) -> String {
     let mut shown = Vec::with_capacity(key.len());
     for field in key {
         shown.push(match fields.get(*field) {
-            Some(Some(raw)) => key_text(raw),
+            Some(Some(raw)) => text::quoted(String::from_utf8_lossy(raw), QUOTED_BYTES),
             Some(None) => "null".to_owned(),
             None => "?".to_owned(),
         });
@@ -346,23 +346,12 @@ fn place(schema: &Schema, key: &[usize], index: usize, tuple: &[u8]) -> String {
     format!("{column} of the row keyed ({})", shown.join(", "))
 }
 
-/// Column `index` of `schema`, as an error names it.
+/// Column `index` of `schema`, as an error names it: its name quoted as the SDK quotes a name.
 fn column(schema: &Schema, index: usize) -> String {
-    format!("column {:?}", schema.field(index).name())
-}
-
-/// The text of a key's field, quoted and escaped, its first [`KEY_CHARACTERS`] characters alone
-/// where it has more.
-fn key_text(raw: &[u8]) -> String {
-    let text = String::from_utf8_lossy(raw);
-    let mut characters = text.chars();
-    let kept: String = characters.by_ref().take(KEY_CHARACTERS).collect();
-    let cut = if characters.next().is_some() {
-        "…"
-    } else {
-        ""
-    };
-    format!("\"{}\"{cut}", kept.escape_debug())
+    format!(
+        "column {}",
+        text::quoted(schema.field(index).name(), QUOTED_BYTES)
+    )
 }
 
 /// The logical type `field` lands as, as the engine names it, or its Arrow type where it has none.
