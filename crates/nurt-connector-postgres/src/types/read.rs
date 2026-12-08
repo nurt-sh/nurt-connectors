@@ -100,8 +100,8 @@ pub(crate) enum Selected {
     /// The column's text, as its type's output function writes it: `format('%s', …)`, a null
     /// kept a null.
     Text,
-    /// The text of the number a `money` value is, `::numeric::text`: the text of `money` itself
-    /// follows the server's `lc_monetary`.
+    /// The text of the number a `money` value is, `::numeric::text`: the places of the number,
+    /// and the text of `money` itself, follow the server's `lc_monetary`.
     Number,
     /// The column as JSON, `to_json`: a composite that holds no array.
     Json,

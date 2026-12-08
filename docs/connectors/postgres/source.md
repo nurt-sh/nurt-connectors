@@ -303,6 +303,12 @@ be open, and its id carries both: `r:<low>:<high>`, each bound the column's text
 output, with each byte that is not printable ASCII, and `%` and `:`, written `%` and two hex
 digits, and an open end empty, as `r:1000:2000` and `r::1000`.
 
+A split point is a value of the key, taken from the table's statistics, and the ids of the
+ranges it bounds carry it, as does everything that names a partition by its id: the stream's
+state, which the destination stores, the engine's events and reports, the logs, and the message
+of a `partition_invalid` refusal. A table keyed by values that are secret, as a table of sessions
+keyed by their tokens, shows some of them there.
+
 A plan from empty state, which is where no position of the stream's full read has landed, as at
 the start of every new full read, splits the table afresh. It reads the histogram `ANALYZE` keeps
 of the key's leading column, in `pg_stats`, and splits the table into one range for each 32 MiB
@@ -332,6 +338,26 @@ beside ranges, ranges that overlap, or a stretch between two whose bounds no id 
 refused, `partition_invalid`, before any read: reset the stream, so a new full read splits it
 again. A plan takes the table's lock and reads its catalog as a read does, and refuses it where
 `check` would.
+
+**When a table is not split**, or is split unevenly:
+
+- **Its leading key column has no histogram**, as where `ANALYZE` keeps every value of it among
+  its most common values instead, about 100 of them at the default statistics target: a key such
+  as `(tenant_id, id)` of few tenants is read whole.
+- **Common values skew it.** Ranges part the leading column alone, and its histogram leaves its
+  most common values out, so a tenant that holds most of the rows lies in one range, however
+  large: the ranges hold about as many rows each of the rest.
+- **It was never analysed**, nor, of a partitioned table, any of its leaves: run `ANALYZE` on
+  it.
+- **A column of its key is an array**: it is read whole, as a table with no key is.
+- **A split point is too long for an id**, over 126 bytes escaped: its neighbours take its rows,
+  and a table whose every point is so is read whole.
+- **An attempt reads more than about 512 split tables.** The engine reads at most 16,384
+  partitions of an attempt's streams at once, and a table is split into up to 32 ranges: a plan
+  of more is refused, `plan_invalid`. Read the tables in more pipelines, of fewer streams each.
+
+A table read whole is still read in its key's order, by one connection, and checkpointed: the
+server reads it by its key's index, or sorts it, where the planner finds that cheaper.
 
 A read of a range reads the rows whose leading key column lies within it, and a read resumed past
 a key the rows whose key is greater, the key's columns compared as a row. A `COPY` takes no

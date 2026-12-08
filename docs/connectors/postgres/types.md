@@ -211,8 +211,8 @@ form, which is its text.
   value's text, and its text inside JSON, is the same in every database and holds the value whole:
   a float's shortest text that reads back as it, an interval as `P1DT2H3.5S`, a
   `time with time zone` with its offset, as `04:05:06.789+02`, an `inet` as `10.1.2.3`. The
-  exception is a `money`, whose text follows the server's `lc_monetary`: inside an array or a
-  composite, and read by `as_text`.
+  exception is a `money`, whose text and number follow the server's `lc_monetary`, which the
+  connector leaves as the server sets it (below).
 - **Text of every kind** is read as itself, in its binary form, which is its text: a `character`
   keeps its padding, so `'ab'` in a `character(5)` lands as `ab   `. `"char"`, whose binary form
   is a byte, is read by its output function.
@@ -220,8 +220,16 @@ form, which is its text.
   lands as the decimal of that precision and scale, which holds its every value but `NaN`; it
   holds no infinity. A `numeric` of no precision, of more than 76 digits, of a negative scale or
   of a scale past its precision lands as its text, `NaN` and the infinities included.
-- **Money** lands as the text of its number, as `1234.56`, which no locale shapes. `as_text`
-  reads it as its own text, which its input function reads back.
+- **Money** lands as the text of its number, as `1234.56`. Postgres keeps a `money` as a count
+  of its currency's least unit, and reads its number, and its text, by the server's
+  `lc_monetary`: the number has as many decimal places as that locale's currency has, two in
+  `en_US.UTF-8` and in `C`, none in `ja_JP.UTF-8`, so a value that is `$7.00` under the one lands
+  as `700` under the other. `as_text` reads it as its own text, as `$7.00` or `￥700`, which its
+  input function reads back under the same `lc_monetary`. The source reads a `money` key a read
+  resumes past, and the bounds of a range of one, by their text too, under the read's
+  `lc_monetary`: a key whose text it no longer reads is refused, `cursor_invalid`, and a plan of
+  ranges whose bounds it no longer reads, `partition_invalid`. Inside an array or a composite, a
+  `money` lands as its text.
 - **`oid`** is unsigned, so it lands as an `int64`, which holds every one.
 - **Times and timestamps** of any precision land in microseconds, which is what Postgres keeps of
   them. A timestamp with a time zone is an instant, in `UTC`. A time of `24:00:00` lands as the

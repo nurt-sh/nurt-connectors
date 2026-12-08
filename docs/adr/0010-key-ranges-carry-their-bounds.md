@@ -125,6 +125,10 @@ it too. Its rows are as of its own snapshot, not one the table's ranges share.
   table more, by its key's index: each of its values stored out of line is fetched, a column the
   stream excludes among them, and the expression holds a record of it for each bound. A table of
   no such column reads none.
+- A split point is a value of the key, taken from the table's statistics, and an id carries it:
+  so does everything that names a partition by its id, the stream's state, the engine's events
+  and reports, the logs, and the message of a `partition_invalid` refusal. A table keyed by
+  values that are secret shows some of them there.
 - A resumed read never reads a row twice or misses one whose key is unchanged; a row whose key
   changes while the ranges are read may be read in both its ranges, or in neither.
 - A database of many large tables plans up to 32 ranges each, so an attempt reads at most 512
