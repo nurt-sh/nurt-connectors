@@ -1,6 +1,6 @@
 //! The source's configuration: its defaults, its tables' settings and its refusals.
 
-use nurt_connector::{ConnectorErrorKind, LIMIT_EXCEEDED, LimitExceeded};
+use nurt_connector::{ConnectorErrorKind, LIMIT_EXCEEDED, LimitExceeded, Limits};
 use schemars::schema_for;
 use serde_json::{Value, json};
 
@@ -25,6 +25,14 @@ fn the_defaults_read_every_schema_four_at_once() {
     assert_eq!(properties["batch_rows"]["default"], 65_536);
     assert_eq!(properties["batch_rows"]["maximum"], 1_048_576);
     assert_eq!(properties["host"]["type"], json!(["string", "null"]));
+}
+
+#[test]
+fn the_batch_row_limit_and_the_schema_s_maximum_are_the_engine_s() {
+    let engine = Limits::default().batch_rows;
+    assert_eq!(u64::from(MAX_BATCH_ROWS), engine);
+    let schema = serde_json::to_value(schema_for!(PostgresSourceConfig)).unwrap();
+    assert_eq!(schema["properties"]["batch_rows"]["maximum"], engine);
 }
 
 #[test]
