@@ -2,9 +2,12 @@
 //! found it, or that the role may no longer read whole, refused as `check` refuses it, and what
 //! `check` lets through read as found; and a cursor or a partition no plan of the stream gives.
 
+use std::time::Duration;
+
 use connectors_testkit::Postgres;
 use nurt_connector::{ConnectorErrorKind, Cursor, Partition, PartitionId, ReadRequest};
 use serde_json::json;
+use tokio::time;
 
 use super::{
     CHANGED, UNCHANGED, connected, granted, names, read, reader, reader_settings, stream,
@@ -64,6 +67,56 @@ async fn a_table_changed_since_connect_is_refused_before_any_row_as_check_refuse
         assert!(message.contains("connect the source again"), "{message}");
         let checked = source.check().await.expect_err(change);
         assert_eq!(checked.to_string(), message, "a read refuses as check does");
+    }
+}
+
+/// A change a transaction holds the table's lock for as a read starts, and commits while the read
+/// waits for the lock, is refused before any row: the read takes its snapshot after its lock, so
+/// it reads the catalog as the change left it. A snapshot taken before would hold the catalog as
+/// it was, and none of the rows the change wrote again.
+///
+/// The changes are a column retyped, and the table renamed while a new table takes its name,
+/// which the read's lock, taken by name, then locks.
+#[tokio::test]
+async fn a_table_changed_while_a_read_waits_for_its_lock_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    for (change, said) in [
+        (
+            "ALTER TABLE other ALTER COLUMN i TYPE bigint",
+            "its column \"i\" changed type",
+        ),
+        (
+            "ALTER TABLE other RENAME TO moved; CREATE TABLE other (i integer); \
+             INSERT INTO other VALUES (9)",
+            "it was renamed",
+        ),
+    ] {
+        let database = reader(postgres).await;
+        database.execute("INSERT INTO other VALUES (1), (2)").await;
+        let source = connected(&database, reader_settings()).await;
+        let holder = database.admin().await;
+        holder
+            .batch_execute(&format!("BEGIN; {change}"))
+            .await
+            .expect("a change held");
+        let committing = async {
+            time::sleep(Duration::from_millis(1_500)).await;
+            holder
+                .batch_execute("COMMIT")
+                .await
+                .expect("the change commits");
+        };
+        let (read, ()) = tokio::join!(read(&*source, whole("public", "other")), committing);
+        let error = read.refused();
+        assert_eq!(
+            error.kind(),
+            ConnectorErrorKind::Config,
+            "{change}: {error}"
+        );
+        assert_eq!(error.code(), Some("stream_changed"), "{change}: {error}");
+        assert!(error.to_string().contains(said), "{change}: {error}");
     }
 }
 
