@@ -17,7 +17,9 @@ use nurt_host::{Bubblewrap, CONNECTOR_LOST};
 use parking_lot::Mutex;
 use serde_json::Value;
 
-use super::{Ending, converged, failures, faulted, holding_the_first_commit, merging, transient};
+use super::{
+    Ending, ROWS, converged, failures, faulted, holding_the_first_commit, merging, transient,
+};
 use crate::config;
 use crate::loads::{destination, host, run, succeeded, within};
 use crate::placements::found;
@@ -92,7 +94,7 @@ async fn the_connector_is_killed_during_a_run() {
     let (kills, spawned) = (Kills::new(), Spawned::default());
     let (killing, side) = spawning(found.path(), config(&database), &kills, &spawned);
     // One attempt: the kill ends the run, and the next run is the next attempt.
-    let once = merging(side).retry(Retry::new().max_attempts(1));
+    let once = merging(side, ROWS).retry(Retry::new().max_attempts(1));
     let fault = |ending| kill_at_the_first_commit(&database, &kills, &spawned, ending);
     let killed = Box::pin(faulted(&killing, once, fault)).await;
     // A single connector spawned, the destination, killed; and the run failed as a lost connector
@@ -110,6 +112,6 @@ async fn the_connector_is_killed_during_a_run() {
         expected.iter().any(|lost| failed == *lost),
         "{failed:?}, not one of {expected:?}"
     );
-    succeeded(run(&host(), merging(destination(&database))).await);
-    converged(&database).await;
+    succeeded(run(&host(), merging(destination(&database), ROWS)).await);
+    converged(&database, ROWS).await;
 }
