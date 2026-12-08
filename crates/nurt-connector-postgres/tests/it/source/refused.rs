@@ -3,12 +3,14 @@
 //! `check` lets through read as found; and a cursor or a partition no plan of the stream gives.
 
 use std::num::NonZeroUsize;
+use std::time::Duration;
 
 use connectors_testkit::Postgres;
 use nurt_connector::{
     ConnectorErrorKind, Cursor, Exclusion, Partition, PartitionId, ReadRequest, partition_channel,
 };
 use serde_json::json;
+use tokio::time;
 
 use super::{
     CHANGED, UNCHANGED, connected, drained, granted, named_once, names, read, reader,
@@ -348,4 +350,43 @@ async fn a_lock_not_had_in_time_is_refused_as_a_retry_mends_it() {
             .batches()
             .is_empty()
     );
+}
+
+/// A read that waits for its lock past a `transaction_timeout` its role is given, on Postgres 17
+/// and later, is refused as a retry mends it, `transaction_timeout`, naming the table: the server
+/// ends the session as it refuses, and the read says why, never the connection it then finds
+/// lost.
+#[tokio::test]
+async fn a_transaction_timeout_met_waiting_for_the_lock_is_refused_as_such() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    if postgres.major() < 17 {
+        return;
+    }
+    let database = reader(postgres).await;
+    database
+        .execute(&format!(
+            "ALTER ROLE \"{}\" IN DATABASE \"{}\" SET transaction_timeout TO '1s'",
+            database.user, database.name
+        ))
+        .await;
+    let source = connected(&database, json!({})).await;
+    let holder = database.admin().await;
+    holder
+        .batch_execute("BEGIN; LOCK TABLE public.other IN ACCESS EXCLUSIVE MODE")
+        .await
+        .expect("a lock held");
+    let letting_go = async {
+        time::sleep(Duration::from_secs(3)).await;
+        holder
+            .batch_execute("ROLLBACK")
+            .await
+            .expect("the lock let go");
+    };
+    let (read, ()) = tokio::join!(read(&*source, whole("public", "other")), letting_go);
+    let error = read.refused();
+    named_once(&error, "public", "other");
+    assert_eq!(error.kind(), ConnectorErrorKind::Transient, "{error}");
+    assert_eq!(error.code(), Some("transaction_timeout"), "{error}");
 }

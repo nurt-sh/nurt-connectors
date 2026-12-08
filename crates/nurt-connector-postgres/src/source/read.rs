@@ -293,7 +293,8 @@ async fn begin<'a>(client: &'a mut Client, subject: &str) -> Result<Transaction<
 /// The lock goes by the table's name, and a lock the server refuses is told as `check` tells why:
 /// the table is gone or renamed, or the role may no longer read it. Where the catalog says
 /// nothing of the sort, the server's refusal is the error, as a lock not had in time, named by
-/// `subject`.
+/// `subject`; so is a refusal that ended the session, as a transaction's timeout does, which
+/// leaves no catalog to read.
 async fn locked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()> {
     let Some(lock) = lock(table) else {
         return Ok(());
@@ -307,9 +308,12 @@ async fn locked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()
     if !answered {
         return Err(refused);
     }
-    tx.batch_execute("ROLLBACK TO SAVEPOINT nurt_lock; RELEASE SAVEPOINT nurt_lock")
-        .await
-        .map_err(failed_on(subject, "locking the table"))?;
+    let rolled_back = tx
+        .batch_execute("ROLLBACK TO SAVEPOINT nurt_lock; RELEASE SAVEPOINT nurt_lock")
+        .await;
+    if rolled_back.is_err() {
+        return Err(refused);
+    }
     checked(tx, table, subject).await?;
     Err(refused)
 }
