@@ -291,6 +291,25 @@ fn the_objects_a_server_names_are_kept_and_nothing_else() {
         error.to_string(),
         "running: 22001 string_data_right_truncation; schema \"public\", table \"t\", column \"c\", data type \"varchar\""
     );
+    // Each is quoted as the SDK quotes a name: a run of spaces is told, as one of its spaces.
+    let error = classify(
+        "running",
+        Failure::Server {
+            sqlstate: "22001",
+            message: "value too long for type character varying(3)",
+            objects: Objects {
+                schema: None,
+                table: Some("a  b"),
+                column: None,
+                constraint: Some("k\"…"),
+                datatype: None,
+            },
+        },
+    );
+    assert_eq!(
+        error.to_string(),
+        r#"running: 22001 string_data_right_truncation; table "a \u{20}b", constraint "k\"\u{2026}""#
+    );
 }
 
 #[tokio::test]

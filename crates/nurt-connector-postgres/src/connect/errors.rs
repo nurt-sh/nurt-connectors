@@ -14,7 +14,8 @@
 
 use std::{error::Error as _, io};
 
-use nurt_connector::{ConnectorError, ConnectorErrorKind};
+use nurt_connector::limits::QUOTED_BYTES;
+use nurt_connector::{ConnectorError, ConnectorErrorKind, text};
 use tokio_postgres::Error;
 
 /// The code of a connection that was lost, or never made, or ended by the server.
@@ -329,7 +330,8 @@ pub(super) fn classify(what: &str, failure: Failure<'_>) -> ConnectorError {
     }
 }
 
-/// The objects the server named, as `; table "t", column "c"`, or nothing.
+/// The objects the server named, as `; table "t", column "c"`, each quoted as the SDK quotes a
+/// name, or nothing.
 fn named_objects(objects: Objects<'_>) -> String {
     let named: Vec<String> = [
         ("schema", objects.schema),
@@ -339,7 +341,9 @@ fn named_objects(objects: Objects<'_>) -> String {
         ("data type", objects.datatype),
     ]
     .into_iter()
-    .filter_map(|(what, name)| name.map(|name| format!("{what} {name:?}")))
+    .filter_map(|(what, name)| {
+        name.map(|name| format!("{what} {}", text::quoted(name, QUOTED_BYTES)))
+    })
     .collect();
     if named.is_empty() {
         String::new()

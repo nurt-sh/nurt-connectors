@@ -8,6 +8,7 @@ mod tests;
 
 use bytes::{Bytes, BytesMut};
 use nurt_connector::arrow_array::RecordBatch;
+use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::{ConnectorError, Result, TYPE_UNSTORABLE};
 
 use crate::types::{self, COPY_HEADER, COPY_TRAILER};
@@ -25,7 +26,8 @@ pub fn copy(batches: &[RecordBatch], declared: &[&str]) -> Result<Bytes> {
         .iter()
         .map(|text| {
             types::declared(text).ok_or_else(|| {
-                ConnectorError::data(format!("{text:?} names no type the destination writes"))
+                let declared = nurt_connector::text::quoted(text, QUOTED_BYTES);
+                ConnectorError::data(format!("{declared} names no type the destination writes"))
                     .with_code(TYPE_UNSTORABLE)
             })
         })

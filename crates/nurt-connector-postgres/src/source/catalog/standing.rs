@@ -8,14 +8,12 @@
 
 use std::collections::BTreeMap;
 
-use nurt_connector::text::shown;
-use nurt_connector::{ConnectorError, Result};
+use nurt_connector::limits::QUOTED_BYTES;
+use nurt_connector::{ConnectorError, Result, text};
 use tokio_postgres::Transaction;
 
 use super::relations::{self, LeftOut};
-use super::{
-    Attribute, NAME_BYTES, Table, TableKind, changed, columns, denied, key, named, queries,
-};
+use super::{Attribute, Table, TableKind, changed, columns, denied, in_sql, key, named, queries};
 use crate::connect::{failed, quoted};
 use crate::types::CatalogColumn;
 
@@ -62,7 +60,7 @@ pub(crate) async fn holds(tx: &Transaction<'_>, held: &[&Table]) -> Result<()> {
 fn unchanged(table: &Table, now: &[Attribute]) -> Result<()> {
     let named = named(&table.schema, &table.name);
     for (held, _) in &table.columns {
-        let column = shown(quoted(&held.name), NAME_BYTES);
+        let column = text::quoted(&held.name, QUOTED_BYTES);
         let standing = now
             .iter()
             .find(|attribute| attribute.column.name == held.name);
@@ -102,14 +100,15 @@ fn refused(table: &Table, left_out: &LeftOut) -> ConnectorError {
     let named = named(&table.schema, &table.name);
     match left_out {
         LeftOut::Schema => {
-            let schema = shown(quoted(&table.schema), NAME_BYTES);
+            let schema = quoted(&table.schema);
             denied(format!(
                 "the role may no longer use the schema of {named}: GRANT USAGE ON SCHEMA {schema} \
                  to it"
             ))
         }
         LeftOut::Select => denied(format!(
-            "the role may no longer select from {named}: GRANT SELECT ON TABLE {named} to it"
+            "the role may no longer select from {named}: GRANT SELECT ON TABLE {} to it",
+            in_sql(&table.schema, &table.name)
         )),
         LeftOut::RowSecurity => denied(format!(
             "row-level security binds the role on {named} since the source connected, so a read \

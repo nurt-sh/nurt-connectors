@@ -439,6 +439,21 @@ fn text_holding_a_nul_is_refused() {
     }
 }
 
+#[test]
+fn a_refusal_quotes_its_column_as_the_sdk_quotes_a_name() {
+    // A run of spaces and a `…` are each told, so the quotes hold one name alone.
+    let name = "a  b…";
+    let texts: ArrayRef = Arc::new(StringArray::from(vec!["a\0b"]));
+    let error = refused(&batch(vec![plain(name, texts)]), &[Native::Text]);
+    let subject = r#"column "a \u{20}b\u{2026}", row 0: "#;
+    assert!(error.to_string().starts_with(subject), "{error}");
+    let blobs: ArrayRef = Arc::new(BinaryArray::from(vec![b"x".as_slice()]));
+    let error = refused(&batch(vec![plain(name, blobs)]), &[Native::Text]);
+    assert_eq!(error.code(), Some(TYPE_UNSTORABLE));
+    let subject = r#"column "a \u{20}b\u{2026}": "#;
+    assert!(error.to_string().starts_with(subject), "{error}");
+}
+
 /// The code `storable` refuses a one-column batch of `array` as `native` with, none where it
 /// stores it.
 fn verdict(array: ArrayRef, native: Native) -> Option<&'static str> {
