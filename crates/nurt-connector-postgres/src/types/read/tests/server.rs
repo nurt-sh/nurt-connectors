@@ -95,7 +95,11 @@ async fn read(
     let mut stream = pin!(stream);
     let mut decoder = Decoder::new(
         vec![key.column(), value.column()],
-        BatchLimits { rows: ROWS, bytes },
+        BatchLimits {
+            rows: ROWS,
+            aim: bytes,
+            row_bytes: bytes,
+        },
         vec![0],
     );
     let mut batches: Vec<RecordBatch> = Vec::new();

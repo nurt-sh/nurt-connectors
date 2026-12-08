@@ -72,7 +72,8 @@ pub(super) async fn published(
         read,
         BatchLimits {
             rows: BATCH_ROWS,
-            bytes: usize::MAX,
+            aim: usize::MAX,
+            row_bytes: usize::MAX,
         },
         Vec::new(),
     );

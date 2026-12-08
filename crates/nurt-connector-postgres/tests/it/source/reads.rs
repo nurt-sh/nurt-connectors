@@ -12,8 +12,9 @@ use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::arrow_array::cast::AsArray;
 use nurt_connector::arrow_array::types::Int32Type;
 use nurt_connector::{
-    Admission, BoxFuture, ConnectorErrorKind, Exclusion, LIMIT_EXCEEDED, Limits, Permit,
-    SourceEvent, StreamState, VALUE_UNREPRESENTABLE, admitted_partition_channel, partition_channel,
+    Admission, BoxFuture, ConnectorError, ConnectorErrorKind, Exclusion, LIMIT_EXCEEDED,
+    LimitExceeded, Limits, PartitionFeed, PartitionSink, Permit, SourceEvent, StreamState,
+    VALUE_UNREPRESENTABLE, admitted_partition_channel, partition_channel,
 };
 use serde_json::json;
 use tokio::time;
@@ -152,8 +153,8 @@ async fn a_peer_s_fewer_rows_a_batch_bound_each_batch() {
         batch_rows: 1024,
         ..Limits::default()
     };
-    let (sink, feed) =
-        admitted_partition_channel(NonZeroUsize::new(16).unwrap(), Arc::new(Lowered(lowered)));
+    let events = NonZeroUsize::new(16).expect("sixteen is not zero");
+    let (sink, feed) = admitted_partition_channel(events, Arc::new(Lowered(lowered)));
     let batches = drained(&*source, whole("public", "kept"), sink, feed)
         .await
         .batches();
@@ -176,43 +177,48 @@ fn data_bytes(batch: &RecordBatch) -> usize {
         .sum()
 }
 
-/// A frame smaller than a batch's rows take bounds the batch: the read aims its batches at a
-/// frame by its values, and the SDK cuts each it weighs past one, so each batch that goes is
-/// within a frame and holds at most `batch_rows` rows, and every row goes once.
-#[tokio::test]
-async fn a_small_frame_reads_in_batches_within_it() {
-    let Some(postgres) = Postgres::shared().await else {
-        return;
-    };
-    let database = postgres.database().await;
-    // A null among each frame's rows gives its batch a bitmap, which the read's aim leaves out.
-    given(
-        &database,
-        "CREATE TABLE counted (i integer); \
-         INSERT INTO counted SELECT CASE WHEN i % 1000 = 0 THEN NULL ELSE i END \
-             FROM generate_series(1, 40000) AS i",
-        &["counted"],
-    )
-    .await;
-    let source = connected(&database, json!({"batch_rows": 20000})).await;
-    let frame = 64 << 10;
+/// A channel whose taker takes frames of `frame` bytes.
+fn framed(frame: u64) -> (PartitionSink, PartitionFeed) {
     let lowered = Limits {
         frame_bytes: frame,
         ..Limits::default()
     };
-    let (sink, feed) =
-        admitted_partition_channel(NonZeroUsize::new(16).unwrap(), Arc::new(Lowered(lowered)));
+    let events = NonZeroUsize::new(16).expect("sixteen is not zero");
+    admitted_partition_channel(events, Arc::new(Lowered(lowered)))
+}
+
+/// A frame smaller than a table's rows take bounds each batch: the read ends a batch at half a
+/// frame of values, so the SDK takes each whole, never cutting it into pieces it copies, and
+/// every row goes once.
+#[tokio::test]
+async fn a_small_frame_reads_in_batches_the_sdk_takes_whole() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    // A null among the rows gives each batch a bitmap, which the read's count of values leaves
+    // out.
+    given(
+        &database,
+        "CREATE TABLE counted (i integer, pad text); \
+         INSERT INTO counted SELECT CASE WHEN i % 1000 = 0 THEN NULL ELSE i END, \
+             repeat('x', 500) FROM generate_series(1, 20000) AS i",
+        &["counted"],
+    )
+    .await;
+    let source = connected(&database, json!({})).await;
+    let frame = 4 << 20;
+    let (sink, feed) = framed(frame);
     let batches = drained(&*source, whole("public", "counted"), sink, feed)
         .await
         .batches();
     let rows: Vec<usize> = batches.iter().map(RecordBatch::num_rows).collect();
-    // The read's three batches, of 16,384 rows of four bytes and the rest, and the SDK's cut of
-    // each full one, whose bitmap takes it past the frame, into a frame's rows and the rest.
-    let [first, second, third, fourth, last] = rows[..] else {
-        panic!("three batches, two of them cut in two: {rows:?}");
-    };
-    assert_eq!((first + second, third + fourth, last), (16384, 16384, 7232));
-    assert!(first < 16384 && third < 16384, "{rows:?}");
+    // Five batches of half a frame each but the last, and none cut: a piece the SDK cut a batch
+    // into would hold another count of rows.
+    let (full, last) = rows.split_at(rows.len() - 1);
+    assert_eq!(full.len(), 4, "{rows:?}");
+    assert!(full.iter().all(|count| *count == full[0]), "{rows:?}");
+    assert!(last[0] <= full[0], "{rows:?}");
     for batch in &batches {
         let taken = data_bytes(batch);
         assert!(
@@ -221,46 +227,90 @@ async fn a_small_frame_reads_in_batches_within_it() {
         );
     }
     let mut values = integers(&batches, "i");
-    assert_eq!(values.iter().filter(|value| value.is_none()).count(), 40);
+    assert_eq!(values.iter().filter(|value| value.is_none()).count(), 20);
     values.sort_unstable();
     let mut expected: Vec<Option<i32>> =
-        (1..=40000).map(|i| (i % 1000 != 0).then_some(i)).collect();
+        (1..=20000).map(|i| (i % 1000 != 0).then_some(i)).collect();
     expected.sort_unstable();
     assert_eq!(values, expected);
 }
 
-/// A row larger than a frame is refused as the engine's limit, naming the table and the column,
-/// and is never cut.
-#[tokio::test]
-async fn a_row_larger_than_a_frame_is_refused_naming_its_table_and_column() {
-    let Some(postgres) = Postgres::shared().await else {
-        return;
-    };
-    let database = postgres.database().await;
-    given(
-        &database,
-        "CREATE TABLE notes (k integer PRIMARY KEY, note text); \
-         INSERT INTO notes VALUES (7, repeat('x', 100000))",
-        &["notes"],
-    )
-    .await;
-    let source = connected(&database, json!({})).await;
-    let lowered = Limits {
-        frame_bytes: 64 << 10,
-        ..Limits::default()
-    };
-    let (sink, feed) =
-        admitted_partition_channel(NonZeroUsize::new(16).unwrap(), Arc::new(Lowered(lowered)));
-    let error = drained(&*source, whole("public", "notes"), sink, feed)
-        .await
-        .refused();
+/// The limit `error` refuses the row of `notes` keyed `7` past, naming the table, the column and
+/// the key, each once, and no value.
+fn too_long(error: &ConnectorError) -> LimitExceeded {
     assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
     assert_eq!(error.code(), Some(LIMIT_EXCEEDED), "{error}");
     let message = error.to_string();
     for part in ["table \"public\".\"notes\"", "column \"note\"", "(\"7\")"] {
-        assert!(message.contains(part), "{part} in {message}");
+        assert_eq!(message.matches(part).count(), 1, "{part} in {message}");
     }
     assert!(!message.contains("xxx"), "{message}");
+    let limit = error.limit().expect("the limit a row passed");
+    assert_eq!(limit.name, "row bytes");
+    limit
+}
+
+/// A row may take a frame of values less what a frame keeps beside them: a row that takes as
+/// many goes, which the SDK takes, and one a byte larger is refused by the read as the engine's
+/// limit, naming the table, the column and the row's key, and is never cut.
+#[tokio::test]
+async fn a_row_as_large_as_a_row_may_be_goes_and_a_larger_one_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let frame = 4 << 20;
+    given(
+        &database,
+        &format!(
+            "CREATE TABLE notes (k integer PRIMARY KEY, note text); \
+             INSERT INTO notes VALUES (7, repeat('x', {frame}))"
+        ),
+        &["notes"],
+    )
+    .await;
+    let source = connected(&database, json!({})).await;
+    let (sink, feed) = framed(frame);
+    let limit = too_long(
+        &drained(&*source, whole("public", "notes"), sink, feed)
+            .await
+            .refused(),
+    );
+    assert!(limit.limit < frame, "{limit:?}");
+
+    // The row's values take its note's bytes and thirteen more: the key's text, `7`, and its
+    // offset, the key, and the note's offset.
+    let most = limit.limit - 13;
+    database
+        .execute(&format!("UPDATE notes SET note = repeat('x', {most})"))
+        .await;
+    let (sink, feed) = framed(frame);
+    let batches = drained(&*source, whole("public", "notes"), sink, feed)
+        .await
+        .batches();
+    let [batch] = &batches[..] else {
+        panic!("one batch, not {}", batches.len());
+    };
+    assert_eq!(batch.num_rows(), 1);
+    let note = batch
+        .column_by_name("note")
+        .expect("a note")
+        .as_string::<i32>();
+    assert_eq!(u64::try_from(note.value(0).len()).unwrap(), most);
+
+    database
+        .execute(&format!(
+            "UPDATE notes SET note = repeat('x', {})",
+            most + 1
+        ))
+        .await;
+    let (sink, feed) = framed(frame);
+    let past = too_long(
+        &drained(&*source, whole("public", "notes"), sink, feed)
+            .await
+            .refused(),
+    );
+    assert_eq!((past.limit, past.actual), (limit.limit, limit.limit + 1));
 }
 
 /// A column the stream excludes is not read, so a value its type cannot land as is never met.

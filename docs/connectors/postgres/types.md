@@ -263,7 +263,7 @@ before its batch is pushed, coded with `nurt_connector`'s codes as a write's ref
 | `NaN`, of a `numeric` of a precision | `Data`, `value_unrepresentable` |
 | An array whose lower bound is not 1, in any dimension | `Data`, `value_unrepresentable` |
 | A value holding such an array below its top, in a composite's attribute or as an array's element, or holding text written as one | `Data`, `value_unrepresentable` |
-| A row whose values take more bytes than a batch may hold | `Data`, `limit_exceeded` |
+| A row whose values take more bytes than a row may | `Data`, `limit_exceeded` |
 
 - Each refusal names the column and the row by its key, never the value: `column "v" of the row
   keyed ("7")`, each of the key's values as its text, quoted as the SDK quotes a value, and cut
@@ -272,9 +272,10 @@ before its batch is pushed, coded with `nurt_connector`'s codes as a write's ref
 - A special value is never read as a null, or as the largest value its logical type holds. The
   way out is `as_text`: a column it lists lands as its exact text, `infinity`, `NaN` and
   `[0:1]={1,2}` included.
-- A batch holds as many rows as its values fit in: a value of text or bytes takes its bytes and
-  four more, any other value the bytes of its slot. A row larger than a batch may hold, as one
-  value larger than the frame the engine reads in, is refused at the length that takes it past,
-  before its bytes are read; it is never cut. The refusal names the column of the largest value
-  so far, and carries the limit, the bytes a batch may hold, and the row's bytes as far as that
-  length.
+- A batch ends before a row that would take its values past half the frame the engine reads in:
+  a value of text or bytes takes its bytes and four more, any other value the bytes of its slot.
+  A row may take the frame less what the frame keeps beside its values
+  ([the source](source.md#reading-a-table)); a larger one, as one value larger than the frame, is
+  refused at the length that takes it past, before its bytes are read; it is never cut. The
+  refusal names the column of the largest value so far, and carries the limit, the bytes a row
+  may take, and the row's bytes as far as that length.

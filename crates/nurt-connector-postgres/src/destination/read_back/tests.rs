@@ -120,7 +120,8 @@ fn ids_decoder(rows: usize) -> Decoder {
         vec![id],
         BatchLimits {
             rows,
-            bytes: usize::MAX,
+            aim: usize::MAX,
+            row_bytes: usize::MAX,
         },
         Vec::new(),
     )

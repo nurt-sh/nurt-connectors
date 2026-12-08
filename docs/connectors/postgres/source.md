@@ -248,11 +248,15 @@ While a read runs, its lock holds off each change of the relation that takes a s
 `ALTER TABLE` and `DROP TABLE` do, and the statements that queue behind such a change, until the
 read's rows are read.
 
-A batch holds at most `batch_rows` rows, or the fewer the engine takes in a batch, and about a
-frame of values, the engine's `frame_bytes`: 64 MiB by default, and less where a host lowers it.
-The read counts a value as [the type table says](types.md#values-a-read-refuses), and leaves out
-what Arrow keeps beside the values, as a bitmap of nulls, so a batch it fills to a frame may go
-past one; the SDK then cuts it into pieces that each fit a frame, which the engine takes in turn.
+A batch holds at most `batch_rows` rows, or the fewer the engine takes in a batch, by its rows or
+by its values, a value a column. It ends before a row that would take its values past half a
+frame, the engine's `frame_bytes`: 64 MiB by default, and less where a host lowers it, to 4 MiB
+at the least. The read counts a value as [the type table says](types.md#values-a-read-refuses),
+and leaves out what Arrow keeps beside the values, as a bitmap of nulls, which half a frame leaves
+room for, so the engine takes each batch whole. A row may take a frame of values less what a
+frame keeps beside them, 64 KiB and 128 bytes a column, so every row the read takes the engine
+takes too; a larger one is refused as the read meets it, `limit_exceeded`, naming its column and
+its key.
 
 ### Refused reads
 

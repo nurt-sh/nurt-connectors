@@ -8,6 +8,9 @@
 //! the source connected would otherwise be decoded as its old type. A read waits on its stop
 //! wherever it waits on the server, and a stopped read drops its connection, which ends it.
 
+#[cfg(test)]
+mod tests;
+
 use std::future::Future;
 use std::num::NonZeroU32;
 use std::pin::pin;
@@ -25,6 +28,18 @@ use super::cursor::Position;
 use super::query::{Part, lock, query};
 use crate::connect::{commit, failed};
 use crate::types::{BatchLimits, Decoder};
+
+/// What a frame keeps beside the values of one row, as the decoder counts them, at most: its
+/// schema, its buffers' padding and bitmaps, and the spare capacity of the batch it came from;
+/// [`COLUMN_BESIDE`] more for each column.
+///
+/// A margin of the connector's own, taken wide, until the SDK says what a frame keeps beside a
+/// row's values, whose figure then stands in for both.
+const FRAME_BESIDE: u64 = 64 << 10;
+
+/// What a frame keeps beside the values of one row for each of its columns, at most, beside
+/// [`FRAME_BESIDE`].
+const COLUMN_BESIDE: u64 = 128;
 
 /// What lifts, for a read's transaction alone, each timeout of the session's that a read's length
 /// is no reason to end it at: of a statement, as its `COPY`, of a transaction idle between
@@ -75,7 +90,8 @@ async fn copied(
 ) -> Result<()> {
     from.starts(table, part)?;
     let query = query(table, out.excluded());
-    let limits = batch_limits(source.batch_rows, &out.limits());
+    let visible: Vec<usize> = (query.hidden..query.columns.len()).collect();
+    let limits = batch_limits(source.batch_rows, &out.limits(), visible.len());
     let mut pooled = stoppable(out, source.readers.get()).await?;
     let ticket = pooled.ticket();
     let tx = stoppable(out, begin(&mut pooled)).await?;
@@ -94,7 +110,6 @@ async fn copied(
     })
     .await?;
     let mut chunks = pin!(chunks);
-    let visible: Vec<usize> = (query.hidden..query.columns.len()).collect();
     let mut decoder = Decoder::new(query.columns, limits, query.key);
     loop {
         let chunk = tokio::select! {
@@ -122,13 +137,28 @@ async fn copied(
     Ok(())
 }
 
-/// What a batch a read decodes holds at most: the source's `batch_rows` rows, or the fewer
-/// `peer` takes, and about a frame of `peer`'s of values, which the SDK cuts a batch past.
-fn batch_limits(batch_rows: NonZeroU32, peer: &Limits) -> BatchLimits {
-    let rows = u64::from(batch_rows.get()).min(peer.batch_rows);
+/// What a batch of `columns` columns, as a read pushes it, holds, which `peer`, the limits of
+/// whoever takes it, take whole.
+///
+/// Its rows are the source's `batch_rows`, or the fewer `peer` takes in a batch, or whose values,
+/// a value a column, a batch of `peer`'s holds: the SDK refuses a batch of more rows, and cuts one
+/// of more values. It ends at half a frame of values, which the SDK takes whole, where a batch
+/// ended at a frame is past one by what the frame keeps beside its values, and is cut into pieces
+/// the SDK copies. A row may take a frame less what the frame keeps beside its values, so that
+/// every row the read takes the SDK takes too, and a row past it is refused by the read, naming
+/// its column and its key.
+fn batch_limits(batch_rows: NonZeroU32, peer: &Limits, columns: usize) -> BatchLimits {
+    let columns = u64::try_from(columns).unwrap_or(u64::MAX);
+    let mut rows = u64::from(batch_rows.get()).min(peer.batch_rows);
+    if let Some(values) = peer.batch_values.checked_div(columns) {
+        rows = rows.min(values);
+    }
+    let beside = FRAME_BESIDE.saturating_add(COLUMN_BESIDE.saturating_mul(columns));
+    let bytes = |bytes: u64| usize::try_from(bytes).unwrap_or(usize::MAX);
     BatchLimits {
-        rows: usize::try_from(rows).unwrap_or(usize::MAX),
-        bytes: usize::try_from(peer.frame_bytes).unwrap_or(usize::MAX),
+        rows: bytes(rows),
+        aim: bytes(peer.frame_bytes / 2),
+        row_bytes: bytes(peer.frame_bytes.saturating_sub(beside)),
     }
 }
 
