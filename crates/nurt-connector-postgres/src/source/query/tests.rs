@@ -152,6 +152,15 @@ fn a_key_of_two_columns_and_a_cursor_are_each_hidden_in_order() {
     assert_eq!((query.hidden, query.key.as_slice()), (3, [0, 1].as_slice()));
 }
 
+/// The engine excludes no key column: a read asked to is told so by a debug build, which reads the
+/// key's text whatever it excludes.
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "the engine excludes no column of a key")]
+fn excluding_a_key_column_is_a_bug() {
+    query(&keyed(), &Exclusion::new(["k"]));
+}
+
 #[test]
 fn an_excluded_column_is_not_selected() {
     let query = query(&keyed(), &Exclusion::new(["v", "none"]));

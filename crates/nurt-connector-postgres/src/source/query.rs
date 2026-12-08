@@ -72,6 +72,14 @@ pub(crate) struct Query {
 
 /// The `COPY` that reads the whole of `table`, without the columns `excluded` names.
 pub(crate) fn query(table: &Table, excluded: &Exclusion) -> Query {
+    debug_assert!(
+        table
+            .key
+            .iter()
+            .all(|&index| !excluded.contains(&table.columns[index].0.name)),
+        "the engine excludes no column of a key: {excluded:?} of {}",
+        table.stream
+    );
     let mut list = Vec::with_capacity(table.columns.len());
     let mut columns = Vec::with_capacity(table.columns.len());
     for index in table.key.iter().copied().chain(table.cursor) {

@@ -254,7 +254,8 @@ which at most `readers` are open at once. In turn, it:
 
 While a read runs, its lock holds off each change of the relation that takes a stronger one, as
 `ALTER TABLE` and `DROP TABLE` do, and the statements that queue behind such a change, until the
-read's rows are read.
+read's rows are read. A schema renamed after the read's check and before its `COPY`, which no lock
+of the table holds off, fails the read as `schema_missing`, and the next read as `check` does.
 
 A batch holds at most `batch_rows` rows, or the fewer the engine takes in a batch, by its rows or
 by its values, a value a column. It ends before a row that would take its values past half a
@@ -279,6 +280,7 @@ and quotes no value but the key of a refused row.
 | `limit_exceeded` | `Data` | A row whose values take more than a frame, which is never cut |
 | `cursor_invalid` | `Data` | A cursor no read of the partition sends: a table read whole starts from its start |
 | `partition_invalid` | `Data` | A partition no plan of the stream names |
+| `schema_missing` | `Config` | The table's schema was renamed after the read's check and before its `COPY` |
 
 A refusal a retry mends is `Transient`, with [the destination's codes](destination.md#errors): a
 lock not had within `timeouts.lock`, as where a change of the table holds a stronger lock, is
