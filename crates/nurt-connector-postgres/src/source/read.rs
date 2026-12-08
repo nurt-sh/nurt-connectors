@@ -135,9 +135,9 @@ pub(crate) async fn read(
     Ok(())
 }
 
-/// Whether a read read no row: it pushed none of its batches, `pushed`, and holds none, `last`.
-fn nothing(pushed: usize, last: Option<&RecordBatch>) -> bool {
-    pushed == 0 && last.is_none()
+/// Whether a read read no row: it pushed no batch, as `pushed` says, and holds none, `last`.
+fn nothing(pushed: bool, last: Option<&RecordBatch>) -> bool {
+    !pushed && last.is_none()
 }
 
 /// Whether `code`, the server's refusal of a read's `COPY` as it starts, says that `table` is gone:
@@ -180,7 +180,7 @@ struct Pushing<'a> {
 
 impl Pushing<'_> {
     /// Decodes `chunks`, the messages of the read's `COPY`, through `decoder`, pushing each batch
-    /// to `out` as it fills, until the data ends: the batches it pushed.
+    /// to `out` as it fills, until the data ends: whether it pushed any.
     ///
     /// The last batch is left in `decoder`.
     async fn copied(
@@ -188,9 +188,9 @@ impl Pushing<'_> {
         out: &mut Emitter<Position>,
         chunks: impl Stream<Item = Result<Bytes, tokio_postgres::Error>>,
         decoder: &mut Decoder,
-    ) -> Result<usize> {
+    ) -> Result<bool> {
         let mut chunks = pin!(chunks);
-        let mut pushed = 0;
+        let mut pushed = false;
         loop {
             let chunk = tokio::select! {
                 biased;
@@ -204,7 +204,7 @@ impl Pushing<'_> {
             let mut answered = self.decoded(decoder.push(chunk))?;
             while let Some(batch) = answered {
                 self.push(out, batch).await?;
-                pushed += 1;
+                pushed = true;
                 answered = self.decoded(decoder.push(Bytes::new()))?;
             }
         }

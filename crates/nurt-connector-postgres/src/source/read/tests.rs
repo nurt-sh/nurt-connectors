@@ -85,10 +85,10 @@ fn a_read_of_no_row_is_one_that_pushed_none_and_holds_none() {
         &RecordBatchOptions::new().with_row_count(Some(1)),
     )
     .expect("a batch of a row");
-    assert!(nothing(0, None));
-    assert!(!nothing(1, None));
-    assert!(!nothing(0, Some(&row)));
-    assert!(!nothing(2, Some(&row)));
+    assert!(nothing(false, None));
+    assert!(!nothing(true, None));
+    assert!(!nothing(false, Some(&row)));
+    assert!(!nothing(true, Some(&row)));
 }
 
 /// The relation `public`.`r` of `kind`, of no column.
