@@ -3,85 +3,19 @@
 //! checkpointed at each key it pushes past, and resumed from any of those keys.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use connectors_testkit::{Database, Postgres};
 use nurt_connector::arrow_array::RecordBatch;
-use nurt_connector::arrow_array::cast::AsArray;
-use nurt_connector::arrow_array::types::Int64Type;
 use nurt_connector::{
     ConnectorError, ConnectorErrorKind, Cursor, Limits, Partition, PartitionId, PartitionState,
-    Push, ReadRequest, Source, SourceEvent, StreamState, admitted_partition_channel,
+    ReadRequest, Source, StreamState, admitted_partition_channel,
 };
 use serde_json::{Value, json};
 
 use super::reads::Lowered;
-use super::{Read, connected, drained, given, named_once, read, stream};
-
-/// What a read sent, which ended well: its batches, in order, and each checkpoint, after how many
-/// of them it came and the key it names.
-///
-/// No checkpoint follows the last batch.
-pub(super) struct Sent {
-    pub(super) batches: Vec<RecordBatch>,
-    pub(super) checkpoints: Vec<(usize, Vec<String>)>,
-}
-
-impl Sent {
-    pub(super) fn of(read: Read) -> Self {
-        if let Err(error) = read.ended {
-            panic!("the read failed: {error}");
-        }
-        let mut batches = Vec::new();
-        let mut checkpoints = Vec::new();
-        for event in read.events {
-            match event {
-                SourceEvent::Push(Push::Arrow(batch)) => batches.push(batch),
-                SourceEvent::Checkpoint { cursor, .. } => {
-                    let position: Value = cursor.decode(1).expect("a position");
-                    let key = position["key"]
-                        .as_array()
-                        .unwrap_or_else(|| panic!("a checkpoint past a key: {position}"))
-                        .iter()
-                        .map(|text| text.as_str().expect("a key's text").to_owned())
-                        .collect();
-                    checkpoints.push((batches.len(), key));
-                }
-                other => panic!("a read sends batches and checkpoints alone: {other:?}"),
-            }
-        }
-        if let Some((after, key)) = checkpoints.last() {
-            assert!(
-                *after < batches.len(),
-                "a checkpoint at {key:?} after the last batch"
-            );
-        }
-        Self {
-            batches,
-            checkpoints,
-        }
-    }
-
-    /// The `bigint` column `n` of the rows sent, in order.
-    fn numbers(&self) -> Vec<i64> {
-        numbers(&self.batches)
-    }
-}
-
-/// The `bigint` column `n` of `batches`, in order.
-fn numbers(batches: &[RecordBatch]) -> Vec<i64> {
-    let mut numbers = Vec::new();
-    for batch in batches {
-        let column = batch
-            .column_by_name("n")
-            .expect("a column n")
-            .as_primitive::<Int64Type>();
-        numbers.extend(column.values().iter().copied());
-    }
-    numbers
-}
+use super::{Sent, connected, drained, given, named_once, range, read, stream};
 
 /// A request to read the partition `id` of `public`.`name` from `cursor`.
 fn request(name: &str, id: &str, cursor: Option<&Value>) -> ReadRequest {
@@ -389,7 +323,7 @@ async fn a_read_resumed_from_a_key_reads_the_rest_of_its_range() {
             key[0].clone()
         };
         let (low, high) = (key_at(10), key_at(50));
-        let range = format!("r:{}:{}", escaped(&low), escaped(&high));
+        let range = range(Some(&low), Some(&high));
         let sent = Sent::of(read(&*source, request("t", &range, None)).await);
         let rows = sent.numbers();
         assert!(rows.len() >= 20, "{kind}: {rows:?}");
@@ -446,7 +380,7 @@ async fn a_money_key_is_read_and_resumed_in_its_own_order() {
     resumed(&*source, "t", "whole", &whole).await;
     // From the key of the sixth row to that of the twenty-seventh.
     let (low, high) = (&whole.checkpoints[1].1[0], &whole.checkpoints[8].1[0]);
-    let range = format!("r:{}:{}", escaped(low), escaped(high));
+    let range = range(Some(low), Some(high));
     let sent = Sent::of(read(&*source, request("t", &range, None)).await);
     assert_eq!(sent.numbers(), (6..27).collect::<Vec<i64>>());
     resumed(&*source, "t", &range, &sent).await;
@@ -478,25 +412,11 @@ async fn a_key_named_as_an_output_of_the_read_is_read_in_its_order() {
         resumed(&*source, "t", "whole", &whole).await;
         // From the key of the eighth row to that of the twentieth.
         let (low, high) = (&whole.checkpoints[1].1[0], &whole.checkpoints[4].1[0]);
-        let range = format!("r:{}:{}", escaped(low), escaped(high));
+        let range = range(Some(low), Some(high));
         let sent = Sent::of(read(&*source, request("t", &range, None)).await);
         assert_eq!(sent.numbers(), (8..20).collect::<Vec<i64>>(), "{made}");
         resumed(&*source, "t", &range, &sent).await;
     }
-}
-
-/// `bound` as a range's id holds it: each byte of printable ASCII as itself but `%` and `:`, and
-/// every other as `%` and two upper-case hex digits.
-fn escaped(bound: &str) -> String {
-    let mut escaped = String::new();
-    for byte in bound.bytes() {
-        if matches!(byte, b'!'..=b'~') && byte != b'%' && byte != b':' {
-            escaped.push(char::from(byte));
-        } else {
-            write!(escaped, "%{byte:02X}").expect("writing to a string");
-        }
-    }
-    escaped
 }
 
 /// A small table `t` keyed by `k`, a `bigint`, of rows 1 to 100, each row's `n` its key.
@@ -520,10 +440,14 @@ async fn a_range_with_no_rows_records_nothing_and_a_full_one_ends_on_a_batch() {
     let database = postgres.database().await;
     hundred(&database).await;
     let source = connected(&database, json!({"batch_rows": 10})).await;
-    let empty = read(&*source, request("t", "r:1000:2000", None)).await;
+    let empty = read(
+        &*source,
+        request("t", &range(Some("1000"), Some("2000")), None),
+    )
+    .await;
     empty.ended.expect("a read of no row");
     assert!(empty.events.is_empty(), "{:?}", empty.events);
-    let sent = Sent::of(read(&*source, request("t", "r:11:41", None)).await);
+    let sent = Sent::of(read(&*source, request("t", &range(Some("11"), Some("41")), None)).await);
     assert_eq!(sent.numbers(), (11..=40).collect::<Vec<i64>>());
     assert_eq!(sent.batches.len(), 3);
     let keys: Vec<(usize, Vec<String>)> = sent.checkpoints.clone();
@@ -531,7 +455,7 @@ async fn a_range_with_no_rows_records_nothing_and_a_full_one_ends_on_a_batch() {
         keys,
         [(1, vec!["20".to_owned()]), (2, vec!["30".to_owned()])]
     );
-    let open = Sent::of(read(&*source, request("t", "r::11", None)).await);
+    let open = Sent::of(read(&*source, request("t", &range(None, Some("11")), None)).await);
     assert_eq!(open.numbers(), (1..=10).collect::<Vec<i64>>());
     assert!(open.checkpoints.is_empty());
 }
@@ -547,9 +471,10 @@ async fn a_resume_key_outside_its_range_is_refused() {
     let database = postgres.database().await;
     hundred(&database).await;
     let source = connected(&database, json!({})).await;
+    let twenty = range(Some("20"), Some("60"));
     for key in ["70", "10", "60", "abc", "99999999999999999999", "-0x"] {
         let cursor = json!({ "key": [key] });
-        let error = read(&*source, request("t", "r:20:60", Some(&cursor)))
+        let error = read(&*source, request("t", &twenty, Some(&cursor)))
             .await
             .refused();
         assert_eq!(error.kind(), ConnectorErrorKind::Data, "{key}: {error}");
@@ -558,7 +483,7 @@ async fn a_resume_key_outside_its_range_is_refused() {
         assert!(!error.to_string().contains(key), "{key}: {error}");
     }
     let cursor = json!({ "key": ["20"] });
-    let rest = Sent::of(read(&*source, request("t", "r:20:60", Some(&cursor))).await);
+    let rest = Sent::of(read(&*source, request("t", &twenty, Some(&cursor))).await);
     assert_eq!(rest.numbers(), (21..60).collect::<Vec<i64>>());
     // The whole table past a key its type does not read is refused too, as is a key its domain
     // refuses.
@@ -643,15 +568,18 @@ async fn a_plan_from_state_of_another_plan_is_refused() {
     .await;
     let source = connected(&database, json!({})).await;
     let long = |head: char| format!("{head}{}", "x".repeat(199));
-    let (low, high) = (format!("r::{}", long('a')), format!("r:{}:", long('m')));
+    let (low, high) = (range(None, Some(&long('a'))), range(Some(&long('m')), None));
+    let one = range(Some("1"), Some("20"));
+    let (ten, thirty) = (range(Some("10"), Some("30")), range(None, Some("30")));
+    let abc = range(Some("abc"), None);
     for (name, ids) in [
         ("t", vec!["cursor"]),
-        ("t", vec!["whole", "r:1:20"]),
-        ("t", vec!["r:1:20", "r:10:30"]),
-        ("t", vec!["r:1:20", "r::30"]),
-        ("t", vec!["r:abc:"]),
-        ("named", vec![low.as_str(), high.as_str()]),
-        ("log", vec!["r:1:20"]),
+        ("t", vec!["whole", &one]),
+        ("t", vec![&one, &ten]),
+        ("t", vec![&one, &thirty]),
+        ("t", vec![&abc]),
+        ("named", vec![&low, &high]),
+        ("log", vec![&one]),
     ] {
         let error = source
             .plan(&stream("public", name), &done(&ids))

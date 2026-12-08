@@ -19,8 +19,7 @@ use nurt_connector::{
 use serde_json::json;
 use tokio::time;
 
-use super::ranges::Sent;
-use super::{connected, drained, given, named_once, names, read, stream, whole};
+use super::{Sent, connected, drained, given, named_once, names, read, stream, whole};
 
 /// Admits every event at once, within `limits`: a peer's, lowered.
 pub(super) struct Lowered(pub(super) Limits);

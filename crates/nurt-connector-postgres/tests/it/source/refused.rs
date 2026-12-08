@@ -13,7 +13,7 @@ use serde_json::json;
 use tokio::time;
 
 use super::{
-    CHANGED, UNCHANGED, connected, drained, granted, named_once, names, read, reader,
+    CHANGED, UNCHANGED, connected, drained, granted, named_once, names, range, read, reader,
     reader_settings, stream, unreadable, waiting_for_a_lock, whole,
 };
 
@@ -367,7 +367,7 @@ async fn a_cursor_of_another_shape_is_refused_before_any_push() {
 
     let ranged = ReadRequest::new(
         stream("public", "kept"),
-        Partition::new(PartitionId::parse("r:1:9").unwrap()),
+        Partition::new(PartitionId::parse(range(Some("1"), Some("9"))).unwrap()),
         None,
     );
     let error = read(&*source, ranged).await.refused();
