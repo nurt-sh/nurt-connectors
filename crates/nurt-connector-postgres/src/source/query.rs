@@ -9,12 +9,8 @@
 #[cfg(test)]
 mod tests;
 
-use std::error::Error;
-
-use bytes::BytesMut;
 use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::{ConnectorError, Exclusion, Partition, PartitionId, Result, text};
-use tokio_postgres::types::{Format, IsNull, ToSql, Type, to_sql_checked};
 
 use super::catalog::{Table, TableKind, in_sql, named};
 use crate::connect::quoted;
@@ -60,13 +56,6 @@ impl Part {
 pub(crate) struct Query {
     /// The statement: binary `COPY` of a `SELECT`.
     pub sql: String,
-    /// The values the statement compares with, each its text, in the order of its parameters:
-    /// none for a whole table.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "a read of a range or past a cursor binds values")
-    )]
-    pub params: Vec<String>,
     /// Each column the statement selects, in its order, as the decoder reads it.
     pub columns: Vec<Column>,
     /// How many of the first columns are the key's and the cursor's text, which a read drops
@@ -76,8 +65,8 @@ pub(crate) struct Query {
     pub key: Vec<usize>,
 }
 
-/// The `COPY` that reads `part` of `table`, without the columns `excluded` names.
-pub(crate) fn query(table: &Table, part: &Part, excluded: &Exclusion) -> Query {
+/// The `COPY` that reads the whole of `table`, without the columns `excluded` names.
+pub(crate) fn query(table: &Table, excluded: &Exclusion) -> Query {
     let mut list = Vec::with_capacity(table.columns.len());
     let mut columns = Vec::with_capacity(table.columns.len());
     for index in table.key.iter().copied().chain(table.cursor) {
@@ -101,15 +90,11 @@ pub(crate) fn query(table: &Table, part: &Part, excluded: &Exclusion) -> Query {
         format!(" {}", list.join(", "))
     };
     let only = if table.only() { "ONLY " } else { "" };
-    let rows = match part {
-        Part::Whole => "",
-    };
     Query {
         sql: format!(
-            "COPY (SELECT{list} FROM {only}{}{rows}) TO STDOUT (FORMAT binary)",
+            "COPY (SELECT{list} FROM {only}{}) TO STDOUT (FORMAT binary)",
             in_sql(&table.schema, &table.name)
         ),
-        params: Vec::new(),
         columns,
         hidden,
         key: (0..table.key.len()).collect(),
@@ -127,32 +112,5 @@ pub(crate) fn lock(table: &Table) -> Option<String> {
             in_sql(&table.schema, &table.name)
         )),
         TableKind::Materialized => None,
-    }
-}
-
-/// A value bound as its text, of no type a statement states: the server gives it the type its
-/// place in the statement asks for, as a column's it is compared with, and reads it by that
-/// type's input function, so the text a column's output gave binds back to its value exactly.
-#[derive(Debug)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "a read of a range or past a cursor binds values")
-)]
-pub(crate) struct Untyped<'a>(pub &'a str);
-
-impl ToSql for Untyped<'_> {
-    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
-        out.extend_from_slice(self.0.as_bytes());
-        Ok(IsNull::No)
-    }
-
-    fn accepts(_: &Type) -> bool {
-        true
-    }
-
-    to_sql_checked!();
-
-    fn encode_format(&self, _: &Type) -> Format {
-        Format::Text
     }
 }

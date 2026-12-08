@@ -16,6 +16,7 @@ use bytes::Bytes;
 use futures_util::StreamExt as _;
 use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::{ConnectorError, Emitter, Limits, Result};
+use serde::Serialize;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use super::PostgresSource;
@@ -73,8 +74,8 @@ async fn copied(
     out: &mut Emitter<Position>,
 ) -> Result<()> {
     from.starts(table, part)?;
-    let query = query(table, part, out.excluded());
-    let limits = limits(source.batch_rows, &out.limits());
+    let query = query(table, out.excluded());
+    let limits = batch_limits(source.batch_rows, &out.limits());
     let mut pooled = stoppable(out, source.readers.get()).await?;
     let ticket = pooled.ticket();
     let tx = stoppable(out, begin(&mut pooled)).await?;
@@ -122,18 +123,18 @@ async fn copied(
 }
 
 /// What a batch a read decodes holds at most: the source's `batch_rows` rows, or the fewer
-/// `limits` take, and about a frame of `limits` of values, which the SDK cuts a batch past.
-fn limits(batch_rows: NonZeroU32, limits: &Limits) -> BatchLimits {
-    let rows = u64::from(batch_rows.get()).min(limits.batch_rows);
+/// `peer` takes, and about a frame of `peer`'s of values, which the SDK cuts a batch past.
+fn batch_limits(batch_rows: NonZeroU32, peer: &Limits) -> BatchLimits {
+    let rows = u64::from(batch_rows.get()).min(peer.batch_rows);
     BatchLimits {
         rows: usize::try_from(rows).unwrap_or(usize::MAX),
-        bytes: usize::try_from(limits.frame_bytes).unwrap_or(usize::MAX),
+        bytes: usize::try_from(peer.frame_bytes).unwrap_or(usize::MAX),
     }
 }
 
 /// What `future` comes to, or a stop, once the engine asks `out`'s read to stop first.
-async fn stoppable<T>(
-    out: &Emitter<Position>,
+async fn stoppable<C: Serialize, T>(
+    out: &Emitter<C>,
     future: impl Future<Output = Result<T>>,
 ) -> Result<T> {
     tokio::select! {

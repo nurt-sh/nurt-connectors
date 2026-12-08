@@ -1,12 +1,9 @@
 //! The statements a read runs, as text: what each selects, from where, and the lock it takes.
 
-mod server;
-
 use nurt_connector::arrow_schema::DataType;
 use nurt_connector::{ConnectorErrorKind, Exclusion, Partition, PartitionId, StreamName};
-use tokio_postgres::types::{Format, IsNull, ToSql, Type};
 
-use super::{PARTITION_INVALID, Part, Untyped, lock, query};
+use super::{PARTITION_INVALID, Part, lock, query};
 use crate::source::catalog::{Table, TableKind};
 use crate::types::{CatalogColumn, Tree, reading};
 
@@ -87,12 +84,11 @@ fn a_keyless_table_selects_each_column_from_itself_alone() {
         vec![column("at", "date", false), column("said", "text", false)],
         &[],
     );
-    let query = query(&keyless, &Part::Whole, &nothing());
+    let query = query(&keyless, &nothing());
     assert_eq!(
         query.sql,
         "COPY (SELECT \"at\", \"said\" FROM ONLY \"public\".\"log\") TO STDOUT (FORMAT binary)"
     );
-    assert!(query.params.is_empty());
     assert_eq!((query.hidden, query.key.as_slice()), (0, [].as_slice()));
     let fields: Vec<(&str, &DataType)> = query
         .columns
@@ -109,7 +105,7 @@ fn a_keyless_table_selects_each_column_from_itself_alone() {
 /// drops before it pushes.
 #[test]
 fn a_keyed_table_selects_its_key_as_text_first() {
-    let query = query(&keyed(), &Part::Whole, &nothing());
+    let query = query(&keyed(), &nothing());
     assert_eq!(
         query.sql,
         format!(
@@ -143,7 +139,7 @@ fn a_key_of_two_columns_and_a_cursor_are_each_hidden_in_order() {
     );
     table.key = vec![1, 0];
     table.cursor = Some(2);
-    let query = query(&table, &Part::Whole, &nothing());
+    let query = query(&table, &nothing());
     assert_eq!(
         query.sql,
         format!(
@@ -158,7 +154,7 @@ fn a_key_of_two_columns_and_a_cursor_are_each_hidden_in_order() {
 
 #[test]
 fn an_excluded_column_is_not_selected() {
-    let query = query(&keyed(), &Part::Whole, &Exclusion::new(["v", "none"]));
+    let query = query(&keyed(), &Exclusion::new(["v", "none"]));
     assert_eq!(
         query.sql,
         format!(
@@ -180,7 +176,7 @@ fn every_column_excluded_selects_rows_of_none() {
         vec![column("said", "text", false)],
         &[],
     );
-    let query = query(&keyless, &Part::Whole, &Exclusion::new(["said"]));
+    let query = query(&keyless, &Exclusion::new(["said"]));
     assert_eq!(
         query.sql,
         "COPY (SELECT FROM ONLY \"public\".\"log\") TO STDOUT (FORMAT binary)"
@@ -197,7 +193,7 @@ fn a_column_as_text_is_selected_as_its_text() {
         vec![column("n", "numeric(10,2)", false)],
         &["n"],
     );
-    let query = query(&table, &Part::Whole, &nothing());
+    let query = query(&table, &nothing());
     assert_eq!(
         query.sql,
         format!(
@@ -218,7 +214,7 @@ fn names_are_quoted_identifiers() {
         vec![column("select", "integer", false)],
         &[],
     );
-    let query = query(&table, &Part::Whole, &nothing());
+    let query = query(&table, &nothing());
     assert_eq!(
         query.sql,
         "COPY (SELECT \"select\" FROM ONLY \"a.b\".\"Quoted \"\"Name\"\"\") TO STDOUT (FORMAT \
@@ -254,7 +250,7 @@ fn a_table_alone_is_read_and_locked_only_and_the_rest_whole() {
         (TableKind::Materialized, "\"public\".\"r\"", None),
     ] {
         let table = table("public", "r", kind, columns(), &[]);
-        let query = query(&table, &Part::Whole, &nothing());
+        let query = query(&table, &nothing());
         assert_eq!(
             query.sql,
             format!("COPY (SELECT \"i\" FROM {from}) TO STDOUT (FORMAT binary)"),
@@ -286,19 +282,4 @@ fn the_whole_table_is_one_partition_that_ends() {
         "the table \"public\".\"t\" has no partition \"r:1:2\": it is read whole, as the \
          partition \"whole\""
     );
-}
-
-/// A value is bound as its text, of no type the statement states: the server types it as its
-/// place in the statement asks, and reads it by that type's input function.
-#[test]
-fn a_value_is_bound_as_its_text_of_any_type() {
-    let value = Untyped("4f1c-2a");
-    for ty in [Type::TEXT, Type::UUID, Type::NUMERIC, Type::INT4_ARRAY] {
-        assert!(<Untyped<'_> as ToSql>::accepts(&ty), "{ty}");
-        assert!(matches!(value.encode_format(&ty), Format::Text), "{ty}");
-        let mut out = bytes::BytesMut::new();
-        let null = value.to_sql_checked(&ty, &mut out).unwrap();
-        assert!(matches!(null, IsNull::No));
-        assert_eq!(&out[..], b"4f1c-2a");
-    }
 }
