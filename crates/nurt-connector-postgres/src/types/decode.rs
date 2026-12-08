@@ -248,17 +248,15 @@ impl Decoder {
                 return Ok(None);
             };
             let length = i32::from_be_bytes(length.try_into().expect("four bytes"));
-            let size = field(length).map_err(|error| self.in_column(index, &error.to_string()))?;
+            let size = field(length).map_err(|error| error.context(column(&self.schema, index)))?;
             if let Some(size) = size
                 && !builder.takes(size)
             {
-                return Err(self.in_column(
-                    index,
-                    &format!(
-                        "binary COPY data holds a value of {size} bytes, which no value of its \
-                         type takes"
-                    ),
-                ));
+                return Err(ConnectorError::internal(format!(
+                    "binary COPY data holds a value of {size} bytes, which no value of its type \
+                     takes"
+                ))
+                .context(column(&self.schema, index)));
             }
             let width = builder.width(size);
             weight += width;
@@ -271,12 +269,6 @@ impl Decoder {
             at += 4 + size.unwrap_or_default();
         }
         Ok((self.pending.len() >= at).then_some(Tuple::Row { length: at, weight }))
-    }
-
-    /// The `Internal` error `error` is, of column `index`.
-    fn in_column(&self, index: usize, error: &str) -> ConnectorError {
-        let name = self.schema.field(index).name();
-        ConnectorError::internal(format!("column {name:?}: {error}"))
     }
 
     /// The `Data` error refusing the row at the start of what is pending, whose values, field
@@ -315,8 +307,7 @@ impl Decoder {
                 .with_code(VALUE_UNREPRESENTABLE));
             }
             builder.append(raw).map_err(|error| {
-                let name = self.schema.field(index).name();
-                ConnectorError::internal(format!("column {name:?}: {error}"))
+                ConnectorError::internal(error.to_string()).context(column(&self.schema, index))
             })?;
         }
         self.pending.advance(length);
@@ -339,9 +330,9 @@ impl Decoder {
 /// Column `index` of `schema`, of the row whose fields `tuple` starts with, named by the fields
 /// `key` lists, each of which `tuple` holds or is shown as `?`.
 fn place(schema: &Schema, key: &[usize], index: usize, tuple: &[u8]) -> String {
-    let name = schema.field(index).name();
+    let column = column(schema, index);
     if key.is_empty() {
-        return format!("column {name:?} of a row");
+        return format!("{column} of a row");
     }
     let fields: Vec<Option<&[u8]>> = Fields::of(tuple).map_while(Result::ok).collect();
     let mut shown = Vec::with_capacity(key.len());
@@ -352,7 +343,12 @@ fn place(schema: &Schema, key: &[usize], index: usize, tuple: &[u8]) -> String {
             None => "?".to_owned(),
         });
     }
-    format!("column {name:?} of the row keyed ({})", shown.join(", "))
+    format!("{column} of the row keyed ({})", shown.join(", "))
+}
+
+/// Column `index` of `schema`, as an error names it.
+fn column(schema: &Schema, index: usize) -> String {
+    format!("column {:?}", schema.field(index).name())
 }
 
 /// The text of a key's field, quoted and escaped, its first [`KEY_CHARACTERS`] characters alone
