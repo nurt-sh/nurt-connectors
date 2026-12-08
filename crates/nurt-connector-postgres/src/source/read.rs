@@ -26,7 +26,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use super::PostgresSource;
-use super::catalog::{Table, changed, in_sql, named, standing};
+use super::catalog::{Table, UNPOPULATED, changed, in_sql, named, standing};
 use super::cursor::Position;
 use super::query::{Part, lock, query};
 use crate::connect::{commit, failed_on};
@@ -40,6 +40,11 @@ const MADE_AGAIN: &str =
 /// Why the relation a read reads is not the relation it checked: none bears its name, as `check`
 /// says of a table it no longer finds.
 const GONE: &str = "it is gone";
+
+/// Why the relation a read's `COPY` found by its name is not the relation the read checked, where
+/// a column it selects is not one of the found relation's: a materialized view made again without
+/// it, a view made under its name, or the column renamed.
+const COLUMN_GONE: &str = "a column the read selects is gone from the relation its name finds";
 
 /// Which relation a name, bound as SQL names a table, finds as the server stands: its oid, or
 /// none.
@@ -109,13 +114,12 @@ pub(crate) async fn read(
     })
     .await?;
     let chunks = stoppable(out, async {
-        tx.copy_out(query.sql.as_str()).await.map_err(|error| {
-            if gone(table, error.code()) {
-                changed(&pushing.named, GONE)
-            } else {
-                failed_on(&subject, "reading the rows")(error)
-            }
-        })
+        tx.copy_out(query.sql.as_str())
+            .await
+            .map_err(|error| match lost(table, error.code()) {
+                Some(why) => changed(&pushing.named, why),
+                None => failed_on(&subject, "reading the rows")(error),
+            })
     })
     .await?;
     let mut decoder = Decoder::new(query.columns, limits, query.key).hiding(query.hidden);
@@ -143,10 +147,21 @@ fn nothing(pushed: bool, last: Option<&RecordBatch>) -> bool {
     !pushed && last.is_none()
 }
 
-/// Whether `code`, the server's refusal of a read's `COPY` as it starts, says that `table` is gone:
-/// a relation no lock holds, as none holds a materialized view, whose name finds none.
-fn gone(table: &Table, code: Option<&SqlState>) -> bool {
-    lock(table).is_none() && code == Some(&SqlState::UNDEFINED_TABLE)
+/// Why `table`, a relation no lock holds, as none holds a materialized view, is not the relation
+/// the read checked, where `code`, the server's refusal of the read's `COPY` as it starts, says
+/// so, in words true of every change that refuses it with that code: its name finds none, a
+/// column it selects is not one of the relation's its name finds, or it holds no data, in
+/// `check`'s words; none for a relation a lock holds, or another refusal.
+fn lost(table: &Table, code: Option<&SqlState>) -> Option<&'static str> {
+    if lock(table).is_some() {
+        return None;
+    }
+    match code? {
+        code if *code == SqlState::UNDEFINED_TABLE => Some(GONE),
+        code if *code == SqlState::UNDEFINED_COLUMN => Some(COLUMN_GONE),
+        code if *code == SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE => Some(UNPOPULATED),
+        _ => None,
+    }
 }
 
 /// Refuses `table` where its name, by which the read's `COPY` found it, finds another relation

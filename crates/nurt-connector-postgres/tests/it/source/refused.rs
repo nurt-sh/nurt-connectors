@@ -209,6 +209,91 @@ async fn a_materialized_view_dropped_while_a_read_waits_is_refused_as_check_refu
     assert_eq!(checked.to_string(), message, "a read refuses as check does");
 }
 
+/// A materialized view, which Postgres does not lock, emptied while a read of it waits to run its
+/// `COPY` is refused as `check` refuses it, `stream_changed`, as one that holds no data until
+/// refreshed: the `COPY` finds the view unpopulated as it starts.
+#[tokio::test]
+async fn a_materialized_view_emptied_while_a_read_waits_is_refused_as_check_refuses_it() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = reader(postgres).await;
+    let source = connected(&database, reader_settings()).await;
+    let holder = database.admin().await;
+    holder
+        .batch_execute("BEGIN; REFRESH MATERIALIZED VIEW shown WITH NO DATA")
+        .await
+        .expect("a view emptied, held");
+    let committing = async {
+        waiting_for_a_lock(&database).await;
+        holder
+            .batch_execute("COMMIT")
+            .await
+            .expect("the emptying commits");
+    };
+    let (read, ()) = tokio::join!(read(&*source, whole("public", "shown")), committing);
+    let error = read.refused();
+    assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
+    assert_eq!(error.code(), Some("stream_changed"), "{error}");
+    named_once(&error, "public", "shown");
+    let message = error.to_string();
+    assert!(
+        message.contains("holds no data until refreshed"),
+        "{message}"
+    );
+    let checked = source.check().await.expect_err("the view holds no data");
+    assert_eq!(checked.to_string(), message, "a read refuses as check does");
+}
+
+/// A materialized view, which Postgres does not lock, changed while a read of it waits to run its
+/// `COPY` so that a column the read selects is gone is refused, `stream_changed`, saying so: a view
+/// made again without it, a view made under its name, which has no `tableoid`, and a column
+/// renamed.
+#[tokio::test]
+async fn a_materialized_view_that_lost_a_column_while_a_read_waits_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    for change in [
+        "DROP MATERIALIZED VIEW shown; CREATE MATERIALIZED VIEW shown AS SELECT 1 AS j",
+        "DROP MATERIALIZED VIEW shown; CREATE VIEW shown AS SELECT 1 AS i",
+        "ALTER MATERIALIZED VIEW shown RENAME COLUMN i TO j",
+    ] {
+        let database = reader(postgres).await;
+        let source = connected(&database, reader_settings()).await;
+        let holder = database.admin().await;
+        holder
+            .batch_execute(&format!(
+                "BEGIN; {change}; GRANT SELECT ON shown TO \"{}\"",
+                database.user
+            ))
+            .await
+            .expect("a view changed, held");
+        let committing = async {
+            waiting_for_a_lock(&database).await;
+            holder
+                .batch_execute("COMMIT")
+                .await
+                .expect("the change commits");
+        };
+        let (read, ()) = tokio::join!(read(&*source, whole("public", "shown")), committing);
+        let error = read.refused();
+        assert_eq!(
+            error.kind(),
+            ConnectorErrorKind::Config,
+            "{change}: {error}"
+        );
+        assert_eq!(error.code(), Some("stream_changed"), "{change}: {error}");
+        named_once(&error, "public", "shown");
+        assert!(
+            error
+                .to_string()
+                .contains("a column the read selects is gone from the relation its name finds"),
+            "{change}: {error}"
+        );
+    }
+}
+
 /// A read of a relation the role may no longer read whole, as [`unreadable`] says, is refused
 /// before any row as `check` refuses it, never read in part: a policy of row-level security added
 /// since the source connected among it, for a role that owns nothing.

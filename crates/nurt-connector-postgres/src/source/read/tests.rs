@@ -10,7 +10,7 @@ use nurt_connector::arrow_schema::Schema;
 use nurt_connector::{Limits, StreamName};
 use tokio_postgres::error::SqlState;
 
-use super::{batch_limits, gone, nothing};
+use super::{batch_limits, lost, nothing};
 use crate::source::catalog::{Table, TableKind};
 use crate::types::BatchLimits;
 
@@ -105,18 +105,29 @@ fn relation(kind: TableKind) -> Table {
     }
 }
 
-/// A read's `COPY` that finds no relation by its name as it starts says the relation is gone only
-/// of one no lock holds, a materialized view; any other refusal is the server's own.
+/// A read's `COPY` refused as it starts says why its relation is not what the read checked only of
+/// a relation no lock holds, a materialized view, in words true of each change that refuses it so:
+/// none found by its name, a column it selects gone from what its name finds, or a view that holds
+/// no data, in `check`'s words; any other refusal is the server's own.
 #[test]
-fn a_copy_that_finds_no_relation_says_it_is_gone_of_one_no_lock_holds() {
+fn a_copy_refused_as_it_starts_says_why_of_a_relation_no_lock_holds() {
     let view = relation(TableKind::Materialized);
-    assert!(gone(&view, Some(&SqlState::UNDEFINED_TABLE)));
-    assert!(!gone(&view, Some(&SqlState::UNDEFINED_COLUMN)));
-    assert!(!gone(&view, None));
-    for kind in [TableKind::Table, TableKind::Partitioned, TableKind::View] {
-        assert!(
-            !gone(&relation(kind), Some(&SqlState::UNDEFINED_TABLE)),
-            "{kind:?}"
-        );
+    for (code, why) in [
+        (SqlState::UNDEFINED_TABLE, "it is gone"),
+        (
+            SqlState::UNDEFINED_COLUMN,
+            "a column the read selects is gone from the relation its name finds",
+        ),
+        (
+            SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+            "it is a materialized view that holds no data until refreshed",
+        ),
+    ] {
+        assert_eq!(lost(&view, Some(&code)), Some(why), "{code:?}");
+        for kind in [TableKind::Table, TableKind::Partitioned, TableKind::View] {
+            assert_eq!(lost(&relation(kind), Some(&code)), None, "{kind:?}");
+        }
     }
+    assert_eq!(lost(&view, Some(&SqlState::INSUFFICIENT_PRIVILEGE)), None);
+    assert_eq!(lost(&view, None), None);
 }

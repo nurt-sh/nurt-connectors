@@ -41,6 +41,10 @@ pub(crate) const STREAM_NAME_INVALID: &str = "stream_name_invalid";
 /// then, until it is connected again.
 pub(crate) const STREAM_CHANGED: &str = "stream_changed";
 
+/// Why a materialized view is no stream, or no longer stands as the source found it, in words a
+/// message ends with: it holds no data.
+pub(super) const UNPOPULATED: &str = "it is a materialized view that holds no data until refreshed";
+
 /// What a relation is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TableKind {

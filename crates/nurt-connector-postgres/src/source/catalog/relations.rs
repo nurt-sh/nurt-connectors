@@ -58,7 +58,7 @@ impl LeftOut {
                  policy lets the role see"
             }
             Self::Partition => "it is a partition, which its partitioned table is read with",
-            Self::Unpopulated => "it is a materialized view that holds no data until refreshed",
+            Self::Unpopulated => super::UNPOPULATED,
             Self::View(why) => why,
             Self::Gone => "it is gone",
         }
