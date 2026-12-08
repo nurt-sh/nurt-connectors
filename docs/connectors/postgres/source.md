@@ -284,4 +284,6 @@ and quotes no value but the key of a refused row.
 
 A refusal a retry mends is `Transient`, with [the destination's codes](destination.md#errors): a
 lock not had within `timeouts.lock`, as where a change of the table holds a stronger lock, is
-`lock_timeout`, and a connection lost is `connection_lost`.
+`lock_timeout`; a transaction past a `transaction_timeout` a role or a database sets, which the
+read lifts only once it has its lock and has read the catalog, is `transaction_timeout`; and a
+connection lost is `connection_lost`.
