@@ -3,19 +3,12 @@
 #[cfg(test)]
 mod tests;
 
-use nurt_connector::{ConnectorError, Result};
+use nurt_connector::{ConnectorError, RESERVED_PREFIX, Result};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Row, Transaction};
 
 use super::{TableKind, named, queries};
 use crate::connect::{failed, quoted, transient};
-
-/// The prefix the engine keeps for the names of its own tables, in any case: a destination's
-/// catalog and staging tables.
-///
-/// It is a copy until `nurt_connector` exports the engine's reserved prefix, at the engine's commit
-/// this workspace builds against, as [`LIMIT_EXCEEDED`](crate::types::LIMIT_EXCEEDED) is.
-const RESERVED_PREFIX: &str = "_nurt_";
 
 /// A relation of the catalog: a table, a partitioned table, a view or a materialized view.
 #[derive(Debug)]
