@@ -31,8 +31,8 @@ use super::query::{Part, lock, query};
 use crate::connect::{commit, failed_on};
 use crate::types::{BatchLimits, Decoder};
 
-/// Why a relation the read checked is not the one its `COPY` read: a materialized view, which
-/// Postgres does not lock, dropped and made again under its name.
+/// Why the relation a read's `COPY` read is not the relation it checked: a materialized view,
+/// which Postgres does not lock, dropped and made again under its name.
 const MADE_AGAIN: &str =
     "it was dropped since the read checked it, and another stands under its name";
 
@@ -132,11 +132,11 @@ fn nothing(pushed: usize, last: Option<&RecordBatch>) -> bool {
 }
 
 /// Refuses `table` where its name, by which the read's `COPY` found it, finds another relation
-/// now than the source found, or none, as a materialized view made again since the read's check,
-/// whose rows the read's snapshot does not hold, or which holds none: `stream_changed`, never a
-/// table reported empty. A failure to ask is named by `subject`.
+/// now than the source found, or none, as `stream_changed`, never a table reported empty.
 ///
-/// The name is bound, as SQL names the table, and the server looks it up as it stands.
+/// So is a materialized view made again since the read's check, whose rows the read's snapshot
+/// does not hold, or which holds none. A failure to ask is named by `subject`. The name is bound,
+/// as SQL names the table, and the server looks it up as it stands.
 async fn resolved(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()> {
     let row = tx
         .query_one(RESOLVED, &[&in_sql(&table.schema, &table.name)])
@@ -165,8 +165,9 @@ struct Pushing<'a> {
 
 impl Pushing<'_> {
     /// Decodes `chunks`, the messages of the read's `COPY`, through `decoder`, pushing each batch
-    /// to `out` as it fills, until the data ends: the batches it pushed. The last batch is left in
-    /// `decoder`.
+    /// to `out` as it fills, until the data ends: the batches it pushed.
+    ///
+    /// The last batch is left in `decoder`.
     async fn copied(
         &self,
         out: &mut Emitter<Position>,
