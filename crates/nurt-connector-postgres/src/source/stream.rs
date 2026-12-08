@@ -1,4 +1,5 @@
-//! A table as a stream: what the stream declares of it.
+//! A table as a stream: what the stream declares of it, the partitions a plan of it reads, and
+//! their reads.
 
 #[cfg(test)]
 mod tests;
@@ -9,7 +10,10 @@ use nurt_connector::prelude::*;
 use nurt_connector::{Checkpointing, ReadMode, TableSchema};
 
 use super::PostgresSource;
-use super::catalog::{Table, named};
+use super::catalog::Table;
+use super::cursor::Position;
+use super::query::Part;
+use super::read;
 
 /// A table the source discovered, which it offers as one stream.
 #[derive(Clone, Debug)]
@@ -71,25 +75,29 @@ fn spec(table: &Table) -> Result<StreamSpec> {
 }
 
 impl ReadStream<PostgresSource> for QueriedTable {
-    type Cursor = ();
+    type Cursor = Position;
 
     fn spec(&self) -> StreamSpec {
         self.spec.clone()
     }
 
-    async fn read(
+    /// One partition that ends, the whole table.
+    async fn partitions(
         &self,
         _source: &PostgresSource,
-        _partition: &Partition,
-        _cursor: (),
-        _out: &mut Emitter<()>,
+        _state: &StreamState,
+    ) -> Result<Vec<Partition>> {
+        Ok(vec![Part::Whole.partition()])
+    }
+
+    async fn read(
+        &self,
+        source: &PostgresSource,
+        partition: &Partition,
+        cursor: Position,
+        out: &mut Emitter<Position>,
     ) -> Result<()> {
-        Err(ConnectorError::new(
-            ConnectorErrorKind::Unsupported,
-            format!(
-                "the source discovers the table {} and reads no table yet",
-                named(&self.table.schema, &self.table.name)
-            ),
-        ))
+        let part = Part::of(&self.table, partition)?;
+        read::read(source, &self.table, &part, &cursor, out).await
     }
 }

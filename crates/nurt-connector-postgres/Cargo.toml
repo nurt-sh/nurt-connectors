@@ -90,11 +90,12 @@ schemars.workspace = true # the configuration's JSON Schema
 socket2.workspace = true # keepalive and a user timeout on the socket
 serde.workspace = true # reads the configuration
 tokio = { workspace = true, features = [
+  "macros",
   "net",
   "rt",
   "sync",
   "time",
-] } # sockets, the connection's driver task, its timeout and the pool's places
+] } # sockets, the connection's driver task, its timeout, the pool's places, and a read's waits, each beside its stop
 tokio-postgres.workspace = true # the client, over a stream this crate opens
 tokio-postgres-rustls.workspace = true # the TLS handshake over that stream
 tracing.workspace = true # says at debug that a server cannot check a session's client; the secret scan hears every span and event through it

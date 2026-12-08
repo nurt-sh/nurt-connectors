@@ -1,0 +1,154 @@
+//! What a read refuses before it sends anything: a table that no longer stands as the source
+//! found it, or that the role may no longer read whole, refused as `check` refuses it; and a
+//! cursor or a partition no plan of the stream gives.
+
+use connectors_testkit::Postgres;
+use nurt_connector::{ConnectorErrorKind, Cursor, Partition, PartitionId, ReadRequest};
+use serde_json::json;
+
+use super::{
+    CHANGED, connected, granted, read, reader, reader_settings, stream, unreadable, whole,
+};
+
+/// A read of a table changed since the source connected, as [`CHANGED`] says, is refused before
+/// any row as `check` refuses it, `stream_changed`, a `Config` error: binary `COPY` carries no
+/// types, so a column retyped would be read as its old type.
+#[tokio::test]
+async fn a_table_changed_since_connect_is_refused_before_any_row_as_check_refuses_it() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    for (table, change, said) in CHANGED {
+        let database = reader(postgres).await;
+        let source = connected(&database, reader_settings()).await;
+        database.execute(change).await;
+        let error = read(&*source, whole("public", table)).await.refused();
+        assert_eq!(
+            error.kind(),
+            ConnectorErrorKind::Config,
+            "{change}: {error}"
+        );
+        assert_eq!(error.code(), Some("stream_changed"), "{change}: {error}");
+        let message = error.to_string();
+        assert!(message.contains(said), "{change}: {message}");
+        assert!(message.contains("connect the source again"), "{message}");
+        let checked = source.check().await.expect_err(change);
+        assert_eq!(checked.to_string(), message, "a read refuses as check does");
+    }
+}
+
+/// A read of a relation the role may no longer read whole, as [`unreadable`] says, is refused
+/// before any row as `check` refuses it, never read in part: a policy of row-level security added
+/// since the source connected among it, for a role that owns nothing.
+#[tokio::test]
+async fn a_relation_the_role_may_no_longer_read_whole_is_refused_as_check_refuses_it() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let owner = postgres.database().await;
+    let grantee = owner.grantee().await;
+    granted(&owner, &grantee).await;
+    for (schema, name, change, code, said) in unreadable(&owner, &grantee) {
+        let source = connected(&grantee, json!({})).await;
+        owner.execute(&change).await;
+        let error = read(&*source, whole(schema, name)).await.refused();
+        assert_eq!(
+            error.kind(),
+            ConnectorErrorKind::Config,
+            "{change}: {error}"
+        );
+        assert_eq!(error.code(), Some(code), "{change}: {error}");
+        let message = error.to_string();
+        assert!(message.contains(said), "{change}: {message}");
+        assert!(!message.contains(grantee.user.as_str()), "{message}");
+        let checked = source.check().await.expect_err(&change);
+        assert_eq!(checked.to_string(), message, "a read refuses as check does");
+    }
+}
+
+/// A whole read starts at its start: a cursor past a key or a value, which no read of it sends, is
+/// refused before anything is pushed, as the reference generator refuses a cursor of another
+/// partition, and so is a partition no plan of the stream names.
+#[tokio::test]
+async fn a_cursor_of_another_shape_is_refused_before_any_push() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = reader(postgres).await;
+    let source = connected(&database, reader_settings()).await;
+    for cursor in [
+        json!({"key": ["7"]}),
+        json!({"key": []}),
+        json!({"value": "2026-12-08 10:00:00+00"}),
+    ] {
+        for table in ["kept", "other"] {
+            let request = ReadRequest::new(
+                stream("public", table),
+                Partition::new(PartitionId::whole()),
+                Some(Cursor::encode(1, &cursor).unwrap()),
+            );
+            let error = read(&*source, request).await.refused();
+            assert_eq!(error.kind(), ConnectorErrorKind::Data, "{cursor}: {error}");
+            assert_eq!(error.code(), Some("cursor_invalid"), "{cursor}: {error}");
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("\"public\".\"{table}\"")),
+                "{error}"
+            );
+        }
+    }
+    let start = Cursor::encode(1, &json!("start")).unwrap();
+    let from_start = ReadRequest::new(
+        stream("public", "kept"),
+        Partition::new(PartitionId::whole()),
+        Some(start),
+    );
+    assert!(read(&*source, from_start).await.batches().is_empty());
+
+    let ranged = ReadRequest::new(
+        stream("public", "kept"),
+        Partition::new(PartitionId::parse("r:1:9").unwrap()),
+        None,
+    );
+    let error = read(&*source, ranged).await.refused();
+    assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
+    assert_eq!(error.code(), Some("partition_invalid"), "{error}");
+}
+
+/// A lock a read waits for past the session's lock timeout, as one a change of the table holds,
+/// is refused as a retry mends it, `lock_timeout`, naming the table: the catalog, read as `check`
+/// reads it, finds nothing the matter with the table.
+#[tokio::test]
+async fn a_lock_not_had_in_time_is_refused_as_a_retry_mends_it() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = reader(postgres).await;
+    let settings = json!({"timeouts": {"lock": "200ms"}});
+    let source = connected(&database, settings).await;
+    let holder = database.admin().await;
+    holder
+        .batch_execute("BEGIN; LOCK TABLE public.other IN ACCESS EXCLUSIVE MODE")
+        .await
+        .expect("a lock held");
+    let error = read(&*source, whole("public", "other")).await.refused();
+    assert_eq!(error.kind(), ConnectorErrorKind::Transient, "{error}");
+    assert_eq!(error.code(), Some("lock_timeout"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .starts_with("table \"public\".\"other\": locking the table: 55P03"),
+        "{error}"
+    );
+    holder
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("the lock let go");
+    assert!(
+        read(&*source, whole("public", "other"))
+            .await
+            .batches()
+            .is_empty()
+    );
+}

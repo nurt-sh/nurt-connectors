@@ -5,9 +5,9 @@ table, view and materialized view a read can read whole, named by its schema and
 discovers them as it connects, in one snapshot of the database's catalog, and offers what it
 found then.
 
-The source discovers and checks; it reads no table yet. A read of a stream is refused as
-`Unsupported`, and the connector's binary serves the destination alone, so the source is
-reached as a library, through `nurt_connector_postgres::PostgresSource`.
+The source discovers, checks, and [reads each table whole](#reading-a-table), in one transaction
+a table. The connector's binary serves the destination alone, so the source is reached as a
+library, through `nurt_connector_postgres::PostgresSource`.
 
 It supports Postgres 15 to 19, as the PostgreSQL project builds them, on Linux and macOS.
 
@@ -74,7 +74,9 @@ TLS, the login and the database's encoding, then in one snapshot of the catalog:
 
 The source reads each table as it found it as it connected, whatever attempt of a run reads it,
 so `stream_changed` after the source connected is a `Config` error: connect the source again, as
-a new run of its pipeline does, to read the table as it stands. The codes of a `tables` entry,
+a new run of its pipeline does, to read the table as it stands. A read of a table refuses what
+`check` refuses of it, in the same words, before it reads a row
+([refused reads](#refused-reads)). The codes of a `tables` entry,
 as `column_missing` and `cursor_nullable`, are those of a connection alone. A table made since
 the source connected changes nothing `check` says.
 
@@ -209,3 +211,59 @@ The configuration's own refusals come before any connection, each a `Config` err
 past a limit, which every connector refuses alike with, and its error carries the limit and what
 passed it: `batch_rows` itself, or the catalog's streams, which the error names by `schemas`, the
 setting that narrows them.
+
+## Reading a table
+
+A plan of a stream names one partition, `whole`, which ends. Its read reads the table whole, from
+its start, and pushes the rows with no checkpoint, so the engine records the partition done as
+the read ends; a read of a table with no row pushes nothing and records nothing. A read cut short,
+by a stop or a fault, leaves no position behind: the next read of the partition reads the table
+from its start again. A table that `tables` gives a cursor is read so too, whole: no read yet
+starts past a cursor value, or past a key.
+
+A read is one transaction, `REPEATABLE READ` and read only, on one of the source's connections, of
+which at most `readers` are open at once. In turn, it:
+
+1. locks the relation in `ACCESS SHARE` mode, before anything takes the transaction's snapshot: a
+   table alone, `ONLY`, a partitioned table with its partitions, and a view with the relations its
+   query reads. Postgres locks no materialized view, which is read without a lock;
+2. reads the catalog, and refuses the relation where `check` would refuse it, in `check`'s words,
+   before any row: one that no longer stands as the source found it, or that the role may no
+   longer read whole. Binary `COPY` carries no types, so a column retyped since the source
+   connected is refused, never read as its old type;
+3. lifts the session's statement timeout for the transaction, so no read is cut for its length,
+   and runs `COPY (SELECT …) TO STDOUT (FORMAT binary)`: the text of the key's columns and of the
+   cursor's, each its type's own output, then each column the stream does not exclude, as
+   [the type table](types.md#reading-a-table) reads it. A table is read without the tables that
+   inherit from it, and an excluded column is never read;
+4. decodes the rows into batches as they come, pushing each as it fills without the key's and
+   the cursor's text, which name a refused row; the transaction ends as the rows do, before the
+   last batch is pushed.
+
+While a read runs, its lock holds off each change of the relation that takes a stronger one, as
+`ALTER TABLE` and `DROP TABLE` do, and the statements that queue behind such a change, until the
+read's rows are read.
+
+A batch holds at most `batch_rows` rows, or the fewer the engine takes in a batch, and about a
+frame of values, the engine's `frame_bytes`: 64 MiB by default, and less where a host lowers it.
+The read counts a value as [the type table says](types.md#values-a-read-refuses), and leaves out
+what Arrow keeps beside the values, as a bitmap of nulls, so a batch it fills to a frame may go
+past one; the SDK then cuts it into pieces that each fit a frame, which the engine takes in turn.
+
+### Refused reads
+
+Each refusal of a read names its table, quoted as the SDK quotes a name, as `"public"."orders"`,
+and quotes no value but the key of a refused row.
+
+| Code | Kind | Where |
+|---|---|---|
+| `stream_changed` | `Config` | The table no longer stands as the source found it, or a read could no longer read it whole, as [`check`](#what-check-verifies) says |
+| `permission_denied` | `Config` | The role may no longer use the table's schema, or select from it, with the `GRANT` that mends it; or row-level security binds the role on it since the source connected, which would have the read hold only the rows a policy lets the role see |
+| `value_unrepresentable` | `Data` | A value the column's type holds and its logical type does not, as an infinite date, [on the types page](types.md#values-a-read-refuses): list the column in `as_text` |
+| `limit_exceeded` | `Data` | A row whose values take more than a frame, which is never cut |
+| `cursor_invalid` | `Data` | A cursor no read of the partition sends: a table read whole starts from its start |
+| `partition_invalid` | `Data` | A partition no plan of the stream names |
+
+A refusal a retry mends is `Transient`, with [the destination's codes](destination.md#errors): a
+lock not had within `timeouts.lock`, as where a change of the table holds a stronger lock, is
+`lock_timeout`, and a connection lost is `connection_lost`.

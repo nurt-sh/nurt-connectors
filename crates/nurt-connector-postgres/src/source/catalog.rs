@@ -82,13 +82,6 @@ impl Table {
     /// A table's rows are its own then, and honour its key, while each table that inherits from it
     /// is a stream of its own. A partitioned table is read whole, its partitions with it, and a
     /// view or a materialized view has nothing that inherits from it.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Task 3's read selects from the table as this says"
-        )
-    )]
     pub(crate) fn only(&self) -> bool {
         self.kind == TableKind::Table
     }
