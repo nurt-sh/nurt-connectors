@@ -16,7 +16,7 @@ use std::num::NonZeroU32;
 use std::pin::pin;
 
 use bytes::Bytes;
-use futures_util::StreamExt as _;
+use futures_util::{Stream, StreamExt as _};
 use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::{ConnectorError, Emitter, Limits, Result};
 use serde::Serialize;
@@ -26,7 +26,7 @@ use super::PostgresSource;
 use super::catalog::{Table, holds, named};
 use super::cursor::Position;
 use super::query::{Part, lock, query};
-use crate::connect::{commit, failed};
+use crate::connect::{commit, failed_on};
 use crate::types::{BatchLimits, Decoder};
 
 /// What a frame keeps beside the values of one row, as the decoder counts them, at most: its
@@ -51,13 +51,14 @@ const UNTIMED: &str = "SET LOCAL statement_timeout TO 0; \
         WHERE pg_catalog.current_setting('transaction_timeout', true) IS NOT NULL";
 
 /// Reads `part` of `table` from `from`, pushing its rows to `out` in batches of at most the
-/// source's `batch_rows` rows and about a frame's bytes, and no checkpoint: a read that pushes
-/// rows finishes its partition, and one that pushes none records nothing.
+/// source's `batch_rows` rows and about half a frame's bytes, and no checkpoint: a read that
+/// pushes rows finishes its partition, and one that pushes none records nothing.
 ///
 /// A cursor no read of `part` sends is refused before anything else. A table that no longer
 /// stands as the source found it, or that the role may no longer read whole, is refused before
 /// any row, as `check` refuses it. Every error names the table once, its kind, code and limit
-/// kept, a batch the SDK refuses among them.
+/// kept, a batch the SDK refuses among them: the refusals of the cursor and of `check` in their
+/// own words, and every other where it arises.
 pub(crate) async fn read(
     source: &PostgresSource,
     table: &Table,
@@ -65,76 +66,98 @@ pub(crate) async fn read(
     from: &Position,
     out: &mut Emitter<Position>,
 ) -> Result<()> {
-    let named = named(&table.schema, &table.name);
-    copied(source, table, part, from, out)
-        .await
-        .map_err(|error| about(error, &named))
-}
-
-/// `error`, of a read of the table `named`, naming the table where it does not already.
-fn about(error: ConnectorError, named: &str) -> ConnectorError {
-    if error.to_string().contains(named) {
-        return error;
-    }
-    error.context(format_args!("table {named}"))
-}
-
-/// Reads `part` of `table` from `from` into `out`, as [`read`] says, its errors naming what
-/// they name.
-async fn copied(
-    source: &PostgresSource,
-    table: &Table,
-    part: &Part,
-    from: &Position,
-    out: &mut Emitter<Position>,
-) -> Result<()> {
     from.starts(table, part)?;
+    let subject = format!("table {}", named(&table.schema, &table.name));
     let query = query(table, out.excluded());
-    let visible: Vec<usize> = (query.hidden..query.columns.len()).collect();
-    let limits = batch_limits(source.batch_rows, &out.limits(), visible.len());
-    let mut pooled = stoppable(out, source.readers.get()).await?;
+    let pushing = Pushing {
+        visible: (query.hidden..query.columns.len()).collect(),
+        subject: &subject,
+    };
+    let limits = batch_limits(source.batch_rows, &out.limits(), pushing.visible.len());
+    let mut pooled = stoppable(out, source.readers.get())
+        .await
+        .map_err(|error| error.context(&subject))?;
     let ticket = pooled.ticket();
-    let tx = stoppable(out, begin(&mut pooled)).await?;
-    stoppable(out, locked(&tx, table)).await?;
+    let tx = stoppable(out, begin(&mut pooled, &subject)).await?;
+    stoppable(out, locked(&tx, table, &subject)).await?;
     stoppable(out, holds(&tx, &[table])).await?;
     stoppable(out, async {
         tx.batch_execute(UNTIMED)
             .await
-            .map_err(failed("lifting the session's timeouts"))
+            .map_err(failed_on(&subject, "lifting the session's timeouts"))
     })
     .await?;
     let chunks = stoppable(out, async {
         tx.copy_out(query.sql.as_str())
             .await
-            .map_err(failed("reading the rows"))
+            .map_err(failed_on(&subject, "reading the rows"))
     })
     .await?;
-    let mut chunks = pin!(chunks);
     let mut decoder = Decoder::new(query.columns, limits, query.key);
-    loop {
-        let chunk = tokio::select! {
-            biased;
-            () = out.stopped() => return Err(ConnectorError::stopped()),
-            chunk = chunks.next() => chunk,
-        };
-        let Some(chunk) = chunk else { break };
-        let mut answered = decoder.push(chunk.map_err(failed("reading the rows"))?)?;
-        while let Some(batch) = answered {
-            push(out, batch, &visible).await?;
-            answered = decoder.push(Bytes::new())?;
-        }
-    }
-    // The transaction ends as its rows do, before the last batch waits to be taken: a session
-    // idle in a transaction past its timeout is ended.
+    pushing.copied(out, chunks, &mut decoder).await?;
+    // The transaction ends as its rows do, before the last batch waits to be taken.
     let committed = stoppable(out, async {
-        commit(tx, ticket).await.map_err(failed("ending the read"))
+        commit(tx, ticket)
+            .await
+            .map_err(failed_on(&subject, "ending the read"))
     })
     .await?;
     pooled.release(committed);
-    if let Some(last) = decoder.finish()? {
-        push(out, last, &visible).await?;
+    if let Some(last) = decoder.finish().map_err(|error| error.context(&subject))? {
+        pushing.push(out, last).await?;
     }
     Ok(())
+}
+
+/// How a read pushes the batches it decodes, and names its errors.
+struct Pushing<'a> {
+    /// The columns a batch is pushed with: all but the key's and the cursor's text, first.
+    visible: Vec<usize>,
+    /// What the read's errors are named by: its table.
+    subject: &'a str,
+}
+
+impl Pushing<'_> {
+    /// Decodes `chunks`, the messages of the read's `COPY`, through `decoder`, pushing each batch
+    /// to `out` as it fills, until the data ends; the last batch is left in `decoder`.
+    async fn copied(
+        &self,
+        out: &mut Emitter<Position>,
+        chunks: impl Stream<Item = Result<Bytes, tokio_postgres::Error>>,
+        decoder: &mut Decoder,
+    ) -> Result<()> {
+        let mut chunks = pin!(chunks);
+        loop {
+            let chunk = tokio::select! {
+                biased;
+                () = out.stopped() => return Err(ConnectorError::stopped()),
+                chunk = chunks.next() => chunk,
+            };
+            let Some(chunk) = chunk else {
+                return Ok(());
+            };
+            let chunk = chunk.map_err(failed_on(self.subject, "reading the rows"))?;
+            let mut answered = self.decoded(decoder.push(chunk))?;
+            while let Some(batch) = answered {
+                self.push(out, batch).await?;
+                answered = self.decoded(decoder.push(Bytes::new()))?;
+            }
+        }
+    }
+
+    /// What a push of a chunk to the decoder came to, its error named.
+    fn decoded(&self, answered: Result<Option<RecordBatch>>) -> Result<Option<RecordBatch>> {
+        answered.map_err(|error| error.context(self.subject))
+    }
+
+    /// Pushes `batch` to `out` with only its visible columns, its error named.
+    async fn push(&self, out: &mut Emitter<Position>, batch: RecordBatch) -> Result<()> {
+        let pushed = match shown(batch, &self.visible) {
+            Ok(batch) => out.batch(batch).await,
+            Err(error) => Err(error),
+        };
+        pushed.map_err(|error| error.context(self.subject))
+    }
 }
 
 /// What a batch of `columns` columns, as a read pushes it, holds, which `peer`, the limits of
@@ -174,23 +197,25 @@ async fn stoppable<C: Serialize, T>(
     }
 }
 
-/// A transaction of `client` that reads one snapshot and writes nothing.
-async fn begin(client: &mut Client) -> Result<Transaction<'_>> {
+/// A transaction of `client` that reads one snapshot and writes nothing, its refusal named by
+/// `subject`.
+async fn begin<'a>(client: &'a mut Client, subject: &str) -> Result<Transaction<'a>> {
     client
         .build_transaction()
         .isolation_level(IsolationLevel::RepeatableRead)
         .read_only(true)
         .start()
         .await
-        .map_err(failed("starting the read"))
+        .map_err(failed_on(subject, "starting the read"))
 }
 
 /// Locks `table` in `tx`, as [`lock`] says, before anything takes the transaction's snapshot.
 ///
 /// The lock goes by the table's name, and a lock the server refuses is told as `check` tells why:
 /// the table is gone or renamed, or the role may no longer read it. Where the catalog says
-/// nothing of the sort, the server's refusal is the error, as a lock not had in time.
-async fn locked(tx: &Transaction<'_>, table: &Table) -> Result<()> {
+/// nothing of the sort, the server's refusal is the error, as a lock not had in time, named by
+/// `subject`.
+async fn locked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()> {
     let Some(lock) = lock(table) else {
         return Ok(());
     };
@@ -199,21 +224,15 @@ async fn locked(tx: &Transaction<'_>, table: &Table) -> Result<()> {
         return Ok(());
     };
     let answered = error.code().is_some();
-    let refused = failed("locking the table")(error);
+    let refused = failed_on(subject, "locking the table")(error);
     if !answered {
         return Err(refused);
     }
     tx.batch_execute("ROLLBACK TO SAVEPOINT nurt_lock; RELEASE SAVEPOINT nurt_lock")
         .await
-        .map_err(failed("locking the table"))?;
+        .map_err(failed_on(subject, "locking the table"))?;
     holds(tx, &[table]).await?;
     Err(refused)
-}
-
-/// Pushes `batch` to `out` with only its `visible` columns, the key's and the cursor's text
-/// dropped first.
-async fn push(out: &mut Emitter<Position>, batch: RecordBatch, visible: &[usize]) -> Result<()> {
-    out.batch(shown(batch, visible)?).await
 }
 
 /// `batch` with only its `visible` columns: what it drops goes with it, so the batch pushed holds

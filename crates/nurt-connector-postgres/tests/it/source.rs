@@ -78,6 +78,15 @@ async fn drained(
     Read { ended, events }
 }
 
+/// Asserts that `error` names the table `schema`.`name` once, quoted as the SDK quotes a name,
+/// before any `GRANT` it gives to run, which names it as SQL does.
+fn named_once(error: &ConnectorError, schema: &str, name: &str) {
+    let message = error.to_string();
+    let said = message.split(": GRANT ").next().unwrap_or_default();
+    let table = format!("\"{schema}\".\"{name}\"");
+    assert_eq!(said.matches(&table).count(), 1, "{table} in {message}");
+}
+
 /// Each column's name in `batch`, in order.
 fn names(batch: &RecordBatch) -> Vec<String> {
     let schema = batch.schema();

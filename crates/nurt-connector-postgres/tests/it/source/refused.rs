@@ -10,8 +10,8 @@ use serde_json::json;
 use tokio::time;
 
 use super::{
-    CHANGED, UNCHANGED, connected, granted, names, read, reader, reader_settings, stream,
-    unreadable, whole,
+    CHANGED, UNCHANGED, connected, granted, named_once, names, read, reader, reader_settings,
+    stream, unreadable, whole,
 };
 
 /// A table changed since the source connected only as [`UNCHANGED`] says is read as `check` lets
@@ -56,6 +56,7 @@ async fn a_table_changed_since_connect_is_refused_before_any_row_as_check_refuse
         let source = connected(&database, reader_settings()).await;
         database.execute(change).await;
         let error = read(&*source, whole("public", table)).await.refused();
+        named_once(&error, "public", table);
         assert_eq!(
             error.kind(),
             ConnectorErrorKind::Config,
@@ -110,6 +111,7 @@ async fn a_table_changed_while_a_read_waits_for_its_lock_is_refused() {
         };
         let (read, ()) = tokio::join!(read(&*source, whole("public", "other")), committing);
         let error = read.refused();
+        named_once(&error, "public", "other");
         assert_eq!(
             error.kind(),
             ConnectorErrorKind::Config,
@@ -135,6 +137,7 @@ async fn a_relation_the_role_may_no_longer_read_whole_is_refused_as_check_refuse
         let source = connected(&grantee, json!({})).await;
         owner.execute(&change).await;
         let error = read(&*source, whole(schema, name)).await.refused();
+        named_once(&error, schema, name);
         assert_eq!(
             error.kind(),
             ConnectorErrorKind::Config,
@@ -171,6 +174,7 @@ async fn a_cursor_of_another_shape_is_refused_before_any_push() {
                 Some(Cursor::encode(1, &cursor).unwrap()),
             );
             let error = read(&*source, request).await.refused();
+            named_once(&error, "public", table);
             assert_eq!(error.kind(), ConnectorErrorKind::Data, "{cursor}: {error}");
             assert_eq!(error.code(), Some("cursor_invalid"), "{cursor}: {error}");
             assert!(
@@ -195,6 +199,7 @@ async fn a_cursor_of_another_shape_is_refused_before_any_push() {
         None,
     );
     let error = read(&*source, ranged).await.refused();
+    named_once(&error, "public", "kept");
     assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
     assert_eq!(error.code(), Some("partition_invalid"), "{error}");
 }
@@ -216,6 +221,7 @@ async fn a_lock_not_had_in_time_is_refused_as_a_retry_mends_it() {
         .await
         .expect("a lock held");
     let error = read(&*source, whole("public", "other")).await.refused();
+    named_once(&error, "public", "other");
     assert_eq!(error.kind(), ConnectorErrorKind::Transient, "{error}");
     assert_eq!(error.code(), Some("lock_timeout"), "{error}");
     assert!(

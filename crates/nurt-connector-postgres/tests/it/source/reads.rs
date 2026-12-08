@@ -19,7 +19,7 @@ use nurt_connector::{
 use serde_json::json;
 use tokio::time;
 
-use super::{connected, drained, given, names, read, stream, whole};
+use super::{connected, drained, given, named_once, names, read, stream, whole};
 
 /// Admits every event at once, within `limits`: a peer's, lowered.
 struct Lowered(Limits);
@@ -332,6 +332,7 @@ async fn excluded_columns_are_not_read() {
     .await;
     let source = connected(&database, json!({})).await;
     let error = read(&*source, whole("public", "dated")).await.refused();
+    named_once(&error, "public", "dated");
     assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
     assert_eq!(error.code(), Some(VALUE_UNREPRESENTABLE), "{error}");
     let message = error.to_string();
