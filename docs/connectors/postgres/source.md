@@ -263,8 +263,9 @@ relation than the source found, and refuses it so too, never reporting the view 
 
 While a read runs, it holds its `ACCESS SHARE` lock, as `pg_dump` holds its own: each change of
 the relation that takes a stronger one, as `ALTER TABLE` and `DROP TABLE` do, waits until the
-read's rows are read, and so do the statements that queue behind such a change. A schema renamed after the read's check and before its `COPY`, which no lock
-of the table holds off, fails the read as `schema_missing`, and the next read as `check` does.
+read's rows are read, and so do the statements that queue behind such a change. A schema renamed
+after the read's check and before its `COPY`, which no lock of the table holds off, fails the read
+as `schema_missing`, and the next read as `check` does.
 
 A batch holds at most `batch_rows` rows, or the fewer the engine takes in a batch, by its rows or
 by its values, a value a column. It ends before a row that would take its values past half a
@@ -287,7 +288,7 @@ and quotes no value but the key of a refused row.
 | `stream_changed` | `Config` | The table no longer stands as the source found it, or a read could no longer read it whole, as [`check`](#what-check-verifies) says; or a materialized view was dropped as the read ran, whether or not another was made under its name, emptied, or lost a column the read selects |
 | `permission_denied` | `Config` | The role may no longer use the table's schema, or select from it, with the `GRANT` that mends it; or row-level security binds the role on it since the source connected, which would have the read hold only the rows a policy lets the role see |
 | `value_unrepresentable` | `Data` | A value the column's type holds and its logical type does not, as an infinite date, [on the types page](types.md#values-a-read-refuses): list the column in `as_text` |
-| `limit_exceeded` | `Data` | A row whose values take more than a frame, which is never cut |
+| `limit_exceeded` | `Data` | A row whose values take more than a frame less 64 KiB and 768 bytes a column, the key's and the cursor's text left out, which is never cut |
 | `cursor_invalid` | `Data` | A cursor no read of the partition sends: a table read whole starts from its start |
 | `partition_invalid` | `Data` | A partition no plan of the stream names |
 | `schema_missing` | `Config` | The table's schema was renamed after the read's check and before its `COPY` |
