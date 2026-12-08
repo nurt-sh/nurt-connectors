@@ -24,7 +24,7 @@ use super::catalog::{self, Table, TableKind};
 use super::part::{PARTITION_INVALID, Range};
 use super::query::{self, Text};
 use super::snapshot;
-use crate::connect::{commit, failed_on};
+use crate::connect::{VALUE_REFUSED, commit, failed_on};
 
 /// The bytes of a table a range reads, about: a split reads a table in one range a `RANGE_BYTES`
 /// of its size, as `pg_table_size` counts it.
@@ -317,7 +317,8 @@ const LEAVES: &str = "\
 /// analysed, is split by the histograms of its leaves, each of its buckets weighing as much as
 /// its leaf's bytes give it, and a leaf with none left out: the points only balance the ranges,
 /// and the ranges cover the key whatever their points. Postgres places every bound in the
-/// column's order, and of bounds equal by it a split takes one. A failure is named by `subject`.
+/// column's order, and of bounds equal by it a split takes one; a bound the column's type now
+/// refuses leaves the table unsplit, as [`ranked`] says. A failure is named by `subject`.
 pub(crate) async fn split(
     tx: &Transaction<'_>,
     table: &Table,
@@ -346,8 +347,25 @@ pub(crate) async fn split(
     if !splits(ranges, bounds.len()) {
         return Ok(Vec::new());
     }
-    let ranks = rank(tx, table, &bounds, subject).await?;
+    let Some(ranks) = ranked(rank(tx, table, &bounds, subject).await)? else {
+        return Ok(Vec::new());
+    };
     Ok(parted(points(&weighed(&histograms, &ranks), ranges)))
+}
+
+/// `ranks`, Postgres's ranking of the bounds of a table's histograms, as a split takes it: none
+/// where Postgres refused a bound as a value its column's type does not read, `value_refused`,
+/// which leaves the table unsplit, one partition, `whole`; any other failure as it is.
+///
+/// `ANALYZE` reads the values the table holds, which a type can refuse later, as a domain's
+/// constraint added `NOT VALID` refuses the rows that break it, and a split only balances the
+/// ranges.
+fn ranked(ranks: Result<Vec<i64>>) -> Result<Option<Vec<i64>>> {
+    match ranks {
+        Ok(ranks) => Ok(Some(ranks)),
+        Err(error) if error.code() == Some(VALUE_REFUSED) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// The histograms `pg_stats` keeps of the leading column of the key of `table` in its leaf

@@ -349,6 +349,9 @@ again. A plan takes the table's lock and reads its catalog as a read does, and r
   large: the ranges hold about as many rows each of the rest.
 - **It was never analysed**, nor, of a partitioned table, any of its leaves: run `ANALYZE` on
   it.
+- **Its key's type refuses a bound of its histogram**, as where a domain's constraint was added
+  `NOT VALID` over rows that break it, and `ANALYZE` took one of those rows' values: it is read
+  whole.
 - **A column of its key is an array**: it is read whole, as a table with no key is.
 - **A split point is too long for an id**, over 126 bytes escaped: its neighbours take its rows,
   and a table whose every point is so is read whole.
@@ -375,7 +378,10 @@ connected, or retyped away, takes the base it needs.
 A key a read resumes past is refused before any row, `cursor_invalid`, where it is of another
 count of columns than the key, or its columns' types do not read it, or it lies outside the range.
 A key too long for the cursors whoever takes the read takes, 4 KiB at the least, has its
-checkpoint passed over, never cut: the next checkpoint, or the read's end, stands for it.
+checkpoint passed over, never cut: the next checkpoint, or the read's end, stands for it. A
+checkpoint is at any row's key, so where the key's type comes to refuse some of the table's keys,
+as a domain's constraint added `NOT VALID` refuses the rows that break it, a read resumed past
+one is refused, `cursor_invalid`, and the table is read again only after a reset of the stream.
 
 Each range is read in a transaction of its own, which takes the table's lock while that range is
 read and checks the table as a read does, so its rows are as of its own snapshot, not one the

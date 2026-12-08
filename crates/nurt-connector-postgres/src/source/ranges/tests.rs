@@ -3,11 +3,13 @@
 
 mod server;
 
-use nurt_connector::ConnectorErrorKind;
+use nurt_connector::{ConnectorError, ConnectorErrorKind};
 
 use super::{
-    Histogram, MAX_RANGES, RANGE_BYTES, count, covered, parted, placed, points, splits, weighed,
+    Histogram, MAX_RANGES, RANGE_BYTES, count, covered, parted, placed, points, ranked, splits,
+    weighed,
 };
+use crate::connect::VALUE_REFUSED;
 use crate::source::part::{BOUND_BYTES, Range};
 
 fn range(low: Option<&str>, high: Option<&str>) -> Range {
@@ -278,5 +280,27 @@ fn a_bound_postgres_did_not_rank_is_the_source_s_failure() {
             ConnectorErrorKind::Internal,
             "{ranked:?}: {error}"
         );
+    }
+}
+
+/// A split takes Postgres's ranks of its bounds, and leaves the table unsplit where Postgres
+/// refused a bound as a value its column's type does not read; any other failure is a failure of
+/// the plan.
+#[test]
+fn a_bound_its_type_refuses_leaves_a_table_unsplit() {
+    assert_eq!(ranked(Ok(vec![2, 1])).unwrap(), Some(vec![2, 1]));
+    let refused = ConnectorError::data("23514").with_code(VALUE_REFUSED);
+    assert_eq!(ranked(Err(refused)).unwrap(), None);
+    for (kind, code) in [
+        (ConnectorErrorKind::Transient, Some("connection_lost")),
+        (ConnectorErrorKind::Config, Some("permission_denied")),
+        (ConnectorErrorKind::Internal, None),
+    ] {
+        let mut failure = ConnectorError::new(kind, "a failure");
+        if let Some(code) = code {
+            failure = failure.with_code(code);
+        }
+        let failed = ranked(Err(failure)).unwrap_err();
+        assert_eq!((failed.kind(), failed.code()), (kind, code));
     }
 }

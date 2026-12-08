@@ -189,6 +189,37 @@ async fn a_partitioned_table_whose_leaves_alone_are_analysed_splits_by_them() {
     );
 }
 
+/// A table whose histogram holds a bound its key's type now refuses, as where a domain's
+/// constraint was added `NOT VALID` over rows that break it, is not split: its plan is `whole`,
+/// whose read binds no bound and reads every row.
+#[tokio::test]
+async fn a_histogram_its_key_s_type_refuses_leaves_a_table_whole() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database.execute("CREATE DOMAIN signed AS bigint").await;
+    given(
+        &database,
+        "CREATE TABLE t (k signed PRIMARY KEY, n bigint NOT NULL, pad text) \
+             WITH (autovacuum_enabled = false); \
+         INSERT INTO t SELECT i - 150000, i, repeat('x', 250) \
+             FROM generate_series(1, 300000) AS i",
+        &["t"],
+    )
+    .await;
+    database
+        .execute(
+            "ALTER DOMAIN signed ADD CONSTRAINT positive CHECK (VALUE > 0) NOT VALID; ANALYZE t",
+        )
+        .await;
+    let source = connected(&database, json!({})).await;
+    let ids = planned(&*source, "t", &StreamState::default()).await;
+    assert_eq!(ids, ["whole"]);
+    let sent = Sent::of(read(&*source, request("t", "whole", None)).await);
+    assert_eq!(sent.numbers(), (1..=300_000).collect::<Vec<i64>>());
+}
+
 /// A table never analysed has no statistics to split by, and is one partition, `whole`, which a
 /// read reads in its key's order and checkpoints, and which a plan from its state names again.
 #[tokio::test]
