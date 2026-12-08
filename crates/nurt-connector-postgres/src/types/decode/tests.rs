@@ -16,7 +16,7 @@ use nurt_connector::{
 use proptest::prelude::*;
 
 use super::builder::Builder;
-use super::{BatchLimits, Column, Decoder};
+use super::{BatchLimits, Column, Decoder, addressable};
 use crate::types::{COPY_HEADER, COPY_TRAILER, ROW_BYTES, numeric_to_sql};
 use crate::types::{CatalogColumn, Native, Special, Tree, encode, reading};
 
@@ -402,6 +402,42 @@ fn a_batch_holds_at_most_its_rows() {
             .is_none()
     );
     assert_eq!(decoder.finish().expect("data"), None);
+}
+
+/// A keyless table read with every column left out still has rows: each a tuple of no field,
+/// which a batch of no column counts.
+#[test]
+fn rows_of_no_column_decode_to_batches_of_their_count() {
+    let data = stream(&[vec![], vec![], vec![]]);
+    let mut decoder = plain_decoder(&schema(Vec::new()), &[], 2);
+    let first = decoder
+        .push(Bytes::from(data))
+        .expect("data")
+        .expect("a batch");
+    assert_eq!((first.num_rows(), first.num_columns()), (2, 0));
+    assert!(decoder.push(Bytes::new()).expect("data").is_none());
+    let last = decoder.finish().expect("data").expect("a batch");
+    assert_eq!((last.num_rows(), last.num_columns()), (1, 0));
+}
+
+/// What a batch's values take is bound by what an Arrow array of text or bytes addresses with its
+/// 32-bit offsets, whatever bytes a decoder is given: a test of the bound itself would need a
+/// value of about 1 GiB.
+#[test]
+fn a_batch_holds_no_more_bytes_than_its_offsets_address() {
+    let offsets = usize::try_from(i32::MAX).expect("a 32-bit offset fits a usize");
+    assert_eq!(addressable(usize::MAX), offsets);
+    assert_eq!(addressable(offsets + 1), offsets);
+    assert_eq!(addressable(offsets), offsets);
+    assert_eq!(addressable(64 << 20), 64 << 20);
+    let decoder = plain_decoder(&bigints(), &[Native::BigInt], 2);
+    assert_eq!(
+        decoder.limits,
+        BatchLimits {
+            rows: 2,
+            bytes: offsets
+        }
+    );
 }
 
 #[test]

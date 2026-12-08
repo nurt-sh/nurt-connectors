@@ -19,7 +19,7 @@ mod tests;
 use std::sync::Arc;
 
 use bytes::{Buf as _, Bytes, BytesMut};
-use nurt_connector::arrow_array::{ArrayRef, RecordBatch};
+use nurt_connector::arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use nurt_connector::arrow_schema::{Field, Schema, SchemaRef};
 use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::text;
@@ -119,7 +119,6 @@ impl Decoder {
             }),
             "a key's fields are read as text: {key:?} of {columns:?}"
         );
-        let offsets = usize::try_from(i32::MAX).expect("a 32-bit offset fits a usize");
         let mut fields = Vec::with_capacity(columns.len());
         let mut builders = Vec::with_capacity(columns.len());
         let mut specials = Vec::with_capacity(columns.len());
@@ -140,7 +139,7 @@ impl Decoder {
             specials,
             key,
             limits: BatchLimits {
-                bytes: limits.bytes.min(offsets),
+                bytes: addressable(limits.bytes),
                 ..limits
             },
             built: 0,
@@ -313,17 +312,28 @@ impl Decoder {
         Ok(())
     }
 
-    /// The rows built so far, as a batch of the schema.
+    /// The rows built so far, as a batch of the schema: of their count, which a schema of no
+    /// column keeps too.
     fn batch(&mut self) -> Result<RecordBatch> {
+        let rows = RecordBatchOptions::new().with_row_count(Some(self.built));
         self.built = 0;
         self.held = 0;
         let columns: Vec<ArrayRef> = self.builders.iter_mut().map(Builder::finish).collect();
-        RecordBatch::try_new(Arc::clone(&self.schema), columns).map_err(|error| {
-            ConnectorError::internal(format!(
-                "the rows read do not make a batch of the schema they are read in: {error}"
-            ))
-        })
+        RecordBatch::try_new_with_options(Arc::clone(&self.schema), columns, &rows).map_err(
+            |error| {
+                ConnectorError::internal(format!(
+                    "the rows read do not make a batch of the schema they are read in: {error}"
+                ))
+            },
+        )
     }
+}
+
+/// The most of `bytes` a batch's values may take: what an Arrow array of text or bytes addresses
+/// with its 32-bit offsets, whatever more a batch is given.
+fn addressable(bytes: usize) -> usize {
+    let offsets = usize::try_from(i32::MAX).expect("a 32-bit offset fits a usize");
+    bytes.min(offsets)
 }
 
 /// Column `index` of `schema`, of the row whose fields `tuple` starts with, named by the fields
