@@ -2,10 +2,10 @@
 //! commit's `COMMIT`, the server restarted, the server stalled past the statement timeout, the
 //! connector's binary killed, and the disk the tables sit on filled.
 //!
-//! Each test merges [`ROWS`] generated rows with a commit due every 10,000, injects its
-//! fault once the table is created, or lets the load fill the disk, lets the engine's retries or a
-//! second run finish the load, and holds the table to the generator's model, each row once, and
-//! its staging to no row.
+//! Each test merges [`ROWS`] generated rows, more where it fills a disk, with a commit due every
+//! 10,000, injects its fault once the table is created, or lets the load fill the disk, lets the
+//! engine's retries or a second run finish the load, and holds the table to the generator's
+//! model, each row once, and its staging to no row.
 //!
 //! The generator reads far faster than a commit lands, so a run commits a few times, each taking
 //! what was sealed when it began; a fault is aimed at what every run does, its first commit and
@@ -70,15 +70,15 @@ const STALLED_STATEMENT_TIMEOUT: Duration = Duration::from_secs(10);
 /// too busy to keep time.
 const PAST_THE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// A merge of [`ROWS`] generated rows into `destination`, a commit due every 10,000 rows.
+/// A merge of `rows` generated rows into `destination`, a commit due every 10,000 rows.
 ///
 /// A failed attempt, or a commit answered transiently, is tried again within a quarter of a
 /// second, so a test takes no longer than its fault.
-fn merging(destination: Side) -> PipelineBuilder {
+fn merging(destination: Side, rows: u64) -> PipelineBuilder {
     let retry = Retry::new()
         .initial(Duration::from_millis(50))
         .max_delay(Duration::from_millis(250));
-    Pipeline::builder("faulted", generator(SEED, &[(TABLE, ROWS)]), destination)
+    Pipeline::builder("faulted", generator(SEED, &[(TABLE, rows)]), destination)
         .stream(Stream::new(TABLE).write(WriteMode::merge(["id"])))
         .commit(Commit::new().rows(10_000))
         .retry(retry)
@@ -183,12 +183,12 @@ fn transient(code: &str) -> (ErrorKind, bool, Option<String>) {
     (ErrorKind::Destination, true, Some(code.to_owned()))
 }
 
-/// Asserts that the table holds each row the generator makes once, as its model has it, and that
-/// its staging holds no row: what older epochs staged was discarded, and what the last staged was
-/// published.
-async fn converged(database: &Database) {
+/// Asserts that the table holds each of the `rows` rows the generator makes once, as its model has
+/// it, and that its staging holds no row: what older epochs staged was discarded, and what the
+/// last staged was published.
+async fn converged(database: &Database, rows: u64) {
     let held = generated_rows(database, TABLE).await;
-    let expected = generated(SEED, 0..ROWS);
+    let expected = generated(SEED, 0..rows);
     assert_eq!(held.len(), expected.len(), "the rows the table holds");
     let differing = held
         .iter()
@@ -384,7 +384,7 @@ async fn connections_cut_during_staging() {
     let database = postgres.database().await;
     let proxy = Proxy::before(&database).await;
     let fault = |ending| cut_while_copying(&proxy, &database, ending);
-    let injected = faulted(&host(), merging(through(&proxy)), fault).await;
+    let injected = faulted(&host(), merging(through(&proxy), ROWS), fault).await;
     let outcome = succeeded(injected.outcome);
     assert!(
         failures(&outcome).contains(&transient(CONNECTION_LOST)),
@@ -392,7 +392,7 @@ async fn connections_cut_during_staging() {
         failures(&outcome)
     );
     assert_eq!(outcome.report.rows, ROWS, "each row is counted once");
-    converged(&database).await;
+    converged(&database, ROWS).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -412,7 +412,7 @@ async fn connections_cut_during_a_commit() {
             outcome,
             told,
             fault: armed,
-        } = Box::pin(faulted(&host(), merging(through(&proxy)), fault)).await;
+        } = Box::pin(faulted(&host(), merging(through(&proxy), ROWS), fault)).await;
         assert!(
             armed.fired(),
             "{cut:?}: the cut never fell on the commit's COMMIT"
@@ -452,7 +452,7 @@ async fn connections_cut_during_a_commit() {
             outcome.report.rows, ROWS,
             "{cut:?}: each row is counted once"
         );
-        converged(&database).await;
+        converged(&database, ROWS).await;
     }
 }
 
@@ -470,7 +470,7 @@ async fn the_server_stalls_past_the_statement_timeout() {
     config["timeouts"] = json!({ "statement": format!("{statement}s") });
     let destination = Side::new(Connector::new("sh.nurt.postgres")).config(config);
     let fault = |ending| hold_a_copy_past_the_timeout(&proxy, &database, ending);
-    let injected = Box::pin(faulted(&host(), merging(destination), fault)).await;
+    let injected = Box::pin(faulted(&host(), merging(destination, ROWS), fault)).await;
     let outcome = succeeded(injected.outcome);
     assert!(
         failures(&outcome).contains(&transient(STATEMENT_TIMEOUT)),
@@ -478,7 +478,7 @@ async fn the_server_stalls_past_the_statement_timeout() {
         failures(&outcome)
     );
     assert_eq!(outcome.report.rows, ROWS, "each row is counted once");
-    converged(&database).await;
+    converged(&database, ROWS).await;
 }
 
 /// Every error the run met: each failed attempt's, and each a call was sent again in place after.
@@ -509,12 +509,13 @@ async fn the_catalog_is_altered_during_a_run() {
     };
     let database = postgres.database().await;
     let fault = |ending| alter_the_catalog(&database, ending);
-    let injected = Box::pin(faulted(&host(), merging(destination(&database)), fault)).await;
+    let merge = merging(destination(&database), ROWS);
+    let injected = Box::pin(faulted(&host(), merge, fault)).await;
     let outcome = succeeded(injected.outcome);
     let met = met(&outcome, &injected.told);
     assert!(met.contains(&transient(STATEMENT_STALE)), "{met:?}");
     assert_eq!(outcome.report.rows, ROWS, "each row is counted once");
-    converged(&database).await;
+    converged(&database, ROWS).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -526,7 +527,7 @@ async fn the_server_restarts_during_a_run() {
     let host = host();
     // One attempt a run: the restart ends the run whatever the engine's backoff would draw
     // against how long the server takes to come back, and the next run is the next attempt.
-    let once = || merging(destination(&database)).retry(Retry::new().max_attempts(1));
+    let once = || merging(destination(&database), ROWS).retry(Retry::new().max_attempts(1));
     let fault = |ending| restart_at_the_first_commit(&postgres, &database, ending);
     let cut_short = Box::pin(faulted(&host, once(), fault)).await.outcome;
     assert_eq!(
@@ -538,6 +539,6 @@ async fn the_server_restarts_during_a_run() {
     assert_eq!(failures(&cut_short), [transient(CONNECTION_LOST)]);
     let next = succeeded(run(&host, once()).await);
     assert_eq!(next.report.rows, ROWS, "nothing of the first run landed");
-    converged(&database).await;
+    converged(&database, ROWS).await;
     postgres.remove().await;
 }

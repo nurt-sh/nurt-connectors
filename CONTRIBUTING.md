@@ -107,10 +107,10 @@ at that commit, and applies here as it does there. This file holds what is this 
   test, and its `server` group runs at most 24 tests at once, which the one server's 500
   connections hold.
 - `just mutants-diff` runs each mutant's tests under nextest's `mutants` profile, which leaves
-  the fault tests (`faults::`) out, whose 200,000-row loads would make each run long. `just test`,
-  CI and nightly run them; the paths they load keep their own tests, `commit::faults::` and
-  `writer::faults::`. It reads the branch's changes against `base` and any file under `crates/`
-  not yet added. The profile runs each cancellation test on the real clock (`cancel::`) alone: a
+  the fault tests (`faults::`) out, whose loads of 200,000 rows and more would make each run
+  long. `just test`, CI and nightly run them; the paths they load keep their own tests,
+  `commit::faults::` and `writer::faults::`. It reads the branch's changes against `base` and any
+  file under `crates/` not yet added. The profile runs each cancellation test on the real clock (`cancel::`) alone: a
   load that rises beside one can fail it as a wait no run reached, which tests no mutant.
 - The engine is pinned to one commit, named once in `Cargo.toml` for this repository's
   workspaces, the fuzzing crate's through its path dependency. The examples are a workspace of
