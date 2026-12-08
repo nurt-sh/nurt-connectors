@@ -84,7 +84,7 @@ fn a_keyless_table_selects_each_column_from_itself_alone() {
         vec![column("at", "date", false), column("said", "text", false)],
         &[],
     );
-    let query = query(&keyless, &nothing());
+    let query = query(&keyless, &nothing()).unwrap();
     assert_eq!(
         query.sql,
         "COPY (SELECT \"at\", \"said\" FROM ONLY \"public\".\"log\") TO STDOUT (FORMAT binary)"
@@ -105,7 +105,7 @@ fn a_keyless_table_selects_each_column_from_itself_alone() {
 /// drops before it pushes.
 #[test]
 fn a_keyed_table_selects_its_key_as_text_first() {
-    let query = query(&keyed(), &nothing());
+    let query = query(&keyed(), &nothing()).unwrap();
     assert_eq!(
         query.sql,
         format!(
@@ -139,7 +139,7 @@ fn a_key_of_two_columns_and_a_cursor_are_each_hidden_in_order() {
     );
     table.key = vec![1, 0];
     table.cursor = Some(2);
-    let query = query(&table, &nothing());
+    let query = query(&table, &nothing()).unwrap();
     assert_eq!(
         query.sql,
         format!(
@@ -152,18 +152,23 @@ fn a_key_of_two_columns_and_a_cursor_are_each_hidden_in_order() {
     assert_eq!((query.hidden, query.key.as_slice()), (3, [0, 1].as_slice()));
 }
 
-/// The engine excludes no key column: a read asked to is told so by a debug build, which reads the
-/// key's text whatever it excludes.
+/// The engine excludes no key column, and an exclusion comes from a host that may be another's
+/// over the wire: one that excludes a column of the key is refused as the engine's mistake,
+/// naming the column, never read around.
 #[test]
-#[cfg(debug_assertions)]
-#[should_panic(expected = "the engine excludes no column of a key")]
-fn excluding_a_key_column_is_a_bug() {
-    query(&keyed(), &Exclusion::new(["k"]));
+fn an_excluded_key_column_is_refused_as_the_engine_s_mistake() {
+    let error = query(&keyed(), &Exclusion::new(["v", "k"])).unwrap_err();
+    assert_eq!(error.kind(), ConnectorErrorKind::Internal, "{error}");
+    assert_eq!(
+        error.to_string(),
+        "the engine excludes the column \"k\" of the key of \"public\".\"t\", which a stream's \
+         key keeps"
+    );
 }
 
 #[test]
 fn an_excluded_column_is_not_selected() {
-    let query = query(&keyed(), &Exclusion::new(["v", "none"]));
+    let query = query(&keyed(), &Exclusion::new(["v", "none"])).unwrap();
     assert_eq!(
         query.sql,
         format!(
@@ -185,7 +190,7 @@ fn every_column_excluded_selects_rows_of_none() {
         vec![column("said", "text", false)],
         &[],
     );
-    let query = query(&keyless, &Exclusion::new(["said"]));
+    let query = query(&keyless, &Exclusion::new(["said"])).unwrap();
     assert_eq!(
         query.sql,
         "COPY (SELECT FROM ONLY \"public\".\"log\") TO STDOUT (FORMAT binary)"
@@ -202,7 +207,7 @@ fn a_column_as_text_is_selected_as_its_text() {
         vec![column("n", "numeric(10,2)", false)],
         &["n"],
     );
-    let query = query(&table, &nothing());
+    let query = query(&table, &nothing()).unwrap();
     assert_eq!(
         query.sql,
         format!(
@@ -223,7 +228,7 @@ fn names_are_quoted_identifiers() {
         vec![column("select", "integer", false)],
         &[],
     );
-    let query = query(&table, &nothing());
+    let query = query(&table, &nothing()).unwrap();
     assert_eq!(
         query.sql,
         "COPY (SELECT \"select\" FROM ONLY \"a.b\".\"Quoted \"\"Name\"\"\") TO STDOUT (FORMAT \
@@ -258,7 +263,7 @@ fn a_table_alone_is_read_and_locked_only_and_the_rest_whole() {
         ),
     ] {
         let table = table("public", "r", kind, columns(), &[]);
-        let query = query(&table, &nothing());
+        let query = query(&table, &nothing()).unwrap();
         assert_eq!(
             query.sql,
             format!("COPY (SELECT \"i\" FROM {from}) TO STDOUT (FORMAT binary)"),
@@ -280,7 +285,7 @@ fn a_materialized_view_is_read_with_the_relation_each_row_comes_from() {
         vec![column("i", "integer", false)],
         &[],
     );
-    let query = query(&view, &nothing());
+    let query = query(&view, &nothing()).unwrap();
     assert_eq!(
         query.sql,
         "COPY (SELECT \"tableoid\"::bigint, \"i\" FROM \"public\".\"r\") TO STDOUT (FORMAT \

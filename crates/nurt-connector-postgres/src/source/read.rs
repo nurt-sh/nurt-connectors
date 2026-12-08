@@ -70,7 +70,7 @@ pub(crate) async fn read(
 ) -> Result<()> {
     from.starts(table, part)?;
     let subject = format!("table {}", named(&table.schema, &table.name));
-    let query = query(table, out.excluded());
+    let query = query(table, out.excluded())?;
     let pushing = Pushing {
         visible: (query.hidden..query.columns.len()).collect(),
         relation: query.relation.map(|index| (index, i64::from(table.oid))),

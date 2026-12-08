@@ -70,16 +70,20 @@ pub(crate) struct Query {
     pub key: Vec<usize>,
 }
 
-/// The `COPY` that reads the whole of `table`, without the columns `excluded` names.
-pub(crate) fn query(table: &Table, excluded: &Exclusion) -> Query {
-    debug_assert!(
-        table
-            .key
-            .iter()
-            .all(|&index| !excluded.contains(&table.columns[index].0.name)),
-        "the engine excludes no column of a key: {excluded:?} of {}",
-        table.stream
-    );
+/// The `COPY` that reads the whole of `table`, without the columns `excluded` names; refused as
+/// `Internal`, naming the column, where `excluded` names a column of the key, which the engine
+/// never excludes: an exclusion comes from a host, which may be another's over the wire.
+pub(crate) fn query(table: &Table, excluded: &Exclusion) -> Result<Query> {
+    for &index in &table.key {
+        let column = &table.columns[index].0.name;
+        if excluded.contains(column) {
+            return Err(ConnectorError::internal(format!(
+                "the engine excludes the column {} of the key of {}, which a stream's key keeps",
+                text::quoted(column, QUOTED_BYTES),
+                named(&table.schema, &table.name),
+            )));
+        }
+    }
     let mut list = Vec::with_capacity(table.columns.len());
     let mut columns = Vec::with_capacity(table.columns.len());
     for index in table.key.iter().copied().chain(table.cursor) {
@@ -109,7 +113,7 @@ pub(crate) fn query(table: &Table, excluded: &Exclusion) -> Query {
         format!(" {}", list.join(", "))
     };
     let only = if table.only() { "ONLY " } else { "" };
-    Query {
+    Ok(Query {
         sql: format!(
             "COPY (SELECT{list} FROM {only}{}) TO STDOUT (FORMAT binary)",
             in_sql(&table.schema, &table.name)
@@ -118,7 +122,7 @@ pub(crate) fn query(table: &Table, excluded: &Exclusion) -> Query {
         hidden,
         relation,
         key: (0..table.key.len()).collect(),
-    }
+    })
 }
 
 /// The system column that holds the oid of the relation a row comes from.

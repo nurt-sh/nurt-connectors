@@ -2,13 +2,17 @@
 //! found it, or that the role may no longer read whole, refused as `check` refuses it, and what
 //! `check` lets through read as found; and a cursor or a partition no plan of the stream gives.
 
+use std::num::NonZeroUsize;
+
 use connectors_testkit::Postgres;
-use nurt_connector::{ConnectorErrorKind, Cursor, Partition, PartitionId, ReadRequest};
+use nurt_connector::{
+    ConnectorErrorKind, Cursor, Exclusion, Partition, PartitionId, ReadRequest, partition_channel,
+};
 use serde_json::json;
 
 use super::{
-    CHANGED, UNCHANGED, connected, granted, named_once, names, read, reader, reader_settings,
-    stream, unreadable, waiting_for_a_lock, whole,
+    CHANGED, UNCHANGED, connected, drained, granted, named_once, names, read, reader,
+    reader_settings, stream, unreadable, waiting_for_a_lock, whole,
 };
 
 /// A table changed since the source connected only as [`UNCHANGED`] says is read as `check` lets
@@ -247,6 +251,29 @@ async fn a_cursor_of_another_shape_is_refused_before_any_push() {
     named_once(&error, "public", "kept");
     assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
     assert_eq!(error.code(), Some("partition_invalid"), "{error}");
+}
+
+/// A host that excludes a column of a stream's key, which the engine never does, has its read
+/// refused before anything is sent, as the engine's mistake, naming the column: the read never
+/// reads around it.
+#[tokio::test]
+async fn an_excluded_key_column_is_refused_before_any_push() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = reader(postgres).await;
+    database
+        .execute("INSERT INTO kept VALUES (1, 'a', now())")
+        .await;
+    let source = connected(&database, reader_settings()).await;
+    let (sink, feed) = partition_channel(NonZeroUsize::new(16).expect("sixteen is not zero"));
+    let sink = sink.excluding(Exclusion::new(["k"]));
+    let error = drained(&*source, whole("public", "kept"), sink, feed)
+        .await
+        .refused();
+    assert_eq!(error.kind(), ConnectorErrorKind::Internal, "{error}");
+    named_once(&error, "public", "kept");
+    assert!(error.to_string().contains("column \"k\""), "{error}");
 }
 
 /// A lock a read waits for past the session's lock timeout, as one a change of the table holds,
