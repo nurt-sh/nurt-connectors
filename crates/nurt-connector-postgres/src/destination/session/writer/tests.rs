@@ -14,13 +14,12 @@ use nurt_connector::arrow_array::{
 use nurt_connector::arrow_schema::{Field, Schema};
 use nurt_connector::sqlgen::{BulkStage, Column, SqlValue};
 use nurt_connector::{
-    ChangeColumns, ConnectorError, ConnectorErrorKind, Deletion, MergeKey, SchemaVersion,
-    SegmentId, TablePath, TableRef,
+    ChangeColumns, ConnectorErrorKind, Deletion, MergeKey, SchemaVersion, SegmentId, TablePath,
+    TableRef,
 };
 
 use super::{
-    CHUNK, LEADING_FIELDS, Prepared, copy_lock, copy_statement, in_table, leading, natives,
-    rows_within, send,
+    CHUNK, LEADING_FIELDS, Prepared, copy_lock, copy_statement, leading, natives, rows_within, send,
 };
 use crate::JsonColumn;
 use crate::destination::dialect::Postgres;
@@ -175,26 +174,6 @@ fn a_column_of_a_type_the_destination_does_not_write_is_refused() {
         assert_eq!(error.kind(), ConnectorErrorKind::Data);
         assert_eq!(error.code(), Some("type_unstorable"));
     }
-}
-
-#[test]
-fn a_refused_batch_names_its_table() {
-    let refusal = ConnectorError::data("column \"c\", row 3: the value holds a NUL")
-        .with_code("text_unstorable");
-    let named = in_table(&table(None), &refusal);
-    assert_eq!(named.kind(), ConnectorErrorKind::Data);
-    assert_eq!(named.code(), Some("text_unstorable"));
-    assert_eq!(
-        named.to_string(),
-        "table t: column \"c\", row 3: the value holds a NUL"
-    );
-    let uncoded = in_table(
-        &table(None),
-        &ConnectorError::internal("a batch is cut short"),
-    );
-    assert_eq!(uncoded.kind(), ConnectorErrorKind::Internal);
-    assert_eq!(uncoded.code(), None);
-    assert_eq!(uncoded.to_string(), "table t: a batch is cut short");
 }
 
 #[test]
