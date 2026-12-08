@@ -454,7 +454,7 @@ fn vanished(named: &str) -> ConnectorError {
 ///
 /// The source reads each table as it was then, whatever attempt reads it, so it is a `Config`
 /// error: the source must be connected again, as a new run of its pipeline does.
-fn changed(named: &str, why: &str) -> ConnectorError {
+pub(super) fn changed(named: &str, why: &str) -> ConnectorError {
     ConnectorError::config(format!(
         "the table {named} changed since the source connected: {why}; connect the source again, \
          as a new run of its pipeline does, to read it as it stands"

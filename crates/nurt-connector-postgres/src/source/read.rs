@@ -18,12 +18,14 @@ use std::pin::pin;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _};
 use nurt_connector::arrow_array::RecordBatch;
+use nurt_connector::arrow_array::cast::AsArray as _;
+use nurt_connector::arrow_array::types::Int64Type;
 use nurt_connector::{ConnectorError, Emitter, Limits, Result};
 use serde::Serialize;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use super::PostgresSource;
-use super::catalog::{Table, holds, named};
+use super::catalog::{Table, changed, holds, named};
 use super::cursor::Position;
 use super::query::{Part, lock, query};
 use crate::connect::{commit, failed_on};
@@ -71,6 +73,8 @@ pub(crate) async fn read(
     let query = query(table, out.excluded());
     let pushing = Pushing {
         visible: (query.hidden..query.columns.len()).collect(),
+        relation: query.relation.map(|index| (index, i64::from(table.oid))),
+        named: named(&table.schema, &table.name),
         subject: &subject,
     };
     let limits = batch_limits(source.batch_rows, &out.limits(), pushing.visible.len());
@@ -111,8 +115,13 @@ pub(crate) async fn read(
 
 /// How a read pushes the batches it decodes, and names its errors.
 struct Pushing<'a> {
-    /// The columns a batch is pushed with: all but the key's and the cursor's text, first.
+    /// The columns a batch is pushed with: all but the hidden ones, first.
     visible: Vec<usize>,
+    /// The column of the oid of the relation each row comes from, and the oid of the relation the
+    /// source found, which each must be: a materialized view's.
+    relation: Option<(usize, i64)>,
+    /// The table, as a message names it.
+    named: String,
     /// What the read's errors are named by: its table.
     subject: &'a str,
 }
@@ -150,8 +159,24 @@ impl Pushing<'_> {
         answered.map_err(|error| error.context(self.subject))
     }
 
-    /// Pushes `batch` to `out` with only its visible columns, its error named.
+    /// Pushes `batch` to `out` with only its visible columns, its error named; refused, as `check`
+    /// refuses a table that changed, where a row comes from another relation than the source
+    /// found.
     async fn push(&self, out: &mut Emitter<Position>, batch: RecordBatch) -> Result<()> {
+        if let Some((index, oid)) = self.relation {
+            let values = batch
+                .column(index)
+                .as_primitive_opt::<Int64Type>()
+                .ok_or_else(|| {
+                    ConnectorError::internal("the relation's oid was not read as a bigint")
+                        .context(self.subject)
+                })?;
+            if values.values().iter().any(|value| *value != oid) {
+                let why =
+                    "it was dropped since the read checked it, and another stands under its name";
+                return Err(changed(&self.named, why));
+            }
+        }
         let pushed = match shown(batch, &self.visible) {
             Ok(batch) => out.batch(batch).await,
             Err(error) => Err(error),

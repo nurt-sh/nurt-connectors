@@ -227,7 +227,8 @@ which at most `readers` are open at once. In turn, it:
 
 1. locks the relation in `ACCESS SHARE` mode, before anything takes the transaction's snapshot: a
    table alone, `ONLY`, a partitioned table with its partitions, and a view with the relations its
-   query reads. Postgres locks no materialized view, which is read without a lock;
+   query reads. Postgres locks no materialized view, which is read without a lock, and with the
+   relation each of its rows comes from (step 4);
 2. reads the catalog, and refuses the relation where `check` would refuse it, in `check`'s words,
    before any row: one that no longer stands as the source found it, or that the role may no
    longer read whole. Binary `COPY` carries no types, so a column retyped since the source
@@ -238,12 +239,18 @@ which at most `readers` are open at once. In turn, it:
    Postgres 17 and later, `transaction_timeout`, of a whole transaction, which a role or a
    database may set and earlier majors do not have. Then it runs
    `COPY (SELECT …) TO STDOUT (FORMAT binary)`: the text of the key's columns and of the
-   cursor's, each its type's own output, then each column the stream does not exclude, as
+   cursor's, each its type's own output, a materialized view's `tableoid`, then each column the
+   stream does not exclude, as
    [the type table](types.md#reading-a-table) reads it. A table is read without the tables that
    inherit from it, and an excluded column is never read;
 4. decodes the rows into batches as they come, pushing each as it fills without the key's and
-   the cursor's text, which name a refused row; the transaction ends as the rows do, before the
-   last batch is pushed.
+   the cursor's text, which name a refused row, and the `tableoid`; the transaction ends as the
+   rows do, before the last batch is pushed. A materialized view dropped after the read's check
+   and made again under its name, which no lock holds off, has its `COPY` read the new view, whose
+   rows Postgres 17 and later make for any snapshot to see: a row of another relation than the
+   source found is refused, `stream_changed`, before any is pushed, never decoded as the types
+   the source found. Before 17, the new view's rows are none the read's snapshot holds, and the
+   read reads none.
 
 While a read runs, its lock holds off each change of the relation that takes a stronger one, as
 `ALTER TABLE` and `DROP TABLE` do, and the statements that queue behind such a change, until the
@@ -266,7 +273,7 @@ and quotes no value but the key of a refused row.
 
 | Code | Kind | Where |
 |---|---|---|
-| `stream_changed` | `Config` | The table no longer stands as the source found it, or a read could no longer read it whole, as [`check`](#what-check-verifies) says |
+| `stream_changed` | `Config` | The table no longer stands as the source found it, or a read could no longer read it whole, as [`check`](#what-check-verifies) says; or a materialized view was made again under its name as the read ran |
 | `permission_denied` | `Config` | The role may no longer use the table's schema, or select from it, with the `GRANT` that mends it; or row-level security binds the role on it since the source connected, which would have the read hold only the rows a policy lets the role see |
 | `value_unrepresentable` | `Data` | A value the column's type holds and its logical type does not, as an infinite date, [on the types page](types.md#values-a-read-refuses): list the column in `as_text` |
 | `limit_exceeded` | `Data` | A row whose values take more than a frame, which is never cut |

@@ -122,6 +122,52 @@ async fn a_table_changed_while_a_read_waits_for_its_lock_is_refused() {
     }
 }
 
+/// A materialized view, which Postgres does not lock, made again of another type of the same
+/// width while a read of it waits to run its `COPY`, is refused before any row: the read takes
+/// the relation each row comes from beside it, and it is no longer the one the source found.
+///
+/// On Postgres 17 and later a materialized view is made with rows any snapshot sees, so the read
+/// meets them, and would read the new view's `real`s as the old view's `integer`s; before 17 its
+/// rows are none the read's snapshot holds, and it reads none.
+#[tokio::test]
+async fn a_materialized_view_made_again_while_a_read_waits_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = reader(postgres).await;
+    let source = connected(&database, reader_settings()).await;
+    let holder = database.admin().await;
+    holder
+        .batch_execute(&format!(
+            "BEGIN; DROP MATERIALIZED VIEW shown; \
+             CREATE MATERIALIZED VIEW shown AS SELECT 1.5::real AS i; \
+             GRANT SELECT ON shown TO \"{}\"",
+            database.user
+        ))
+        .await
+        .expect("a view made again, held");
+    let committing = async {
+        time::sleep(Duration::from_millis(1_500)).await;
+        holder
+            .batch_execute("COMMIT")
+            .await
+            .expect("the view commits");
+    };
+    let (read, ()) = tokio::join!(read(&*source, whole("public", "shown")), committing);
+    if postgres.major() < 17 {
+        assert!(read.batches().is_empty(), "no row of the new view");
+        return;
+    }
+    let error = read.refused();
+    assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
+    assert_eq!(error.code(), Some("stream_changed"), "{error}");
+    named_once(&error, "public", "shown");
+    assert!(
+        error.to_string().contains("another stands under its name"),
+        "{error}"
+    );
+}
+
 /// A read of a relation the role may no longer read whole, as [`unreadable`] says, is refused
 /// before any row as `check` refuses it, never read in part: a policy of row-level security added
 /// since the source connected among it, for a role that owns nothing.

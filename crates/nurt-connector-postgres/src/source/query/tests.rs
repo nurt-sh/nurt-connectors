@@ -247,7 +247,6 @@ fn a_table_alone_is_read_and_locked_only_and_the_rest_whole() {
             "\"public\".\"r\"",
             Some("LOCK TABLE \"public\".\"r\" IN ACCESS SHARE MODE"),
         ),
-        (TableKind::Materialized, "\"public\".\"r\"", None),
     ] {
         let table = table("public", "r", kind, columns(), &[]);
         let query = query(&table, &nothing());
@@ -256,8 +255,35 @@ fn a_table_alone_is_read_and_locked_only_and_the_rest_whole() {
             format!("COPY (SELECT \"i\" FROM {from}) TO STDOUT (FORMAT binary)"),
             "{kind:?}"
         );
+        assert_eq!((query.hidden, query.relation), (0, None), "{kind:?}");
         assert_eq!(lock(&table).as_deref(), locked, "{kind:?}");
     }
+}
+
+/// A materialized view, which Postgres does not lock, is read with the relation each row comes
+/// from, hidden, which a read holds to the view the source found.
+#[test]
+fn a_materialized_view_is_read_with_the_relation_each_row_comes_from() {
+    let view = table(
+        "public",
+        "r",
+        TableKind::Materialized,
+        vec![column("i", "integer", false)],
+        &[],
+    );
+    let query = query(&view, &nothing());
+    assert_eq!(
+        query.sql,
+        "COPY (SELECT \"tableoid\"::bigint, \"i\" FROM \"public\".\"r\") TO STDOUT (FORMAT \
+         binary)"
+    );
+    assert_eq!((query.hidden, query.relation), (1, Some(0)));
+    let relation = &query.columns[0];
+    assert_eq!(
+        (relation.field.data_type(), relation.field.is_nullable()),
+        (&DataType::Int64, false)
+    );
+    assert_eq!(lock(&view), None);
 }
 
 /// A table is planned as one partition that ends, `whole`; any other id is no partition of it.
