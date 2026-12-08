@@ -35,7 +35,8 @@ const TYPES: [&str; 15] = [
 /// The bit of a column's byte that draws an array of its type.
 const ARRAY: u8 = 0x80;
 
-/// The most columns a table of the input has.
+/// The most columns a table of the input has; a table of none is one a read selects no column
+/// of, as a keyless table with every column excluded.
 const COLUMNS: u8 = 6;
 
 /// The most rows of a batch, and the most cuts of the stream.
@@ -119,7 +120,7 @@ fuzz_target!(|input: &[u8]| {
     };
     let rows = 1 + usize::from(sizes % ROWS);
     let bytes = BYTES[usize::from(sizes / ROWS)];
-    let Some(count) = draw.byte().map(|byte| 1 + byte % COLUMNS) else {
+    let Some(count) = draw.byte().map(|byte| byte % (COLUMNS + 1)) else {
         return;
     };
     let mut columns = Vec::new();
