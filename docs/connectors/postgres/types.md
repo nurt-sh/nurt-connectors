@@ -274,7 +274,8 @@ before its batch is pushed, coded with `nurt_connector`'s codes as a write's ref
   `[0:1]={1,2}` included.
 - A batch ends before a row that would take its values past half the frame the engine reads in:
   a value of text or bytes takes its bytes and four more, any other value the bytes of its slot.
-  A row may take the frame less what the frame keeps beside its values
+  A row may take the frame less what the frame keeps beside its values, counted without the text
+  of its key and its cursor, which the read never pushes
   ([the source](source.md#reading-a-table)); a larger one, as one value larger than the frame, is
   refused at the length that takes it past, before its bytes are read; it is never cut. The
   refusal names the column of the largest value so far, and carries the limit, the bytes a row

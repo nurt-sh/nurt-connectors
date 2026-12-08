@@ -58,8 +58,8 @@ pub(crate) struct BatchLimits {
     /// The bytes it is ended at: a batch that holds a row ends before a row that would take its
     /// values past them, so a row alone may take more.
     pub aim: usize,
-    /// The most bytes one row's values take: a row past them is refused, a `Data` error coded
-    /// `limit_exceeded`.
+    /// The most bytes the values one row pushes take, its hidden ones left out: a row past them is
+    /// refused, a `Data` error coded `limit_exceeded`.
     pub row_bytes: usize,
 }
 
@@ -78,6 +78,8 @@ pub(crate) struct Decoder {
     specials: Vec<Option<Special>>,
     /// The fields that hold the row's key, as text, which name a refused row.
     key: Vec<usize>,
+    /// How many of the first fields are hidden: read, and dropped before a row is pushed.
+    hidden: usize,
     /// What a batch holds, its bytes, and a row's, never more than an Arrow array of text or
     /// bytes counts with its 32-bit offsets.
     limits: BatchLimits,
@@ -143,6 +145,7 @@ impl Decoder {
             builders,
             specials,
             key,
+            hidden: 0,
             limits: BatchLimits {
                 aim: addressable(limits.aim),
                 row_bytes: addressable(limits.row_bytes),
@@ -153,6 +156,15 @@ impl Decoder {
             pending: BytesMut::new(),
             stage: Stage::Header,
         }
+    }
+
+    /// The decoder, its first `hidden` fields read and dropped before a row is pushed: they count
+    /// toward the batch it holds, and not toward the bytes a row may take, which bound what is
+    /// pushed.
+    #[must_use]
+    pub(crate) fn hiding(mut self, hidden: usize) -> Self {
+        self.hidden = hidden;
+        self
     }
 
     /// Takes the next chunk of the stream; answers a batch each time one fills.
@@ -226,9 +238,11 @@ impl Decoder {
     }
 
     /// The tuple at the start of what is pending, once all of it is; an error where its field
-    /// count is not the table's, a field's length is not one Postgres writes of its type, or its
-    /// values take more bytes than a row may, each told at the length that shows it, before
-    /// the bytes it counts are waited for.
+    /// count is not the table's, a field's length is not one Postgres writes of its type, or the
+    /// values it pushes take more bytes than a row may, each told at the length that shows it,
+    /// before the bytes it counts are waited for.
+    ///
+    /// Its weight is of every field, the hidden ones among them, which the batch holds.
     fn tuple(&self) -> Result<Option<Tuple>> {
         let Some(count) = self.pending.get(..2) else {
             return Ok(None);
@@ -245,7 +259,9 @@ impl Decoder {
         }
         let mut at = 2;
         let mut weight = 0;
-        // The value that takes the most bytes so far: its width and its field.
+        // The bytes the values pushed take, and the largest of those values so far: its width and
+        // its field.
+        let mut pushed = 0;
         let mut largest = (0, 0);
         for (index, builder) in self.builders.iter().enumerate() {
             let Some(length) = self.pending.get(at..at + 4) else {
@@ -264,20 +280,23 @@ impl Decoder {
             }
             let width = builder.width(size);
             weight += width;
-            if width > largest.0 {
-                largest = (width, index);
-            }
-            if weight > self.limits.row_bytes {
-                return Err(self.too_long(largest.1, weight, at));
+            if index >= self.hidden {
+                pushed += width;
+                if width > largest.0 {
+                    largest = (width, index);
+                }
+                if pushed > self.limits.row_bytes {
+                    return Err(self.too_long(largest.1, pushed, at));
+                }
             }
             at += 4 + size.unwrap_or_default();
         }
         Ok((self.pending.len() >= at).then_some(Tuple::Row { length: at, weight }))
     }
 
-    /// The `Data` error refusing the row at the start of what is pending, whose values, field
-    /// `index`'s the most, take `weight` bytes as far as the field whose length starts at `at`,
-    /// more than a row may: past the limit, named by that field and the row's key.
+    /// The `Data` error refusing the row at the start of what is pending, whose pushed values,
+    /// field `index`'s the most, take `weight` bytes as far as the field whose length starts at
+    /// `at`, more than a row may: past the limit, named by that field and the row's key.
     fn too_long(&self, index: usize, weight: usize, at: usize) -> ConnectorError {
         let exceeded = LimitExceeded {
             name: ROW_BYTES,

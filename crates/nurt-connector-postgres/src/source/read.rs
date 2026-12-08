@@ -115,7 +115,7 @@ pub(crate) async fn read(
         })
     })
     .await?;
-    let mut decoder = Decoder::new(query.columns, limits, query.key);
+    let mut decoder = Decoder::new(query.columns, limits, query.key).hiding(query.hidden);
     let pushed = pushing.copied(out, chunks, &mut decoder).await?;
     let last = decoder.finish().map_err(|error| error.context(&subject))?;
     if nothing(pushed, last.as_ref()) {

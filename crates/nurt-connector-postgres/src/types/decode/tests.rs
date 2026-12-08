@@ -1094,6 +1094,38 @@ fn every_column_of_a_row_counts_toward_a_batch() {
     past(&error, "column \"n\" of a row: ", 14, 15);
 }
 
+/// A hidden field, as the key's text a read names a row by and drops before it pushes the row,
+/// counts toward the batch the decoder holds, and not toward the bytes a row may take, which
+/// bound what is pushed: a row whose pushed values take as many goes, however long its key.
+#[test]
+fn a_hidden_field_counts_toward_its_batch_and_not_toward_its_row() {
+    // A key of thirty bytes of text takes thirty-four, and a value of five, nine.
+    let key = "k".repeat(30);
+    let row = |value: &[u8]| vec![Some(key.as_bytes().to_vec()), Some(value.to_vec())];
+    let limits = BatchLimits {
+        rows: 1_000,
+        aim: 50,
+        row_bytes: 9,
+    };
+    let columns = keyed(Native::Text, DataType::Utf8, None);
+    let mut decoder = Decoder::new(columns.clone(), limits, vec![0]).hiding(1);
+    let data = stream(&[row(b"aaaaa"), row(b"bbbbb")]);
+    let first = decoder
+        .push(Bytes::from(data))
+        .expect("rows within their bytes");
+    // Each row takes forty-three bytes of the batch's fifty, so each is a batch of its own.
+    assert_eq!(first.expect("a batch of the first").num_rows(), 1);
+    assert!(decoder.push(Bytes::new()).expect("data").is_none());
+    let last = decoder.finish().expect("data").expect("the second");
+    assert_eq!(last.num_rows(), 1);
+    // A byte more of the value is refused, as its key names it.
+    let mut decoder = Decoder::new(columns, limits, vec![0]).hiding(1);
+    let error = decoder
+        .push(Bytes::from(stream(&[row(b"aaaaaa")])))
+        .expect_err("a value past a row's bytes");
+    past(&error, "column \"v\" of the row keyed (", 9, 10);
+}
+
 #[test]
 fn a_row_too_long_is_refused_naming_its_largest_value() {
     // Forty bytes, then thirty: the row passes 64 at the second, and the first takes the most. Of

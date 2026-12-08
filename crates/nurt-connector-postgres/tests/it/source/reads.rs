@@ -278,9 +278,9 @@ async fn a_row_as_large_as_a_row_may_be_goes_and_a_larger_one_is_refused() {
     );
     assert!(limit.limit < frame, "{limit:?}");
 
-    // The row's values take its note's bytes and thirteen more: the key's text, `7`, and its
-    // offset, the key, and the note's offset.
-    let most = limit.limit - 13;
+    // The row's pushed values take its note's bytes and eight more, the key's and the note's
+    // offset: the key's text, `7`, which names the row and is never pushed, takes none of them.
+    let most = limit.limit - 8;
     database
         .execute(&format!("UPDATE notes SET note = repeat('x', {most})"))
         .await;
