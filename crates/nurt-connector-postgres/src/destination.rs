@@ -13,10 +13,10 @@ use std::num::NonZeroU16;
 use std::sync::Arc;
 
 use nurt_connector::prelude::*;
-use nurt_connector::sqlgen::{STAGING_COLUMNS, SqlPlanner, TABLE_PREFIX};
+use nurt_connector::sqlgen::{STAGING_COLUMNS, SqlPlanner};
 use nurt_connector::{
     DecimalType, DeleteModes, IdentifierCase, IdentifierChars, IdentifierRules, LogicalType,
-    NestedSupport, SchemaChanges, TimeUnit, TypeKind, WriteModes,
+    NestedSupport, RESERVED_PREFIX, SchemaChanges, TimeUnit, TypeKind, WriteModes,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -179,7 +179,7 @@ pub(crate) fn capabilities(json: JsonColumn, writers: NonZeroU16) -> Capabilitie
                 .iter()
                 .map(|&name| name.to_owned())
                 .collect(),
-            reserved_table_prefixes: [TABLE_PREFIX, "pg_"].map(str::to_owned).into(),
+            reserved_table_prefixes: [RESERVED_PREFIX, "pg_"].map(str::to_owned).into(),
         },
         max_parallel_writers: writers,
     }
