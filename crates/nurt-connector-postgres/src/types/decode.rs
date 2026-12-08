@@ -9,8 +9,9 @@
 //!
 //! A value Postgres writes that its column's Arrow type does not hold, a special value of the
 //! column's type, is a `Data` error, coded [`VALUE_UNREPRESENTABLE`], and so is a row whose values
-//! take more bytes than a batch may hold, coded [`LIMIT_EXCEEDED`]: the SDK's codes of refused
-//! values. Each names its column and the row by its key, never the value.
+//! take more bytes than a batch may hold, coded [`LIMIT_EXCEEDED`](nurt_connector::LIMIT_EXCEEDED)
+//! with the limit: the SDK's codes of refused values. Each names its column and the row by its
+//! key, never the value.
 mod builder;
 #[cfg(test)]
 mod tests;
@@ -20,10 +21,10 @@ use std::sync::Arc;
 use bytes::{Buf as _, Bytes, BytesMut};
 use nurt_connector::arrow_array::{ArrayRef, RecordBatch};
 use nurt_connector::arrow_schema::{Field, Schema, SchemaRef};
-use nurt_connector::{ConnectorError, LIMIT_EXCEEDED, Result, VALUE_UNREPRESENTABLE};
+use nurt_connector::{ConnectorError, LimitExceeded, Result, VALUE_UNREPRESENTABLE};
 
 use super::read::Special;
-use super::{COPY_HEADER, COPY_TRAILER, Native};
+use super::{COPY_HEADER, COPY_TRAILER, Native, ROW_BYTES};
 use builder::Builder;
 
 /// The longest field read: Postgres stores no value longer.
@@ -240,8 +241,8 @@ impl Decoder {
         }
         let mut at = 2;
         let mut weight = 0;
-        // The value that takes the most bytes so far: its width, its field and its size.
-        let mut largest = (0, 0, 0);
+        // The value that takes the most bytes so far: its width and its field.
+        let mut largest = (0, 0);
         for (index, builder) in self.builders.iter().enumerate() {
             let Some(length) = self.pending.get(at..at + 4) else {
                 return Ok(None);
@@ -262,11 +263,10 @@ impl Decoder {
             let width = builder.width(size);
             weight += width;
             if width > largest.0 {
-                largest = (width, index, size.unwrap_or_default());
+                largest = (width, index);
             }
             if weight > self.limits.bytes {
-                let (_, index, size) = largest;
-                return Err(self.too_long(index, size, at));
+                return Err(self.too_long(largest.1, weight, at));
             }
             at += 4 + size.unwrap_or_default();
         }
@@ -279,16 +279,21 @@ impl Decoder {
         ConnectorError::internal(format!("column {name:?}: {error}"))
     }
 
-    /// The `Data` error refusing the row at the start of what is pending, whose values take more
-    /// bytes than a batch holds, field `index`'s the most, of `size` bytes, and whose field
-    /// whose length starts at `at` takes it past.
-    fn too_long(&self, index: usize, size: usize, at: usize) -> ConnectorError {
-        ConnectorError::data(format!(
-            "{} holds {size} bytes, which take its row past the {} bytes a batch may hold",
-            place(&self.schema, &self.key, index, &self.pending[..at]),
-            self.limits.bytes,
+    /// The `Data` error refusing the row at the start of what is pending, whose values, field
+    /// `index`'s the most, take `weight` bytes as far as the field whose length starts at `at`,
+    /// more than a batch holds: past the limit, named by that field and the row's key.
+    fn too_long(&self, index: usize, weight: usize, at: usize) -> ConnectorError {
+        let exceeded = LimitExceeded {
+            name: ROW_BYTES,
+            limit: u64::try_from(self.limits.bytes).unwrap_or(u64::MAX),
+            actual: u64::try_from(weight).unwrap_or(u64::MAX),
+        };
+        ConnectorError::exceeds(exceeded).context(place(
+            &self.schema,
+            &self.key,
+            index,
+            &self.pending[..at],
         ))
-        .with_code(LIMIT_EXCEEDED)
     }
 
     /// Appends the row of `length` bytes at the start of what is pending to the builders; a

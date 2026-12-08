@@ -598,7 +598,8 @@ types refuse is then refused before it is sent.
   by Postgres where it gains a column, or where its staging is created, as an `Internal` error
   with no code: `54011: tables can have at most 1600 columns`.
 - **A row** holds at most 1,000,000,000 bytes of text and bytes, short of Postgres's own limit of
-  a row. A `jsonb` value counts by its text, and Postgres's form of it can be larger, so a row
+  a row: a longer one is refused before anything is written, as a `Data` error coded
+  `limit_exceeded` that carries the limit. A `jsonb` value counts by its text, and Postgres's form of it can be larger, so a row
   near the bound can still pass Postgres's limit, which it refuses as an internal error, `XX000`.
 - **A merge key** is indexed in its table and its staging by a btree, whose entry holds at most
   2,704 bytes: a key past that once compressed, as a long text of no repeats, is refused by

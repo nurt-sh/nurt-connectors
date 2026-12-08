@@ -19,11 +19,11 @@ use nurt_connector::arrow_array::{ArrayRef, RecordBatch};
 use nurt_connector::arrow_buffer::NullBuffer;
 use nurt_connector::arrow_schema::Field;
 use nurt_connector::{
-    ConnectorError, Result, TEXT_UNSTORABLE, TYPE_UNSTORABLE, VALUE_OUT_OF_RANGE,
+    ConnectorError, LimitExceeded, Result, TEXT_UNSTORABLE, TYPE_UNSTORABLE, VALUE_OUT_OF_RANGE,
     VALUE_UNREPRESENTABLE,
 };
 
-use super::Native;
+use super::{Native, ROW_BYTES};
 use arrays::Keys;
 use values::Values;
 
@@ -43,16 +43,20 @@ const MAX_ROW: usize = 1_000_000_000;
 /// them, before anything is sent.
 ///
 /// A refusal is a `Data` error naming the column, and the row's index in the batch where one row
-/// is refused, never the value, coded as the SDK codes refused values: [`TYPE_UNSTORABLE`] for a
-/// column of an Arrow type its table's column does not hold, [`TEXT_UNSTORABLE`] for text holding
-/// or JSON escaping a NUL, [`VALUE_OUT_OF_RANGE`] for a value outside what its column stores or a
-/// row longer than Postgres stores, and [`VALUE_UNREPRESENTABLE`] for a time or a timestamp finer
+/// is refused, never the value, coded as the SDK codes refused values:
+/// [`LIMIT_EXCEEDED`](nurt_connector::LIMIT_EXCEEDED) for a row longer than Postgres stores, with
+/// the limit; [`TYPE_UNSTORABLE`] for a column of an Arrow type its table's column does not hold;
+/// [`TEXT_UNSTORABLE`] for text holding or JSON escaping a NUL; [`VALUE_OUT_OF_RANGE`] for a value
+/// outside what its column stores; and [`VALUE_UNREPRESENTABLE`] for a time or a timestamp finer
 /// than a microsecond.
 pub(crate) fn storable(batch: &RecordBatch, columns: &[Native]) -> Result<()> {
     within(batch, columns, MAX_ROW)
 }
 
 /// [`storable`], with rows of at most `limit` bytes of text and bytes.
+///
+/// A value that takes its row past `limit` is refused at it whatever else would refuse it, as a
+/// size beyond a limit comes first among the codes of a refused value.
 fn within(batch: &RecordBatch, columns: &[Native], limit: usize) -> Result<()> {
     let mut sizes = vec![0; batch.num_rows()];
     for column in resolved(batch, columns)? {
@@ -60,14 +64,19 @@ fn within(batch: &RecordBatch, columns: &[Native], limit: usize) -> Result<()> {
             let Some(index) = column.rows.value(row) else {
                 continue;
             };
+            *size += column.values.bytes(index);
+            if *size > limit {
+                let exceeded = LimitExceeded {
+                    name: ROW_BYTES,
+                    limit: u64::try_from(limit).unwrap_or(u64::MAX),
+                    actual: u64::try_from(*size).unwrap_or(u64::MAX),
+                };
+                return Err(ConnectorError::exceeds(exceeded).context(subject(column.name, row)));
+            }
             column
                 .values
                 .check(index)
                 .map_err(|refusal| refusal.at(column.name, row))?;
-            *size += column.values.bytes(index);
-            if *size > limit {
-                return Err(Refusal::Long.at(column.name, row));
-            }
         }
     }
     Ok(())
@@ -140,8 +149,6 @@ enum Refusal {
     OutOfRange,
     /// A time or a timestamp finer than a microsecond.
     Unrepresentable,
-    /// A value that takes its row past [`MAX_ROW`].
-    Long,
 }
 
 impl Refusal {
@@ -157,14 +164,16 @@ impl Refusal {
                 VALUE_UNREPRESENTABLE,
                 "is finer than the microsecond Postgres keeps",
             ),
-            Self::Long => (
-                VALUE_OUT_OF_RANGE,
-                "takes its row past the bytes Postgres stores in a row",
-            ),
         };
-        ConnectorError::data(format!("column {column:?}, row {row}: the value {reason}"))
+        ConnectorError::data(format!("the value {reason}"))
             .with_code(code)
+            .context(subject(column, row))
     }
+}
+
+/// The value of `column` at `row` of a batch, as a refusal names it.
+fn subject(column: &str, row: usize) -> String {
+    format!("column {column:?}, row {row}")
 }
 
 /// A batch's column, as it is written.

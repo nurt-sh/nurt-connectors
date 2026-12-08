@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 use nurt_connector::text::shown;
 use nurt_connector::{
-    COLUMN_MISSING, ConnectorError, ConnectorErrorKind, LIMIT_EXCEEDED, Result, StreamName,
+    COLUMN_MISSING, ConnectorError, ConnectorErrorKind, LimitExceeded, Result, StreamName,
 };
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
@@ -125,9 +125,9 @@ pub(crate) async fn snapshot(client: &mut Client) -> Result<Transaction<'_>> {
 /// out, saying why, or a column it names that is missing, or a cursor that may hold nulls or is
 /// of a type Postgres does not order.
 ///
-/// More tables than `most`, the streams a catalog holds, are refused as `limit_exceeded`. A
-/// relation dropped since `tx`'s snapshot began is `stream_changed`, transient, which connecting
-/// again mends.
+/// More tables than `most`, the streams a catalog holds, are refused as `limit_exceeded`, with the
+/// limit, named by `schemas`, which narrows them. A relation dropped since `tx`'s snapshot began
+/// is `stream_changed`, transient, which connecting again mends.
 pub(crate) async fn discover(
     tx: &Transaction<'_>,
     config: &PostgresSourceConfig,
@@ -165,12 +165,13 @@ pub(crate) async fn discover(
     }
     relations.retain(|relation| relation.left_out.is_none());
     if relations.len() > most {
-        return Err(ConnectorError::config(format!(
-            "the role may read {} tables, over the {most} streams a catalog holds: list the \
-             schemas to read in schemas",
-            relations.len()
-        ))
-        .with_code(LIMIT_EXCEEDED));
+        // Named by the setting that narrows what discovery reads.
+        let exceeded = LimitExceeded {
+            name: "catalog streams",
+            limit: u64::try_from(most).unwrap_or(u64::MAX),
+            actual: u64::try_from(relations.len()).unwrap_or(u64::MAX),
+        };
+        return Err(ConnectorError::config_exceeds(exceeded).context("schemas"));
     }
     described(tx, relations, &config.tables).await
 }

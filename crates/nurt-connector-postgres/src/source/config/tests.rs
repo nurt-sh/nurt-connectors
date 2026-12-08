@@ -1,6 +1,6 @@
 //! The source's configuration: its defaults, its tables' settings and its refusals.
 
-use nurt_connector::{ConnectorErrorKind, LIMIT_EXCEEDED};
+use nurt_connector::{ConnectorErrorKind, LIMIT_EXCEEDED, LimitExceeded};
 use schemars::schema_for;
 use serde_json::{Value, json};
 
@@ -89,10 +89,15 @@ fn batch_rows_past_the_engine_limit_is_refused() {
     let error = past.checked().expect_err("past the limit");
     assert_eq!(error.kind(), ConnectorErrorKind::Config);
     assert_eq!(error.code(), Some(LIMIT_EXCEEDED));
-    let message = error.to_string();
-    assert!(
-        message.contains("batch_rows") && message.contains("1048576"),
-        "{message}"
+    let exceeded = LimitExceeded {
+        name: "batch_rows",
+        limit: 1_048_576,
+        actual: 1_048_577,
+    };
+    assert_eq!(error.limit(), Some(exceeded), "{error}");
+    assert_eq!(
+        error.to_string(),
+        "batch_rows is 1048577, over the limit of 1048576"
     );
     for value in [
         json!({"host": "h", "batch_rows": 0}),
