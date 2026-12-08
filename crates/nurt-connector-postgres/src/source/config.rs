@@ -14,11 +14,11 @@ use serde::Deserialize;
 use crate::ConnectionConfig;
 use crate::config::{SCHEMA_RESERVED, system};
 
-/// The most rows a batch may hold: the engine's limit, `nurt_wire::limits::BATCH_ROWS`, which no
-/// crate the connector builds on offers yet.
+/// The most rows a batch may hold: the engine's limit, `nurt_wire::limits::BATCH_ROWS`.
 ///
-/// It is a copy until `nurt_connector` exports the engine's limits, at the engine's commit this
-/// workspace builds against.
+/// It is a copy, which a test holds to the engine's: `nurt_connector` offers it only as the
+/// default of [`Limits`](nurt_connector::Limits), which no constant, such as the configuration's
+/// schema needs, can read, at the engine's commit this workspace builds against.
 pub(crate) const MAX_BATCH_ROWS: u32 = 1_048_576;
 
 /// The code of a configuration whose `schemas` lists no schema.
