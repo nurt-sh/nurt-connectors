@@ -558,6 +558,38 @@ async fn a_plan_from_state_of_another_plan_is_refused() {
     }
 }
 
+/// A table keyed by an array is read whole, as a table with no key is: one partition, from its
+/// start, with no checkpoint, and no cursor past a key, which its key's text, an array, cannot be
+/// bound as an element of an array of its type.
+#[tokio::test]
+async fn a_table_keyed_by_an_array_is_read_whole() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    given(
+        &database,
+        "CREATE TABLE t (k integer[] PRIMARY KEY, n bigint NOT NULL); \
+         INSERT INTO t VALUES ('{1,2}', 1), ('{3}', 2), ('{}', 3), ('{{1,2},{3,4}}', 4); \
+         ANALYZE t",
+        &["t"],
+    )
+    .await;
+    let source = connected(&database, json!({"batch_rows": 1})).await;
+    assert_eq!(
+        planned(&*source, "t", &StreamState::default()).await,
+        ["whole"]
+    );
+    let sent = Sent::of(read(&*source, request("t", "whole", None)).await);
+    assert_eq!(sent.batches.len(), 4);
+    assert!(sent.checkpoints.is_empty(), "{:?}", sent.checkpoints);
+    let cursor = json!({ "key": ["{1,2}"] });
+    let error = read(&*source, request("t", "whole", Some(&cursor)))
+        .await
+        .refused();
+    assert_eq!(error.code(), Some("cursor_invalid"), "{error}");
+}
+
 /// A plan of a table read by its key refuses it where `check` would, as a read does, naming it.
 #[tokio::test]
 async fn a_plan_of_a_table_changed_since_connect_is_refused() {

@@ -219,14 +219,15 @@ setting that narrows them.
 A plan of a stream names partitions that each end, which the engine reads in parallel, at most
 `readers` of them at once, and a read of no row pushes nothing and records nothing.
 
-- **A table read whole:** a table with no primary key, a view, a materialized view, and a table
-  that `tables` gives a cursor, is one partition, `whole`. Its read reads the relation from its
-  start and pushes the rows with no checkpoint, so the engine records the partition done as the
-  read ends. A read cut short, by a stop or a fault, leaves no position behind: the next read of
-  the partition reads the relation from its start again. A table that `tables` gives a cursor is
-  read so for now: no read yet starts past a cursor value, so its stream offers a full read
-  alone.
-- **A table read by its key:** a table with a primary key and no cursor is read in
+- **A table read whole:** a table with no primary key, a view, a materialized view, a table that
+  `tables` gives a cursor, and a table a column of whose key is an array, is one partition,
+  `whole`. Its read reads the relation from its start and pushes the rows with no checkpoint, so
+  the engine records the partition done as the read ends. A read cut short, by a stop or a fault,
+  leaves no position behind: the next read of the partition reads the relation from its start
+  again. A table that `tables` gives a cursor is read so for now: no read yet starts past a cursor
+  value, so its stream offers a full read alone. A key's array would be bound as an element of an
+  array of its type, which Postgres reads as one array of more dimensions.
+- **A table read by its key:** any other table with a primary key is read in
   [ranges of its key](#ranges-of-a-key), or as one partition, `whole`, where it is not split.
   Each partition's read reads its rows in the key's order, and checkpoints at the key of the last
   row of each batch it pushes, as it pushes the next: the last batch goes with no checkpoint

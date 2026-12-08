@@ -355,11 +355,13 @@ fn a_partition_s_id_alone_decides_its_part() {
         "the table \"public\".\"t\" has no partition \"r:1:2:3\": it is read whole, as the \
          partition \"whole\", or by ranges of its key"
     );
-    // A table with no key, or read by a cursor column, is read whole alone.
+    // A table with no key, read by a cursor column, or keyed by an array, is read whole alone.
     let mut cursored = keyed();
     cursored.cursor = Some(2);
     let keyless = table_of_no_key();
-    for table in [cursored, keyless] {
+    let mut arrayed = keyed();
+    arrayed.columns[0].0.array = true;
+    for table in [cursored, keyless, arrayed] {
         let error = Part::of(&table, &ranged).unwrap_err();
         assert_eq!(error.code(), Some(PARTITION_INVALID), "{error}");
         assert!(

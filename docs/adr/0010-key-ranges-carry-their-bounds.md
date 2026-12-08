@@ -93,6 +93,10 @@ takes as index conditions.
   domain's own type, where Postgres would read a parameter of the column's type alone as the
   type the domain is over, and never check the domain's constraints.
 
+**A table keyed by an array is read whole**, as a table with no key is: its key's text would be
+bound as an element of an array of the column's type, and an array of arrays is one array of more
+dimensions, whose elements are no arrays.
+
 **Each range is read as a whole table is read.** Its read is one `REPEATABLE READ` transaction
 that locks the table and refuses it where `check` would, before any row. A plan locks and checks
 it too. Its rows are as of its own snapshot, not one the table's ranges share.

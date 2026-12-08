@@ -93,9 +93,14 @@ impl Table {
     /// Whether a read reads the table by its key: in its key's order, checkpointed at each key it
     /// pushes past, and in ranges of its key's leading column.
     ///
-    /// A table with a primary key is, unless the configuration gives it a cursor column.
+    /// A table with a primary key is, unless the configuration gives it a cursor column, or a
+    /// column of its key is an array: a key's text is bound as an element of an array of its
+    /// column's type, and an array of arrays is one array of more dimensions, whose elements are
+    /// not arrays.
     pub(crate) fn ranged(&self) -> bool {
-        !self.key.is_empty() && self.cursor.is_none()
+        !self.key.is_empty()
+            && self.cursor.is_none()
+            && self.key.iter().all(|&index| !self.columns[index].0.array)
     }
 }
 
