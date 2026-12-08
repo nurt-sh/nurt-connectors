@@ -49,12 +49,13 @@ impl Column {
 pub struct Decoder(types::Decoder);
 
 impl Decoder {
-    /// A decoder of tuples of `columns`, into batches of at most `rows` rows whose values take at
-    /// most `bytes` bytes.
+    /// A decoder of tuples of `columns`, into batches of at most `rows` rows, each ended before a
+    /// row that would take its values past `aim` bytes, of rows whose values take at most
+    /// `row_bytes`.
     ///
     /// It refuses the special values a source's read refuses, and names a refused row by its
     /// columns read as text, as a read names one by its key.
-    pub fn new(columns: &[Column], rows: usize, bytes: usize) -> Self {
+    pub fn new(columns: &[Column], rows: usize, aim: usize, row_bytes: usize) -> Self {
         let mut read = Vec::with_capacity(columns.len());
         let mut key = Vec::new();
         for (index, Column(reading)) in columns.iter().enumerate() {
@@ -65,7 +66,12 @@ impl Decoder {
             }
             read.push(column);
         }
-        Self(types::Decoder::new(read, BatchLimits { rows, bytes }, key))
+        let limits = BatchLimits {
+            rows,
+            aim,
+            row_bytes,
+        };
+        Self(types::Decoder::new(read, limits, key))
     }
 
     /// Takes the next chunk of the stream; answers a batch each time one fills, and the next of

@@ -1,18 +1,126 @@
-//! The source through its public surface: what it discovers, what `check` says of it, and that
-//! a refused login names no part of the connection.
+//! The source through its public surface: what it discovers, what `check` says of it, what its
+//! reads send, and that a refused login names no part of the connection.
+
+mod reads;
+mod refused;
 
 use std::num::NonZeroUsize;
+use std::time::Duration;
 
 use connectors_testkit::{Database, Postgres};
+use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::{
     Catalog, Checkpointing, ColumnPath, ConnectContext, ConnectorError, ConnectorErrorKind,
-    DecimalType, Field, LogicalType, Partition, ReadMode, ReadRequest, Source, StreamName,
-    TableSchema, TimeUnit, partition_channel, source_factory,
+    DecimalType, Field, LogicalType, Partition, PartitionFeed, PartitionId, PartitionSink, Push,
+    ReadMode, ReadRequest, Source, SourceEvent, StreamName, TableSchema, TimeUnit,
+    partition_channel, source_factory,
 };
 use nurt_connector_postgres::PostgresSource;
 use serde_json::{Value, json};
+use tokio::time;
 
 use super::config;
+
+/// A read of the whole of `schema`.`name`, from its start.
+fn whole(schema: &str, name: &str) -> ReadRequest {
+    ReadRequest::new(
+        stream(schema, name),
+        Partition::new(PartitionId::whole()),
+        None,
+    )
+}
+
+/// What a read came to, and each event it sent, in order.
+struct Read {
+    ended: Result<(), ConnectorError>,
+    events: Vec<SourceEvent>,
+}
+
+impl Read {
+    /// The batches the read pushed, which ended well, and sent nothing else.
+    fn batches(self) -> Vec<RecordBatch> {
+        if let Err(error) = self.ended {
+            panic!("the read failed: {error}");
+        }
+        self.events
+            .into_iter()
+            .map(|event| match event {
+                SourceEvent::Push(Push::Arrow(batch)) => batch,
+                other => panic!("a read sends batches alone: {other:?}"),
+            })
+            .collect()
+    }
+
+    /// The error the read failed with, having sent nothing.
+    fn refused(self) -> ConnectorError {
+        assert!(
+            self.events.is_empty(),
+            "sent before refused: {:?}",
+            self.events
+        );
+        self.ended.expect_err("the read is refused")
+    }
+}
+
+/// What `request`, read by `source` into `sink`, came to and sent to `feed`, its channel's end.
+async fn drained(
+    source: &dyn Source,
+    request: ReadRequest,
+    sink: PartitionSink,
+    mut feed: PartitionFeed,
+) -> Read {
+    let events = async move {
+        let mut events = Vec::new();
+        while let Some(event) = feed.recv().await {
+            events.push(event);
+        }
+        events
+    };
+    let (ended, events) = tokio::join!(source.read(request, sink), events);
+    Read { ended, events }
+}
+
+/// Waits until a session of `database` waits for a lock another holds, as a read does for a lock
+/// a change holds; at most 30 seconds.
+async fn waiting_for_a_lock(database: &Database) {
+    let watcher = database.admin().await;
+    let waiting = "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks l \
+        JOIN pg_catalog.pg_database d ON d.oid = l.database \
+        WHERE NOT l.granted AND d.datname = pg_catalog.current_database())";
+    for _ in 0..600 {
+        let row = watcher.query_one(waiting, &[]).await.expect("the locks");
+        if row.get::<_, bool>(0) {
+            return;
+        }
+        time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no session of the database waited for a lock in 30 seconds");
+}
+
+/// Asserts that `error` names the table `schema`.`name` once, quoted as the SDK quotes a name,
+/// before any `GRANT` it gives to run, which names it as SQL does.
+fn named_once(error: &ConnectorError, schema: &str, name: &str) {
+    let message = error.to_string();
+    let said = message.split(": GRANT ").next().unwrap_or_default();
+    let table = format!("\"{schema}\".\"{name}\"");
+    assert_eq!(said.matches(&table).count(), 1, "{table} in {message}");
+}
+
+/// Each column's name in `batch`, in order.
+fn names(batch: &RecordBatch) -> Vec<String> {
+    let schema = batch.schema();
+    schema
+        .fields()
+        .iter()
+        .map(|field| field.name().clone())
+        .collect()
+}
+
+/// What `request`, read by `source` within the engine's own limits, came to and sent.
+async fn read(source: &dyn Source, request: ReadRequest) -> Read {
+    let (sink, feed) = partition_channel(NonZeroUsize::new(16).expect("sixteen is not zero"));
+    drained(source, request, sink, feed).await
+}
 
 async fn connect(config: Value) -> Result<Box<dyn Source>, ConnectorError> {
     source_factory::<PostgresSource>()
@@ -101,7 +209,11 @@ async fn connect_builds_one_stream_a_table_with_its_spec() {
         orders.primary_key(),
         Some([ColumnPath::from("id"), ColumnPath::from("line")].as_slice())
     );
-    assert_eq!(orders.read_modes(), [ReadMode::Full, ReadMode::Incremental]);
+    assert_eq!(
+        orders.read_modes(),
+        [ReadMode::Full],
+        "a cursor is read by no read yet"
+    );
     assert_eq!(orders.checkpointing(), Checkpointing::Natural);
     assert!(orders.is_replayable());
     assert_eq!(orders.change_time(), None);
@@ -134,22 +246,6 @@ async fn a_table_tables_does_not_name_is_read_in_full_as_the_type_table_says() {
     assert_eq!(orders.read_modes(), [ReadMode::Full]);
 }
 
-/// Reading comes after discovery: a read is refused, as `Unsupported`, until the source reads.
-#[tokio::test]
-async fn a_read_is_refused_as_unsupported() {
-    let Some(postgres) = Postgres::shared().await else {
-        return;
-    };
-    let database = postgres.database().await;
-    given(&database, "CREATE TABLE t (i integer)", &["t"]).await;
-    let source = connected(&database, json!({})).await;
-    let (sink, _feed) = partition_channel(NonZeroUsize::MIN);
-    let request = ReadRequest::new(stream("public", "t"), Partition::single(), None);
-    let error = source.read(request, sink).await.expect_err("no read yet");
-    assert_eq!(error.kind(), ConnectorErrorKind::Unsupported, "{error}");
-    assert!(error.to_string().contains("\"public\".\"t\""), "{error}");
-}
-
 #[tokio::test]
 async fn discover_is_stable() {
     let Some(postgres) = Postgres::shared().await else {
@@ -180,39 +276,213 @@ async fn discover_is_stable() {
     assert_eq!(again.discover().await.expect("a catalog"), first);
 }
 
-/// A role that holds what the guide grants, a table its own, with `settings`.
+/// A role that holds what the guide grants: two tables its own, `kept` and `other`, and a
+/// materialized view it may select from, `shown`.
 async fn reader(postgres: &Postgres) -> Database {
     let database = postgres.database().await;
     given(
         &database,
         "CREATE TABLE kept (k integer PRIMARY KEY, v text, at timestamptz NOT NULL); \
-         CREATE TABLE other (i integer)",
+         CREATE TABLE other (i integer); \
+         CREATE MATERIALIZED VIEW shown AS SELECT 1 AS i",
         &["kept", "other"],
     )
     .await;
     database
+        .execute(&format!("GRANT SELECT ON shown TO \"{}\"", database.user))
+        .await;
+    database
 }
 
-/// `check` passes where every column the source read still stands as it was: a table made since,
-/// a column added since, which a read of the columns it found never meets, and a column made
-/// `NOT NULL`, whose values its field holds, change nothing.
+/// Each change of [`reader`]'s relations since the source connected that `check` and a read let
+/// through alike: a table made, a column added, which a read of the columns found never meets,
+/// and a column made `NOT NULL`, whose values its field holds.
+const UNCHANGED: [&str; 5] = [
+    "CREATE TABLE later (i integer)",
+    "ALTER TABLE other ADD COLUMN j integer",
+    "ALTER TABLE kept ADD COLUMN added text NOT NULL DEFAULT ''",
+    "ALTER TABLE kept ALTER COLUMN v SET NOT NULL",
+    "ALTER TABLE other ALTER COLUMN i SET NOT NULL",
+];
+
+/// The settings [`reader`]'s source connects with, which name a column of `kept` in each way.
+fn reader_settings() -> Value {
+    json!({"tables": {"public": {"kept": {"cursor": "at", "as_text": ["v"]}}}})
+}
+
+/// Each change of one of [`reader`]'s relations since the source connected, which `check` and a
+/// read refuse alike, as `stream_changed`: the relation, the first in the catalog's order the
+/// change changes, the change, and what the refusal says.
+///
+/// A table dropped or renamed, or its schema renamed, and one renamed whose name a new table took;
+/// a column the source read dropped, renamed, retyped or let hold nulls it did not; a primary key
+/// changed; and a materialized view made again, of another type.
+const CHANGED: [(&str, &str, &str); 12] = [
+    ("other", "DROP TABLE other", "it is gone"),
+    (
+        "other",
+        "ALTER TABLE other RENAME TO moved",
+        "it was renamed",
+    ),
+    (
+        "other",
+        "ALTER TABLE other RENAME TO moved; CREATE TABLE other (i integer)",
+        "it was renamed",
+    ),
+    (
+        "kept",
+        "ALTER SCHEMA public RENAME TO moved",
+        "it was renamed",
+    ),
+    (
+        "other",
+        "ALTER TABLE other ALTER COLUMN i TYPE bigint",
+        "its column \"i\" changed type",
+    ),
+    (
+        "other",
+        "ALTER TABLE other DROP COLUMN i",
+        "its column \"i\" is gone",
+    ),
+    (
+        "kept",
+        "ALTER TABLE kept RENAME COLUMN v TO w",
+        "its column \"v\" is gone",
+    ),
+    (
+        "kept",
+        "ALTER TABLE kept DROP COLUMN v",
+        "its column \"v\" is gone",
+    ),
+    (
+        "kept",
+        "ALTER TABLE kept ALTER COLUMN at DROP NOT NULL",
+        "its column \"at\" may hold nulls",
+    ),
+    (
+        "kept",
+        "ALTER TABLE kept DROP CONSTRAINT kept_pkey",
+        "its primary key changed",
+    ),
+    (
+        "kept",
+        "ALTER TABLE kept DROP CONSTRAINT kept_pkey, ADD PRIMARY KEY (k, at)",
+        "its primary key changed",
+    ),
+    (
+        "shown",
+        "DROP MATERIALIZED VIEW shown; CREATE MATERIALIZED VIEW shown AS SELECT 1.5::float8 AS i",
+        "it is gone",
+    ),
+];
+
+/// The superuser's relations, of `owner`'s database, that `grantee` may read: a table, a view and
+/// a materialized view of `public`, a table of `sales`, and a table a partitioned table can take.
+async fn granted(owner: &Database, grantee: &Database) {
+    let role = &grantee.user;
+    owner
+        .execute(&format!(
+            "CREATE TABLE secret (owner_name text); \
+             CREATE TABLE base (i integer); \
+             CREATE VIEW seen AS SELECT i FROM base; \
+             CREATE VIEW shown AS SELECT i FROM base; \
+             CREATE MATERIALIZED VIEW filled AS SELECT 1 AS i; \
+             CREATE TABLE measured (at integer) PARTITION BY RANGE (at); \
+             CREATE TABLE loose (at integer); \
+             CREATE TABLE lost (i integer); \
+             CREATE SCHEMA sales; CREATE TABLE sales.orders (id integer); \
+             GRANT SELECT ON secret, seen, shown, filled, loose, lost TO \"{role}\"; \
+             GRANT USAGE ON SCHEMA sales TO \"{role}\"; \
+             GRANT SELECT ON sales.orders TO \"{role}\""
+        ))
+        .await;
+}
+
+/// Each change of one of [`granted`]'s relations that leaves a read unable to read it whole, which
+/// `check` and a read refuse alike: the relation's schema and name, the change, the code of the
+/// refusal and what it says.
+///
+/// Row-level security come to bind the role, and a grant revoked, are `permission_denied`; a view
+/// the server no longer runs, a materialized view emptied, or a table made a partition, are
+/// `stream_changed`.
+fn unreadable(
+    owner: &Database,
+    grantee: &Database,
+) -> Vec<(
+    &'static str,
+    &'static str,
+    String,
+    &'static str,
+    &'static str,
+)> {
+    let (role, keeper) = (&grantee.user, format!("{}_keeper", owner.name));
+    vec![
+        (
+            "public",
+            "secret",
+            "ALTER TABLE secret ENABLE ROW LEVEL SECURITY; \
+             CREATE POLICY mine ON secret USING (owner_name = current_user)"
+                .to_owned(),
+            "permission_denied",
+            "row-level security",
+        ),
+        (
+            "public",
+            "lost",
+            format!("REVOKE SELECT ON lost FROM \"{role}\""),
+            "permission_denied",
+            "GRANT SELECT ON TABLE \"public\".\"lost\"",
+        ),
+        (
+            "sales",
+            "orders",
+            format!("REVOKE USAGE ON SCHEMA sales FROM \"{role}\""),
+            "permission_denied",
+            "GRANT USAGE ON SCHEMA \"sales\"",
+        ),
+        (
+            "public",
+            "shown",
+            "CREATE OR REPLACE VIEW shown AS SELECT (1 / 0)::integer AS i".to_owned(),
+            "stream_changed",
+            "whose query the server refuses: 22012",
+        ),
+        (
+            "public",
+            "seen",
+            format!("CREATE ROLE \"{keeper}\"; ALTER VIEW seen OWNER TO \"{keeper}\""),
+            "stream_changed",
+            "which may not select from one of them",
+        ),
+        (
+            "public",
+            "filled",
+            "REFRESH MATERIALIZED VIEW filled WITH NO DATA".to_owned(),
+            "stream_changed",
+            "holds no data",
+        ),
+        (
+            "public",
+            "loose",
+            "ALTER TABLE measured ATTACH PARTITION loose FOR VALUES FROM (0) TO (10)".to_owned(),
+            "stream_changed",
+            "partition",
+        ),
+    ]
+}
+
+/// `check` passes where every column the source read still stands as it was, whatever else
+/// changed, as [`UNCHANGED`] says.
 #[tokio::test]
 async fn check_passes_where_reading_can() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
     let database = reader(postgres).await;
-    let settings = json!({"tables": {"public": {"kept": {"cursor": "at", "as_text": ["v"]}}}});
-    let source = connected(&database, settings.clone()).await;
+    let source = connected(&database, reader_settings()).await;
     source.check().await.expect("a check of what stands");
     source.check().await.expect("a check again");
-    for change in [
-        "CREATE TABLE later (i integer)",
-        "ALTER TABLE other ADD COLUMN j integer",
-        "ALTER TABLE kept ADD COLUMN added text NOT NULL DEFAULT ''",
-        "ALTER TABLE kept ALTER COLUMN v SET NOT NULL",
-        "ALTER TABLE other ALTER COLUMN i SET NOT NULL",
-    ] {
+    for change in UNCHANGED {
         database.execute(change).await;
         source
             .check()
@@ -301,9 +571,7 @@ async fn check_fails_where_the_role_lost_select_on_a_view() {
     );
 }
 
-/// A relation a read could no longer read whole fails `check`: one row-level security came to
-/// bind, as `permission_denied`; and a view the server no longer runs, a materialized view
-/// emptied, or a table made a partition, as `stream_changed`.
+/// A relation a read could no longer read whole fails `check`, as [`unreadable`] says.
 #[tokio::test]
 async fn check_fails_where_a_read_could_no_longer_read_whole() {
     let Some(postgres) = Postgres::shared().await else {
@@ -311,47 +579,8 @@ async fn check_fails_where_a_read_could_no_longer_read_whole() {
     };
     let owner = postgres.database().await;
     let grantee = owner.grantee().await;
-    let role = &grantee.user;
-    owner
-        .execute(&format!(
-            "CREATE TABLE secret (owner_name text); \
-             CREATE TABLE base (i integer); \
-             CREATE VIEW seen AS SELECT i FROM base; \
-             CREATE VIEW shown AS SELECT i FROM base; \
-             CREATE MATERIALIZED VIEW filled AS SELECT 1 AS i; \
-             CREATE TABLE measured (at integer) PARTITION BY RANGE (at); \
-             CREATE TABLE loose (at integer); \
-             GRANT SELECT ON secret, seen, shown, filled, loose TO \"{role}\""
-        ))
-        .await;
-    let keeper = format!("{}_keeper", owner.name);
-    for (change, code, said) in [
-        (
-            "ALTER TABLE secret ENABLE ROW LEVEL SECURITY".to_owned(),
-            "permission_denied",
-            "row-level security",
-        ),
-        (
-            "CREATE OR REPLACE VIEW shown AS SELECT (1 / 0)::integer AS i".to_owned(),
-            "stream_changed",
-            "whose query the server refuses: 22012",
-        ),
-        (
-            format!("CREATE ROLE \"{keeper}\"; ALTER VIEW seen OWNER TO \"{keeper}\""),
-            "stream_changed",
-            "which may not select from one of them",
-        ),
-        (
-            "REFRESH MATERIALIZED VIEW filled WITH NO DATA".to_owned(),
-            "stream_changed",
-            "holds no data",
-        ),
-        (
-            "ALTER TABLE measured ATTACH PARTITION loose FOR VALUES FROM (0) TO (10)".to_owned(),
-            "stream_changed",
-            "partition",
-        ),
-    ] {
+    granted(&owner, &grantee).await;
+    for (_, _, change, code, said) in unreadable(&owner, &grantee) {
         let source = connected(&grantee, json!({})).await;
         source.check().await.expect("a check of what stands");
         owner.execute(&change).await;
@@ -366,8 +595,7 @@ async fn check_fails_where_a_read_could_no_longer_read_whole() {
     }
 }
 
-/// A table dropped or renamed since the source connected, or a column it read dropped, renamed,
-/// retyped or let hold nulls it did not, or a primary key changed, fails `check` as
+/// A table changed since the source connected, as [`CHANGED`] says, fails `check` as
 /// `stream_changed`, whether or not `tables` names the column: the source must be connected
 /// again.
 #[tokio::test]
@@ -375,39 +603,9 @@ async fn check_fails_where_a_table_changed() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
-    for (change, said) in [
-        ("DROP TABLE other", "it is gone"),
-        ("ALTER TABLE other RENAME TO moved", "it was renamed"),
-        ("ALTER SCHEMA public RENAME TO moved", "it was renamed"),
-        (
-            "ALTER TABLE other ALTER COLUMN i TYPE bigint",
-            "its column \"i\" changed type",
-        ),
-        (
-            "ALTER TABLE other DROP COLUMN i",
-            "its column \"i\" is gone",
-        ),
-        (
-            "ALTER TABLE kept RENAME COLUMN v TO w",
-            "its column \"v\" is gone",
-        ),
-        ("ALTER TABLE kept DROP COLUMN v", "its column \"v\" is gone"),
-        (
-            "ALTER TABLE kept ALTER COLUMN at DROP NOT NULL",
-            "its column \"at\" may hold nulls",
-        ),
-        (
-            "ALTER TABLE kept DROP CONSTRAINT kept_pkey",
-            "its primary key changed",
-        ),
-        (
-            "ALTER TABLE kept DROP CONSTRAINT kept_pkey, ADD PRIMARY KEY (k, at)",
-            "its primary key changed",
-        ),
-    ] {
+    for (_, change, said) in CHANGED {
         let database = reader(postgres).await;
-        let settings = json!({"tables": {"public": {"kept": {"cursor": "at", "as_text": ["v"]}}}});
-        let source = connected(&database, settings).await;
+        let source = connected(&database, reader_settings()).await;
         database.execute(change).await;
         let error = source.check().await.expect_err(change);
         assert_eq!(

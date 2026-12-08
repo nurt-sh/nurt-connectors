@@ -29,27 +29,15 @@ const COMPOSITE: u8 = b'c';
 const BASE: u8 = b'b';
 
 /// What every dimension of an array counted from 1 shows in `array_dims`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 3's read selects each column by it")
-)]
 const ONE_BASED: &str = r"^(\[1:[0-9]+\])+$";
 
 /// What the text of an array, or of any value holding one, shows where a lower bound is not 1:
 /// the decoration of its dimensions, which `array_out` writes then, and which neither it nor
 /// `record_out` escapes, however deep the array lies.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 3's read selects each column by it")
-)]
 const DECORATED: &str = r"\[-?[0-9]+:-?[0-9]+\](\[-?[0-9]+:-?[0-9]+\])*=";
 
 /// What an array or a composite is selected as in place of a value that holds an array whose
 /// lower bound is not 1: a JSON string, which the JSON of neither is.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 3's read selects each column by it")
-)]
 const REFUSED: &str = r#"'""'::json"#;
 
 /// What discovery knows of a column, as the catalog states it.
@@ -140,10 +128,6 @@ pub(crate) enum Special {
 
 impl Selected {
     /// The type whose binary form the selected values come in.
-    #[cfg_attr(
-        not(any(test, feature = "fuzzing")),
-        expect(dead_code, reason = "Task 3's read decodes each column by it")
-    )]
     pub(crate) fn native(self) -> Native {
         match self {
             Self::Native(native) => native,
@@ -180,10 +164,6 @@ impl Selected {
 impl Reading {
     /// The column the decoder reads into the field this reading lands as, its extension type's
     /// name and all.
-    #[cfg_attr(
-        not(any(test, feature = "fuzzing")),
-        expect(dead_code, reason = "Task 3's read decodes each column by it")
-    )]
     pub(crate) fn column(&self) -> Column {
         Column {
             field: self.field.to_arrow(),
@@ -214,10 +194,6 @@ pub(crate) fn reading(column: &CatalogColumn, as_text: bool) -> Reading {
 
 /// The select-list expression of a column whose name is `quoted`, a quoted identifier, read as
 /// `reading` says.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Task 3's read selects each column by it")
-)]
 pub(crate) fn selected(quoted: &str, reading: &Reading) -> String {
     match reading.selected {
         Selected::Native(_) => quoted.to_owned(),

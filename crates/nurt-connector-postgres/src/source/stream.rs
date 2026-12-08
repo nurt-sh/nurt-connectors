@@ -1,4 +1,5 @@
-//! A table as a stream: what the stream declares of it.
+//! A table as a stream: what the stream declares of it, the partitions a plan of it reads, and
+//! their reads.
 
 #[cfg(test)]
 mod tests;
@@ -9,7 +10,10 @@ use nurt_connector::prelude::*;
 use nurt_connector::{Checkpointing, ReadMode, TableSchema};
 
 use super::PostgresSource;
-use super::catalog::{Table, named};
+use super::catalog::Table;
+use super::cursor::Position;
+use super::query::Part;
+use super::read;
 
 /// A table the source discovered, which it offers as one stream.
 #[derive(Clone, Debug)]
@@ -35,8 +39,11 @@ impl QueriedTable {
     }
 }
 
-/// What the stream of `table` declares: its columns as they land, its primary key, and the modes
-/// it is read in, a full read and, where the configuration names a cursor, an incremental one.
+/// What the stream of `table` declares: its columns as they land, its primary key, and a full
+/// read alone, cursor or none.
+///
+/// No read yet reads past a cursor value, so an incremental run would read the table whole once,
+/// and its only partition no more.
 ///
 /// A queried table can be read again from any cursor, and checkpoints where its read chooses.
 fn spec(table: &Table) -> Result<StreamSpec> {
@@ -51,13 +58,9 @@ fn spec(table: &Table) -> Result<StreamSpec> {
             table.stream
         ))
     })?;
-    let modes = match table.cursor {
-        Some(_) => vec![ReadMode::Full, ReadMode::Incremental],
-        None => vec![ReadMode::Full],
-    };
     let spec = StreamSpec::new(table.stream.clone())
         .with_schema(schema)
-        .with_read_modes(modes)
+        .with_read_modes([ReadMode::Full])
         .with_checkpointing(Checkpointing::Natural)
         .with_replayable(true);
     if table.key.is_empty() {
@@ -71,25 +74,29 @@ fn spec(table: &Table) -> Result<StreamSpec> {
 }
 
 impl ReadStream<PostgresSource> for QueriedTable {
-    type Cursor = ();
+    type Cursor = Position;
 
     fn spec(&self) -> StreamSpec {
         self.spec.clone()
     }
 
-    async fn read(
+    /// One partition that ends, the whole table.
+    async fn partitions(
         &self,
         _source: &PostgresSource,
-        _partition: &Partition,
-        _cursor: (),
-        _out: &mut Emitter<()>,
+        _state: &StreamState,
+    ) -> Result<Vec<Partition>> {
+        Ok(vec![Part::Whole.partition()])
+    }
+
+    async fn read(
+        &self,
+        source: &PostgresSource,
+        partition: &Partition,
+        cursor: Position,
+        out: &mut Emitter<Position>,
     ) -> Result<()> {
-        Err(ConnectorError::new(
-            ConnectorErrorKind::Unsupported,
-            format!(
-                "the source discovers the table {} and reads no table yet",
-                named(&self.table.schema, &self.table.name)
-            ),
-        ))
+        let part = Part::of(&self.table, partition)?;
+        read::read(source, &self.table, &part, &cursor, out).await
     }
 }

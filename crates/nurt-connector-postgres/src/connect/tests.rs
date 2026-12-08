@@ -55,6 +55,9 @@ fn the_sqlstate_map() {
         ("25006", Transient, Some("server_read_only")),
         // A statement sent into a transaction an earlier error aborted, which the driver lost.
         ("25P02", Transient, Some("transaction_aborted")),
+        // A transaction past the timeout of a whole transaction a role or a database sets, on
+        // Postgres 17 and later: a new attempt runs it again, as one past a statement's.
+        ("25P04", Transient, Some("transaction_timeout")),
         ("25001", Internal, None),
         // A table a view or another object of the reader's depends on, which a swap or a drop
         // would take from under it.

@@ -35,6 +35,9 @@ pub(crate) const TOO_MANY_CONNECTIONS: &str = "too_many_connections";
 pub(crate) const OUT_OF_RESOURCES: &str = "out_of_resources";
 /// The code of a statement that ran longer than the session allows.
 pub(crate) const STATEMENT_TIMEOUT: &str = "statement_timeout";
+/// The code of a transaction that ran longer than a role or a database allows a whole one, on
+/// Postgres 17 and later.
+pub(crate) const TRANSACTION_TIMEOUT: &str = "transaction_timeout";
 /// The code of a statement sent into a transaction an earlier error aborted, which a new
 /// transaction runs again.
 pub(crate) const TRANSACTION_ABORTED: &str = "transaction_aborted";
@@ -186,6 +189,15 @@ pub(crate) fn failed(what: impl AsRef<str>) -> impl Fn(Error) -> ConnectorError 
     }
 }
 
+/// `error` as [`failed`] has it for `what` was being done, named by `subject`, as `table
+/// "public"."orders"`, which the message starts with.
+pub(crate) fn failed_on<'a>(
+    subject: &'a str,
+    what: &'a str,
+) -> impl Fn(Error) -> ConnectorError + 'a {
+    move |error| failed(what)(error).context(subject)
+}
+
 /// Whether the server's refusal `sqlstate` is one a retry mends, as [`failed`] classes it: a
 /// connection lost, a lock or a statement past its timeout, a server out of resources, a deadlock
 /// or a serialization failure.
@@ -252,6 +264,7 @@ fn kind_and_code(sqlstate: &str) -> (ConnectorErrorKind, Option<&'static str>) {
         ("53300", _) => (Transient, Some(TOO_MANY_CONNECTIONS)),
         (_, "53") => (Transient, Some(OUT_OF_RESOURCES)),
         ("57014", _) => (Transient, Some(STATEMENT_TIMEOUT)),
+        ("25P04", _) => (Transient, Some(TRANSACTION_TIMEOUT)),
         // An earlier error is classified where it arrives, so this comes only where the driver
         // lost that error: the transaction is dead, and a new attempt runs it again.
         ("25P02", _) => (Transient, Some(TRANSACTION_ABORTED)),

@@ -3,6 +3,9 @@
 
 mod catalog;
 mod config;
+mod cursor;
+mod query;
+mod read;
 mod stream;
 #[cfg(test)]
 mod tests;
@@ -43,13 +46,8 @@ pub(crate) fn purpose() -> Purpose {
 pub struct PostgresSource {
     dialer: Dialer,
     /// The connections that read, at most `readers` of them.
-    #[expect(
-        dead_code,
-        reason = "Task 3's read of a partition takes its connection here"
-    )]
     readers: Pool,
     /// The most rows a batch holds.
-    #[expect(dead_code, reason = "Task 3's read cuts its batches at it")]
     batch_rows: NonZeroU32,
     streams: Vec<QueriedTable>,
 }

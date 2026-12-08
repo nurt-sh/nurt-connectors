@@ -111,7 +111,8 @@ async fn copy_out(
         read,
         BatchLimits {
             rows,
-            bytes: usize::MAX,
+            aim: usize::MAX,
+            row_bytes: usize::MAX,
         },
         Vec::new(),
     );

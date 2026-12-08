@@ -16,9 +16,19 @@ use nurt_connector::{
 use proptest::prelude::*;
 
 use super::builder::Builder;
-use super::{BatchLimits, Column, Decoder};
+use super::{BatchLimits, Column, Decoder, addressable};
 use crate::types::{COPY_HEADER, COPY_TRAILER, ROW_BYTES, numeric_to_sql};
 use crate::types::{CatalogColumn, Native, Special, Tree, encode, reading};
+
+/// What a batch holds at most: `rows` rows, ended before its values pass `bytes`, of which a row
+/// may take as many.
+fn limits(rows: usize, bytes: usize) -> BatchLimits {
+    BatchLimits {
+        rows,
+        aim: bytes,
+        row_bytes: bytes,
+    }
+}
 
 fn numeric(precision: u8, scale: u8) -> Native {
     Native::Numeric { precision, scale }
@@ -75,14 +85,7 @@ fn plain(schema: &SchemaRef, natives: &[Native]) -> Vec<Column> {
 /// A decoder of `natives` into batches of `schema` of at most `rows` rows, as the read-back makes
 /// one: refusing no special value, naming no key, and bound by no limit but Arrow's.
 fn plain_decoder(schema: &SchemaRef, natives: &[Native], rows: usize) -> Decoder {
-    Decoder::new(
-        plain(schema, natives),
-        BatchLimits {
-            rows,
-            bytes: usize::MAX,
-        },
-        Vec::new(),
-    )
+    Decoder::new(plain(schema, natives), limits(rows, usize::MAX), Vec::new())
 }
 
 /// What a decoder of `columns` into `schema` makes of `data`, pushed whole.
@@ -404,6 +407,53 @@ fn a_batch_holds_at_most_its_rows() {
     assert_eq!(decoder.finish().expect("data"), None);
 }
 
+/// A keyless table read with every column left out still has rows: each a tuple of no field,
+/// which a batch of no column counts.
+#[test]
+fn rows_of_no_column_decode_to_batches_of_their_count() {
+    let data = stream(&[vec![], vec![], vec![]]);
+    let mut decoder = plain_decoder(&schema(Vec::new()), &[], 2);
+    let first = decoder
+        .push(Bytes::from(data))
+        .expect("data")
+        .expect("a batch");
+    assert_eq!((first.num_rows(), first.num_columns()), (2, 0));
+    assert!(decoder.push(Bytes::new()).expect("data").is_none());
+    let last = decoder.finish().expect("data").expect("a batch");
+    assert_eq!((last.num_rows(), last.num_columns()), (1, 0));
+}
+
+/// What a batch's values take is bound by what an Arrow array of text or bytes addresses with its
+/// 32-bit offsets, whatever bytes a decoder is given: a test of the bound itself would need a
+/// value of about 1 GiB.
+#[test]
+fn a_batch_holds_no_more_bytes_than_its_offsets_address() {
+    let offsets = usize::try_from(i32::MAX).expect("a 32-bit offset fits a usize");
+    assert_eq!(addressable(usize::MAX), offsets);
+    assert_eq!(addressable(offsets + 1), offsets);
+    assert_eq!(addressable(offsets), offsets);
+    assert_eq!(addressable(64 << 20), 64 << 20);
+    let decoder = plain_decoder(&bigints(), &[Native::BigInt], 2);
+    assert_eq!(
+        decoder.limits,
+        BatchLimits {
+            rows: 2,
+            aim: offsets,
+            row_bytes: offsets
+        }
+    );
+    let decoder = Decoder::new(
+        Vec::new(),
+        BatchLimits {
+            rows: 2,
+            aim: 5,
+            row_bytes: usize::MAX,
+        },
+        Vec::new(),
+    );
+    assert_eq!((decoder.limits.aim, decoder.limits.row_bytes), (5, offsets));
+}
+
 #[test]
 fn batches_of_no_rows_are_refused() {
     let mut decoder = plain_decoder(&bigints(), &[Native::BigInt], 0);
@@ -617,10 +667,7 @@ fn a_field_of_another_arrow_type_than_its_type_s_is_a_bug() {
 #[should_panic(expected = "a key's fields are read as text")]
 fn a_key_of_another_type_than_text_is_a_bug() {
     let columns = plain(&bigints(), &[Native::BigInt]);
-    let limits = BatchLimits {
-        rows: 1_000,
-        bytes: usize::MAX,
-    };
+    let limits = limits(1_000, usize::MAX);
     Decoder::new(columns, limits, vec![0]);
 }
 
@@ -629,10 +676,7 @@ fn a_key_of_another_type_than_text_is_a_bug() {
 #[should_panic(expected = "a key's fields are read as text")]
 fn a_key_out_of_the_row_is_a_bug() {
     let columns = plain(&bigints(), &[Native::BigInt]);
-    let limits = BatchLimits {
-        rows: 1_000,
-        bytes: usize::MAX,
-    };
+    let limits = limits(1_000, usize::MAX);
     Decoder::new(columns, limits, vec![1]);
 }
 
@@ -641,10 +685,7 @@ fn a_key_out_of_the_row_is_a_bug() {
 fn at_length(native: Native, data_type: DataType, length: i32) -> Option<ConnectorError> {
     let mut decoder = Decoder::new(
         keyed(native, data_type, None),
-        BatchLimits {
-            rows: 1_000,
-            bytes: usize::MAX,
-        },
+        limits(1_000, usize::MAX),
         vec![0],
     );
     let mut data = COPY_HEADER.to_vec();
@@ -734,10 +775,7 @@ fn a_value_of_text_or_bytes_past_1_gib_is_refused_at_its_length() {
 fn a_value_postgres_does_not_write_is_refused_naming_its_column() {
     // Text that is not UTF-8, as a database of `SQL_ASCII` holds, after a key.
     let columns = keyed(Native::Text, DataType::Utf8, None);
-    let limits = BatchLimits {
-        rows: 1_000,
-        bytes: usize::MAX,
-    };
+    let limits = limits(1_000, usize::MAX);
     let mut decoder = Decoder::new(columns, limits, vec![0]);
     let data = stream(&[vec![Some(b"7".to_vec()), Some(vec![0xff, 0xfe])]]);
     let error = decoder.push(Bytes::from(data)).expect_err("not UTF-8");
@@ -901,7 +939,7 @@ fn bounded(
         native,
         special: None,
     };
-    Decoder::new(vec![column], BatchLimits { rows: 1_000, bytes }, Vec::new())
+    Decoder::new(vec![column], limits(1_000, bytes), Vec::new())
 }
 
 #[test]
@@ -946,6 +984,47 @@ fn a_batch_ends_before_its_values_pass_its_bytes() {
         assert_eq!(error.kind(), ConnectorErrorKind::Data, "{native}");
         assert_eq!(error.code(), Some(LIMIT_EXCEEDED), "{native}");
     }
+}
+
+/// A batch ends before the row that would take its values past its aim, and a row alone may
+/// take more than the aim, as many bytes as a row may: such a row is a batch of its own.
+#[test]
+fn a_batch_ends_at_its_aim_and_a_row_alone_may_pass_it() {
+    // A value of five bytes takes nine with its offset, and one of thirty, thirty-four.
+    let rows: [&[u8]; 5] = [b"aaaaa", b"bbbbb", b"ccccc", &[b'x'; 30], b"ddddd"];
+    let limits = BatchLimits {
+        rows: 1_000,
+        aim: 20,
+        row_bytes: 40,
+    };
+    let column = Column {
+        field: Field::new("v", DataType::Utf8, true),
+        native: Native::Text,
+        special: None,
+    };
+    let mut decoder = Decoder::new(vec![column.clone()], limits, Vec::new());
+    let mut batches = Vec::new();
+    let mut answered = decoder
+        .push(Bytes::from(single_field(&rows)))
+        .expect("data");
+    while let Some(batch) = answered {
+        batches.push(batch.num_rows());
+        answered = decoder.push(Bytes::new()).expect("data");
+    }
+    batches.push(
+        decoder
+            .finish()
+            .expect("data")
+            .expect("the last")
+            .num_rows(),
+    );
+    assert_eq!(batches, [2, 1, 1, 1]);
+    // A row past the bytes a row may take is refused, however large the aim.
+    let mut decoder = Decoder::new(vec![column], limits, Vec::new());
+    let error = decoder
+        .push(Bytes::from(single_field(&[&[b'x'; 37]])))
+        .expect_err("a row past its bytes");
+    past(&error, "column \"v\" of a row: ", 40, 41);
 }
 
 #[test]
@@ -1001,11 +1080,7 @@ fn every_column_of_a_row_counts_toward_a_batch() {
     let row = vec![Some(0_i64.to_be_bytes().to_vec()), Some(b"abc".to_vec())];
     let data = stream(&[row.clone(), row.clone(), row]);
     for (bytes, first) in [(30, 2), (29, 1), (45, 3)] {
-        let mut decoder = Decoder::new(
-            columns.clone(),
-            BatchLimits { rows: 1_000, bytes },
-            Vec::new(),
-        );
+        let mut decoder = Decoder::new(columns.clone(), limits(1_000, bytes), Vec::new());
         let answered = decoder.push(Bytes::from(data.clone())).expect("data");
         let rows = match answered {
             Some(batch) => batch.num_rows(),
@@ -1014,14 +1089,7 @@ fn every_column_of_a_row_counts_toward_a_batch() {
         assert_eq!(rows, first, "a batch of {bytes} bytes");
     }
     // A row of fifteen bytes is not one of fourteen: its bigint, of eight, takes the most.
-    let mut decoder = Decoder::new(
-        columns,
-        BatchLimits {
-            rows: 1_000,
-            bytes: 14,
-        },
-        Vec::new(),
-    );
+    let mut decoder = Decoder::new(columns, limits(1_000, 14), Vec::new());
     let error = decoder.push(Bytes::from(data)).expect_err("a row too long");
     past(&error, "column \"n\" of a row: ", 14, 15);
 }
@@ -1038,10 +1106,7 @@ fn a_row_too_long_is_refused_naming_its_largest_value() {
     // Each value takes its bytes and the four of its offset.
     let cases = [(40, 30, "a", 78), (20, 50, "b", 78), (30, 30, "a", 68)];
     for (first, second, blamed, actual) in cases {
-        let limits = BatchLimits {
-            rows: 1_000,
-            bytes: 64,
-        };
+        let limits = limits(1_000, 64);
         let mut decoder = Decoder::new(vec![text("a"), text("b")], limits, Vec::new());
         let tuple = vec![Some(vec![b'x'; first]), Some(vec![b'y'; second])];
         let error = decoder
@@ -1121,14 +1186,7 @@ fn read_row(
     key: &str,
     value: &[u8],
 ) -> nurt_connector::Result<Option<RecordBatch>> {
-    let mut decoder = Decoder::new(
-        columns,
-        BatchLimits {
-            rows: 1_000,
-            bytes: usize::MAX,
-        },
-        vec![0],
-    );
+    let mut decoder = Decoder::new(columns, limits(1_000, usize::MAX), vec![0]);
     let data = stream(&[vec![Some(key.as_bytes().to_vec()), Some(value.to_vec())]]);
     if let Some(batch) = decoder.push(Bytes::from(data))? {
         panic!("a batch of {} rows filled early", batch.num_rows());
@@ -1331,14 +1389,7 @@ fn uuid_and_json_columns_carry_their_extension_names() {
         };
         read.push(reading(&column, false).column());
     }
-    let mut decoder = Decoder::new(
-        read,
-        BatchLimits {
-            rows: 1_000,
-            bytes: usize::MAX,
-        },
-        Vec::new(),
-    );
+    let mut decoder = Decoder::new(read, limits(1_000, usize::MAX), Vec::new());
     let nulls = vec![None; columns.len()];
     assert!(
         decoder
@@ -1364,14 +1415,7 @@ fn a_value_larger_than_the_frame_is_refused_naming_its_column() {
     data.extend(1_i32.to_be_bytes());
     data.push(b'7');
     data.extend(i32::try_from(5 * MIB).expect("a length").to_be_bytes());
-    let mut decoder = Decoder::new(
-        columns(),
-        BatchLimits {
-            rows: 1_000,
-            bytes: 4 * MIB,
-        },
-        vec![0],
-    );
+    let mut decoder = Decoder::new(columns(), limits(1_000, 4 * MIB), vec![0]);
     let error = decoder
         .push(Bytes::from(data))
         .expect_err("a value past the frame");
@@ -1387,14 +1431,7 @@ fn a_value_larger_than_the_frame_is_refused_naming_its_column() {
     // A row of the frame to the byte is read whole: the key's byte and offset, and the value's
     // offset, take nine bytes of it.
     let value = vec![b'a'; 4 * MIB - 9];
-    let mut decoder = Decoder::new(
-        columns(),
-        BatchLimits {
-            rows: 1_000,
-            bytes: 4 * MIB,
-        },
-        vec![0],
-    );
+    let mut decoder = Decoder::new(columns(), limits(1_000, 4 * MIB), vec![0]);
     let data = stream(&[vec![Some(b"7".to_vec()), Some(value.clone())]]);
     assert!(decoder.push(Bytes::from(data)).expect("a row").is_none());
     let batch = decoder.finish().expect("data").expect("a row");
@@ -1418,10 +1455,7 @@ fn a_refused_row_is_named_by_its_key() {
         };
         Decoder::new(
             vec![text("a"), text("b"), date],
-            BatchLimits {
-                rows: 1_000,
-                bytes: usize::MAX,
-            },
+            limits(1_000, usize::MAX),
             key,
         )
     };
@@ -1474,14 +1508,7 @@ fn a_row_refused_at_a_length_is_named_by_the_key_before_it() {
             special: None,
         },
     ];
-    let mut decoder = Decoder::new(
-        columns,
-        BatchLimits {
-            rows: 1_000,
-            bytes: 64,
-        },
-        vec![0, 2],
-    );
+    let mut decoder = Decoder::new(columns, limits(1_000, 64), vec![0, 2]);
     let tuple = vec![
         Some(b"x".to_vec()),
         Some(vec![b'v'; 100]),

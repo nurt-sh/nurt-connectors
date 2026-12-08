@@ -27,7 +27,7 @@ use super::{PostgresSourceConfig, TableConfig};
 use crate::connect::{PERMISSION_DENIED, SCHEMA_MISSING, failed, quoted};
 use crate::types::{CatalogColumn, Reading, Tree, reading};
 use relations::{LeftOut, Relation};
-pub(crate) use standing::holds;
+pub(crate) use standing::{holds, standing};
 
 /// The code of a table the configuration's `tables` names that discovery did not find.
 pub(crate) const TABLE_MISSING: &str = "table_missing";
@@ -82,13 +82,6 @@ impl Table {
     /// A table's rows are its own then, and honour its key, while each table that inherits from it
     /// is a stream of its own. A partitioned table is read whole, its partitions with it, and a
     /// view or a materialized view has nothing that inherits from it.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Task 3's read selects from the table as this says"
-        )
-    )]
     pub(crate) fn only(&self) -> bool {
         self.kind == TableKind::Table
     }
@@ -461,7 +454,7 @@ fn vanished(named: &str) -> ConnectorError {
 ///
 /// The source reads each table as it was then, whatever attempt reads it, so it is a `Config`
 /// error: the source must be connected again, as a new run of its pipeline does.
-fn changed(named: &str, why: &str) -> ConnectorError {
+pub(super) fn changed(named: &str, why: &str) -> ConnectorError {
     ConnectorError::config(format!(
         "the table {named} changed since the source connected: {why}; connect the source again, \
          as a new run of its pipeline does, to read it as it stands"

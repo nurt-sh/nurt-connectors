@@ -18,10 +18,26 @@ use crate::connect::{failed, quoted};
 use crate::types::CatalogColumn;
 
 /// Refuses what of `held`, the tables a source found as it connected, no longer stands as it found
-/// it, or a read could no longer read whole: one the role may no longer read, as
-/// `permission_denied`, naming the grant, and one that is gone or changed, or a view the server
-/// no longer runs, as `stream_changed`.
+/// it, or a read could no longer read whole, as [`standing`] finds it.
 pub(crate) async fn holds(tx: &Transaction<'_>, held: &[&Table]) -> Result<()> {
+    match standing(tx, held).await? {
+        Some(refusal) => Err(refusal),
+        None => Ok(()),
+    }
+}
+
+/// The refusal of the first of `held`, the tables a source found as it connected, that no longer
+/// stands as it found it, or a read could no longer read whole, in words that name it: one the
+/// role may no longer read, as `permission_denied`, naming the grant, and one that is gone or
+/// changed, or a view the server no longer runs, as `stream_changed`, or the server's refusal to
+/// run the view; none where each stands.
+///
+/// An error is a failure to read the catalog, which names no table: its caller names what it
+/// was reading.
+pub(crate) async fn standing(
+    tx: &Transaction<'_>,
+    held: &[&Table],
+) -> Result<Option<ConnectorError>> {
     let oids: Vec<u32> = held.iter().map(|table| table.oid).collect();
     let rows = tx
         .query(queries::STANDING, &[&oids])
@@ -30,18 +46,23 @@ pub(crate) async fn holds(tx: &Transaction<'_>, held: &[&Table]) -> Result<()> {
     for (table, row) in held.iter().zip(&rows) {
         let named = named(&table.schema, &table.name);
         if !row.get::<_, bool>(9) {
-            return Err(changed(&named, "it is gone"));
+            return Ok(Some(changed(&named, "it is gone")));
         }
         let mut relation = relations::relation(row)?;
         if relation.schema != table.schema || relation.name != table.name {
-            return Err(changed(&named, "it was renamed"));
+            return Ok(Some(changed(&named, "it was renamed")));
         }
         if relation.left_out.is_none() && relation.kind == TableKind::View {
-            let refusal = relations::refused(tx, &relation.schema, &relation.name).await?;
-            relation.left_out = refusal.map(|refusal| LeftOut::View(refusal.why));
+            // The probe's errors name the view.
+            match relations::refused(tx, &relation.schema, &relation.name).await {
+                Ok(refusal) => {
+                    relation.left_out = refusal.map(|refusal| LeftOut::View(refusal.why));
+                }
+                Err(error) => return Ok(Some(error)),
+            }
         }
         if let Some(left_out) = relation.left_out {
-            return Err(refused(table, &left_out));
+            return Ok(Some(refused(table, &left_out)));
         }
     }
     let mut by_table: BTreeMap<u32, Vec<Attribute>> = BTreeMap::new();
@@ -50,9 +71,11 @@ pub(crate) async fn holds(tx: &Transaction<'_>, held: &[&Table]) -> Result<()> {
     }
     for table in held {
         let now = by_table.remove(&table.oid).unwrap_or_default();
-        unchanged(table, &now)?;
+        if let Err(refusal) = unchanged(table, &now) {
+            return Ok(Some(refusal));
+        }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Refuses `table` where `now`, its columns as they stand, no longer holds a column the source

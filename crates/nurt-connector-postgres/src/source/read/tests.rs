@@ -1,0 +1,122 @@
+//! What a read's batches hold, from the source's settings and the limits of whoever takes them,
+//! when a read asks which relation its table's name finds, and when its `COPY` says the table is
+//! gone.
+
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
+use nurt_connector::arrow_array::{RecordBatch, RecordBatchOptions};
+use nurt_connector::arrow_schema::Schema;
+use nurt_connector::{Limits, StreamName};
+use tokio_postgres::error::SqlState;
+
+use super::{batch_limits, gone, nothing};
+use crate::source::catalog::{Table, TableKind};
+use crate::types::BatchLimits;
+
+fn rows(rows: u32) -> NonZeroU32 {
+    NonZeroU32::new(rows).expect("rows")
+}
+
+/// A batch is ended at half a frame of values, so the SDK takes a full one whole rather than
+/// cutting it and copying its pieces; a row may take a frame less what a frame keeps beside its
+/// values, so the SDK takes every row the read does.
+#[test]
+fn a_batch_aims_at_half_a_frame_and_a_row_may_take_a_frame_less_what_it_keeps_beside() {
+    let limits = batch_limits(rows(65_536), &Limits::default(), 10);
+    assert_eq!(
+        limits,
+        BatchLimits {
+            rows: 65_536,
+            aim: 32 << 20,
+            row_bytes: (64 << 20) - (64 << 10) - 10 * 128,
+        }
+    );
+    let small = Limits {
+        frame_bytes: 4 << 20,
+        ..Limits::default()
+    };
+    let limits = batch_limits(rows(65_536), &small, 3);
+    assert_eq!(
+        (limits.aim, limits.row_bytes),
+        (2 << 20, (4 << 20) - (64 << 10) - 3 * 128)
+    );
+    // A frame smaller than what it keeps beside a row holds no row.
+    let tiny = Limits {
+        frame_bytes: 1 << 10,
+        ..Limits::default()
+    };
+    assert_eq!(batch_limits(rows(1), &tiny, 1).row_bytes, 0);
+}
+
+/// A batch holds no more rows than the source's `batch_rows`, the rows a batch of whoever takes it
+/// holds, or the rows whose values a batch of theirs holds, a value a column; the SDK refuses a
+/// batch of more rows, and cuts and copies one of more values.
+#[test]
+fn a_batch_holds_no_more_rows_than_its_taker_takes_or_its_values_allow() {
+    let peer = Limits {
+        batch_rows: 1_024,
+        ..Limits::default()
+    };
+    assert_eq!(batch_limits(rows(65_536), &peer, 2).rows, 1_024);
+    assert_eq!(batch_limits(rows(1_000), &peer, 2).rows, 1_000);
+    let values = Limits {
+        batch_values: 1 << 20,
+        ..Limits::default()
+    };
+    assert_eq!(batch_limits(rows(65_536), &values, 100).rows, 10_485);
+    assert_eq!(batch_limits(rows(65_536), &values, 16).rows, 65_536);
+    // Rows of no column hold no value.
+    let few = Limits {
+        batch_values: 100,
+        ..Limits::default()
+    };
+    assert_eq!(batch_limits(rows(65_536), &few, 0).rows, 65_536);
+    assert_eq!(batch_limits(rows(65_536), &few, 1).rows, 100);
+}
+
+/// A read asks which relation its table's name finds only where it read no row: none pushed, and
+/// none left for the last batch.
+#[test]
+fn a_read_of_no_row_is_one_that_pushed_none_and_holds_none() {
+    let row = RecordBatch::try_new_with_options(
+        Arc::new(Schema::empty()),
+        Vec::new(),
+        &RecordBatchOptions::new().with_row_count(Some(1)),
+    )
+    .expect("a batch of a row");
+    assert!(nothing(false, None));
+    assert!(!nothing(true, None));
+    assert!(!nothing(false, Some(&row)));
+    assert!(!nothing(true, Some(&row)));
+}
+
+/// The relation `public`.`r` of `kind`, of no column.
+fn relation(kind: TableKind) -> Table {
+    Table {
+        schema: "public".to_owned(),
+        name: "r".to_owned(),
+        oid: 1,
+        stream: StreamName::with_namespace("public", "r").unwrap(),
+        kind,
+        columns: Vec::new(),
+        key: Vec::new(),
+        cursor: None,
+    }
+}
+
+/// A read's `COPY` that finds no relation by its name as it starts says the relation is gone only
+/// of one no lock holds, a materialized view; any other refusal is the server's own.
+#[test]
+fn a_copy_that_finds_no_relation_says_it_is_gone_of_one_no_lock_holds() {
+    let view = relation(TableKind::Materialized);
+    assert!(gone(&view, Some(&SqlState::UNDEFINED_TABLE)));
+    assert!(!gone(&view, Some(&SqlState::UNDEFINED_COLUMN)));
+    assert!(!gone(&view, None));
+    for kind in [TableKind::Table, TableKind::Partitioned, TableKind::View] {
+        assert!(
+            !gone(&relation(kind), Some(&SqlState::UNDEFINED_TABLE)),
+            "{kind:?}"
+        );
+    }
+}

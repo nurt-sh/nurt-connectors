@@ -1,0 +1,74 @@
+//! Where a read stands: its cursor's form, and the cursors a read of a part takes.
+
+use nurt_connector::{ConnectorErrorKind, Cursor, StreamName};
+
+use super::{CURSOR_INVALID, Position};
+use crate::source::catalog::{Table, TableKind};
+use crate::source::query::Part;
+
+/// A table `t` of `public` with no column, which the cursor's checks read only the name of.
+fn table() -> Table {
+    Table {
+        schema: "public".to_owned(),
+        name: "t".to_owned(),
+        oid: 1,
+        stream: StreamName::with_namespace("public", "t").unwrap(),
+        kind: TableKind::Table,
+        columns: Vec::new(),
+        key: Vec::new(),
+        cursor: None,
+    }
+}
+
+/// A cursor is stored with the state of a pipeline, so its form is held here: a change to it
+/// moves the stream's cursor version.
+#[test]
+fn a_position_is_written_as_its_kind_and_its_texts() {
+    let written = |position: &Position| {
+        let cursor = Cursor::encode(1, position).unwrap();
+        String::from_utf8(cursor.bytes().to_vec()).unwrap()
+    };
+    assert_eq!(Position::default(), Position::Start);
+    assert_eq!(written(&Position::Start), r#""start""#);
+    assert_eq!(
+        written(&Position::Key(vec!["7".to_owned(), "a\"b".to_owned()])),
+        r#"{"key":["7","a\"b"]}"#
+    );
+    assert_eq!(
+        written(&Position::Value("1.50".to_owned())),
+        r#"{"value":"1.50"}"#
+    );
+    for position in [
+        Position::Start,
+        Position::Key(vec!["7".to_owned()]),
+        Position::Value("x".to_owned()),
+    ] {
+        let cursor = Cursor::encode(1, &position).unwrap();
+        assert_eq!(cursor.decode::<Position>(1).unwrap(), position);
+    }
+}
+
+/// A whole read starts at the start, and nowhere else: a cursor past a key or a value is no
+/// cursor a read of it sends, refused before anything is pushed, and naming no value.
+#[test]
+fn a_whole_read_starts_only_at_the_start() {
+    let table = table();
+    Position::Start
+        .starts(&table, &Part::Whole)
+        .expect("the start");
+    for position in [
+        Position::Key(vec!["7".to_owned()]),
+        Position::Key(Vec::new()),
+        Position::Value("secret-7f".to_owned()),
+    ] {
+        let error = position
+            .starts(&table, &Part::Whole)
+            .expect_err("a cursor no whole read sends");
+        assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
+        assert_eq!(error.code(), Some(CURSOR_INVALID), "{error}");
+        let message = error.to_string();
+        assert!(message.contains("\"public\".\"t\""), "{message}");
+        assert!(!message.contains("secret-7f"), "{message}");
+        assert!(!message.contains('7'), "{message}");
+    }
+}

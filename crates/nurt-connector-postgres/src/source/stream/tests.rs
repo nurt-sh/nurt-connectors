@@ -36,15 +36,18 @@ fn table(names: &[&str], key: Vec<usize>, cursor: Option<usize>) -> Table {
     }
 }
 
+/// A stream declares its key in the key's own order, and a full read alone, a cursor or none:
+/// no read yet reads past a cursor value, so an incremental run, which would read a table whole
+/// once and record its one partition done, never reading it again, is refused as its run starts.
 #[test]
-fn a_key_is_declared_in_its_own_order_and_a_cursor_reads_incrementally() {
+fn a_key_is_declared_in_its_own_order_and_every_table_is_read_in_full_alone() {
     let stream = QueriedTable::new(table(&["a", "b", "c"], vec![2, 0], Some(1))).unwrap();
     let spec = <QueriedTable as ReadStream<PostgresSource>>::spec(&stream);
     assert_eq!(
         spec.primary_key(),
         Some([ColumnPath::from("c"), ColumnPath::from("a")].as_slice())
     );
-    assert_eq!(spec.read_modes(), [ReadMode::Full, ReadMode::Incremental]);
+    assert_eq!(spec.read_modes(), [ReadMode::Full]);
     assert_eq!(stream.table().columns.len(), 3);
     let keyless = QueriedTable::new(table(&["a"], Vec::new(), None)).unwrap();
     let spec = <QueriedTable as ReadStream<PostgresSource>>::spec(&keyless);

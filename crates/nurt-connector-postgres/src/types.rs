@@ -8,13 +8,6 @@
 //! reads, once [`storable`] found every value one its column stores, and [`Decoder`] reads the
 //! tuples Postgres writes back into batches.
 
-#[cfg_attr(
-    not(any(test, feature = "certify", feature = "fuzzing")),
-    expect(
-        dead_code,
-        reason = "the read-back, behind `certify`, and the fuzz targets decode; Task 3's read too"
-    )
-)]
 mod decode;
 mod encode;
 mod numeric;
@@ -29,22 +22,12 @@ use nurt_connector::{DecimalType, LogicalType, TimeUnit};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-#[cfg_attr(
-    not(any(test, feature = "certify", feature = "fuzzing")),
-    expect(
-        unused_imports,
-        reason = "the read-back, behind `certify`, and the fuzz targets decode; Task 3's read too"
-    )
-)]
 pub(crate) use decode::{BatchLimits, Column, Decoder};
 pub(crate) use encode::{encode, storable};
 pub(crate) use numeric::{numeric_from_sql, numeric_to_sql};
-pub(crate) use read::{CatalogColumn, Reading, Tree, reading};
-#[cfg_attr(
-    not(test),
-    expect(unused_imports, reason = "Task 3's read selects each column by them")
-)]
-pub(crate) use read::{Selected, Special, selected};
+pub(crate) use read::{CatalogColumn, Reading, Tree, reading, selected};
+#[cfg(test)]
+pub(crate) use read::{Selected, Special};
 
 /// What binary `COPY` data starts with: its signature, no flags and no header extension.
 pub(crate) const COPY_HEADER: &[u8] = b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0";

@@ -1,7 +1,7 @@
 //! Reading any bytes as binary COPY data, cut at any points, for any columns, never panics,
 //! allocates within the input's own size (libFuzzer's `-malloc_limit_mb`, set by `just fuzz`) and
 //! answers only batches that are valid to the last byte of their buffers, whose values take no
-//! more bytes than a batch may hold.
+//! more bytes than a batch aims at, but a batch of one row, which takes no more than a row may.
 
 #![forbid(unsafe_code)]
 #![no_main]
@@ -35,15 +35,18 @@ const TYPES: [&str; 15] = [
 /// The bit of a column's byte that draws an array of its type.
 const ARRAY: u8 = 0x80;
 
-/// The most columns a table of the input has.
+/// The most columns a table of the input has; a table of none is one a read selects no column
+/// of, as a keyless table with every column excluded.
 const COLUMNS: u8 = 6;
 
 /// The most rows of a batch, and the most cuts of the stream.
 const ROWS: u8 = 32;
 const CUTS: u8 = 4;
 
-/// The most bytes a batch's values take, which the high bits of the byte of the rows draw: no
-/// limit but Arrow's where they are clear, and from a few bytes to more than an input holds.
+/// The most bytes a row's values take, which the high bits of the byte of the rows draw: no limit
+/// but Arrow's where they are clear, and from a few bytes to more than an input holds.
+///
+/// A batch is ended at half of them, as a read ends one at half a frame.
 const BYTES: [usize; 8] = [usize::MAX, 8, 24, 64, 256, 1024, 4096, 65_536];
 
 /// What the input holds before the stream: the rows and bytes of a batch, the columns, and where
@@ -77,12 +80,18 @@ fn column(draw: &mut Draw<'_>) -> Option<Column> {
 }
 
 /// Checks a batch as its buffers hold it, not as it claims to, and its values against the bytes
-/// a batch may hold.
+/// a batch aims at, or, a batch of one row, against those a row may take.
 fn check(batch: &RecordBatch, rows: usize, bytes: usize) {
     let held = bytes_held(batch);
+    let most = if batch.num_rows() == 1 {
+        bytes
+    } else {
+        bytes / 2
+    };
     assert!(
-        held <= bytes,
-        "a batch of {held} bytes of values, past {bytes}"
+        held <= most,
+        "a batch of {} rows and {held} bytes of values, past {most}",
+        batch.num_rows()
     );
     assert!(
         (1..=rows).contains(&batch.num_rows()),
@@ -119,7 +128,7 @@ fuzz_target!(|input: &[u8]| {
     };
     let rows = 1 + usize::from(sizes % ROWS);
     let bytes = BYTES[usize::from(sizes / ROWS)];
-    let Some(count) = draw.byte().map(|byte| 1 + byte % COLUMNS) else {
+    let Some(count) = draw.byte().map(|byte| byte % (COLUMNS + 1)) else {
         return;
     };
     let mut columns = Vec::new();
@@ -142,7 +151,7 @@ fuzz_target!(|input: &[u8]| {
     let stream = Bytes::copy_from_slice(draw.rest);
     let mut at: Vec<usize> = at.into_iter().map(|cut| cut % (stream.len() + 1)).collect();
     at.sort_unstable();
-    let mut decoder = Decoder::new(&columns, rows, bytes);
+    let mut decoder = Decoder::new(&columns, rows, bytes / 2, bytes);
     let mut from = 0;
     for to in at.into_iter().chain([stream.len()]) {
         if !push(&mut decoder, stream.slice(from..to), rows, bytes) {

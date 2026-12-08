@@ -37,7 +37,7 @@ fn a_column_of_any_type_reads_into_the_batch_made_for_it() {
         data.extend((-1_i32).to_be_bytes());
     }
     data.extend(COPY_TRAILER);
-    let mut decoder = Decoder::new(&columns, 10, usize::MAX);
+    let mut decoder = Decoder::new(&columns, 10, usize::MAX, usize::MAX);
     assert!(
         decoder
             .push(Bytes::from(data))
@@ -69,7 +69,7 @@ fn keyed(
         data.extend(field);
     }
     data.extend(COPY_TRAILER);
-    let mut decoder = Decoder::new(&columns, 10, bytes);
+    let mut decoder = Decoder::new(&columns, 10, bytes, bytes);
     assert!(decoder.push(Bytes::from(data))?.is_none());
     decoder.finish()
 }
@@ -163,7 +163,7 @@ fn the_bytes_a_batch_holds_are_counted_as_a_decoder_counts_them() {
         }
     }
     data.extend(COPY_TRAILER);
-    let mut decoder = Decoder::new(&columns, 10, usize::MAX);
+    let mut decoder = Decoder::new(&columns, 10, usize::MAX, usize::MAX);
     assert!(decoder.push(Bytes::from(data)).expect("data").is_none());
     let batch = decoder.finish().expect("data").expect("two rows");
     assert_eq!(batch.num_rows(), 2);

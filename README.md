@@ -14,7 +14,7 @@ changes both, `STYLE.md` and the documents' links to the engine in one commit.
 
 | Connector | Id and crate | Status | Guide | Example |
 |---|---|---|---|---|
-| Postgres | `sh.nurt.postgres`, `nurt-connector-postgres` | destination complete; source discovers tables, reads none yet | [docs/connectors/postgres](docs/connectors/postgres/README.md) | [postgres-load](examples/rust/postgres-load) |
+| Postgres | `sh.nurt.postgres`, `nurt-connector-postgres` | destination complete; source discovers tables and reads each whole | [docs/connectors/postgres](docs/connectors/postgres/README.md) | [postgres-load](examples/rust/postgres-load) |
 
 ## Documentation
 

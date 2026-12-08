@@ -2,13 +2,13 @@
 
 The user's guide of the Postgres connector: its id is `sh.nurt.postgres`, and its crate and the
 binary a host spawns or reaches are `nurt-connector-postgres`. It is a destination, which the
-binary serves. Its source discovers a database's tables as streams, and checks that they still
-stand as found; it reads none yet, and is reached as a library alone.
+binary serves. Its source discovers a database's tables as streams, checks that they still stand
+as found, and reads each whole; it is reached as a library alone.
 
 | Page | What it says |
 |---|---|
 | [The destination](destination.md) | Setting up the database and its role, with the exact grants; every configuration field; the tables it keeps; what each write mode makes; its errors, limits and placements |
-| [The source](source.md) | Setting up its role, with the exact grants; every configuration field; what it discovers as streams, what `check` verifies, and the discoveries it refuses |
+| [The source](source.md) | Setting up its role, with the exact grants; every configuration field; what it discovers as streams, what `check` verifies, and the discoveries it refuses; how it reads a table, and the reads it refuses |
 | [Types](types.md) | What each logical type lands as, the widenings it makes in place, and the values it refuses, with their codes; then what each Postgres type is read as, and the values a read refuses |
 
 To see it load, run the example [`postgres-load`](../../../examples/rust/postgres-load): the

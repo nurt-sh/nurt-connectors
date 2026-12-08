@@ -445,7 +445,7 @@ fn rendered_read_refusals() -> String {
             VALUE_UNREPRESENTABLE,
         ),
         (
-            "A row whose values take more bytes than a batch may hold",
+            "A row whose values take more bytes than a row may",
             LIMIT_EXCEEDED,
         ),
     ];

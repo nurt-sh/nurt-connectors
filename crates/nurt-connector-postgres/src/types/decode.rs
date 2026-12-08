@@ -5,11 +5,11 @@
 //! allocation: a field longer than 1 GiB, a value of a fixed width of another length or a numeric
 //! longer than its precision needs, a tuple of another number of fields than the table's, or a
 //! stream that ends inside a tuple is an `Internal` error. A value is refused at its length, before
-//! its bytes are waited for, so what the decoder holds is bounded by the bytes of a batch.
+//! its bytes are waited for, so what the decoder holds is bounded by the bytes of a batch and a row.
 //!
 //! A value Postgres writes that its column's Arrow type does not hold, a special value of the
 //! column's type, is a `Data` error, coded [`VALUE_UNREPRESENTABLE`], and so is a row whose values
-//! take more bytes than a batch may hold, coded [`LIMIT_EXCEEDED`](nurt_connector::LIMIT_EXCEEDED)
+//! take more bytes than a row may, coded [`LIMIT_EXCEEDED`](nurt_connector::LIMIT_EXCEEDED)
 //! with the limit: the SDK's codes of refused values. Each names its column and the row by its
 //! key, never the value.
 mod builder;
@@ -19,7 +19,7 @@ mod tests;
 use std::sync::Arc;
 
 use bytes::{Buf as _, Bytes, BytesMut};
-use nurt_connector::arrow_array::{ArrayRef, RecordBatch};
+use nurt_connector::arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use nurt_connector::arrow_schema::{Field, Schema, SchemaRef};
 use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::text;
@@ -48,20 +48,25 @@ pub(crate) struct Column {
     pub special: Option<Special>,
 }
 
-/// What a batch the decoder answers holds at most.
+/// What a batch the decoder answers holds, by its rows and by the bytes its values take: a value
+/// of text or bytes its bytes and the four of its offset, and any other value, or a null, the
+/// bytes of its Arrow type's slot, a boolean one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BatchLimits {
-    /// Its rows.
+    /// The most rows it holds.
     pub rows: usize,
-    /// The bytes its values take: a value of text or bytes its bytes and the four of its offset,
-    /// and any other value, or a null, the bytes of its Arrow type's slot, a boolean one.
-    pub bytes: usize,
+    /// The bytes it is ended at: a batch that holds a row ends before a row that would take its
+    /// values past them, so a row alone may take more.
+    pub aim: usize,
+    /// The most bytes one row's values take: a row past them is refused, a `Data` error coded
+    /// `limit_exceeded`.
+    pub row_bytes: usize,
 }
 
 /// Reads binary COPY data, with its header, into batches within its [`BatchLimits`].
 ///
 /// A batch is answered as soon as it fills, or as soon as the next row would take its values past
-/// the bytes a batch may hold; where a chunk holds rows past it, they wait, and
+/// the bytes it aims at; where a chunk holds rows past it, they wait, and
 /// [`push`](Self::push) answers the next batch of them when given an empty chunk. Pushing empty
 /// chunks until one answers none leaves only the last batch for [`finish`](Self::finish).
 ///
@@ -73,8 +78,8 @@ pub(crate) struct Decoder {
     specials: Vec<Option<Special>>,
     /// The fields that hold the row's key, as text, which name a refused row.
     key: Vec<usize>,
-    /// What a batch holds at most, its bytes never more than an Arrow array of text or bytes
-    /// counts with its 32-bit offsets.
+    /// What a batch holds, its bytes, and a row's, never more than an Arrow array of text or
+    /// bytes counts with its 32-bit offsets.
     limits: BatchLimits,
     /// The rows the builders hold.
     built: usize,
@@ -119,7 +124,6 @@ impl Decoder {
             }),
             "a key's fields are read as text: {key:?} of {columns:?}"
         );
-        let offsets = usize::try_from(i32::MAX).expect("a 32-bit offset fits a usize");
         let mut fields = Vec::with_capacity(columns.len());
         let mut builders = Vec::with_capacity(columns.len());
         let mut specials = Vec::with_capacity(columns.len());
@@ -140,7 +144,8 @@ impl Decoder {
             specials,
             key,
             limits: BatchLimits {
-                bytes: limits.bytes.min(offsets),
+                aim: addressable(limits.aim),
+                row_bytes: addressable(limits.row_bytes),
                 ..limits
             },
             built: 0,
@@ -198,8 +203,8 @@ impl Decoder {
                     self.stage = Stage::Ended;
                 }
                 Some(Tuple::Row { length, weight }) => {
-                    // A row alone takes no more than a batch holds, so the batch holds some.
-                    if self.held + weight > self.limits.bytes {
+                    // A row past the aim goes alone, in a batch of its own.
+                    if self.built > 0 && self.held + weight > self.limits.aim {
                         return self.batch().map(Some);
                     }
                     self.append(length)?;
@@ -222,7 +227,7 @@ impl Decoder {
 
     /// The tuple at the start of what is pending, once all of it is; an error where its field
     /// count is not the table's, a field's length is not one Postgres writes of its type, or its
-    /// values take more bytes than a batch holds, each told at the length that shows it, before
+    /// values take more bytes than a row may, each told at the length that shows it, before
     /// the bytes it counts are waited for.
     fn tuple(&self) -> Result<Option<Tuple>> {
         let Some(count) = self.pending.get(..2) else {
@@ -262,7 +267,7 @@ impl Decoder {
             if width > largest.0 {
                 largest = (width, index);
             }
-            if weight > self.limits.bytes {
+            if weight > self.limits.row_bytes {
                 return Err(self.too_long(largest.1, weight, at));
             }
             at += 4 + size.unwrap_or_default();
@@ -272,11 +277,11 @@ impl Decoder {
 
     /// The `Data` error refusing the row at the start of what is pending, whose values, field
     /// `index`'s the most, take `weight` bytes as far as the field whose length starts at `at`,
-    /// more than a batch holds: past the limit, named by that field and the row's key.
+    /// more than a row may: past the limit, named by that field and the row's key.
     fn too_long(&self, index: usize, weight: usize, at: usize) -> ConnectorError {
         let exceeded = LimitExceeded {
             name: ROW_BYTES,
-            limit: u64::try_from(self.limits.bytes).unwrap_or(u64::MAX),
+            limit: u64::try_from(self.limits.row_bytes).unwrap_or(u64::MAX),
             actual: u64::try_from(weight).unwrap_or(u64::MAX),
         };
         ConnectorError::exceeds(exceeded).context(place(
@@ -313,17 +318,28 @@ impl Decoder {
         Ok(())
     }
 
-    /// The rows built so far, as a batch of the schema.
+    /// The rows built so far, as a batch of the schema: of their count, which a schema of no
+    /// column keeps too.
     fn batch(&mut self) -> Result<RecordBatch> {
+        let rows = RecordBatchOptions::new().with_row_count(Some(self.built));
         self.built = 0;
         self.held = 0;
         let columns: Vec<ArrayRef> = self.builders.iter_mut().map(Builder::finish).collect();
-        RecordBatch::try_new(Arc::clone(&self.schema), columns).map_err(|error| {
-            ConnectorError::internal(format!(
-                "the rows read do not make a batch of the schema they are read in: {error}"
-            ))
-        })
+        RecordBatch::try_new_with_options(Arc::clone(&self.schema), columns, &rows).map_err(
+            |error| {
+                ConnectorError::internal(format!(
+                    "the rows read do not make a batch of the schema they are read in: {error}"
+                ))
+            },
+        )
     }
+}
+
+/// The most of `bytes` a batch's values may take: what an Arrow array of text or bytes addresses
+/// with its 32-bit offsets, whatever more a batch is given.
+fn addressable(bytes: usize) -> usize {
+    let offsets = usize::try_from(i32::MAX).expect("a 32-bit offset fits a usize");
+    bytes.min(offsets)
 }
 
 /// Column `index` of `schema`, of the row whose fields `tuple` starts with, named by the fields
