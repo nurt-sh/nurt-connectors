@@ -3,7 +3,7 @@
 
 mod server;
 
-use super::{MAX_RANGES, RANGE_BYTES, count, covered, parted, points, splits};
+use super::{Histogram, MAX_RANGES, RANGE_BYTES, count, covered, parted, points, splits, weighed};
 use crate::source::part::{BOUND_BYTES, Range};
 
 fn range(low: Option<&str>, high: Option<&str>) -> Range {
@@ -31,28 +31,131 @@ fn texts(bounds: &[&str]) -> Vec<String> {
     bounds.iter().map(|bound| (*bound).to_owned()).collect()
 }
 
+/// `bounds`, distinct in the column's order, as one histogram's: each bucket weighs alike, and its
+/// first bound ends none.
+fn evenly(bounds: &[String]) -> Vec<(String, u128)> {
+    bounds
+        .iter()
+        .enumerate()
+        .map(|(place, bound)| (bound.clone(), u128::from(place > 0)))
+        .collect()
+}
+
 /// A split takes as points the histogram's bounds that part it into as many ranges as it asks
 /// for, of about as many rows each, never its first or last, which hold its least and its most;
 /// fewer where the histogram holds fewer, and none it could not name in an id.
 #[test]
 fn a_split_takes_its_points_from_the_histogram_evenly() {
     let histogram = texts(&["0", "10", "20", "30", "40", "50", "60", "70", "80"]);
-    assert_eq!(points(&histogram, 1), Vec::<String>::new());
-    assert_eq!(points(&histogram, 2), texts(&["40"]));
-    assert_eq!(points(&histogram, 4), texts(&["20", "40", "60"]));
-    assert_eq!(points(&histogram, 3), texts(&["20", "50"]));
-    assert_eq!(points(&histogram, 8), histogram[1..8].to_vec());
-    assert_eq!(points(&histogram, 64), histogram[1..8].to_vec());
+    let even = evenly(&histogram);
+    assert_eq!(points(&even, 1), Vec::<String>::new());
+    assert_eq!(points(&even, 2), texts(&["40"]));
+    assert_eq!(points(&even, 4), texts(&["20", "40", "60"]));
+    assert_eq!(points(&even, 3), texts(&["20", "50"]));
+    assert_eq!(points(&even, 8), histogram[1..8].to_vec());
+    assert_eq!(points(&even, 64), histogram[1..8].to_vec());
     // Two bounds part nothing between them, and one or none, less.
-    assert_eq!(points(&texts(&["0", "1"]), 4), Vec::<String>::new());
-    assert_eq!(points(&texts(&["0"]), 4), Vec::<String>::new());
+    assert_eq!(
+        points(&evenly(&texts(&["0", "1"])), 4),
+        Vec::<String>::new()
+    );
+    assert_eq!(points(&evenly(&texts(&["0"])), 4), Vec::<String>::new());
     assert_eq!(points(&[], 4), Vec::<String>::new());
     // A point too long for an id, or empty, is left out, and its neighbours take its rows.
     let long = "x".repeat(BOUND_BYTES + 1);
-    let histogram = texts(&["0", "1", &long, "", "4", "5"]);
+    let histogram = evenly(&texts(&["0", "1", &long, "", "4", "5"]));
     assert_eq!(points(&histogram, 5), texts(&["1", "4"]));
     let fit = "x".repeat(BOUND_BYTES);
-    assert_eq!(points(&texts(&["0", &fit, "9"]), 2), texts(&[&fit]));
+    let histogram = evenly(&texts(&["0", &fit, "9"]));
+    assert_eq!(points(&histogram, 2), texts(&[&fit]));
+}
+
+/// What a bucket of a histogram of `bytes` bytes and `buckets` buckets weighs.
+fn bucket(bytes: u64, buckets: u64) -> u128 {
+    (u128::from(bytes) << 32) / u128::from(buckets)
+}
+
+/// Histograms of a partitioned table's leaves weigh each bucket by its leaf's bytes, shared among
+/// the leaf's buckets, at the bound that ends it; bounds equal by the column's order, from leaves
+/// whose keys overlap, are one, the first's text kept, which the weights of the buckets each ends
+/// add to; and a histogram's first bound ends none.
+#[test]
+fn leaves_weigh_each_bucket_by_their_bytes() {
+    let small = Histogram {
+        bounds: texts(&["0", "10", "20"]),
+        bytes: 1,
+    };
+    let large = Histogram {
+        bounds: texts(&["100", "110", "120", "130", "140"]),
+        bytes: 9,
+    };
+    let (s, l) = (bucket(1, 2), bucket(9, 4));
+    let weighed_out = weighed(&[small, large], &[1, 2, 3, 4, 5, 6, 7, 8]);
+    let expected: Vec<(String, u128)> = [
+        ("0", 0),
+        ("10", s),
+        ("20", s),
+        ("100", 0),
+        ("110", l),
+        ("120", l),
+        ("130", l),
+        ("140", l),
+    ]
+    .into_iter()
+    .map(|(bound, weight)| (bound.to_owned(), weight))
+    .collect();
+    assert_eq!(weighed_out, expected);
+    let overlapping = [
+        Histogram {
+            bounds: texts(&["0", "50", "100"]),
+            bytes: 1,
+        },
+        Histogram {
+            bounds: texts(&["0", "50.0", "100"]),
+            bytes: 3,
+        },
+        Histogram {
+            bounds: texts(&["70"]),
+            bytes: 5,
+        },
+    ];
+    let both = bucket(1, 2) + bucket(3, 2);
+    assert_eq!(
+        weighed(&overlapping, &[1, 2, 4, 1, 2, 4, 3]),
+        vec![
+            ("0".to_owned(), 0),
+            ("50".to_owned(), both),
+            ("70".to_owned(), 0),
+            ("100".to_owned(), both),
+        ]
+    );
+}
+
+/// A split by weighed bounds takes as points the last bounds whose weight below them does not pass
+/// each of as many equal shares of the whole as it asks ranges for, so a larger leaf takes more
+/// of the ranges.
+#[test]
+fn a_split_takes_its_points_at_equal_shares_of_the_weight() {
+    let small = Histogram {
+        bounds: texts(&["0", "10", "20"]),
+        bytes: 1,
+    };
+    let large = Histogram {
+        bounds: texts(&["100", "110", "120", "130", "140"]),
+        bytes: 9,
+    };
+    let weighed_out = weighed(&[small, large], &[1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(points(&weighed_out, 2), texts(&["110"]));
+    assert_eq!(
+        points(&weighed_out, 5),
+        texts(&["100", "110", "120", "130"])
+    );
+    // Weighed alike, the same bounds part it elsewhere.
+    let bounds: Vec<String> = weighed_out.into_iter().map(|(bound, _)| bound).collect();
+    assert_eq!(
+        points(&evenly(&bounds), 5),
+        texts(&["10", "20", "110", "120"])
+    );
 }
 
 /// A split asks Postgres to order a histogram's bounds only where it can part the table: into two

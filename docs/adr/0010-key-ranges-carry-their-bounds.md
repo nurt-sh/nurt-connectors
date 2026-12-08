@@ -25,7 +25,8 @@ And three of Postgres's:
 
 - `pg_stats` keeps a histogram of each column `ANALYZE` read, whose bounds part its values into
   buckets of about as many rows each; it moves each time a table is analysed, by autovacuum or by
-  hand;
+  hand. Autovacuum analyses each partition of a partitioned table, and never the partitioned table
+  itself, whose own histogram, of all its rows, only an `ANALYZE` of it keeps;
 - `COPY` takes no parameters: `COPY (SELECT … WHERE k > $1)` is refused as it is bound;
 - a statement can read a value of any type from its text only by naming the type, or through a
   type the statement already names. The table's own row type is one: `json_populate_record`
@@ -48,6 +49,11 @@ not tell it from an open end.
   them, never its first or last, ranked in Postgres by the column's own type, with one of each
   run of bounds equal by it. A table never analysed, one of less than two ranges' bytes, or one
   whose histogram parts nothing, is one partition, `whole`.
+- A partitioned table with no histogram of its own is split by its leaf partitions' histograms,
+  their bounds ranked together. Each bucket weighs its leaf's bytes, shared among the leaf's
+  buckets, and the points are the bounds where the weight below them reaches each of as many
+  equal shares of the whole as there are ranges. A leaf with no histogram weighs nothing: points
+  only balance the ranges, and the ranges cover the key whatever their points.
 - A plan from state names the ranges its ids carry, and covers each stretch of the key they leave
   out with one range of its own: before the first, between two that do not meet, after the last.
   Postgres ranks every bound, by the column's own type, so two ranges meet where the bound of one
@@ -123,4 +129,5 @@ it too. Its rows are as of its own snapshot, not one the table's ranges share.
   changes while the ranges are read may be read in both its ranges, or in neither.
 - A database of many large tables plans up to 32 ranges each, so an attempt reads at most 512
   such tables at once before the engine's 16,384 partitions refuse its plan, `plan_invalid`.
-- A table that `ANALYZE` never reached is read whole, by one connection, however large it is.
+- A table that `ANALYZE` never reached, or a partitioned table none of whose leaves it reached,
+  is read whole, by one connection, in its key's order, however large it is.

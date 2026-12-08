@@ -3,7 +3,8 @@
 //! id alone.
 //!
 //! A plan from empty state splits the table afresh, from `pg_stats`' histogram of the leading
-//! column, one range a [`RANGE_BYTES`] of the table's size. State is empty exactly where no
+//! column, or of a partitioned table's leaves where it keeps none of the table's own, one range a
+//! [`RANGE_BYTES`] of the table's size. State is empty exactly where no
 //! position of the stream's full read has landed. A plan from state that is not empty names the
 //! ranges its ids carry, and covers each stretch of the key they leave out with a range of its
 //! own: it never splits again from statistics, which may have moved since. Postgres orders every
@@ -42,19 +43,77 @@ fn count(size: u64) -> usize {
     ranges.clamp(1, MAX_RANGES)
 }
 
-/// The points that part `histogram`, its distinct bounds in the column's order, into `ranges`
-/// ranges of about as many of its rows each: at most `ranges - 1`, and as many as the histogram's
-/// buckets part it into, less one, where those are fewer.
+/// A histogram of the leading column of a table's key, as `pg_stats` keeps it: its bounds, each
+/// its text, in the column's order, and the bytes of the table whose rows it was drawn from.
+#[derive(Debug)]
+struct Histogram {
+    /// The histogram's bounds, which part the rows it was drawn from into buckets of about as
+    /// many rows each.
+    bounds: Vec<String>,
+    /// The bytes of its table, or of its leaf, as `pg_table_size` counts them.
+    bytes: u64,
+}
+
+/// What a bucket of each of `histograms` weighs beside another's, by the bytes of its histogram's
+/// table, scaled up, so that the buckets of one histogram weigh exactly alike.
+const SCALE: u32 = 32;
+
+/// The distinct bounds of `histograms`, in the column's order, each with what the buckets that
+/// end at it weigh: `ranks` places each histogram's bounds in turn in the column's order, and of
+/// bounds equal by it the first is kept.
 ///
-/// None is its first or last bound, which hold the least and the most of the rows it was drawn
-/// from, and none is a bound an id cannot hold beside any other, or an empty one: a point left out
-/// leaves its rows to its neighbours.
-fn points(histogram: &[String], ranges: usize) -> Vec<String> {
-    let buckets = histogram.len().saturating_sub(1);
-    let ranges = ranges.min(buckets);
+/// Each bucket of a histogram weighs alike, its bytes shared among its buckets, so a histogram of
+/// a larger table weighs more; its first bound ends none.
+fn weighed(histograms: &[Histogram], ranks: &[i64]) -> Vec<(String, u128)> {
+    let mut ranked: BTreeMap<i64, (String, u128)> = BTreeMap::new();
+    let mut ranks = ranks.iter();
+    for histogram in histograms {
+        let buckets = u64::try_from(histogram.bounds.len().saturating_sub(1)).unwrap_or(u64::MAX);
+        let weight = (u128::from(histogram.bytes) << SCALE)
+            .checked_div(u128::from(buckets))
+            .unwrap_or_default();
+        for (place, (bound, &rank)) in histogram.bounds.iter().zip(&mut ranks).enumerate() {
+            let entry = ranked.entry(rank).or_insert_with(|| (bound.clone(), 0));
+            if place > 0 {
+                entry.1 = entry.1.saturating_add(weight);
+            }
+        }
+    }
+    ranked.into_values().collect()
+}
+
+/// The points that part `bounds`, distinct bounds in the column's order each with what the rows
+/// between it and the bound before it weigh, into `ranges` ranges of about as much weight each:
+/// for each of the first `ranges - 1` of as many equal shares of the whole weight, the last bound
+/// the weight up to which does not pass that many shares, once.
+///
+/// None is the first or last bound, which hold the least and the most of the rows the bounds
+/// were drawn from, and none is a bound an id cannot hold beside any other, or an empty one: a
+/// point left out leaves its rows to its neighbours.
+fn points(bounds: &[(String, u128)], ranges: usize) -> Vec<String> {
+    let Some((first, _)) = bounds.split_first() else {
+        return Vec::new();
+    };
+    let shares = u128::try_from(ranges).unwrap_or(u128::MAX);
+    let whole = bounds
+        .iter()
+        .fold(0, |whole: u128, (_, weight)| whole.saturating_add(*weight));
     let mut points = Vec::with_capacity(ranges);
-    for place in 1..ranges {
-        let point = &histogram[place * buckets / ranges];
+    let (mut at, mut reached) = (0, first.1);
+    let mut taken = None;
+    for share in 1..shares {
+        let within = whole.saturating_mul(share);
+        while let Some((_, weight)) = bounds.get(at + 1)
+            && reached.saturating_add(*weight).saturating_mul(shares) <= within
+        {
+            at += 1;
+            reached = reached.saturating_add(*weight);
+        }
+        if at == 0 || at + 1 == bounds.len() || taken == Some(at) {
+            continue;
+        }
+        taken = Some(at);
+        let point = &bounds[at].0;
         if Range::fits(point) {
             points.push(point.clone());
         }
@@ -219,7 +278,8 @@ fn unplanned(table: &Table, id: &PartitionId) -> ConnectorError {
 /// What `pg_stats` holds of the column `$3` of the table `$1`.`$2`, the leading column of its key,
 /// and how large the table is: the bounds of the column's histogram, each its text, in the
 /// column's order; and the bytes of the table `$5`, as `pg_table_size` counts them, or of its
-/// partitions, where `$4` says it is partitioned and its statistics are of their rows.
+/// partitions, where `$4` says it is partitioned and its statistics are of their rows, which only
+/// an `ANALYZE` of the partitioned table itself keeps.
 const STATISTICS: &str = "\
     SELECT (SELECT s.histogram_bounds::pg_catalog.text::pg_catalog.text[] \
             FROM pg_catalog.pg_stats AS s \
@@ -232,13 +292,32 @@ const STATISTICS: &str = "\
             ELSE pg_catalog.pg_table_size($5::pg_catalog.oid::pg_catalog.regclass) END, 0) \
             ::pg_catalog.int8";
 
+/// What `pg_stats` holds of the column `$2` of each leaf partition of the partitioned table `$1`,
+/// the leading column of its key, that it keeps a histogram of, by the leaf's oid: the bounds of
+/// the histogram, each its text, in the column's order, and the bytes of the leaf, as
+/// `pg_table_size` counts them.
+///
+/// `pg_stats` shows the statistics of a leaf the role may select from alone.
+const LEAVES: &str = "\
+    SELECT s.histogram_bounds::pg_catalog.text::pg_catalog.text[], \
+        pg_catalog.pg_table_size(p.relid) \
+    FROM pg_catalog.pg_partition_tree($1::pg_catalog.oid::pg_catalog.regclass) AS p \
+    JOIN pg_catalog.pg_class AS c ON c.oid = p.relid \
+    JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace \
+    JOIN pg_catalog.pg_stats AS s ON s.schemaname = n.nspname AND s.tablename = c.relname \
+    WHERE p.isleaf AND s.attname = $2 AND NOT s.inherited AND s.histogram_bounds IS NOT NULL \
+    ORDER BY p.relid";
+
 /// The ranges a plan of `table` from empty state reads, in `tx`: from `pg_stats`' histogram of
 /// the leading column of its key, one range a [`RANGE_BYTES`] of its size, at most
 /// [`MAX_RANGES`]; none where the split is one range, as of a table never analysed, or whose
 /// histogram parts nothing.
 ///
-/// Postgres places the histogram's bounds in the column's order, and of bounds equal by it a split
-/// takes one. A failure is named by `subject`.
+/// A partitioned table whose own statistics hold no histogram, as none do until it is itself
+/// analysed, is split by the histograms of its leaves, each of its buckets weighing as much as
+/// its leaf's bytes give it, and a leaf with none left out: the points only balance the ranges,
+/// and the ranges cover the key whatever their points. Postgres places every bound in the
+/// column's order, and of bounds equal by it a split takes one. A failure is named by `subject`.
 pub(crate) async fn split(
     tx: &Transaction<'_>,
     table: &Table,
@@ -254,18 +333,40 @@ pub(crate) async fn split(
         .await
         .map_err(failed_on(subject, "reading the table's statistics"))?;
     let (histogram, size): (Option<Vec<String>>, i64) = (row.get(0), row.get(1));
-    let histogram = histogram.unwrap_or_default();
-    let ranges = count(u64::try_from(size).unwrap_or_default());
-    if !splits(ranges, histogram.len()) {
+    let bytes = u64::try_from(size).unwrap_or_default();
+    let histograms = match histogram {
+        Some(bounds) => vec![Histogram { bounds, bytes }],
+        None if inherited => leaves(tx, table, subject).await?,
+        None => Vec::new(),
+    };
+    let bounds: Vec<&str> = histograms
+        .iter()
+        .flat_map(|histogram| histogram.bounds.iter().map(String::as_str))
+        .collect();
+    let ranges = count(bytes);
+    if !splits(ranges, bounds.len()) {
         return Ok(Vec::new());
     }
-    let ranks = rank(tx, table, &histogram, subject).await?;
-    let mut distinct: BTreeMap<i64, String> = BTreeMap::new();
-    for (bound, rank) in histogram.into_iter().zip(ranks) {
-        distinct.entry(rank).or_insert(bound);
+    let ranks = rank(tx, table, &bounds, subject).await?;
+    Ok(parted(points(&weighed(&histograms, &ranks), ranges)))
+}
+
+/// The histograms `pg_stats` keeps of the leading column of the key of `table`, a partitioned
+/// table, in its leaves, each with its leaf's bytes, read in `tx`; a failure is named by
+/// `subject`.
+async fn leaves(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<Vec<Histogram>> {
+    let lead = &table.columns[table.key[0]].0.name;
+    let rows = tx
+        .query(LEAVES, &[&table.oid, lead])
+        .await
+        .map_err(failed_on(subject, "reading its partitions' statistics"))?;
+    let mut histograms = Vec::with_capacity(rows.len());
+    for row in rows {
+        let (bounds, size): (Vec<String>, i64) = (row.get(0), row.get(1));
+        let bytes = u64::try_from(size).unwrap_or_default();
+        histograms.push(Histogram { bounds, bytes });
     }
-    let sorted: Vec<String> = distinct.into_values().collect();
-    Ok(parted(points(&sorted, ranges)))
+    Ok(histograms)
 }
 
 /// The ranges a plan of `table` from state reads, in `tx`: `named`, the ranges its ids carry, and
@@ -279,9 +380,9 @@ pub(crate) async fn replanned(
     carried: Vec<Range>,
     subject: &str,
 ) -> Result<Vec<Range>> {
-    let mut bounds: Vec<String> = Vec::with_capacity(2 * carried.len());
+    let mut bounds: Vec<&str> = Vec::with_capacity(2 * carried.len());
     for range in &carried {
-        bounds.extend(range.low.iter().chain(&range.high).cloned());
+        bounds.extend(range.low.iter().chain(&range.high).map(String::as_str));
     }
     let refused = || {
         ConnectorError::data(format!(
@@ -294,7 +395,11 @@ pub(crate) async fn replanned(
     let ranks = rank(tx, table, &bounds, subject)
         .await
         .map_err(|error| query::refusing_values(error, refused))?;
-    let places: BTreeMap<String, i64> = bounds.into_iter().zip(ranks).collect();
+    let places: BTreeMap<String, i64> = bounds
+        .into_iter()
+        .map(ToOwned::to_owned)
+        .zip(ranks)
+        .collect();
     let rank = |bound: &str| places.get(bound).copied().unwrap_or_default();
     covered(carried, &rank).ok_or_else(refused)
 }
@@ -309,7 +414,7 @@ pub(crate) async fn replanned(
 async fn rank(
     tx: &Transaction<'_>,
     table: &Table,
-    bounds: &[String],
+    bounds: &[&str],
     subject: &str,
 ) -> Result<Vec<i64>> {
     let statement = format!(
@@ -318,8 +423,7 @@ async fn rank(
              pg_catalog.generate_subscripts(b.bounds, 1) AS s(place)",
         query::typed(table, table.key[0], 1)
     );
-    let texts: Vec<&str> = bounds.iter().map(String::as_str).collect();
-    let array = query::array(&texts);
+    let array = query::array(bounds);
     let rows = tx
         .query(&statement, &[&Text(&array)])
         .await

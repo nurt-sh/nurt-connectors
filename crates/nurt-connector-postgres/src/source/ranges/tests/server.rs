@@ -567,13 +567,12 @@ async fn bounds_are_ranked_in_their_column_s_order() {
     let tx = client.transaction().await.expect("a transaction");
     for (name, bounds, ranks) in RANKED {
         let table = texted(&found, name);
-        let bounds: Vec<String> = bounds.iter().map(|bound| (*bound).to_owned()).collect();
-        let ranked = rank(&tx, &table, &bounds, name).await.expect("ranks");
+        let ranked = rank(&tx, &table, bounds, name).await.expect("ranks");
         assert_eq!(ranked, ranks, "{name}");
     }
     // A bound its type does not read is the server's refusal of a value.
     let table = texted(&found, "r_domain");
-    let error = rank(&tx, &table, &["0".to_owned()], "r_domain")
+    let error = rank(&tx, &table, &["0"], "r_domain")
         .await
         .expect_err("a bound the domain refuses");
     assert_eq!(error.code(), Some("value_refused"), "{error}");
@@ -582,6 +581,9 @@ async fn bounds_are_ranked_in_their_column_s_order() {
 /// A split reads the histogram of the leading column of the key, its bounds in the column's
 /// order, and the table's bytes, its partitions' for a partitioned table: none of a table never
 /// analysed, and of one too small for two ranges.
+///
+/// A partitioned table whose leaves alone are analysed, as autovacuum analyses them and never it,
+/// is split by its leaves' histograms.
 #[tokio::test]
 async fn a_split_reads_the_histogram_and_the_size_of_the_table() {
     let Some(postgres) = Postgres::shared().await else {
@@ -605,7 +607,7 @@ async fn a_split_reads_the_histogram_and_the_size_of_the_table() {
         .await;
     database
         .execute(&format!(
-            "GRANT SELECT ON s_small, s_large, s_root TO \"{}\"",
+            "GRANT SELECT ON s_small, s_large, s_root, s_one, s_two TO \"{}\"",
             database.user
         ))
         .await;
@@ -617,6 +619,14 @@ async fn a_split_reads_the_histogram_and_the_size_of_the_table() {
         let ranges = split(&tx, &table, name).await.expect("a split");
         assert!(ranges.is_empty(), "{name} never analysed: {ranges:?}");
     }
+    database.execute("ANALYZE s_one, s_two").await;
+    let tx = client.transaction().await.expect("a transaction");
+    let ranges = split(&tx, &texted(&found, "s_root"), "s_root")
+        .await
+        .expect("a split");
+    assert!(ranges.len() >= 2, "s_root by its leaves: {ranges:?}");
+    in_order("s_root", &ranges);
+    drop(tx);
     database.execute("ANALYZE s_small, s_large, s_root").await;
     for (name, least) in [("s_small", 0), ("s_large", 2), ("s_root", 2)] {
         let tx = client.transaction().await.expect("a transaction");

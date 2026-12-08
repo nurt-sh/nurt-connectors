@@ -218,6 +218,43 @@ async fn a_large_table_splits_into_ranges_that_cover_every_row_once() {
     }
 }
 
+/// A partitioned table whose leaves alone are analysed, as autovacuum analyses them and never it,
+/// is planned in ranges by its leaves' histograms, which read every row once between them.
+#[tokio::test]
+async fn a_partitioned_table_whose_leaves_alone_are_analysed_splits_by_them() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    given(
+        &database,
+        "CREATE TABLE t (k bigint PRIMARY KEY, n bigint NOT NULL, pad text) \
+             PARTITION BY RANGE (k); \
+         CREATE TABLE t_low PARTITION OF t FOR VALUES FROM (MINVALUE) TO (50000) \
+             WITH (autovacuum_enabled = false); \
+         CREATE TABLE t_high PARTITION OF t FOR VALUES FROM (50000) TO (MAXVALUE) \
+             WITH (autovacuum_enabled = false); \
+         INSERT INTO t SELECT i, i, repeat('x', 250) FROM generate_series(1, 300000) AS i; \
+         ANALYZE t_low, t_high",
+        &["t", "t_low", "t_high"],
+    )
+    .await;
+    let source = connected(&database, json!({})).await;
+    let ids = planned(&*source, "t", &StreamState::default()).await;
+    assert!(ids.len() >= 2, "{ids:?}");
+    assert!(ids.iter().all(|id| id.starts_with("r:")), "{ids:?}");
+    let mut every: Vec<i64> = read_all(&*source, "t", &ids)
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+    every.sort_unstable();
+    assert!(
+        every.iter().copied().eq(1..=300_000),
+        "each row once between the ranges"
+    );
+}
+
 /// A table never analysed has no statistics to split by, and is one partition, `whole`, which a
 /// read reads in its key's order and checkpoints, and which a plan from its state names again.
 #[tokio::test]
