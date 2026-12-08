@@ -205,4 +205,6 @@ The configuration's own refusals come before any connection, each a `Config` err
 | `name_invalid` | `schemas` or `tables` names something by a name that holds a NUL, which no Postgres name does |
 
 `limit_exceeded`, in both tables, is the SDK's code, `nurt_connector`'s, of a size or a count
-past a limit, which every connector refuses alike with.
+past a limit, which every connector refuses alike with, and its error carries the limit and what
+passed it: `batch_rows` itself, or the catalog's streams, which the error names by `schemas`, the
+setting that narrows them.

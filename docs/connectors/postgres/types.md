@@ -106,13 +106,17 @@ whole:
 | A time of day before `00:00:00` or past `24:00:00` | `Data`, `value_out_of_range` |
 | A decimal of more digits than its column holds | `Data`, `value_out_of_range` |
 | A JSON number past the range of `numeric`, in a `jsonb` column | `Data`, `value_out_of_range` |
-| A row of more than 1,000,000,000 bytes of text and bytes | `Data`, `value_out_of_range` |
+| A row of more than 1,000,000,000 bytes of text and bytes | `Data`, `limit_exceeded` |
 | A time or a timestamp finer than a microsecond | `Data`, `value_unrepresentable` |
 | A column of an Arrow type its table's column does not hold | `Data`, `type_unstorable` |
 
 - Each refusal names the table, its column and the row's place in its batch, never the value,
   which may be a secret. A `Data` error ends the run, which the engine does not retry: the same
   batch fails the same way.
+- A row past its bytes is refused with the limit, which the error carries, as the row's bytes
+  of text and bytes as far as the value that takes it past. That value is refused so whatever
+  else would refuse it, as one holding a NUL: of the SDK's codes, a size beyond a limit comes
+  first.
 - Postgres would read a date or a timestamp past its calendar as `infinity` or `-infinity`, or
   refuse it, so the destination refuses it first.
 - `json` columns store what `jsonb` refuses: a NUL escaped as `\u0000` in a JSON string, and a
@@ -268,4 +272,6 @@ before its batch is pushed, coded with `nurt_connector`'s codes as a write's ref
 - A batch holds as many rows as its values fit in: a value of text or bytes takes its bytes and
   four more, any other value the bytes of its slot. A row larger than a batch may hold, as one
   value larger than the frame the engine reads in, is refused at the length that takes it past,
-  before its bytes are read; it is never cut.
+  before its bytes are read; it is never cut. The refusal names the column of the largest value
+  so far, and carries the limit, the bytes a batch may hold, and the row's bytes as far as that
+  length.

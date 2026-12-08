@@ -2,7 +2,7 @@
 //! connect does at the edges the public surface cannot reach.
 
 use connectors_testkit::Postgres;
-use nurt_connector::{ConnectorErrorKind, LIMIT_EXCEEDED, SourceConnector};
+use nurt_connector::{ConnectorErrorKind, LIMIT_EXCEEDED, LimitExceeded, SourceConnector};
 use serde_json::json;
 
 use tokio_postgres::error::SqlState;
@@ -38,12 +38,15 @@ async fn a_catalog_past_the_limit_is_refused() {
         .expect_err("three tables, past the limit");
     assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
     assert_eq!(error.code(), Some(LIMIT_EXCEEDED), "{error}");
-    let message = error.to_string();
-    assert!(
-        message.contains("3 tables")
-            && message.contains("the 2 streams")
-            && message.contains("schemas"),
-        "{message}"
+    let exceeded = LimitExceeded {
+        name: "catalog streams",
+        limit: 2,
+        actual: 3,
+    };
+    assert_eq!(error.limit(), Some(exceeded), "{error}");
+    assert_eq!(
+        error.to_string(),
+        "schemas: catalog streams is 3, over the limit of 2"
     );
     database.schema("empty").await;
     let narrowed = config(&database, json!({"schemas": ["empty"]}));

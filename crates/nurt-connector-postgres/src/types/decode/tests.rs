@@ -10,13 +10,14 @@ use nurt_connector::arrow_array::{
 use nurt_connector::arrow_buffer::i256;
 use nurt_connector::arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use nurt_connector::{
-    ConnectorError, ConnectorErrorKind, LIMIT_EXCEEDED, LogicalType, VALUE_UNREPRESENTABLE,
+    ConnectorError, ConnectorErrorKind, LIMIT_EXCEEDED, LimitExceeded, LogicalType,
+    VALUE_UNREPRESENTABLE,
 };
 use proptest::prelude::*;
 
 use super::builder::Builder;
 use super::{BatchLimits, Column, Decoder};
-use crate::types::{COPY_HEADER, COPY_TRAILER, numeric_to_sql};
+use crate::types::{COPY_HEADER, COPY_TRAILER, ROW_BYTES, numeric_to_sql};
 use crate::types::{CatalogColumn, Native, Special, Tree, encode, reading};
 
 fn numeric(precision: u8, scale: u8) -> Native {
@@ -1022,13 +1023,7 @@ fn every_column_of_a_row_counts_toward_a_batch() {
         Vec::new(),
     );
     let error = decoder.push(Bytes::from(data)).expect_err("a row too long");
-    assert_eq!(error.code(), Some(LIMIT_EXCEEDED));
-    assert!(
-        error
-            .to_string()
-            .starts_with("column \"n\" of a row holds 8 bytes"),
-        "{error}"
-    );
+    past(&error, "column \"n\" of a row: ", 14, 15);
 }
 
 #[test]
@@ -1040,8 +1035,9 @@ fn a_row_too_long_is_refused_naming_its_largest_value() {
         native: Native::Text,
         special: None,
     };
-    let cases = [(40, 30, "a", 40), (20, 50, "b", 50), (30, 30, "a", 30)];
-    for (first, second, blamed, size) in cases {
+    // Each value takes its bytes and the four of its offset.
+    let cases = [(40, 30, "a", 78), (20, 50, "b", 78), (30, 30, "a", 68)];
+    for (first, second, blamed, actual) in cases {
         let limits = BatchLimits {
             rows: 1_000,
             bytes: 64,
@@ -1051,12 +1047,27 @@ fn a_row_too_long_is_refused_naming_its_largest_value() {
         let error = decoder
             .push(Bytes::from(stream(&[tuple])))
             .expect_err("a row past the limit");
-        assert_eq!(error.code(), Some(LIMIT_EXCEEDED));
-        let message = error.to_string();
-        let expected = format!("column \"{blamed}\" of a row holds {size} bytes");
-        assert!(message.starts_with(&expected), "{message}");
-        assert!(message.contains("past the 64 bytes"), "{message}");
+        past(
+            &error,
+            &format!("column \"{blamed}\" of a row: "),
+            64,
+            actual,
+        );
     }
+}
+
+/// Asserts that `error` refuses a row whose values take `actual` bytes, past the `limit` a batch
+/// holds, naming it as `subject` does.
+fn past(error: &ConnectorError, subject: &str, limit: u64, actual: u64) {
+    assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
+    assert_eq!(error.code(), Some(LIMIT_EXCEEDED), "{error}");
+    let exceeded = LimitExceeded {
+        name: ROW_BYTES,
+        limit,
+        actual,
+    };
+    assert_eq!(error.limit(), Some(exceeded), "{error}");
+    assert!(error.to_string().starts_with(subject), "{error}");
 }
 
 #[test]
@@ -1364,12 +1375,15 @@ fn a_value_larger_than_the_frame_is_refused_naming_its_column() {
     let error = decoder
         .push(Bytes::from(data))
         .expect_err("a value past the frame");
-    assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
-    assert_eq!(error.code(), Some(LIMIT_EXCEEDED), "{error}");
-    let message = error.to_string();
-    for named in ["column \"v\"", "keyed (\"7\")", "5242880", "4194304"] {
-        assert!(message.contains(named), "{message}");
-    }
+    // The key's byte and offset, and the value's bytes and offset.
+    let (frame, row) = (4 * MIB, 5 + 5 * MIB + 4);
+    let (frame, row) = (u64::try_from(frame).unwrap(), u64::try_from(row).unwrap());
+    past(
+        &error,
+        "column \"v\" of the row keyed (\"7\"): ",
+        frame,
+        row,
+    );
     // A row of the frame to the byte is read whole: the key's byte and offset, and the value's
     // offset, take nine bytes of it.
     let value = vec![b'a'; 4 * MIB - 9];
@@ -1475,8 +1489,10 @@ fn a_row_refused_at_a_length_is_named_by_the_key_before_it() {
     let error = decoder
         .push(Bytes::from(stream(&[tuple])))
         .expect_err("a value past the limit");
-    assert_eq!(error.code(), Some(LIMIT_EXCEEDED));
-    let message = error.to_string();
-    assert!(message.contains("keyed (\"x\", ?)"), "{message}");
-    assert!(message.contains("holds 100 bytes"), "{message}");
+    past(
+        &error,
+        "column \"v\" of the row keyed (\"x\", ?): ",
+        64,
+        109,
+    );
 }

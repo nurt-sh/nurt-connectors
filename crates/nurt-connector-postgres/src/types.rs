@@ -52,6 +52,11 @@ pub(crate) const COPY_HEADER: &[u8] = b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0";
 /// What binary `COPY` data ends with: a field count of -1.
 pub(crate) const COPY_TRAILER: &[u8] = &[0xff, 0xff];
 
+/// The name of the limit of the bytes a row's values take, which a row past it is refused at,
+/// coded `limit_exceeded`: what Postgres stores in a row, where a batch is written, and what a
+/// batch may hold, where one is read.
+pub(crate) const ROW_BYTES: &str = "row bytes";
+
 /// The version byte a `jsonb` value's binary form starts with.
 const JSONB_VERSION: u8 = 1;
 

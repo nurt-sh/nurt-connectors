@@ -204,7 +204,7 @@ fn rendered_refusals() -> String {
         ),
         (
             "A row of more than 1,000,000,000 bytes of text and bytes",
-            VALUE_OUT_OF_RANGE,
+            LIMIT_EXCEEDED,
         ),
         (
             "A time or a timestamp finer than a microsecond",

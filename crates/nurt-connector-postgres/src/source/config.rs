@@ -7,7 +7,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::num::{NonZeroU16, NonZeroU32};
 
-use nurt_connector::{ConnectorError, LIMIT_EXCEEDED, Result};
+use nurt_connector::{ConnectorError, LimitExceeded, Result};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -77,11 +77,11 @@ impl PostgresSourceConfig {
     pub(crate) fn checked(&self) -> Result<()> {
         self.connection.resolved()?;
         if self.batch_rows.get() > MAX_BATCH_ROWS {
-            return Err(ConnectorError::config(format!(
-                "batch_rows is {}, over the engine's limit of {MAX_BATCH_ROWS} rows a batch",
-                self.batch_rows
-            ))
-            .with_code(LIMIT_EXCEEDED));
+            return Err(ConnectorError::config_exceeds(LimitExceeded {
+                name: "batch_rows",
+                limit: u64::from(MAX_BATCH_ROWS),
+                actual: u64::from(self.batch_rows.get()),
+            }));
         }
         if let Some(schemas) = &self.schemas {
             if schemas.is_empty() {

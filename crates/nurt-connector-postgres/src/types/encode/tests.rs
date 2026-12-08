@@ -15,13 +15,13 @@ use nurt_connector::arrow_array::{
 use nurt_connector::arrow_buffer::{ArrowNativeType as _, i256};
 use nurt_connector::arrow_schema::{DataType, Field, Schema};
 use nurt_connector::{
-    ConnectorError, ConnectorErrorKind, DecimalType, LogicalType, TEXT_UNSTORABLE, TYPE_UNSTORABLE,
-    TimeUnit, VALUE_OUT_OF_RANGE, VALUE_UNREPRESENTABLE,
+    ConnectorError, ConnectorErrorKind, DecimalType, LIMIT_EXCEEDED, LimitExceeded, LogicalType,
+    TEXT_UNSTORABLE, TYPE_UNSTORABLE, TimeUnit, VALUE_OUT_OF_RANGE, VALUE_UNREPRESENTABLE,
 };
 
 use super::values::length;
 use super::{encode, storable, within};
-use crate::types::{self, JsonColumn, Native};
+use crate::types::{self, JsonColumn, Native, ROW_BYTES};
 
 /// A column of `array` named `name`, of the extension type `extension` names where it is one.
 fn column(name: &str, array: ArrayRef, extension: Option<&LogicalType>) -> (Field, ArrayRef) {
@@ -1016,23 +1016,39 @@ fn a_row_past_what_postgres_forms_is_refused() {
     let whole = batch(columns);
     // Each of the first two rows is ten bytes but for its JSON; the third is eleven.
     let error = within(&whole.slice(0, 3), &natives, 10).expect_err("a row too long");
-    assert_eq!(error.code(), Some(VALUE_OUT_OF_RANGE));
-    assert!(
-        error.to_string().contains("column \"y\", row 2:"),
-        "{error}"
-    );
+    past(&error, "column \"y\", row 2: ", 10, 11);
     within(&whole.slice(1, 1), &natives, 10).expect("ten bytes");
     let error = within(&whole.slice(0, 1), &natives, 12).expect_err("13 bytes with its JSON");
-    assert!(
-        error.to_string().contains("column \"j\", row 0:"),
-        "{error}"
-    );
+    past(&error, "column \"j\", row 0: ", 12, 13);
     within(&whole.slice(0, 1), &natives, 13).expect("13 bytes");
     let error = within(&whole.slice(3, 1), &natives, 10).expect_err("JSON alone too long");
-    assert!(
-        error.to_string().contains("column \"j\", row 0:"),
-        "{error}"
-    );
+    past(&error, "column \"j\", row 0: ", 10, 11);
+}
+
+#[test]
+fn a_value_past_the_row_s_limit_is_refused_as_past_it_whatever_else_it_holds() {
+    // A size beyond a limit comes first among the codes of a refused value: text holding a NUL
+    // that takes its row past the limit is refused at the limit.
+    let texts: ArrayRef = Arc::new(StringArray::from(vec!["ab\0cd"]));
+    let batch = batch(vec![plain("t", texts)]);
+    let error = within(&batch, &[Native::Text], 4).expect_err("five bytes");
+    past(&error, "column \"t\", row 0: ", 4, 5);
+    let error = within(&batch, &[Native::Text], 5).expect_err("a NUL");
+    assert_eq!(error.code(), Some(TEXT_UNSTORABLE));
+}
+
+/// Asserts that `error` refuses a row of `actual` bytes of text and bytes, past `limit`, naming
+/// it as `subject` does.
+fn past(error: &ConnectorError, subject: &str, limit: u64, actual: u64) {
+    assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
+    assert_eq!(error.code(), Some(LIMIT_EXCEEDED), "{error}");
+    let exceeded = LimitExceeded {
+        name: ROW_BYTES,
+        limit,
+        actual,
+    };
+    assert_eq!(error.limit(), Some(exceeded), "{error}");
+    assert!(error.to_string().starts_with(subject), "{error}");
 }
 
 /// `values` keyed by `keys` of the key type `K`.
