@@ -19,10 +19,11 @@ use nurt_connector::{
 use serde_json::json;
 use tokio::time;
 
+use super::ranges::Sent;
 use super::{connected, drained, given, named_once, names, read, stream, whole};
 
 /// Admits every event at once, within `limits`: a peer's, lowered.
-struct Lowered(Limits);
+pub(super) struct Lowered(pub(super) Limits);
 
 impl Admission for Lowered {
     fn admit(&self, _: &SourceEvent) -> BoxFuture<'_, nurt_connector::Result<Option<Permit>>> {
@@ -109,7 +110,8 @@ async fn a_keyless_table_is_read_whole_in_one_transaction_with_no_checkpoint() {
 }
 
 /// A batch holds at most the source's `batch_rows` rows, and a keyed table's rows each come once,
-/// without the key's text the read selects to name a row.
+/// in its key's order, without the key's text the read selects to name a row, and a checkpoint
+/// at the key of the last row of each batch but the last.
 #[tokio::test]
 async fn rows_land_as_batches_of_at_most_batch_rows() {
     let Some(postgres) = Postgres::shared().await else {
@@ -124,13 +126,17 @@ async fn rows_land_as_batches_of_at_most_batch_rows() {
     )
     .await;
     let source = connected(&database, json!({"batch_rows": 100})).await;
-    let batches = read(&*source, whole("public", "kept")).await.batches();
+    let sent = Sent::of(read(&*source, whole("public", "kept")).await);
+    let batches = &sent.batches;
     assert_eq!(batches.len(), 11);
     assert!(batches.iter().all(|batch| batch.num_rows() <= 100));
     assert_eq!(names(&batches[0]), ["k", "v"]);
-    let mut keys: Vec<i32> = integers(&batches, "k").into_iter().flatten().collect();
-    keys.sort_unstable();
+    let keys: Vec<i32> = integers(batches, "k").into_iter().flatten().collect();
     assert_eq!(keys, (1..=1050).collect::<Vec<i32>>());
+    let checkpoints: Vec<(usize, Vec<String>)> = (1..=10)
+        .map(|after| (after, vec![(after * 100).to_string()]))
+        .collect();
+    assert_eq!(sent.checkpoints, checkpoints);
 }
 
 /// A peer that takes fewer rows a batch than the source's `batch_rows` gets batches of no more:
@@ -155,10 +161,8 @@ async fn a_peer_s_fewer_rows_a_batch_bound_each_batch() {
     };
     let events = NonZeroUsize::new(16).expect("sixteen is not zero");
     let (sink, feed) = admitted_partition_channel(events, Arc::new(Lowered(lowered)));
-    let batches = drained(&*source, whole("public", "kept"), sink, feed)
-        .await
-        .batches();
-    let rows: Vec<usize> = batches.iter().map(RecordBatch::num_rows).collect();
+    let sent = Sent::of(drained(&*source, whole("public", "kept"), sink, feed).await);
+    let rows: Vec<usize> = sent.batches.iter().map(RecordBatch::num_rows).collect();
     assert_eq!(rows, [1024, 1024, 952]);
 }
 

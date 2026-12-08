@@ -2,9 +2,11 @@
 
 use nurt_connector::{ConnectorErrorKind, Cursor, StreamName};
 
-use super::{CURSOR_INVALID, Position};
+use super::{CURSOR_INVALID, Position, outside, unread};
 use crate::source::catalog::{Table, TableKind};
 use crate::source::query::Part;
+use crate::source::ranges::Range;
+use crate::types::{CatalogColumn, Tree, reading};
 
 /// A table `t` of `public` with no column, which the cursor's checks read only the name of.
 fn table() -> Table {
@@ -70,5 +72,92 @@ fn a_whole_read_starts_only_at_the_start() {
         assert!(message.contains("\"public\".\"t\""), "{message}");
         assert!(!message.contains("secret-7f"), "{message}");
         assert!(!message.contains('7'), "{message}");
+    }
+}
+
+/// A table `t` of `public` read by its key of two columns, `b` and then `a`.
+fn ranged() -> Table {
+    let column = |name: &str| {
+        let column = CatalogColumn {
+            name: name.to_owned(),
+            declared: "integer".to_owned(),
+            typtype: b'b',
+            array: false,
+            tree: Tree::default(),
+            not_null: true,
+        };
+        let read = reading(&column, false);
+        (column, read)
+    };
+    Table {
+        columns: vec![column("a"), column("b")],
+        key: vec![1, 0],
+        ..table()
+    }
+}
+
+/// A table read by its key is read from its start, or past a key of its key's columns, whatever
+/// its part; a key of another count of columns, or a cursor value, is no cursor a read of it
+/// sends, refused naming no value.
+#[test]
+fn a_read_by_the_key_starts_at_the_start_or_past_a_key_of_its_columns() {
+    let table = ranged();
+    let range = Part::Range(Range {
+        low: Some("1".to_owned()),
+        high: None,
+    });
+    for part in [Part::Whole, range] {
+        Position::Start.starts(&table, &part).expect("the start");
+        Position::Key(vec!["7".to_owned(), "8".to_owned()])
+            .starts(&table, &part)
+            .expect("a key of the key's columns");
+        for (position, said) in [
+            (
+                Position::Key(vec!["7".to_owned()]),
+                "is read by its key of 2 columns, and a read of it sends no cursor past a key \
+                 of 1",
+            ),
+            (
+                Position::Value("secret-7f".to_owned()),
+                "is read by its key, and a read of it sends no cursor past a cursor value",
+            ),
+        ] {
+            let error = position.starts(&table, &part).expect_err("no cursor of it");
+            assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
+            assert_eq!(error.code(), Some(CURSOR_INVALID), "{error}");
+            assert_eq!(
+                error.to_string(),
+                format!("the table \"public\".\"t\" {said}")
+            );
+        }
+    }
+    // Given a cursor column, it is read whole, from its start alone.
+    let cursored = Table {
+        cursor: Some(0),
+        ..ranged()
+    };
+    let error = Position::Key(vec!["7".to_owned(), "8".to_owned()])
+        .starts(&cursored, &Part::Whole)
+        .expect_err("a table read whole");
+    assert!(
+        error.to_string().contains("is read whole, from its start,"),
+        "{error}"
+    );
+}
+
+/// A key outside its range, or one its columns' types do not read, is refused naming the table
+/// and no value.
+#[test]
+fn a_key_outside_its_range_or_unread_is_refused_naming_no_value() {
+    let table = ranged();
+    for error in [outside(&table), unread(&table)] {
+        assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
+        assert_eq!(error.code(), Some(CURSOR_INVALID), "{error}");
+        assert!(
+            error
+                .to_string()
+                .starts_with("the table \"public\".\"t\" is read by"),
+            "{error}"
+        );
     }
 }

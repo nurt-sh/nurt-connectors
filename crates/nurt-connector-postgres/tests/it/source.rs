@@ -1,6 +1,7 @@
 //! The source through its public surface: what it discovers, what `check` says of it, what its
 //! reads send, and that a refused login names no part of the connection.
 
+mod ranges;
 mod reads;
 mod refused;
 

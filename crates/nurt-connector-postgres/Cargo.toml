@@ -89,6 +89,7 @@ rustls.workspace = true # the TLS client, with aws-lc-rs as the engine's connect
 schemars.workspace = true # the configuration's JSON Schema
 socket2.workspace = true # keepalive and a user timeout on the socket
 serde.workspace = true # reads the configuration
+serde_json.workspace = true # the bounds a read sets for its COPY to read, and the bytes of a checkpoint's cursor
 tokio = { workspace = true, features = [
   "macros",
   "net",

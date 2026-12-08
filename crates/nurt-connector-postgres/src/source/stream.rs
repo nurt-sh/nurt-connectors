@@ -13,7 +13,7 @@ use super::PostgresSource;
 use super::catalog::Table;
 use super::cursor::Position;
 use super::query::Part;
-use super::read;
+use super::{ranges, read};
 
 /// A table the source discovered, which it offers as one stream.
 #[derive(Clone, Debug)]
@@ -80,13 +80,14 @@ impl ReadStream<PostgresSource> for QueriedTable {
         self.spec.clone()
     }
 
-    /// One partition that ends, the whole table.
+    /// Partitions that end: the whole table, or ranges of its key, as [`ranges::planned`] plans
+    /// them.
     async fn partitions(
         &self,
-        _source: &PostgresSource,
-        _state: &StreamState,
+        source: &PostgresSource,
+        state: &StreamState,
     ) -> Result<Vec<Partition>> {
-        Ok(vec![Part::Whole.partition()])
+        ranges::planned(source, &self.table, state).await
     }
 
     async fn read(

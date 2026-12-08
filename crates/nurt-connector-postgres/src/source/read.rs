@@ -7,6 +7,10 @@
 //! catalog is read in and the `COPY`: binary `COPY` carries no types, and a column retyped since
 //! the source connected would otherwise be decoded as its old type. A read waits on its stop
 //! wherever it waits on the server, and a stopped read drops its connection, which ends it.
+//!
+//! A table read by its key is read in its key's order, and checkpointed, at the key of the last
+//! row of each batch, as the next batch is pushed: the last batch goes with no checkpoint after
+//! it, so the engine records the partition done.
 
 #[cfg(test)]
 mod tests;
@@ -17,18 +21,19 @@ use std::pin::pin;
 
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _};
-use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::arrow_array::cast::AsArray as _;
 use nurt_connector::arrow_array::types::Int64Type;
+use nurt_connector::arrow_array::{Array as _, RecordBatch};
 use nurt_connector::{ConnectorError, Emitter, Limits, Result};
 use serde::Serialize;
 use tokio_postgres::error::SqlState;
+use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use super::PostgresSource;
 use super::catalog::{Table, UNPOPULATED, changed, in_sql, named, standing};
-use super::cursor::Position;
-use super::query::{Part, lock, query};
+use super::cursor::{Position, outside, unread};
+use super::query::{Part, SET_BOUNDS, Text, array, lock, query, within};
 use crate::connect::{commit, failed_on};
 use crate::types::{BatchLimits, Decoder};
 
@@ -75,14 +80,18 @@ const UNTIMED: &str = "SET LOCAL statement_timeout TO 0; \
         WHERE pg_catalog.current_setting('transaction_timeout', true) IS NOT NULL";
 
 /// Reads `part` of `table` from `from`, pushing its rows to `out` in batches of at most the
-/// source's `batch_rows` rows and about half a frame's bytes, and no checkpoint: a read that
-/// pushes rows finishes its partition, and one that pushes none records nothing.
+/// source's `batch_rows` rows and about half a frame's bytes: a read that pushes rows finishes its
+/// partition, and one that pushes none records nothing.
 ///
-/// A cursor no read of `part` sends is refused before anything else. A table that no longer
-/// stands as the source found it, or that the role may no longer read whole, is refused before
-/// any row, as `check` refuses it. Every error names the table once, its kind, code and limit
-/// kept, a batch the SDK refuses among them: the refusals of the cursor and of `check` in their
-/// own words, and every other where it arises.
+/// A table read by its key is checkpointed after each batch but the last, at the key of its last
+/// row, where that key's cursor fits the limit of whoever takes it; a table read otherwise, never.
+///
+/// A cursor no read of `part` sends is refused before anything else, and a key its columns' types
+/// do not read, or outside its range, before any row. A table that no longer stands as the source
+/// found it, or that the role may no longer read whole, is refused before any row, as `check`
+/// refuses it. Every error names the table once, its kind, code and limit kept, a batch the SDK
+/// refuses among them: the refusals of the cursor and of `check` in their own words, and every
+/// other where it arises.
 pub(crate) async fn read(
     source: &PostgresSource,
     table: &Table,
@@ -92,10 +101,12 @@ pub(crate) async fn read(
 ) -> Result<()> {
     from.starts(table, part)?;
     let subject = format!("table {}", named(&table.schema, &table.name));
-    let query = query(table, out.excluded())?;
-    let pushing = Pushing {
+    let query = query(table, part, from, out.excluded())?;
+    let mut pushing = Pushing {
         visible: (query.hidden..query.columns.len()).collect(),
         relation: query.relation.map(|index| (index, i64::from(table.oid))),
+        key: table.ranged().then(|| query.key.clone()),
+        reached: None,
         named: named(&table.schema, &table.name),
         subject: &subject,
     };
@@ -113,6 +124,9 @@ pub(crate) async fn read(
             .map_err(failed_on(&subject, "lifting the session's timeouts"))
     })
     .await?;
+    if let Some(bounds) = &query.bounds {
+        stoppable(out, bounded(&tx, table, part, from, bounds, &subject)).await?;
+    }
     let chunks = stoppable(out, async {
         tx.copy_out(query.sql.as_str())
             .await
@@ -183,13 +197,66 @@ async fn resolved(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<
     }
 }
 
-/// How a read pushes the batches it decodes, and names its errors.
+/// Sets, in `tx`, the bounds a read of `part` of `table` from `from` holds its rows to, `bounds`,
+/// for its `COPY` to read.
+///
+/// It refuses first, as `Data` coded `cursor_invalid`, a `from` that is a key its columns' types
+/// do not read, or one outside `part`'s range. A failure is named by `subject`.
+async fn bounded(
+    tx: &Transaction<'_>,
+    table: &Table,
+    part: &Part,
+    from: &Position,
+    bounds: &str,
+    subject: &str,
+) -> Result<()> {
+    if let Position::Key(key) = from {
+        let mut texts: Vec<&String> = key.iter().collect();
+        if let Part::Range(range) = part {
+            texts.extend(range.low.iter().chain(&range.high));
+        }
+        // Each an array of its text alone, as the statement's parameters are typed.
+        let arrays: Vec<String> = texts.iter().map(|text| array(&[text.as_str()])).collect();
+        let texts: Vec<Text<'_>> = arrays.iter().map(|array| Text(array)).collect();
+        let parameters: Vec<&(dyn ToSql + Sync)> = texts
+            .iter()
+            .map(|text| text as &(dyn ToSql + Sync))
+            .collect();
+        match tx.query_one(&within(table, part), &parameters).await {
+            Ok(row) if row.get::<_, bool>(0) => {}
+            Ok(_) => return Err(outside(table)),
+            Err(error) if refused_value(&error) => return Err(unread(table)),
+            Err(error) => return Err(failed_on(subject, "checking where the read resumes")(error)),
+        }
+    }
+    tx.execute(SET_BOUNDS, &[&bounds])
+        .await
+        .map_err(failed_on(subject, "setting the read's bounds"))?;
+    Ok(())
+}
+
+/// Whether `error` is the server's refusal of a value: a data exception, or a constraint, as of a
+/// domain, the value broke.
+fn refused_value(error: &tokio_postgres::Error) -> bool {
+    error
+        .code()
+        .is_some_and(|code| matches!(code.code().get(..2), Some("22" | "23")))
+}
+
+/// How a read pushes the batches it decodes, checkpoints where it stands after them, and names
+/// its errors.
 struct Pushing<'a> {
     /// The columns a batch is pushed with: all but the hidden ones, first.
     visible: Vec<usize>,
     /// The column of the oid of the relation each row comes from, and the oid of the relation the
     /// source found, which each must be: a materialized view's.
     relation: Option<(usize, i64)>,
+    /// The columns of a batch that hold its key's text, where a read checkpoints at the key of
+    /// the last row of each batch but the last: a read of a table by its key.
+    key: Option<Vec<usize>>,
+    /// Where the read stands after the batches it pushed, which it checkpoints at as it pushes
+    /// the next: none before the first, or where it never checkpoints.
+    reached: Option<Position>,
     /// The table, as a message names it.
     named: String,
     /// What the read's errors are named by: its table.
@@ -202,7 +269,7 @@ impl Pushing<'_> {
     ///
     /// The last batch is left in `decoder`.
     async fn copied(
-        &self,
+        &mut self,
         out: &mut Emitter<Position>,
         chunks: impl Stream<Item = Result<Bytes, tokio_postgres::Error>>,
         decoder: &mut Decoder,
@@ -233,10 +300,11 @@ impl Pushing<'_> {
         answered.map_err(|error| error.context(self.subject))
     }
 
-    /// Pushes `batch` to `out` with only its visible columns, its error named; refused, as `check`
-    /// refuses a table that changed, where a row comes from another relation than the source
-    /// found.
-    async fn push(&self, out: &mut Emitter<Position>, batch: RecordBatch) -> Result<()> {
+    /// Pushes `batch` to `out` with only its visible columns, its error named, after a checkpoint
+    /// at where the read stood after the batch before it, where it checkpoints; refused, as
+    /// `check` refuses a table that changed, where a row comes from another relation than the
+    /// source found.
+    async fn push(&mut self, out: &mut Emitter<Position>, batch: RecordBatch) -> Result<()> {
         if let Some((index, oid)) = self.relation {
             let values = batch
                 .column(index)
@@ -249,12 +317,51 @@ impl Pushing<'_> {
                 return Err(changed(&self.named, MADE_AGAIN));
             }
         }
+        let reached = match &self.key {
+            Some(key) => Some(last_key(&batch, key).map_err(|error| error.context(self.subject))?),
+            None => None,
+        };
+        if let Some(position) = self.reached.take()
+            && fits(&position, out.limits().cursor_bytes)
+        {
+            out.checkpoint(&position)
+                .await
+                .map_err(|error| error.context(self.subject))?;
+        }
         let pushed = match shown(batch, &self.visible) {
             Ok(batch) => out.batch(batch).await,
             Err(error) => Err(error),
         };
-        pushed.map_err(|error| error.context(self.subject))
+        pushed.map_err(|error| error.context(self.subject))?;
+        self.reached = reached;
+        Ok(())
     }
+}
+
+/// The key of the last row of `batch`, whose columns `key` hold its texts.
+fn last_key(batch: &RecordBatch, key: &[usize]) -> Result<Position> {
+    let row = batch
+        .num_rows()
+        .checked_sub(1)
+        .ok_or_else(|| ConnectorError::internal("a batch of no row has no key to checkpoint at"))?;
+    let mut texts = Vec::with_capacity(key.len());
+    for &index in key {
+        let text = batch
+            .column(index)
+            .as_string_opt::<i32>()
+            .filter(|column| column.is_valid(row))
+            .ok_or_else(|| ConnectorError::internal("a key's text was not read as text"))?;
+        texts.push(text.value(row).to_owned());
+    }
+    Ok(Position::Key(texts))
+}
+
+/// Whether a checkpoint at `position` fits a cursor of whoever takes it, of at most `limit`
+/// bytes, as the SDK encodes it: one that does not is passed over, never cut, and the read's next
+/// checkpoint, or its end, stands for it.
+fn fits(position: &Position, limit: u64) -> bool {
+    serde_json::to_vec(position)
+        .is_ok_and(|cursor| u64::try_from(cursor.len()).is_ok_and(|bytes| bytes <= limit))
 }
 
 /// What a batch of `columns` columns, as a read pushes it, holds, which `peer`, the limits of
@@ -296,7 +403,7 @@ async fn stoppable<C: Serialize, T>(
 
 /// A transaction of `client` that reads one snapshot and writes nothing, its refusal named by
 /// `subject`.
-async fn begin<'a>(client: &'a mut Client, subject: &str) -> Result<Transaction<'a>> {
+pub(super) async fn begin<'a>(client: &'a mut Client, subject: &str) -> Result<Transaction<'a>> {
     client
         .build_transaction()
         .isolation_level(IsolationLevel::RepeatableRead)
@@ -313,7 +420,7 @@ async fn begin<'a>(client: &'a mut Client, subject: &str) -> Result<Transaction<
 /// nothing of the sort, the server's refusal is the error, as a lock not had in time, named by
 /// `subject`; so is a refusal that ended the session, as a transaction's timeout does, which
 /// leaves no catalog to read.
-async fn locked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()> {
+pub(super) async fn locked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()> {
     let Some(lock) = lock(table) else {
         return Ok(());
     };
@@ -338,7 +445,7 @@ async fn locked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()
 
 /// Refuses `table` in `tx` where `check` would, in `check`'s words, which name it; a failure to
 /// read the catalog named by `subject`.
-async fn checked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()> {
+pub(super) async fn checked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()> {
     let standing = standing(tx, &[table])
         .await
         .map_err(|error| error.context(subject))?;

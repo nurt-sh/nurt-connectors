@@ -1,0 +1,579 @@
+//! A table read by its key: planned in ranges of its key's leading column whose bounds the
+//! partitions' ids carry, from statistics or from state, each range read in its key's order and
+//! checkpointed at each key it pushes past, and resumed from any of those keys.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+
+use connectors_testkit::{Database, Postgres};
+use nurt_connector::arrow_array::RecordBatch;
+use nurt_connector::arrow_array::cast::AsArray;
+use nurt_connector::arrow_array::types::Int64Type;
+use nurt_connector::{
+    ConnectorError, ConnectorErrorKind, Cursor, Limits, Partition, PartitionId, PartitionState,
+    Push, ReadRequest, Source, SourceEvent, StreamState, admitted_partition_channel,
+};
+use serde_json::{Value, json};
+
+use super::reads::Lowered;
+use super::{Read, connected, drained, given, named_once, read, stream};
+
+/// What a read sent, which ended well: its batches, in order, and each checkpoint, after how many
+/// of them it came and the key it names.
+///
+/// No checkpoint follows the last batch.
+pub(super) struct Sent {
+    pub(super) batches: Vec<RecordBatch>,
+    pub(super) checkpoints: Vec<(usize, Vec<String>)>,
+}
+
+impl Sent {
+    pub(super) fn of(read: Read) -> Self {
+        if let Err(error) = read.ended {
+            panic!("the read failed: {error}");
+        }
+        let mut batches = Vec::new();
+        let mut checkpoints = Vec::new();
+        for event in read.events {
+            match event {
+                SourceEvent::Push(Push::Arrow(batch)) => batches.push(batch),
+                SourceEvent::Checkpoint { cursor, .. } => {
+                    let position: Value = cursor.decode(1).expect("a position");
+                    let key = position["key"]
+                        .as_array()
+                        .unwrap_or_else(|| panic!("a checkpoint past a key: {position}"))
+                        .iter()
+                        .map(|text| text.as_str().expect("a key's text").to_owned())
+                        .collect();
+                    checkpoints.push((batches.len(), key));
+                }
+                other => panic!("a read sends batches and checkpoints alone: {other:?}"),
+            }
+        }
+        if let Some((after, key)) = checkpoints.last() {
+            assert!(
+                *after < batches.len(),
+                "a checkpoint at {key:?} after the last batch"
+            );
+        }
+        Self {
+            batches,
+            checkpoints,
+        }
+    }
+
+    /// The `bigint` column `n` of the rows sent, in order.
+    fn numbers(&self) -> Vec<i64> {
+        numbers(&self.batches)
+    }
+}
+
+/// The `bigint` column `n` of `batches`, in order.
+fn numbers(batches: &[RecordBatch]) -> Vec<i64> {
+    let mut numbers = Vec::new();
+    for batch in batches {
+        let column = batch
+            .column_by_name("n")
+            .expect("a column n")
+            .as_primitive::<Int64Type>();
+        numbers.extend(column.values().iter().copied());
+    }
+    numbers
+}
+
+/// A request to read the partition `id` of `public`.`name` from `cursor`.
+fn request(name: &str, id: &str, cursor: Option<&Value>) -> ReadRequest {
+    ReadRequest::new(
+        stream("public", name),
+        Partition::new(PartitionId::parse(id).expect("a partition id")),
+        cursor.map(|cursor| Cursor::encode(1, cursor).expect("a cursor")),
+    )
+}
+
+/// The ids of the partitions a plan of `public`.`name` from `state` names, each one that ends.
+async fn planned(source: &dyn Source, name: &str, state: &StreamState) -> Vec<String> {
+    let plan = source
+        .plan(&stream("public", name), state)
+        .await
+        .unwrap_or_else(|error| panic!("a plan of {name}: {error}"));
+    assert!(
+        plan.partitions
+            .iter()
+            .all(|partition| !partition.is_unbounded()),
+        "every partition ends"
+    );
+    plan.partitions
+        .iter()
+        .map(|partition| partition.id().as_str().to_owned())
+        .collect()
+}
+
+/// State that names each of `ids`, done.
+fn done(ids: &[&str]) -> StreamState {
+    let partitions: BTreeMap<PartitionId, PartitionState> = ids
+        .iter()
+        .map(|id| (PartitionId::parse(id).expect("an id"), PartitionState::Done))
+        .collect();
+    StreamState {
+        partitions,
+        ..StreamState::default()
+    }
+}
+
+/// The `n` of every row each of `ids`, partitions of `public`.`name`, reads, in turn.
+async fn read_all(source: &dyn Source, name: &str, ids: &[String]) -> Vec<Vec<i64>> {
+    let mut read_out = Vec::with_capacity(ids.len());
+    for id in ids {
+        read_out.push(Sent::of(read(source, request(name, id, None)).await).numbers());
+    }
+    read_out
+}
+
+/// Each key type a range is read by, as the leading column of a table's key: the statement that
+/// makes a table `t` of it of `rows` rows, its key `k` and `n` each row's place.
+fn key_types(rows: u64) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "bigint",
+            format!(
+                "CREATE TABLE t (k bigint PRIMARY KEY, n bigint NOT NULL, pad text); \
+                 INSERT INTO t SELECT i, i, repeat('x', 40) FROM generate_series(1, {rows}) AS i"
+            ),
+        ),
+        (
+            "uuid",
+            format!(
+                "CREATE TABLE t (k uuid PRIMARY KEY, n bigint NOT NULL, pad text); \
+                 INSERT INTO t SELECT md5(i::text)::uuid, i, repeat('x', 40) \
+                 FROM generate_series(1, {rows}) AS i"
+            ),
+        ),
+        (
+            "text",
+            format!(
+                "CREATE TABLE t (k text COLLATE \"en-x-icu\" PRIMARY KEY, n bigint NOT NULL, \
+                 pad text); \
+                 INSERT INTO t SELECT CASE i % 3 WHEN 0 THEN upper(md5(i::text)) \
+                     WHEN 1 THEN 'ä' || md5(i::text) ELSE md5(i::text) END, i, repeat('x', 40) \
+                 FROM generate_series(1, {rows}) AS i"
+            ),
+        ),
+        (
+            "timestamptz",
+            format!(
+                "CREATE TABLE t (k timestamptz PRIMARY KEY, n bigint NOT NULL, pad text); \
+                 INSERT INTO t SELECT timestamptz '2026-12-08 00:00:00.123456+05:30' \
+                     + i * interval '1.000001 second', i, repeat('x', 40) \
+                 FROM generate_series(1, {rows}) AS i"
+            ),
+        ),
+        (
+            "a key of two columns",
+            format!(
+                "CREATE TABLE t (k integer, l text, n bigint NOT NULL, pad text, \
+                     PRIMARY KEY (k, l)); \
+                 INSERT INTO t SELECT i / 7, md5(i::text), i, repeat('x', 40) \
+                 FROM generate_series(1, {rows}) AS i"
+            ),
+        ),
+    ]
+}
+
+/// `rows` rows of each key type, analysed, are planned in ranges, at least two, which read every
+/// row once between them, more than one of them rows; a million of `bigint`.
+#[tokio::test]
+async fn a_large_table_splits_into_ranges_that_cover_every_row_once() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    for index in 0..key_types(0).len() {
+        let rows: u64 = if index == 0 { 1_000_000 } else { 400_000 };
+        let (kind, made) = key_types(rows).swap_remove(index);
+        let rows = i64::try_from(rows).unwrap();
+        let database = postgres.database().await;
+        given(&database, &format!("{made}; ANALYZE t"), &["t"]).await;
+        let source = connected(&database, json!({})).await;
+        let ids = planned(&*source, "t", &StreamState::default()).await;
+        assert!(ids.len() >= 2, "{kind}: {ids:?}");
+        assert!(ids.iter().all(|id| id.starts_with("r:")), "{kind}: {ids:?}");
+        let read_out = read_all(&*source, "t", &ids).await;
+        let filled = read_out
+            .iter()
+            .filter(|numbers| !numbers.is_empty())
+            .count();
+        assert!(
+            filled >= 2,
+            "{kind}: {filled} of {} ranges hold rows",
+            ids.len()
+        );
+        let mut every: Vec<i64> = read_out.into_iter().flatten().collect();
+        every.sort_unstable();
+        assert_eq!(every.len(), usize::try_from(rows).unwrap(), "{kind}");
+        assert!(
+            every.iter().copied().eq(1..=rows),
+            "{kind}: each row once between the ranges"
+        );
+    }
+}
+
+/// A table never analysed has no statistics to split by, and is one partition, `whole`, which a
+/// read reads in its key's order and checkpoints, and which a plan from its state names again.
+#[tokio::test]
+async fn an_unanalysed_table_is_one_partition() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    given(
+        &database,
+        "CREATE TABLE t (k bigint PRIMARY KEY, n bigint NOT NULL, pad text) \
+             WITH (autovacuum_enabled = false); \
+         INSERT INTO t SELECT i, i, repeat('x', 200) FROM generate_series(1, 300000) AS i",
+        &["t"],
+    )
+    .await;
+    let source = connected(&database, json!({"batch_rows": 100_000})).await;
+    let ids = planned(&*source, "t", &StreamState::default()).await;
+    assert_eq!(ids, ["whole"]);
+    let sent = Sent::of(read(&*source, request("t", "whole", None)).await);
+    assert_eq!(sent.numbers(), (1..=300_000).collect::<Vec<i64>>());
+    let keys: Vec<&[String]> = sent.checkpoints.iter().map(|(_, key)| &key[..]).collect();
+    assert_eq!(
+        keys,
+        [&["100000".to_owned()][..], &["200000".to_owned()][..]]
+    );
+    let mut state = StreamState::default();
+    state.partitions.insert(
+        PartitionId::whole(),
+        PartitionState::Cursor(Cursor::encode(1, &json!({"key": ["200000"]})).unwrap()),
+    );
+    assert_eq!(planned(&*source, "t", &state).await, ["whole"]);
+    let rest = Sent::of(
+        read(
+            &*source,
+            request("t", "whole", Some(&json!({"key": ["200000"]}))),
+        )
+        .await,
+    );
+    assert_eq!(rest.numbers(), (200_001..=300_000).collect::<Vec<i64>>());
+}
+
+/// A table of about three ranges' bytes, analysed: `t`, keyed by `k`, each row's `n` its key.
+async fn three_ranges(database: &Database) {
+    given(
+        database,
+        "CREATE TABLE t (k bigint PRIMARY KEY, n bigint NOT NULL, pad text) \
+             WITH (autovacuum_enabled = false); \
+         INSERT INTO t SELECT i, i, repeat('x', 250) FROM generate_series(1, 300000) AS i; \
+         ANALYZE t",
+        &["t"],
+    )
+    .await;
+}
+
+/// A plan from state that names the first and third of three ranges names them again, and covers
+/// the second's stretch with one range of its own, its bounds those two ranges'; the rows of the
+/// plan's ranges are a full read's, each once.
+#[tokio::test]
+async fn a_plan_from_state_keeps_its_ranges_and_covers_the_rest() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    three_ranges(&database).await;
+    let source = connected(&database, json!({})).await;
+    let fresh = planned(&*source, "t", &StreamState::default()).await;
+    assert_eq!(fresh.len(), 3, "{fresh:?}");
+    let kept = done(&[&fresh[0], &fresh[2]]);
+    let replanned = planned(&*source, "t", &kept).await;
+    assert_eq!(
+        replanned, fresh,
+        "the gap between them is the second's stretch"
+    );
+    // A state that names the second alone is covered before it and after it.
+    let middle = planned(&*source, "t", &done(&[&fresh[1]])).await;
+    assert_eq!(middle, fresh);
+    let mut every: Vec<i64> = read_all(&*source, "t", &replanned)
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+    every.sort_unstable();
+    let whole = Sent::of(read(&*source, request("t", "whole", None)).await).numbers();
+    assert_eq!(every, whole, "the plan's rows are a full read's");
+    assert_eq!(whole.len(), 300_000);
+}
+
+/// A plan from state never splits again from statistics: once rows and a new `ANALYZE` move them
+/// so that a fresh split differs, a plan from the same state names the same ranges and gaps.
+#[tokio::test]
+async fn a_plan_from_state_ignores_statistics_that_moved() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    three_ranges(&database).await;
+    let source = connected(&database, json!({})).await;
+    let fresh = planned(&*source, "t", &StreamState::default()).await;
+    let kept = done(&[&fresh[0], &fresh[2]]);
+    database
+        .execute(
+            "INSERT INTO t SELECT i, i, repeat('x', 250) \
+                 FROM generate_series(1000001, 1600000) AS i; \
+             ANALYZE t",
+        )
+        .await;
+    let moved = planned(&*source, "t", &StreamState::default()).await;
+    assert_ne!(moved, fresh, "a fresh split moved with the statistics");
+    assert_eq!(planned(&*source, "t", &kept).await, fresh);
+}
+
+/// Of each key type, a read of a range resumed from each checkpoint it sent reads exactly the rows
+/// of the range after it, in the key's order.
+#[tokio::test]
+async fn a_read_resumed_from_a_key_reads_the_rest_of_its_range() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    for (kind, made) in key_types(60) {
+        let database = postgres.database().await;
+        given(&database, &made, &["t"]).await;
+        let source = connected(&database, json!({"batch_rows": 7})).await;
+        let whole = Sent::of(read(&*source, request("t", "whole", None)).await);
+        // The range from the leading value of the tenth row to that of the fiftieth.
+        let key_at = |row: usize| {
+            let (_, key) = whole
+                .checkpoints
+                .iter()
+                .find(|(after, _)| *after * 7 >= row)
+                .expect("a checkpoint");
+            key[0].clone()
+        };
+        let (low, high) = (key_at(10), key_at(50));
+        let range = format!("r:{}:{}", escaped(&low), escaped(&high));
+        let sent = Sent::of(read(&*source, request("t", &range, None)).await);
+        let rows = sent.numbers();
+        assert!(rows.len() >= 20, "{kind}: {rows:?}");
+        assert!(!sent.checkpoints.is_empty(), "{kind}: no checkpoint");
+        // The range's rows are a run of the whole table's, in the key's order.
+        let all = whole.numbers();
+        let start = all
+            .iter()
+            .position(|number| *number == rows[0])
+            .expect("the range's first row");
+        assert_eq!(all[start..start + rows.len()], rows, "{kind}");
+        for (after, key) in &sent.checkpoints {
+            let cursor = json!({ "key": key });
+            let rest = Sent::of(read(&*source, request("t", &range, Some(&cursor))).await);
+            let read_before: usize = sent.batches[..*after]
+                .iter()
+                .map(RecordBatch::num_rows)
+                .sum();
+            assert_eq!(rest.numbers(), rows[read_before..], "{kind}: past {key:?}");
+        }
+    }
+}
+
+/// `bound` as a range's id holds it: each byte of printable ASCII as itself but `%` and `:`, and
+/// every other as `%` and two upper-case hex digits.
+fn escaped(bound: &str) -> String {
+    let mut escaped = String::new();
+    for byte in bound.bytes() {
+        if matches!(byte, b'!'..=b'~') && byte != b'%' && byte != b':' {
+            escaped.push(char::from(byte));
+        } else {
+            write!(escaped, "%{byte:02X}").expect("writing to a string");
+        }
+    }
+    escaped
+}
+
+/// A small table `t` keyed by `k`, a `bigint`, of rows 1 to 100, each row's `n` its key.
+async fn hundred(database: &Database) {
+    given(
+        database,
+        "CREATE TABLE t (k bigint PRIMARY KEY, n bigint NOT NULL); \
+         INSERT INTO t SELECT i, i FROM generate_series(1, 100) AS i",
+        &["t"],
+    )
+    .await;
+}
+
+/// A range that holds no row pushes nothing and records nothing; one of a whole number of
+/// batches ends on its last batch, with no checkpoint after it, so the engine records it done.
+#[tokio::test]
+async fn a_range_with_no_rows_records_nothing_and_a_full_one_ends_on_a_batch() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    hundred(&database).await;
+    let source = connected(&database, json!({"batch_rows": 10})).await;
+    let empty = read(&*source, request("t", "r:1000:2000", None)).await;
+    empty.ended.expect("a read of no row");
+    assert!(empty.events.is_empty(), "{:?}", empty.events);
+    let sent = Sent::of(read(&*source, request("t", "r:11:41", None)).await);
+    assert_eq!(sent.numbers(), (11..=40).collect::<Vec<i64>>());
+    assert_eq!(sent.batches.len(), 3);
+    let keys: Vec<(usize, Vec<String>)> = sent.checkpoints.clone();
+    assert_eq!(
+        keys,
+        [(1, vec!["20".to_owned()]), (2, vec!["30".to_owned()])]
+    );
+    let open = Sent::of(read(&*source, request("t", "r::11", None)).await);
+    assert_eq!(open.numbers(), (1..=10).collect::<Vec<i64>>());
+    assert!(open.checkpoints.is_empty());
+}
+
+/// A key a read of a range resumes past is refused before anything is pushed, `cursor_invalid`,
+/// naming the table and no value, where it lies outside the range, its high bound among it, or is
+/// no text its column's type reads; one at the range's low bound is the start of the rest.
+#[tokio::test]
+async fn a_resume_key_outside_its_range_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    hundred(&database).await;
+    let source = connected(&database, json!({})).await;
+    for key in ["70", "10", "60", "abc", "99999999999999999999", "-0x"] {
+        let cursor = json!({ "key": [key] });
+        let error = read(&*source, request("t", "r:20:60", Some(&cursor)))
+            .await
+            .refused();
+        assert_eq!(error.kind(), ConnectorErrorKind::Data, "{key}: {error}");
+        assert_eq!(error.code(), Some("cursor_invalid"), "{key}: {error}");
+        named_once(&error, "public", "t");
+        assert!(!error.to_string().contains(key), "{key}: {error}");
+    }
+    let cursor = json!({ "key": ["20"] });
+    let rest = Sent::of(read(&*source, request("t", "r:20:60", Some(&cursor))).await);
+    assert_eq!(rest.numbers(), (21..60).collect::<Vec<i64>>());
+    // The whole table past a key its type does not read is refused too, as is a key its domain
+    // refuses.
+    let cursor = json!({ "key": ["abc"] });
+    let error = read(&*source, request("t", "whole", Some(&cursor)))
+        .await
+        .refused();
+    assert_eq!(error.code(), Some("cursor_invalid"), "{error}");
+    database
+        .execute("CREATE DOMAIN positive AS bigint CHECK (VALUE > 0)")
+        .await;
+    given(
+        &database,
+        "CREATE TABLE d (k positive PRIMARY KEY, n bigint NOT NULL); \
+         INSERT INTO d VALUES (1, 1), (2, 2)",
+        &["d"],
+    )
+    .await;
+    let source = connected(&database, json!({})).await;
+    let cursor = json!({ "key": ["0"] });
+    let error = read(&*source, request("d", "whole", Some(&cursor)))
+        .await
+        .refused();
+    assert_eq!(error.code(), Some("cursor_invalid"), "{error}");
+    let cursor = json!({ "key": ["1"] });
+    let rest = Sent::of(read(&*source, request("d", "whole", Some(&cursor))).await);
+    assert_eq!(rest.numbers(), [2]);
+}
+
+/// A key whose cursor is too long for the cursors whoever takes the read takes has its
+/// checkpoint passed over, never cut: the read checkpoints at the keys that fit, and reads on.
+#[tokio::test]
+async fn a_key_too_long_for_a_cursor_skips_its_checkpoint() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    given(
+        &database,
+        "CREATE TABLE t (k text PRIMARY KEY, n bigint NOT NULL); \
+         INSERT INTO t VALUES ('a', 1), ('b', 2), ('c' || repeat('x', 5120), 3), ('d', 4), \
+             ('e', 5)",
+        &["t"],
+    )
+    .await;
+    let source = connected(&database, json!({"batch_rows": 1})).await;
+    let lowered = Limits {
+        cursor_bytes: 4 << 10,
+        ..Limits::default()
+    };
+    let events = NonZeroUsize::new(16).expect("sixteen is not zero");
+    let (sink, feed) = admitted_partition_channel(events, Arc::new(Lowered(lowered)));
+    let sent = Sent::of(drained(&*source, request("t", "whole", None), sink, feed).await);
+    assert_eq!(sent.numbers(), [1, 2, 3, 4, 5]);
+    let keys: Vec<(usize, Vec<String>)> = sent.checkpoints.clone();
+    assert_eq!(
+        keys,
+        [
+            (1, vec!["a".to_owned()]),
+            (2, vec!["b".to_owned()]),
+            (4, vec!["d".to_owned()]),
+        ]
+    );
+}
+
+/// The state of a stream that names a partition no plan of its table names is refused before
+/// anything is read, `partition_invalid`: an id of another shape, `whole` beside ranges, ranges
+/// that overlap, a gap between ranges whose bounds no id holds, and a range of a table with no
+/// key.
+#[tokio::test]
+async fn a_plan_from_state_of_another_plan_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    hundred(&database).await;
+    given(
+        &database,
+        "CREATE TABLE log (n bigint); CREATE TABLE named (k text PRIMARY KEY, n bigint)",
+        &["log", "named"],
+    )
+    .await;
+    let source = connected(&database, json!({})).await;
+    let long = |head: char| format!("{head}{}", "x".repeat(199));
+    let (low, high) = (format!("r::{}", long('a')), format!("r:{}:", long('m')));
+    for (name, ids) in [
+        ("t", vec!["cursor"]),
+        ("t", vec!["whole", "r:1:20"]),
+        ("t", vec!["r:1:20", "r:10:30"]),
+        ("t", vec!["r:1:20", "r::30"]),
+        ("t", vec!["r:abc:"]),
+        ("named", vec![low.as_str(), high.as_str()]),
+        ("log", vec!["r:1:20"]),
+    ] {
+        let error = source
+            .plan(&stream("public", name), &done(&ids))
+            .await
+            .expect_err("a state no plan makes");
+        assert_eq!(error.kind(), ConnectorErrorKind::Data, "{ids:?}: {error}");
+        assert_eq!(error.code(), Some("partition_invalid"), "{ids:?}: {error}");
+        named_once(&error, "public", name);
+    }
+    // A state of whole alone, of a table with no key or one read by its key, names it again.
+    for name in ["t", "log"] {
+        assert_eq!(planned(&*source, name, &done(&["whole"])).await, ["whole"]);
+    }
+}
+
+/// A plan of a table read by its key refuses it where `check` would, as a read does, naming it.
+#[tokio::test]
+async fn a_plan_of_a_table_changed_since_connect_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    hundred(&database).await;
+    let source = connected(&database, json!({})).await;
+    database
+        .execute("ALTER TABLE t ALTER COLUMN n TYPE integer")
+        .await;
+    let error: ConnectorError = source
+        .plan(&stream("public", "t"), &StreamState::default())
+        .await
+        .expect_err("a table that changed");
+    assert_eq!(error.code(), Some("stream_changed"), "{error}");
+    named_once(&error, "public", "t");
+}

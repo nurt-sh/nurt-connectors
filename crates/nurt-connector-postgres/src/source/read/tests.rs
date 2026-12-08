@@ -1,18 +1,59 @@
 //! What a read's batches hold, from the source's settings and the limits of whoever takes them,
-//! when a read asks which relation its table's name finds, and when its `COPY` says the table is
-//! gone.
+//! when a read asks which relation its table's name finds, when its `COPY` says the table is
+//! gone, and where it checkpoints.
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use nurt_connector::arrow_array::{RecordBatch, RecordBatchOptions};
+use nurt_connector::arrow_array::{
+    ArrayRef, Int64Array, RecordBatch, RecordBatchOptions, StringArray,
+};
 use nurt_connector::arrow_schema::Schema;
-use nurt_connector::{Limits, StreamName};
+use nurt_connector::{Cursor, Limits, StreamName};
 use tokio_postgres::error::SqlState;
 
-use super::{batch_limits, lost, nothing};
+use super::{batch_limits, fits, last_key, lost, nothing};
 use crate::source::catalog::{Table, TableKind};
+use crate::source::cursor::Position;
 use crate::types::BatchLimits;
+
+/// A checkpoint is passed over where its cursor, as the SDK encodes it, passes the cursors whoever
+/// takes the read takes; one of as many bytes goes.
+#[test]
+fn a_checkpoint_goes_where_its_cursor_fits() {
+    let position = Position::Key(vec!["x".repeat(100)]);
+    let bytes = Cursor::encode(1, &position).unwrap().bytes().len();
+    let limit = u64::try_from(bytes).unwrap();
+    assert!(fits(&position, limit));
+    assert!(fits(&position, limit + 1));
+    assert!(!fits(&position, limit - 1));
+}
+
+/// A read stands, after a batch, past the key of its last row, its texts in the key's order.
+#[test]
+fn a_batch_ends_at_the_key_of_its_last_row() {
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(StringArray::from(vec!["1", "2", "3"])),
+        Arc::new(StringArray::from(vec!["a", "b", "c\"d"])),
+        Arc::new(Int64Array::from(vec![1, 2, 3])),
+    ];
+    let batch = RecordBatch::try_from_iter([
+        ("k", Arc::clone(&columns[0])),
+        ("l", Arc::clone(&columns[1])),
+        ("n", Arc::clone(&columns[2])),
+    ])
+    .unwrap();
+    assert_eq!(
+        last_key(&batch, &[0, 1]).unwrap(),
+        Position::Key(vec!["3".to_owned(), "c\"d".to_owned()])
+    );
+    // A key's text read as anything but text, or a batch of no row, is the read's mistake.
+    assert!(last_key(&batch, &[2]).is_err());
+    assert!(last_key(&batch.slice(0, 0), &[0]).is_err());
+    let nulled: ArrayRef = Arc::new(StringArray::from(vec![Some("1"), None]));
+    let nulled = RecordBatch::try_from_iter([("k", nulled)]).unwrap();
+    assert!(last_key(&nulled, &[0]).is_err());
+}
 
 fn rows(rows: u32) -> NonZeroU32 {
     NonZeroU32::new(rows).expect("rows")

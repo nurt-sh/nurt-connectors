@@ -3,8 +3,10 @@
 use nurt_connector::arrow_schema::DataType;
 use nurt_connector::{ConnectorErrorKind, Exclusion, Partition, PartitionId, StreamName};
 
-use super::{PARTITION_INVALID, Part, lock, query};
+use super::{PARTITION_INVALID, Part, array, lock, query, typed, within};
 use crate::source::catalog::{Table, TableKind};
+use crate::source::cursor::Position;
+use crate::source::ranges::Range;
 use crate::types::{CatalogColumn, Tree, reading};
 
 /// A column `name` of `declared`, a base type, that holds no nulls where `not_null` says.
@@ -84,7 +86,7 @@ fn a_keyless_table_selects_each_column_from_itself_alone() {
         vec![column("at", "date", false), column("said", "text", false)],
         &[],
     );
-    let query = query(&keyless, &nothing()).unwrap();
+    let query = query(&keyless, &Part::Whole, &Position::Start, &nothing()).unwrap();
     assert_eq!(
         query.sql,
         "COPY (SELECT \"at\", \"said\" FROM ONLY \"public\".\"log\") TO STDOUT (FORMAT binary)"
@@ -102,18 +104,20 @@ fn a_keyless_table_selects_each_column_from_itself_alone() {
 }
 
 /// A key's columns come first, each as its text, which names a refused row and which a read
-/// drops before it pushes.
+/// drops before it pushes; a table read by its key is read in its key's order, and from its
+/// start, reads no bound.
 #[test]
-fn a_keyed_table_selects_its_key_as_text_first() {
-    let query = query(&keyed(), &nothing()).unwrap();
+fn a_keyed_table_selects_its_key_as_text_first_in_its_order() {
+    let query = query(&keyed(), &Part::Whole, &Position::Start, &nothing()).unwrap();
     assert_eq!(
         query.sql,
         format!(
-            "COPY (SELECT {}, \"k\", \"v\", \"at\" FROM ONLY \"public\".\"t\") TO STDOUT \
-             (FORMAT binary)",
+            "COPY (SELECT {}, \"k\", \"v\", \"at\" FROM ONLY \"public\".\"t\" ORDER BY \"k\") TO \
+             STDOUT (FORMAT binary)",
             text_of("k")
         )
     );
+    assert_eq!(query.bounds, None);
     assert_eq!((query.hidden, query.key.as_slice()), (1, [0].as_slice()));
     let first = &query.columns[0];
     assert_eq!(
@@ -139,7 +143,7 @@ fn a_key_of_two_columns_and_a_cursor_are_each_hidden_in_order() {
     );
     table.key = vec![1, 0];
     table.cursor = Some(2);
-    let query = query(&table, &nothing()).unwrap();
+    let query = query(&table, &Part::Whole, &Position::Start, &nothing()).unwrap();
     assert_eq!(
         query.sql,
         format!(
@@ -157,7 +161,13 @@ fn a_key_of_two_columns_and_a_cursor_are_each_hidden_in_order() {
 /// naming the column, never read around.
 #[test]
 fn an_excluded_key_column_is_refused_as_the_engine_s_mistake() {
-    let error = query(&keyed(), &Exclusion::new(["v", "k"])).unwrap_err();
+    let error = query(
+        &keyed(),
+        &Part::Whole,
+        &Position::Start,
+        &Exclusion::new(["v", "k"]),
+    )
+    .unwrap_err();
     assert_eq!(error.kind(), ConnectorErrorKind::Internal, "{error}");
     assert_eq!(
         error.to_string(),
@@ -168,12 +178,18 @@ fn an_excluded_key_column_is_refused_as_the_engine_s_mistake() {
 
 #[test]
 fn an_excluded_column_is_not_selected() {
-    let query = query(&keyed(), &Exclusion::new(["v", "none"])).unwrap();
+    let query = query(
+        &keyed(),
+        &Part::Whole,
+        &Position::Start,
+        &Exclusion::new(["v", "none"]),
+    )
+    .unwrap();
     assert_eq!(
         query.sql,
         format!(
-            "COPY (SELECT {}, \"k\", \"at\" FROM ONLY \"public\".\"t\") TO STDOUT (FORMAT \
-             binary)",
+            "COPY (SELECT {}, \"k\", \"at\" FROM ONLY \"public\".\"t\" ORDER BY \"k\") TO STDOUT \
+             (FORMAT binary)",
             text_of("k")
         )
     );
@@ -190,7 +206,13 @@ fn every_column_excluded_selects_rows_of_none() {
         vec![column("said", "text", false)],
         &[],
     );
-    let query = query(&keyless, &Exclusion::new(["said"])).unwrap();
+    let query = query(
+        &keyless,
+        &Part::Whole,
+        &Position::Start,
+        &Exclusion::new(["said"]),
+    )
+    .unwrap();
     assert_eq!(
         query.sql,
         "COPY (SELECT FROM ONLY \"public\".\"log\") TO STDOUT (FORMAT binary)"
@@ -207,7 +229,7 @@ fn a_column_as_text_is_selected_as_its_text() {
         vec![column("n", "numeric(10,2)", false)],
         &["n"],
     );
-    let query = query(&table, &nothing()).unwrap();
+    let query = query(&table, &Part::Whole, &Position::Start, &nothing()).unwrap();
     assert_eq!(
         query.sql,
         format!(
@@ -228,7 +250,7 @@ fn names_are_quoted_identifiers() {
         vec![column("select", "integer", false)],
         &[],
     );
-    let query = query(&table, &nothing()).unwrap();
+    let query = query(&table, &Part::Whole, &Position::Start, &nothing()).unwrap();
     assert_eq!(
         query.sql,
         "COPY (SELECT \"select\" FROM ONLY \"a.b\".\"Quoted \"\"Name\"\"\") TO STDOUT (FORMAT \
@@ -263,7 +285,7 @@ fn a_table_alone_is_read_and_locked_only_and_the_rest_whole() {
         ),
     ] {
         let table = table("public", "r", kind, columns(), &[]);
-        let query = query(&table, &nothing()).unwrap();
+        let query = query(&table, &Part::Whole, &Position::Start, &nothing()).unwrap();
         assert_eq!(
             query.sql,
             format!("COPY (SELECT \"i\" FROM {from}) TO STDOUT (FORMAT binary)"),
@@ -285,7 +307,7 @@ fn a_materialized_view_is_read_with_the_relation_each_row_comes_from() {
         vec![column("i", "integer", false)],
         &[],
     );
-    let query = query(&view, &nothing()).unwrap();
+    let query = query(&view, &Part::Whole, &Position::Start, &nothing()).unwrap();
     assert_eq!(
         query.sql,
         "COPY (SELECT \"tableoid\"::bigint, \"i\" FROM \"public\".\"r\") TO STDOUT (FORMAT \
@@ -300,26 +322,245 @@ fn a_materialized_view_is_read_with_the_relation_each_row_comes_from() {
     assert_eq!(lock(&view), None);
 }
 
-/// A table is planned as one partition that ends, `whole`; any other id is no partition of it.
+fn range(low: Option<&str>, high: Option<&str>) -> Range {
+    Range {
+        low: low.map(ToOwned::to_owned),
+        high: high.map(ToOwned::to_owned),
+    }
+}
+
+/// A partition's id decides what it reads: `whole`, or, of a table read by its key, a range of
+/// its key, by the bounds its id carries; any other id is no partition of the table.
 #[test]
-fn the_whole_table_is_one_partition_that_ends() {
-    let partition = Part::Whole.partition();
-    assert_eq!(partition.id(), &PartitionId::whole());
-    assert!(!partition.is_unbounded());
+fn a_partition_s_id_alone_decides_its_part() {
+    let whole = Partition::new(PartitionId::whole());
     let table = keyed();
-    assert_eq!(Part::of(&table, &partition).unwrap(), Part::Whole);
+    assert_eq!(Part::of(&table, &whole).unwrap(), Part::Whole);
     assert_eq!(
         Part::of(&table, &Partition::single()).unwrap(),
         Part::Whole,
         "the id decides, not whether it ends"
     );
-    let other = Partition::new(PartitionId::parse("r:1:2").unwrap());
+    let ranged = Partition::new(PartitionId::parse("r:1:20").unwrap());
+    assert_eq!(
+        Part::of(&table, &ranged).unwrap(),
+        Part::Range(range(Some("1"), Some("20")))
+    );
+    let other = Partition::new(PartitionId::parse("r:1:2:3").unwrap());
     let error = Part::of(&table, &other).unwrap_err();
     assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
     assert_eq!(error.code(), Some(PARTITION_INVALID), "{error}");
     assert_eq!(
         error.to_string(),
-        "the table \"public\".\"t\" has no partition \"r:1:2\": it is read whole, as the \
-         partition \"whole\""
+        "the table \"public\".\"t\" has no partition \"r:1:2:3\": it is read whole, as the \
+         partition \"whole\", or by ranges of its key"
+    );
+    // A table with no key, or read by a cursor column, is read whole alone.
+    let mut cursored = keyed();
+    cursored.cursor = Some(2);
+    let keyless = table_of_no_key();
+    for table in [cursored, keyless] {
+        let error = Part::of(&table, &ranged).unwrap_err();
+        assert_eq!(error.code(), Some(PARTITION_INVALID), "{error}");
+        assert!(
+            error
+                .to_string()
+                .ends_with("it is read whole, as the partition \"whole\""),
+            "{error}"
+        );
+    }
+}
+
+/// A table `log` of `public` with no key.
+fn table_of_no_key() -> Table {
+    table(
+        "public",
+        "log",
+        TableKind::Table,
+        vec![column("said", "text", false)],
+        &[],
+    )
+}
+
+/// The common table expression that reads the bounds `names` from a row of `from`.
+fn with(names: &[&str], from: &str) -> String {
+    let populated: Vec<String> = names
+        .iter()
+        .map(|name| {
+            format!(
+                "pg_catalog.json_populate_record(\"nurt_row\".*, \
+                 pg_catalog.current_setting('nurt.bounds')::pg_catalog.json -> '{name}' -> \
+                 'row') AS \"{name}\""
+            )
+        })
+        .collect();
+    format!(
+        "WITH \"nurt_bounds\" AS MATERIALIZED (SELECT {} FROM {from} AS \"nurt_row\" LIMIT 1) ",
+        populated.join(", ")
+    )
+}
+
+/// A range reads its rows from its low bound and before its high one, each the key's leading
+/// column's value, which the `COPY` reads from the bounds by the column's type; the statement
+/// holds no value, and the bounds name each value the statement reads.
+#[test]
+fn a_range_reads_its_rows_between_its_bounds_by_the_key_s_type() {
+    let part = Part::Range(range(Some("1"), Some("20")));
+    let ranged = query(&keyed(), &part, &Position::Start, &nothing()).unwrap();
+    assert_eq!(
+        ranged.sql,
+        format!(
+            "COPY ({}SELECT {}, \"k\", \"v\", \"at\" FROM ONLY \"public\".\"t\" WHERE (\"k\") >= \
+             (SELECT (\"nurt_bounds\".\"low\").\"k\" FROM \"nurt_bounds\") AND (\"k\") < (SELECT \
+             (\"nurt_bounds\".\"high\").\"k\" FROM \"nurt_bounds\") ORDER BY \"k\") TO STDOUT \
+             (FORMAT binary)",
+            with(&["low", "high"], "ONLY \"public\".\"t\""),
+            text_of("k")
+        )
+    );
+    assert_eq!(
+        ranged.bounds.as_deref(),
+        Some(r#"{"high":{"row":{"k":"20"},"texts":["20"]},"low":{"row":{"k":"1"},"texts":["1"]}}"#)
+    );
+    // An open end bounds nothing.
+    let part = Part::Range(range(None, Some("20")));
+    let open = query(&keyed(), &part, &Position::Start, &nothing()).unwrap();
+    assert!(!open.sql.contains("'low'"), "{}", open.sql);
+    assert!(!open.sql.contains(">="), "{}", open.sql);
+    assert_eq!(
+        open.bounds.as_deref(),
+        Some(r#"{"high":{"row":{"k":"20"},"texts":["20"]}}"#)
+    );
+}
+
+/// A read past a key reads the rows after it, by the key's own order: a row comparison of each
+/// of the key's columns, in the key's order, within its range.
+#[test]
+fn a_read_past_a_key_reads_the_rows_after_it_as_a_row() {
+    let mut table = table(
+        "s",
+        "t",
+        TableKind::Partitioned,
+        vec![
+            column("a", "text", true),
+            column("b", "integer", true),
+            column("v", "text", false),
+        ],
+        &[],
+    );
+    table.key = vec![1, 0];
+    let from = Position::Key(vec!["7".to_owned(), "x\"y".to_owned()]);
+    let part = Part::Range(range(Some("5"), None));
+    let ranged = query(&table, &part, &from, &nothing()).unwrap();
+    assert_eq!(
+        ranged.sql,
+        format!(
+            "COPY ({}SELECT {}, \"a\", \"a\", \"b\", \"v\" FROM \"s\".\"t\" WHERE (\"b\") >= \
+             (SELECT (\"nurt_bounds\".\"low\").\"b\" FROM \"nurt_bounds\") AND (\"b\", \"a\") > \
+             (SELECT (\"nurt_bounds\".\"from\").\"b\", (\"nurt_bounds\".\"from\").\"a\" FROM \
+             \"nurt_bounds\") ORDER BY \"b\", \"a\") TO STDOUT (FORMAT binary)",
+            with(&["low", "from"], "\"s\".\"t\""),
+            text_of("b")
+        )
+    );
+    assert_eq!(
+        ranged.bounds.as_deref(),
+        Some(
+            r#"{"from":{"row":{"a":"x\"y","b":"7"},"texts":["7","x\"y"]},"low":{"row":{"b":"5"},"texts":["5"]}}"#
+        )
+    );
+    assert!(!ranged.sql.contains("x\\\"y"), "{}", ranged.sql);
+    // The whole table past a key reads every row after it.
+    let whole = query(&table, &Part::Whole, &from, &nothing()).unwrap();
+    assert!(whole.sql.contains(" WHERE (\"b\", \"a\") > (SELECT "));
+    assert!(!whole.sql.contains("'low'"), "{}", whole.sql);
+}
+
+/// A `jsonb` key's value is read by a cast of its text, which a row populated from JSON would
+/// hold as a JSON string, and its JSON `null` as no value: the row its bound populates is given
+/// none of it.
+#[test]
+fn a_jsonb_key_is_read_by_a_cast_of_its_text() {
+    let mut table = table(
+        "public",
+        "j",
+        TableKind::Table,
+        vec![column("k", "jsonb", true), column("n", "integer", true)],
+        &[],
+    );
+    table.key = vec![0, 1];
+    let from = Position::Key(vec!["null".to_owned(), "3".to_owned()]);
+    let query = query(&table, &Part::Whole, &from, &nothing()).unwrap();
+    assert!(
+        query.sql.contains(
+            "(\"k\", \"n\") > (SELECT (pg_catalog.current_setting('nurt.bounds')::\
+             pg_catalog.json -> 'from' -> 'texts' ->> 0)::pg_catalog.jsonb, \
+             (\"nurt_bounds\".\"from\").\"n\" FROM \"nurt_bounds\")"
+        ),
+        "{}",
+        query.sql
+    );
+    assert_eq!(
+        query.bounds.as_deref(),
+        Some(r#"{"from":{"row":{"n":"3"},"texts":["null","3"]}}"#)
+    );
+}
+
+/// A parameter is typed by its column, as an array of it, from the relation the column is of,
+/// which it reads no row of.
+#[test]
+fn a_parameter_is_typed_by_its_column() {
+    let table = keyed();
+    assert_eq!(
+        typed(&table, 2, 3),
+        "CASE WHEN false THEN ARRAY[(SELECT \"at\" FROM ONLY \"public\".\"t\" LIMIT 0)] ELSE $3 \
+         END"
+    );
+}
+
+/// Texts go to Postgres as the text of an array: each element quoted, its quotes and backslashes
+/// escaped, so the array's input gives each text back as it was.
+#[test]
+fn texts_are_sent_as_the_text_of_an_array() {
+    assert_eq!(array(&[]), "{}");
+    assert_eq!(
+        array(&["a", "", "b,c", "d\"e", "f\\g", "{h}", "NULL"]),
+        r#"{"a","","b,c","d\"e","f\\g","{h}","NULL"}"#
+    );
+}
+
+/// Whether a read may resume past a key: each of its texts read by its column's type, and its
+/// leading column within the range, from the bounds that follow the key's texts.
+#[test]
+fn a_key_a_read_resumes_past_is_held_to_its_types_and_its_range() {
+    let mut table = keyed();
+    table.key = vec![0, 1];
+    let k = |n| format!("({})[1]", typed(&table, 0, n));
+    let v = |n| format!("({})[1]", typed(&table, 1, n));
+    assert_eq!(
+        within(&table, &Part::Whole),
+        format!("SELECT pg_catalog.num_nulls({}, {}) = 0", k(1), v(2))
+    );
+    assert_eq!(
+        within(&table, &Part::Range(range(Some("1"), Some("9")))),
+        format!(
+            "SELECT pg_catalog.num_nulls({}, {}) = 0 AND {} >= {} AND {} < {}",
+            k(1),
+            v(2),
+            k(1),
+            k(3),
+            k(1),
+            k(4)
+        )
+    );
+    assert_eq!(
+        within(&table, &Part::Range(range(None, Some("9")))),
+        format!(
+            "SELECT pg_catalog.num_nulls({}, {}) = 0 AND {} < {}",
+            k(1),
+            v(2),
+            k(1),
+            k(3)
+        )
     );
 }

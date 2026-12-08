@@ -89,6 +89,14 @@ impl Table {
     pub(crate) fn only(&self) -> bool {
         self.kind == TableKind::Table
     }
+
+    /// Whether a read reads the table by its key: in its key's order, checkpointed at each key it
+    /// pushes past, and in ranges of its key's leading column.
+    ///
+    /// A table with a primary key is, unless the configuration gives it a cursor column.
+    pub(crate) fn ranged(&self) -> bool {
+        !self.key.is_empty() && self.cursor.is_none()
+    }
 }
 
 /// A column of a relation, as the catalog states it.

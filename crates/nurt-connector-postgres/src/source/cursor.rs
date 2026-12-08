@@ -33,19 +33,67 @@ pub(crate) enum Position {
 
 impl Position {
     /// Refuses `self` as where a read of `part` of `table` starts, where no read of that part
-    /// sends it, as `Data` coded `cursor_invalid`, naming the table and no value: a whole table is
-    /// read from its start alone.
+    /// sends it, as `Data` coded `cursor_invalid`, naming the table and no value.
+    ///
+    /// A table not read by its key is read whole, from its start alone; one read by its key is
+    /// read from its start, or past a key of its key's columns, which the read then holds to its
+    /// part, as [`outside`] and [`unread`] refuse.
     pub(crate) fn starts(&self, table: &Table, part: &Part) -> Result<()> {
         let kind = match (part, self) {
-            (Part::Whole, Self::Start) => return Ok(()),
-            (Part::Whole, Self::Key(_)) => "a key",
-            (Part::Whole, Self::Value(_)) => "a cursor value",
+            (_, Self::Start) => return Ok(()),
+            (Part::Whole | Part::Range(_), Self::Key(key))
+                if table.ranged() && key.len() == table.key.len() =>
+            {
+                return Ok(());
+            }
+            (_, Self::Key(key)) if table.ranged() => {
+                return Err(invalid(
+                    table,
+                    &format!(
+                        "is read by its key of {} columns, and a read of it sends no cursor past \
+                         a key of {}",
+                        table.key.len(),
+                        key.len()
+                    ),
+                ));
+            }
+            (_, Self::Key(_)) => "a key",
+            (_, Self::Value(_)) => "a cursor value",
         };
-        Err(ConnectorError::data(format!(
-            "the table {} is read whole, from its start, and a read of it sends no cursor past \
-             {kind}",
-            named(&table.schema, &table.name)
+        let read = if table.ranged() {
+            "by its key,"
+        } else {
+            "whole, from its start,"
+        };
+        Err(invalid(
+            table,
+            &format!("is read {read} and a read of it sends no cursor past {kind}"),
         ))
-        .with_code(CURSOR_INVALID))
     }
+}
+
+/// The refusal of a key a read of a range of `table` resumes past that lies outside the range.
+pub(crate) fn outside(table: &Table) -> ConnectorError {
+    invalid(
+        table,
+        "is read by ranges of its key, and a read of a range sends no cursor past a key outside it",
+    )
+}
+
+/// The refusal of a key a read of `table` resumes past whose texts its columns' types do not read.
+pub(crate) fn unread(table: &Table) -> ConnectorError {
+    invalid(
+        table,
+        "is read by its key, and a read of it sends no cursor past a key its columns' types do \
+         not read",
+    )
+}
+
+/// The `Data` error, coded `cursor_invalid`, that says of `table` what `says`.
+fn invalid(table: &Table, says: &str) -> ConnectorError {
+    ConnectorError::data(format!(
+        "the table {} {says}",
+        named(&table.schema, &table.name)
+    ))
+    .with_code(CURSOR_INVALID)
 }

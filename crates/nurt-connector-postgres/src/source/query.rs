@@ -6,49 +6,75 @@
 //! the key's, and drops both before it pushes. A materialized view, which Postgres does not
 //! lock, is read with the relation each row comes from, hidden too. Then it selects each column
 //! its stream does not exclude, as the type table reads it.
+//!
+//! A table read by its key is read in its key's order, and a read of a range of it, or one that
+//! resumes past a key, holds its rows to bounds a `COPY` cannot take as parameters. The read sets
+//! them, as one JSON object of the columns' texts, as the transaction's `nurt.bounds`, and the
+//! `COPY` reads each back as its column's own type: through the table's row type, populated over
+//! a row of the table, by each type's input function, and a `jsonb`'s by a cast of its text.
 
 #[cfg(test)]
 mod tests;
 
+use std::error::Error;
+
+use bytes::{BufMut as _, BytesMut};
 use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::{ConnectorError, Exclusion, Partition, PartitionId, Result, text};
+use serde_json::{Map, Value};
+use tokio_postgres::types::{Format, IsNull, ToSql, Type, to_sql_checked};
 
 use super::catalog::{Table, TableKind, in_sql, named};
+use super::cursor::Position;
+use super::ranges::Range;
 use crate::connect::quoted;
 use crate::types::{CatalogColumn, Column, Tree, reading, selected};
 
 /// The code of a partition no plan of its stream names.
 pub(crate) const PARTITION_INVALID: &str = "partition_invalid";
 
+/// What sets a read's bounds, `$1`, as the setting `nurt.bounds`, for its transaction alone.
+pub(crate) const SET_BOUNDS: &str = "SELECT pg_catalog.set_config('nurt.bounds', $1, true)";
+
+/// The bounds a `COPY` reads, the setting [`SET_BOUNDS`] sets, as JSON.
+const SETTING: &str = "pg_catalog.current_setting('nurt.bounds')::pg_catalog.json";
+
 /// What of a table a partition reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Part {
-    /// All of it, in one partition, `whole`, read in one transaction.
+    /// All of it, in one partition, `whole`, read in one transaction: a table read by its key in
+    /// its key's order.
     Whole,
+    /// A range of the leading column of its key, of a table read by its key.
+    Range(Range),
 }
 
 impl Part {
-    /// The part of `table` that `partition`, which a plan of its stream named, reads: refused as
-    /// `Data`, coded `partition_invalid`, where no plan names it.
+    /// The part of `table` that `partition`, which a plan of its stream named, reads, by its id
+    /// alone: refused as `Data`, coded `partition_invalid`, where no plan names it.
     pub(crate) fn of(table: &Table, partition: &Partition) -> Result<Self> {
+        let id = partition.id();
         let whole = PartitionId::whole();
-        if *partition.id() == whole {
+        if *id == whole {
             return Ok(Self::Whole);
         }
+        if table.ranged()
+            && let Some(range) = Range::parse(id)
+        {
+            return Ok(Self::Range(range));
+        }
+        let read = if table.ranged() {
+            ", or by ranges of its key"
+        } else {
+            ""
+        };
         Err(ConnectorError::data(format!(
-            "the table {} has no partition {}: it is read whole, as the partition {}",
+            "the table {} has no partition {}: it is read whole, as the partition {}{read}",
             named(&table.schema, &table.name),
-            text::quoted(partition.id(), QUOTED_BYTES),
+            text::quoted(id, QUOTED_BYTES),
             text::quoted(&whole, QUOTED_BYTES),
         ))
         .with_code(PARTITION_INVALID))
-    }
-
-    /// The partition a plan names to read this part: one that ends.
-    pub(crate) fn partition(&self) -> Partition {
-        match self {
-            Self::Whole => Partition::new(PartitionId::whole()),
-        }
     }
 }
 
@@ -57,6 +83,9 @@ impl Part {
 pub(crate) struct Query {
     /// The statement: binary `COPY` of a `SELECT`.
     pub sql: String,
+    /// The bounds the statement reads, as the JSON object a read sets with [`SET_BOUNDS`] before it
+    /// runs it; none where it reads none.
+    pub bounds: Option<String>,
     /// Each column the statement selects, in its order, as the decoder reads it.
     pub columns: Vec<Column>,
     /// How many of the first columns are hidden, the key's and the cursor's text and the
@@ -66,14 +95,65 @@ pub(crate) struct Query {
     /// materialized view's, which a read holds to the view the source found, since Postgres
     /// locks none.
     pub relation: Option<usize>,
-    /// The columns that hold the key's text, which name a refused row.
+    /// The columns that hold the key's text, which name a refused row, and where a read of a
+    /// table by its key stands after it.
     pub key: Vec<usize>,
 }
 
-/// The `COPY` that reads the whole of `table`, without the columns `excluded` names; refused as
-/// `Internal`, naming the column, where `excluded` names a column of the key, which the engine
-/// never excludes: an exclusion comes from a host, which may be another's over the wire.
-pub(crate) fn query(table: &Table, excluded: &Exclusion) -> Result<Query> {
+/// A bound a read holds its rows to: of some of the key's columns, by their texts.
+struct Bound<'a> {
+    /// Its name in the bounds' JSON object.
+    name: &'static str,
+    /// What the key's columns are to it, in the row comparison it is.
+    operator: &'static str,
+    /// Each column of the key it bounds, an index of the table's columns, and its text.
+    columns: Vec<(usize, &'a str)>,
+}
+
+/// The bounds a read of `part` of `table` from `from` holds its rows to: from its range's low
+/// bound, before its high one, and past the key it resumes from.
+fn bounds<'a>(table: &Table, part: &'a Part, from: &'a Position) -> Vec<Bound<'a>> {
+    let mut bounds = Vec::new();
+    if let (Part::Range(range), Some(&lead)) = (part, table.key.first()) {
+        let ends = [("low", ">=", &range.low), ("high", "<", &range.high)];
+        for (name, operator, end) in ends {
+            if let Some(end) = end {
+                bounds.push(Bound {
+                    name,
+                    operator,
+                    columns: vec![(lead, end.as_str())],
+                });
+            }
+        }
+    }
+    if let Position::Key(key) = from {
+        let columns = table
+            .key
+            .iter()
+            .copied()
+            .zip(key.iter().map(String::as_str));
+        bounds.push(Bound {
+            name: "from",
+            operator: ">",
+            columns: columns.collect(),
+        });
+    }
+    bounds
+}
+
+/// The `COPY` that reads `part` of `table` from `from`, without the columns `excluded` names;
+/// refused as `Internal`, naming the column, where `excluded` names a column of the key, which the
+/// engine never excludes: an exclusion comes from a host, which may be another's over the wire.
+///
+/// A table read by its key is read in its key's order. Each bound is the row comparison of the
+/// key's columns it bounds with their values, which the `COPY` reads from the bounds once, each by
+/// its column's type. A table that holds no row reads no bound, and no row.
+pub(crate) fn query(
+    table: &Table,
+    part: &Part,
+    from: &Position,
+    excluded: &Exclusion,
+) -> Result<Query> {
     for &index in &table.key {
         let column = &table.columns[index].0.name;
         if excluded.contains(column) {
@@ -112,17 +192,201 @@ pub(crate) fn query(table: &Table, excluded: &Exclusion) -> Result<Query> {
     } else {
         format!(" {}", list.join(", "))
     };
-    let only = if table.only() { "ONLY " } else { "" };
+    let from_table = format!("{}{}", only(table), in_sql(&table.schema, &table.name));
+    let bounds = bounds(table, part, from);
+    let (with, filter, set) = if bounds.is_empty() {
+        (String::new(), String::new(), None)
+    } else {
+        bounded(table, &bounds, &from_table)
+    };
+    let order = order(table);
     Ok(Query {
         sql: format!(
-            "COPY (SELECT{list} FROM {only}{}) TO STDOUT (FORMAT binary)",
-            in_sql(&table.schema, &table.name)
+            "COPY ({with}SELECT{list} FROM {from_table}{filter}{order}) TO STDOUT (FORMAT binary)"
         ),
+        bounds: set,
         columns,
         hidden,
         relation,
         key: (0..table.key.len()).collect(),
     })
+}
+
+/// The order a read of `table` reads its rows in, as a statement's clause: its key's, where it
+/// reads by its key, and none otherwise.
+fn order(table: &Table) -> String {
+    if !table.ranged() {
+        return String::new();
+    }
+    let key: Vec<String> = table
+        .key
+        .iter()
+        .map(|&index| quoted(&table.columns[index].0.name))
+        .collect();
+    format!(" ORDER BY {}", key.join(", "))
+}
+
+/// What a `COPY` of `from_table`, `table` named as it is read, holds its rows to `bounds` by: the
+/// common table expression that reads them, its `WHERE`, and the JSON object it reads them from.
+///
+/// The expression `nurt_bounds` populates the table's row type from each bound's object, over a
+/// row of the table: a null in place of that row would have each column the bound does not name
+/// read by its type's input as a null, which a domain that holds no nulls refuses. It reads one
+/// row, and none of a table that holds none.
+fn bounded(
+    table: &Table,
+    bounds: &[Bound<'_>],
+    from_table: &str,
+) -> (String, String, Option<String>) {
+    let mut populated = Vec::with_capacity(bounds.len());
+    let mut conditions = Vec::with_capacity(bounds.len());
+    let mut object = Map::new();
+    for bound in bounds {
+        let name = bound.name;
+        populated.push(format!(
+            "pg_catalog.json_populate_record(\"nurt_row\".*, {SETTING} -> '{name}' -> 'row') \
+             AS \"{name}\""
+        ));
+        let mut keys = Vec::with_capacity(bound.columns.len());
+        let mut fields = Vec::with_capacity(bound.columns.len());
+        let mut row = Map::new();
+        let mut texts = Vec::with_capacity(bound.columns.len());
+        for (place, &(index, value)) in bound.columns.iter().enumerate() {
+            let column = &table.columns[index].0;
+            keys.push(quoted(&column.name));
+            fields.push(field(column, name, place));
+            if !cast(column) {
+                row.insert(column.name.clone(), Value::from(value));
+            }
+            texts.push(Value::from(value));
+        }
+        conditions.push(format!(
+            "({}) {} (SELECT {} FROM \"nurt_bounds\")",
+            keys.join(", "),
+            bound.operator,
+            fields.join(", ")
+        ));
+        let mut entry = Map::new();
+        entry.insert("row".to_owned(), Value::Object(row));
+        entry.insert("texts".to_owned(), Value::Array(texts));
+        object.insert(name.to_owned(), Value::Object(entry));
+    }
+    let with = format!(
+        "WITH \"nurt_bounds\" AS MATERIALIZED (SELECT {} FROM {from_table} AS \"nurt_row\" \
+         LIMIT 1) ",
+        populated.join(", ")
+    );
+    let filter = format!(" WHERE {}", conditions.join(" AND "));
+    (with, filter, Some(Value::Object(object).to_string()))
+}
+
+/// The value of `column`, the `place`th the bound `name` holds, as the `COPY` reads it from the
+/// bounds: the field of the row the bound populated, read by its type's input; or, where
+/// [`cast`] says, its text cast to `jsonb`.
+fn field(column: &CatalogColumn, name: &str, place: usize) -> String {
+    if cast(column) {
+        format!("({SETTING} -> '{name}' -> 'texts' ->> {place})::pg_catalog.jsonb")
+    } else {
+        format!("(\"nurt_bounds\".\"{name}\").{}", quoted(&column.name))
+    }
+}
+
+/// Whether a bound's value of `column` is read by a cast of its text to `jsonb`, not through the
+/// row it populates: a column of `jsonb`, or of a domain over it, which a row populated from JSON
+/// holds as the JSON value it is given, so its text would be a JSON string, and its JSON `null`
+/// no value at all.
+fn cast(column: &CatalogColumn) -> bool {
+    column.declared == "jsonb"
+}
+
+/// `ONLY ` where a read reads `table` alone, as it reads a table; nothing otherwise.
+fn only(table: &Table) -> &'static str {
+    if table.only() { "ONLY " } else { "" }
+}
+
+/// A parameter `$n`, an array of the type of `table`'s column `column`, as Postgres infers it from
+/// the column: the text of an array, as [`array`] writes it and bound as [`Text`], is read by the
+/// input function of the column's own type, a domain's constraints among it.
+///
+/// A parameter of the column's type alone would be read as the type a domain is over: Postgres
+/// takes a domain as its base type where it infers a type in common with another.
+pub(crate) fn typed(table: &Table, column: usize, n: usize) -> String {
+    format!(
+        "CASE WHEN false THEN ARRAY[(SELECT {} FROM {}{} LIMIT 0)] ELSE ${n} END",
+        quoted(&table.columns[column].0.name),
+        only(table),
+        in_sql(&table.schema, &table.name)
+    )
+}
+
+/// `texts` as the text of an array: each element quoted, its `"` and `\` escaped by a `\`, which
+/// an array's input reads back as it was.
+pub(crate) fn array(texts: &[&str]) -> String {
+    let mut array = String::from("{");
+    for (index, text) in texts.iter().enumerate() {
+        if index > 0 {
+            array.push(',');
+        }
+        array.push('"');
+        for character in text.chars() {
+            if matches!(character, '"' | '\\') {
+                array.push('\\');
+            }
+            array.push(character);
+        }
+        array.push('"');
+    }
+    array.push('}');
+    array
+}
+
+/// The statement that answers whether a read of `part` of `table` may resume past the key whose
+/// texts are `$1` to `$n`, the key's columns', each the text of an array of it alone: true where
+/// the key's leading column lies in the range, from the low bound that follows them to the high
+/// one that follows it, as the range has them.
+///
+/// Each text is read by its column's type, which refuses one it does not read.
+pub(crate) fn within(table: &Table, part: &Part) -> String {
+    let element = |column: usize, n: usize| format!("({})[1]", typed(table, column, n));
+    let keys: Vec<String> = table
+        .key
+        .iter()
+        .enumerate()
+        .map(|(place, &column)| element(column, place + 1))
+        .collect();
+    let mut conditions = vec![format!("pg_catalog.num_nulls({}) = 0", keys.join(", "))];
+    if let (Part::Range(range), Some(&lead)) = (part, table.key.first()) {
+        let mut next = keys.len();
+        for (end, operator) in [(&range.low, ">="), (&range.high, "<")] {
+            if end.is_some() {
+                next += 1;
+                conditions.push(format!("{} {operator} {}", keys[0], element(lead, next)));
+            }
+        }
+    }
+    format!("SELECT {}", conditions.join(" AND "))
+}
+
+/// A text bound as a parameter of whatever type the server infers for it, sent as text, which
+/// that type's own input function reads.
+#[derive(Debug)]
+pub(crate) struct Text<'a>(pub &'a str);
+
+impl ToSql for Text<'_> {
+    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+        out.put_slice(self.0.as_bytes());
+        Ok(IsNull::No)
+    }
+
+    fn accepts(_: &Type) -> bool {
+        true
+    }
+
+    fn encode_format(&self, _: &Type) -> Format {
+        Format::Text
+    }
+
+    to_sql_checked!();
 }
 
 /// The system column that holds the oid of the relation a row comes from.
@@ -145,10 +409,10 @@ fn relation() -> CatalogColumn {
 /// table's columns from coming between that read and its `COPY`; none for a materialized view,
 /// which Postgres does not lock.
 pub(crate) fn lock(table: &Table) -> Option<String> {
-    let only = if table.only() { "ONLY " } else { "" };
     match table.kind {
         TableKind::Table | TableKind::Partitioned | TableKind::View => Some(format!(
-            "LOCK TABLE {only}{} IN ACCESS SHARE MODE",
+            "LOCK TABLE {}{} IN ACCESS SHARE MODE",
+            only(table),
             in_sql(&table.schema, &table.name)
         )),
         TableKind::Materialized => None,

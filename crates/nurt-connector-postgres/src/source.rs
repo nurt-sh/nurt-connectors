@@ -5,6 +5,7 @@ mod catalog;
 mod config;
 mod cursor;
 mod query;
+mod ranges;
 mod read;
 mod stream;
 #[cfg(test)]
