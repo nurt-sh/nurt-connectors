@@ -12,7 +12,7 @@ use nurt_connector::arrow_schema::Schema;
 use nurt_connector::{Cursor, Limits, StreamName};
 use tokio_postgres::error::SqlState;
 
-use super::{batch_limits, fits, last_key, lost, nothing};
+use super::{batch_limits, fits, last_key, lost, nothing, refused_value};
 use crate::source::catalog::{Table, TableKind};
 use crate::source::cursor::Position;
 use crate::types::BatchLimits;
@@ -27,6 +27,31 @@ fn a_checkpoint_goes_where_its_cursor_fits() {
     assert!(fits(&position, limit));
     assert!(fits(&position, limit + 1));
     assert!(!fits(&position, limit - 1));
+}
+
+/// A key a read resumes past is refused as no key of the table where the server refuses a value of
+/// it: a data exception, or a constraint, as a domain's, it breaks; any other refusal is the
+/// server's own.
+#[test]
+fn a_refused_value_is_a_data_exception_or_a_broken_constraint() {
+    for code in [
+        SqlState::INVALID_TEXT_REPRESENTATION,
+        SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+        SqlState::INVALID_DATETIME_FORMAT,
+        SqlState::CHECK_VIOLATION,
+        SqlState::NOT_NULL_VIOLATION,
+    ] {
+        assert!(refused_value(Some(&code)), "{code:?}");
+    }
+    for code in [
+        SqlState::UNDEFINED_TABLE,
+        SqlState::INSUFFICIENT_PRIVILEGE,
+        SqlState::T_R_SERIALIZATION_FAILURE,
+        SqlState::ADMIN_SHUTDOWN,
+    ] {
+        assert!(!refused_value(Some(&code)), "{code:?}");
+    }
+    assert!(!refused_value(None));
 }
 
 /// A read stands, after a batch, past the key of its last row, its texts in the key's order.

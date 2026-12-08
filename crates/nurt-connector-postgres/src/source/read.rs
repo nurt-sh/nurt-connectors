@@ -225,7 +225,7 @@ async fn bounded(
         match tx.query_one(&within(table, part), &parameters).await {
             Ok(row) if row.get::<_, bool>(0) => {}
             Ok(_) => return Err(outside(table)),
-            Err(error) if refused_value(&error) => return Err(unread(table)),
+            Err(error) if refused_value(error.code()) => return Err(unread(table)),
             Err(error) => return Err(failed_on(subject, "checking where the read resumes")(error)),
         }
     }
@@ -235,12 +235,10 @@ async fn bounded(
     Ok(())
 }
 
-/// Whether `error` is the server's refusal of a value: a data exception, or a constraint, as of a
-/// domain, the value broke.
-fn refused_value(error: &tokio_postgres::Error) -> bool {
-    error
-        .code()
-        .is_some_and(|code| matches!(code.code().get(..2), Some("22" | "23")))
+/// Whether `code`, the server's refusal, refuses a value: a data exception, or a constraint, as of
+/// a domain, the value broke.
+fn refused_value(code: Option<&SqlState>) -> bool {
+    code.is_some_and(|code| matches!(code.code().get(..2), Some("22" | "23")))
 }
 
 /// How a read pushes the batches it decodes, checkpoints where it stands after them, and names
