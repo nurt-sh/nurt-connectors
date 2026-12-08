@@ -94,7 +94,9 @@ rounded. Any other change of a column's type goes as the stream's schema policy 
 ## Refused values
 
 A flush stages all of its batch or none of it. Before a byte of a batch is sent, the destination
-refuses every value its column cannot hold as the value itself:
+refuses every value its column cannot hold as the value itself, coded with the SDK's codes of
+refused values, `nurt_connector`'s, which every connector refuses alike with and a host keeps
+whole:
 
 | A value | Refused as |
 |---|---|
@@ -246,7 +248,7 @@ form, which is its text.
 ### Values a read refuses
 
 A value a column's type holds and its logical type does not is refused as the read meets it,
-before its batch is pushed:
+before its batch is pushed, coded with `nurt_connector`'s codes as a write's refusals are:
 
 | A value read | Refused as |
 |---|---|

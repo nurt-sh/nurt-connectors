@@ -3,14 +3,15 @@
 
 use std::sync::Arc;
 
-use nurt_connector::{LogicalType, TimeUnit};
+use nurt_connector::{
+    LogicalType, TEXT_UNSTORABLE, TimeUnit, VALUE_OUT_OF_RANGE, VALUE_UNREPRESENTABLE,
+};
 use nurt_testkit::canon::{self, Canon};
 use nurt_testkit::drawn::{Encoding, Scalar, Shape};
 use serde_json::Value;
 
 use super::{decimal, leaf};
 use crate::types::Native;
-use crate::types::encode::{TEXT_UNSTORABLE, VALUE_OUT_OF_RANGE, VALUE_UNREPRESENTABLE};
 
 /// Microseconds in a day.
 const DAY: i128 = 86_400_000_000;

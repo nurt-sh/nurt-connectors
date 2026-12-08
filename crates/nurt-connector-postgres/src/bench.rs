@@ -8,9 +8,9 @@ mod tests;
 
 use bytes::{Bytes, BytesMut};
 use nurt_connector::arrow_array::RecordBatch;
-use nurt_connector::{ConnectorError, Result};
+use nurt_connector::{ConnectorError, Result, TYPE_UNSTORABLE};
 
-use crate::types::{self, COPY_HEADER, COPY_TRAILER, TYPE_UNSTORABLE};
+use crate::types::{self, COPY_HEADER, COPY_TRAILER};
 
 /// `batches`' rows as one binary `COPY` into columns declared `declared`, each as `format_type`
 /// prints it: its header, each row's tuple as the destination encodes it, without the columns a

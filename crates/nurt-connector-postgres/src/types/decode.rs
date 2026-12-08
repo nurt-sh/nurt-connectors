@@ -8,9 +8,9 @@
 //! its bytes are waited for, so what the decoder holds is bounded by the bytes of a batch.
 //!
 //! A value Postgres writes that its column's Arrow type does not hold, a special value of the
-//! column's type, is a `Data` error, coded `value_unrepresentable`, and so is a row whose values
-//! take more bytes than a batch may hold, coded `limit_exceeded`. Each names its column and the
-//! row by its key, never the value.
+//! column's type, is a `Data` error, coded [`VALUE_UNREPRESENTABLE`], and so is a row whose values
+//! take more bytes than a batch may hold, coded [`LIMIT_EXCEEDED`]: the SDK's codes of refused
+//! values. Each names its column and the row by its key, never the value.
 mod builder;
 #[cfg(test)]
 mod tests;
@@ -20,22 +20,14 @@ use std::sync::Arc;
 use bytes::{Buf as _, Bytes, BytesMut};
 use nurt_connector::arrow_array::{ArrayRef, RecordBatch};
 use nurt_connector::arrow_schema::{Field, Schema, SchemaRef};
-use nurt_connector::{ConnectorError, Result};
+use nurt_connector::{ConnectorError, LIMIT_EXCEEDED, Result, VALUE_UNREPRESENTABLE};
 
-use super::encode::VALUE_UNREPRESENTABLE;
 use super::read::Special;
 use super::{COPY_HEADER, COPY_TRAILER, Native};
 use builder::Builder;
 
 /// The longest field read: Postgres stores no value longer.
 const MAX_FIELD: usize = 1 << 30;
-
-/// The code of a row whose values take more bytes than a batch may hold: the engine's for a value
-/// past a limit.
-///
-/// It is a copy until `nurt_connector` offers the code, with an `exceeds` that names its subject,
-/// at the engine's commit this workspace builds against.
-pub(crate) const LIMIT_EXCEEDED: &str = "limit_exceeded";
 
 /// The most characters of a key's field an error shows.
 const KEY_CHARACTERS: usize = 64;

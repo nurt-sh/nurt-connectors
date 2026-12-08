@@ -7,19 +7,18 @@ mod tests;
 use std::collections::BTreeMap;
 use std::num::{NonZeroU16, NonZeroU32};
 
-use nurt_connector::{ConnectorError, Result};
+use nurt_connector::{ConnectorError, LIMIT_EXCEEDED, Result};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::ConnectionConfig;
 use crate::config::{SCHEMA_RESERVED, system};
-use crate::types::LIMIT_EXCEEDED;
 
 /// The most rows a batch may hold: the engine's limit, `nurt_wire::limits::BATCH_ROWS`, which no
 /// crate the connector builds on offers yet.
 ///
 /// It is a copy until `nurt_connector` exports the engine's limits, at the engine's commit this
-/// workspace builds against, as [`LIMIT_EXCEEDED`] is.
+/// workspace builds against.
 pub(crate) const MAX_BATCH_ROWS: u32 = 1_048_576;
 
 /// The code of a configuration whose `schemas` lists no schema.

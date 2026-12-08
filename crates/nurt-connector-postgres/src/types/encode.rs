@@ -18,25 +18,14 @@ use nurt_connector::arrow_array::cast::AsArray as _;
 use nurt_connector::arrow_array::{ArrayRef, RecordBatch};
 use nurt_connector::arrow_buffer::NullBuffer;
 use nurt_connector::arrow_schema::Field;
-use nurt_connector::{ConnectorError, Result};
+use nurt_connector::{
+    ConnectorError, Result, TEXT_UNSTORABLE, TYPE_UNSTORABLE, VALUE_OUT_OF_RANGE,
+    VALUE_UNREPRESENTABLE,
+};
 
 use super::Native;
 use arrays::Keys;
 use values::Values;
-
-/// The code of text holding a NUL, or JSON escaping one, which Postgres's text does not store.
-pub(crate) const TEXT_UNSTORABLE: &str = "text_unstorable";
-
-/// The code of a value outside what its column stores: a date or a timestamp outside Postgres's
-/// calendar, a time outside a day, a decimal of more digits than its column, a JSON number
-/// `jsonb` does not hold, or a value that takes its row past what Postgres stores.
-pub(crate) const VALUE_OUT_OF_RANGE: &str = "value_out_of_range";
-
-/// The code of a time or a timestamp finer than the microsecond, which Postgres keeps.
-pub(crate) const VALUE_UNREPRESENTABLE: &str = "value_unrepresentable";
-
-/// The code of a column of an Arrow type its table's column does not hold.
-pub(crate) const TYPE_UNSTORABLE: &str = "type_unstorable";
 
 /// A field's length that says it is null.
 const NULL_FIELD: i32 = -1;
@@ -54,10 +43,11 @@ const MAX_ROW: usize = 1_000_000_000;
 /// them, before anything is sent.
 ///
 /// A refusal is a `Data` error naming the column, and the row's index in the batch where one row
-/// is refused, never the value: `type_unstorable` for a column of an Arrow type its table's column
-/// does not hold, `text_unstorable` for text holding or JSON escaping a NUL, `value_out_of_range`
-/// for a value outside what its column stores or a row longer than Postgres stores, and
-/// `value_unrepresentable` for a time or a timestamp finer than a microsecond.
+/// is refused, never the value, coded as the SDK codes refused values: [`TYPE_UNSTORABLE`] for a
+/// column of an Arrow type its table's column does not hold, [`TEXT_UNSTORABLE`] for text holding
+/// or JSON escaping a NUL, [`VALUE_OUT_OF_RANGE`] for a value outside what its column stores or a
+/// row longer than Postgres stores, and [`VALUE_UNREPRESENTABLE`] for a time or a timestamp finer
+/// than a microsecond.
 pub(crate) fn storable(batch: &RecordBatch, columns: &[Native]) -> Result<()> {
     within(batch, columns, MAX_ROW)
 }

@@ -203,3 +203,6 @@ The configuration's own refusals come before any connection, each a `Config` err
 | `schemas_empty` | `schemas` lists no schema |
 | `schema_reserved` | `schemas` lists a schema of the system's |
 | `name_invalid` | `schemas` or `tables` names something by a name that holds a NUL, which no Postgres name does |
+
+`limit_exceeded`, in both tables, is the SDK's code, `nurt_connector`'s, of a size or a count
+past a limit, which every connector refuses alike with.

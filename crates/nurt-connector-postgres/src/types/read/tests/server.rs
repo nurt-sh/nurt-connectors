@@ -17,13 +17,13 @@ use nurt_connector::arrow_array::types::{
 };
 use nurt_connector::arrow_array::{Array, ArrayRef, RecordBatch};
 use nurt_connector::arrow_schema::{DataType, TimeUnit};
-use nurt_connector::{ConnectorError, ConnectorErrorKind, LogicalType};
+use nurt_connector::{
+    ConnectorError, ConnectorErrorKind, LIMIT_EXCEEDED, LogicalType, VALUE_UNREPRESENTABLE,
+};
 use tokio_postgres::{Client, SimpleQueryMessage};
 
 use crate::connect::tests::server::connected;
 use crate::source::columns;
-use crate::types::decode::LIMIT_EXCEEDED;
-use crate::types::encode::VALUE_UNREPRESENTABLE;
 use crate::types::{BatchLimits, CatalogColumn, Decoder, Reading, reading, selected};
 
 /// The most rows of the batches a case is read in, more than any case holds.
