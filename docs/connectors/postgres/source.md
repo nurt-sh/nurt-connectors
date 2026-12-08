@@ -256,9 +256,9 @@ snapshot holds, and a view made again with no row has none on any major: the rea
 row, finds the name naming another relation than the source found, and refuses it so too, never
 reporting the view empty.
 
-While a read runs, its lock holds off each change of the relation that takes a stronger one, as
-`ALTER TABLE` and `DROP TABLE` do, and the statements that queue behind such a change, until the
-read's rows are read. A schema renamed after the read's check and before its `COPY`, which no lock
+While a read runs, it holds its `ACCESS SHARE` lock, as `pg_dump` holds its own: each change of
+the relation that takes a stronger one, as `ALTER TABLE` and `DROP TABLE` do, waits until the
+read's rows are read, and so do the statements that queue behind such a change. A schema renamed after the read's check and before its `COPY`, which no lock
 of the table holds off, fails the read as `schema_missing`, and the next read as `check` does.
 
 A batch holds at most `batch_rows` rows, or the fewer the engine takes in a batch, by its rows or
