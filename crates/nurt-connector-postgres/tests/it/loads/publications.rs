@@ -31,16 +31,6 @@ const PUBLICATION_NEEDS_IDENTITY: &str = "publication_needs_identity";
 /// it.
 const IDENTITY_PENDING: &str = "identity_pending";
 
-/// Runs `sql` in `database` as its superuser.
-async fn execute(database: &Database, sql: &str) {
-    database
-        .admin()
-        .await
-        .batch_execute(sql)
-        .await
-        .expect("the statement runs");
-}
-
 /// `outcome`, of a run refused for a publication, whose message names each of `named`.
 fn refused(outcome: &Outcome, named: &[&str]) {
     assert_eq!(outcome.status(), RunStatus::Failed);
@@ -194,11 +184,9 @@ async fn current_versions(database: &Database) -> Vec<Generated> {
 /// A new database of `postgres` with the publication `every`, made `FOR` `publishing`.
 async fn published(postgres: &Postgres, publishing: &str) -> Database {
     let database = postgres.database().await;
-    execute(
-        &database,
-        &format!("CREATE PUBLICATION every FOR {publishing}"),
-    )
-    .await;
+    database
+        .execute(&format!("CREATE PUBLICATION every FOR {publishing}"))
+        .await;
     database
 }
 
@@ -310,12 +298,12 @@ async fn a_table_left_without_an_identity_under_a_publication_is_refused_until_i
     // The staging table has the identity of one a database made before holds, and a reader holds
     // it as the next open would give it one: the open leaves it to a later one, and refuses its
     // pipeline as retryable rather than meet Postgres's refusal of the discard.
-    execute(
-        &database,
-        "ALTER TABLE _nurt_staging__events REPLICA IDENTITY DEFAULT; \
+    database
+        .execute(
+            "ALTER TABLE _nurt_staging__events REPLICA IDENTITY DEFAULT; \
          CREATE PUBLICATION every FOR ALL TABLES",
-    )
-    .await;
+        )
+        .await;
     let reader = database.admin().await;
     reader
         .batch_execute("BEGIN; LOCK TABLE _nurt_staging__events IN ACCESS SHARE MODE")
@@ -376,11 +364,11 @@ async fn a_target_left_without_an_identity_holds_back_no_load_that_lands() {
     // The table has the identity of one a database made before holds, and a reader holds it as
     // the next open would give it one, under a publication of its deletes, which an append never
     // makes.
-    execute(
-        &database,
-        "ALTER TABLE events REPLICA IDENTITY DEFAULT; CREATE PUBLICATION every FOR ALL TABLES",
-    )
-    .await;
+    database
+        .execute(
+            "ALTER TABLE events REPLICA IDENTITY DEFAULT; CREATE PUBLICATION every FOR ALL TABLES",
+        )
+        .await;
     let reader = database.admin().await;
     reader
         .batch_execute("BEGIN; LOCK TABLE events IN ACCESS SHARE MODE")
@@ -405,12 +393,12 @@ async fn another_pipeline_s_table_left_without_an_identity_is_left_to_its_own_op
     succeeded(append(&host, &database).await);
     succeeded(merge(&host, &database, 5).await);
     // The merging pipeline's staging table has the identity of one a database made before holds.
-    execute(
-        &database,
-        "ALTER TABLE _nurt_staging__keyed REPLICA IDENTITY DEFAULT; \
+    database
+        .execute(
+            "ALTER TABLE _nurt_staging__keyed REPLICA IDENTITY DEFAULT; \
          CREATE PUBLICATION every FOR ALL TABLES",
-    )
-    .await;
+        )
+        .await;
     succeeded(append(&host, &database).await);
     assert_eq!(identity(&database, "_nurt_staging__keyed").await, "d");
     succeeded(merge(&host, &database, 6).await);
@@ -428,12 +416,12 @@ async fn a_child_table_a_user_took_the_identity_of_is_refused_as_its_children_ar
     succeeded(merge_baskets(&host, &database, filled).await);
     // A target, which the open cannot tell is one whose children a commit deletes, and which
     // stages nothing in the next run, so no table writer of it opens.
-    execute(
-        &database,
-        "ALTER TABLE baskets__items REPLICA IDENTITY NOTHING; \
+    database
+        .execute(
+            "ALTER TABLE baskets__items REPLICA IDENTITY NOTHING; \
          CREATE PUBLICATION every FOR ALL TABLES",
-    )
-    .await;
+        )
+        .await;
     let emptied = json!([{ "id": 1, "items": [] }]);
     let named = [
         "\"every\"",
@@ -467,13 +455,15 @@ async fn a_table_of_the_destination_s_a_user_took_the_identity_of_is_refused() {
             "ALTER TABLE _nurt_epochs REPLICA IDENTITY DEFAULT",
         ),
     ];
-    execute(&database, "CREATE PUBLICATION every FOR ALL TABLES").await;
+    database
+        .execute("CREATE PUBLICATION every FOR ALL TABLES")
+        .await;
     for (table, take, give) in taken {
         // A pipeline built before the identity is taken is refused as its run opens.
         let built = within(appending(&database).build(&host))
             .await
             .expect("the pipeline builds");
-        execute(&database, take).await;
+        database.execute(take).await;
         let named = [
             "\"every\"".to_owned(),
             format!("ALTER TABLE \"public\".\"{table}\" REPLICA IDENTITY FULL"),
@@ -485,7 +475,7 @@ async fn a_table_of_the_destination_s_a_user_took_the_identity_of_is_refused() {
             .await
             .expect_err("the build is refused");
         for_publication(&error, &named);
-        execute(&database, give).await;
+        database.execute(give).await;
         succeeded(append(&host, &database).await);
     }
 }
@@ -585,7 +575,7 @@ async fn listed(postgres: &Postgres, listed: Listed, list: impl FnOnce(&[String]
         "CREATE PUBLICATION listed FOR TABLE {table} ({}) WITH (publish = '{change}')",
         list(&columns)
     );
-    execute(&database, &publication).await;
+    database.execute(&publication).await;
     let outcome = listed.load(&host, &database, 6).await;
     assert_eq!(outcome.status(), RunStatus::Failed);
     let error = outcome.error.as_ref().expect("the run is refused");
@@ -612,13 +602,13 @@ async fn a_publication_of_a_merged_table_s_deletes_needs_the_table_to_have_an_id
     succeeded(merge(&host, &database, 5).await);
     // A merge deletes the rows it replaces, and an append changes no row its table holds; a user
     // took the identity the destination gave each.
-    execute(
-        &database,
-        "ALTER TABLE events REPLICA IDENTITY NOTHING; \
+    database
+        .execute(
+            "ALTER TABLE events REPLICA IDENTITY NOTHING; \
          ALTER TABLE keyed REPLICA IDENTITY NOTHING; \
          CREATE PUBLICATION named FOR TABLE events, keyed WITH (publish = 'delete')",
-    )
-    .await;
+        )
+        .await;
     succeeded(append(&host, &database).await);
     let named = [
         "\"named\"",
@@ -631,18 +621,16 @@ async fn a_publication_of_a_merged_table_s_deletes_needs_the_table_to_have_an_id
         "the refused merge changed the table"
     );
     // A merge updates no row.
-    execute(
-        &database,
-        "ALTER PUBLICATION named SET (publish = 'update')",
-    )
-    .await;
+    database
+        .execute("ALTER PUBLICATION named SET (publish = 'update')")
+        .await;
     succeeded(merge(&host, &database, 6).await);
-    execute(
-        &database,
-        "ALTER PUBLICATION named SET (publish = 'delete'); \
+    database
+        .execute(
+            "ALTER PUBLICATION named SET (publish = 'delete'); \
          ALTER TABLE keyed REPLICA IDENTITY FULL",
-    )
-    .await;
+        )
+        .await;
     succeeded(merge(&host, &database, 5).await);
     assert_eq!(
         generated_rows(&database, "keyed").await,
@@ -660,24 +648,24 @@ async fn a_publication_of_a_history_table_s_updates_needs_the_table_to_have_an_i
     succeeded(version(&host, &database, 5).await);
     // History updates the versions it closes, and deletes no row of its table; a user took the
     // identity the destination gave it.
-    execute(
-        &database,
-        "ALTER TABLE versioned REPLICA IDENTITY NOTHING; \
+    database
+        .execute(
+            "ALTER TABLE versioned REPLICA IDENTITY NOTHING; \
          CREATE PUBLICATION named FOR TABLE versioned WITH (publish = 'delete')",
-    )
-    .await;
+        )
+        .await;
     succeeded(version(&host, &database, 6).await);
-    execute(
-        &database,
-        "ALTER PUBLICATION named SET (publish = 'update')",
-    )
-    .await;
+    database
+        .execute("ALTER PUBLICATION named SET (publish = 'update')")
+        .await;
     let named = [
         "\"named\"",
         "ALTER TABLE \"public\".\"versioned\" REPLICA IDENTITY FULL",
     ];
     refused(&version(&host, &database, 5).await, &named);
-    execute(&database, "ALTER TABLE versioned REPLICA IDENTITY FULL").await;
+    database
+        .execute("ALTER TABLE versioned REPLICA IDENTITY FULL")
+        .await;
     succeeded(version(&host, &database, 5).await);
 }
 
@@ -691,28 +679,28 @@ async fn a_publication_of_the_schema_or_of_every_table_takes_a_keyed_table_it_le
     succeeded(version(&host, &database, 5).await);
     // Neither publishes deletes, which the destination's own tables take; a user took the
     // identity the destination gave the table.
-    execute(
-        &database,
-        "ALTER TABLE versioned REPLICA IDENTITY NOTHING; \
+    database
+        .execute(
+            "ALTER TABLE versioned REPLICA IDENTITY NOTHING; \
          CREATE PUBLICATION of_schema FOR TABLES IN SCHEMA public WITH (publish = 'update')",
-    )
-    .await;
+        )
+        .await;
     refused(&version(&host, &database, 6).await, &["\"of_schema\""]);
-    execute(
-        &database,
-        "DROP PUBLICATION of_schema; \
+    database
+        .execute(
+            "DROP PUBLICATION of_schema; \
          CREATE PUBLICATION every FOR ALL TABLES WITH (publish = 'update')",
-    )
-    .await;
+        )
+        .await;
     refused(&version(&host, &database, 6).await, &["\"every\""]);
     // Postgres 19's `EXCEPT` leaves the table out.
     if postgres.major() >= 19 {
-        execute(
-            &database,
-            "DROP PUBLICATION every; CREATE PUBLICATION every FOR ALL TABLES \
+        database
+            .execute(
+                "DROP PUBLICATION every; CREATE PUBLICATION every FOR ALL TABLES \
              EXCEPT (TABLE versioned) WITH (publish = 'update')",
-        )
-        .await;
+            )
+            .await;
         succeeded(version(&host, &database, 6).await);
     }
 }

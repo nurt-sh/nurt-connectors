@@ -1,6 +1,8 @@
 //! The secret scan: a password, a whole `dsn` and a client key planted at every boundary the
-//! destination fails or reports at, and none of them, nor the `dsn`'s user, host or database, in
-//! anything the connector or the engine says there, in any form the engine's own scan looks for.
+//! destination fails or reports at, and where the source leaves out a view whose query the server
+//! refuses with the three in its words, and none of them, nor the `dsn`'s user, host or database,
+//! in anything the connector or the engine says there, in any form the engine's own scan looks
+//! for.
 //!
 //! The forms are the engine's: `nurt_testkit::secrets::{forms, leaks}`, public, reused as they
 //! are. Each value is planted twice: by a reference the host resolves, as an operator plants a
@@ -30,7 +32,7 @@ use nurt::{
 };
 use nurt_certify::{Target, Unprobed, Verdict};
 use nurt_connector::{ConnectorId, Role};
-use nurt_connector_postgres::PostgresDestination;
+use nurt_connector_postgres::{PostgresDestination, PostgresSource};
 use nurt_connector_reference::GeneratorSource;
 use nurt_testkit::secrets::{forms, leaks};
 use serde_json::{Value, json};
@@ -66,6 +68,10 @@ const DRAINED: Duration = Duration::from_millis(200);
 /// A schema of text found nowhere else, which the connector names on purpose where it is
 /// missing: the scan must find it where it is said, so it is seen to look there.
 const SCHEMA: &str = "canary_schema_5e2b";
+
+/// A view of text found nowhere else, whose query the server refuses, which the source names on
+/// purpose as it leaves it out: the scan must hear its warning, so it is seen to look there.
+const VIEW: &str = "canary_view_8d3a";
 
 /// The pipeline's name, of text found nowhere else, which every event of a run and the engine's
 /// span of a run name on purpose: the scan must find it where it is said, so it is seen to look
@@ -123,11 +129,12 @@ fn run_texts(outcome: &Outcome, told: &[Event]) -> Vec<(&'static str, String)> {
     texts
 }
 
-/// A host running the generator and the destination in process, the destination with a panic
-/// injected beside it, resolving references from the planted store.
+/// A host running the generator, the source and the destination in process, the destination with
+/// a panic injected beside it, resolving references from the planted store.
 fn in_process(planted: &Planted) -> Host {
     Host::new()
         .source::<GeneratorSource>()
+        .source::<PostgresSource>()
         .destination::<PostgresDestination>()
         .destination::<Panicking>()
         .destination::<Telling>()
@@ -592,6 +599,57 @@ async fn staled(planted: &Planted, database: &Database, host: &Host) -> Vec<Said
     said
 }
 
+/// Discovery, in process, as each plant configures the source, of a view whose query the server
+/// refuses, the planted password, `dsn` and key in its definition and so in the server's refusal:
+/// the source leaves the view out, warning that it does, and refuses a `tables` entry naming it.
+async fn left_out(planted: &Planted, database: &Database, host: &Host) -> Vec<Said> {
+    planted.refused_view(database, VIEW).await;
+    let mut said = Vec::new();
+    for plant in PLANTS {
+        let reading = |tables: Value| {
+            let mut config = planted.by_dsn("dsn", plant);
+            config["tables"] = tables;
+            let source = Side::new(Connector::new(ID)).config(config);
+            let destination = Side::new(Connector::new(ID)).config(planted.by_dsn("dsn", plant));
+            Pipeline::builder(PIPELINE, source, destination)
+        };
+        let (found, heard) = sink::hearing(within(reading(json!({})).discover(host))).await;
+        let boundary = format!("discovery leaving out a refused view, in process, {plant:?}");
+        let catalog = format!("{:?}", found.expect("the source discovers"));
+        assert!(!catalog.contains(VIEW), "{boundary}: the view is found");
+        said.push(Said {
+            boundary,
+            texts: vec![("catalog", catalog)],
+            heard,
+        });
+        let entry = json!({ "public": { VIEW: {} } });
+        let (found, heard) = sink::hearing(within(reading(entry).discover(host))).await;
+        let boundary = format!("a tables entry naming a refused view, in process, {plant:?}");
+        let Err(error) = found else {
+            panic!("{boundary}: the view is found");
+        };
+        assert_eq!(error.connector_code(), Some("table_missing"), "{boundary}");
+        let said_it = Said {
+            boundary,
+            texts: error_texts(&error),
+            heard,
+        };
+        for place in ["error", "error report"] {
+            let boundary = &said_it.boundary;
+            let read = said_it.at(place).contains(VIEW);
+            assert!(read, "{boundary}: the scan reads no {place}");
+        }
+        said.push(said_it);
+    }
+    for said in &said {
+        let warned = (said.heard.found.iter())
+            .any(|(name, record)| name == "the view" && record.contains("leaves out the view"));
+        let boundary = &said.boundary;
+        assert!(warned, "{boundary}: the scan hears no warning");
+    }
+    said
+}
+
 /// A run whose destination, configured by fields, panics once its session is open, saying all it
 /// was configured with and all it holds.
 async fn panicked(planted: &Planted, host: &Host) -> Vec<Said> {
@@ -740,6 +798,7 @@ fn watched(values: &[Scanned]) -> Vec<Watched> {
         .collect();
     for (name, marker) in [
         ("the schema", SCHEMA),
+        ("the view", VIEW),
         ("the panic", panicking::SAID),
         ("the pipeline", PIPELINE),
         ("the spawned panic", SPAWNED_PANIC),
@@ -830,6 +889,38 @@ async fn no_secret_leaves_the_connector() {
     );
 }
 
+/// The role the scan plants is named after its database: what the testkit says of a refused
+/// statement leaves its name out, and the database's drop drops it, so a server that many runs
+/// reuse does not keep it.
+#[tokio::test]
+async fn the_planted_role_goes_with_its_database() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let looking = postgres.database().await;
+    let admin = looking.admin().await;
+    let database = postgres.database().await;
+    let proxy = Proxy::before(&database).await;
+    // Where the planted host cannot be listened on, the scan says so.
+    let Ok(planted) = Planted::new(&database, &proxy).await else {
+        return;
+    };
+    let user = planted.user.clone();
+    let refused = (database.admin().await)
+        .batch_execute(&format!("SELECT '{user}'::text::integer"))
+        .await
+        .expect_err("the server refuses the cast");
+    let said = database.said(&refused);
+    assert!(!said.contains(&user), "{said}");
+    drop((planted, proxy, database));
+    let left: i64 = admin
+        .query_one("SELECT count(*) FROM pg_roles WHERE rolname = $1", &[&user])
+        .await
+        .expect("the roles are counted")
+        .get(0);
+    assert_eq!(left, 0, "the planted role is left");
+}
+
 /// Every boundary but the panicking binary's, the role set up for each as it needs; the shipped
 /// binary certified at `shipped`.
 async fn boundaries(
@@ -853,6 +944,7 @@ async fn boundaries(
     planted.role(database, -1).await;
     said.extend(cut(planted, proxy, in_process).await);
     said.extend(staled(planted, database, in_process).await);
+    said.extend(left_out(planted, database, in_process).await);
     said.extend(panicked(planted, in_process).await);
     said.push(told_its_password(planted, in_process).await);
     said.extend(spawned_load(planted, spawned).await);

@@ -114,6 +114,42 @@ async fn a_database_is_dropped_as_its_last_clone_is() {
     assert!(ended.is_err(), "its connections ended with it");
 }
 
+/// A database's roles are dropped with it: its own, each grantee's, and each a test names after
+/// the database, as one that owns a table of it, so a server that many runs reuse does not keep
+/// them.
+#[tokio::test]
+async fn a_databases_roles_are_dropped_with_it() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let looking = postgres.database().await;
+    let admin = looking.admin().await;
+    let database = postgres.database().await;
+    let grantee = database.grantee().await;
+    let keeper = format!("{}_keeper", database.name);
+    database
+        .execute(&format!(
+            "CREATE ROLE \"{keeper}\" NOLOGIN; CREATE TABLE kept (i integer); \
+             ALTER TABLE kept OWNER TO \"{keeper}\""
+        ))
+        .await;
+    let roles = vec![database.user.clone(), grantee.user.clone(), keeper];
+    let counted = async || -> i64 {
+        admin
+            .query_one(
+                "SELECT count(*) FROM pg_roles WHERE rolname = ANY ($1)",
+                &[&roles],
+            )
+            .await
+            .expect("the roles are counted")
+            .get(0)
+    };
+    assert_eq!(counted().await, 3, "{roles:?}");
+    drop(grantee);
+    drop(database);
+    assert_eq!(counted().await, 0, "{roles:?}");
+}
+
 #[tokio::test]
 async fn a_database_is_its_own() {
     let Some(postgres) = Postgres::shared().await else {
@@ -134,6 +170,117 @@ async fn a_database_is_its_own() {
         .await
         .unwrap();
     assert_eq!(found.get::<_, i64>(0), 0);
+}
+
+/// A grantee of a database logs in to it and holds nothing until a test grants it something:
+/// it owns nothing, so row-level security binds it.
+#[tokio::test]
+async fn a_grantee_holds_only_what_it_is_granted() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database
+        .execute(
+            "CREATE TABLE kept (owner_name text); \
+             INSERT INTO kept VALUES ('nobody'); \
+             ALTER TABLE kept ENABLE ROW LEVEL SECURITY; \
+             CREATE POLICY none ON kept USING (owner_name = current_user)",
+        )
+        .await;
+    let grantee = database.grantee().await;
+    assert_ne!(grantee.user, database.user);
+    assert_eq!(grantee.name, database.name);
+    let client = connect_plain(&grantee).await;
+    let refused = client.query("SELECT * FROM kept", &[]).await.unwrap_err();
+    assert_eq!(refused.code(), Some(&SqlState::INSUFFICIENT_PRIVILEGE));
+    assert!(database.said(&refused).starts_with("42501: "));
+    let refused = client.batch_execute("CREATE TABLE t ()").await.unwrap_err();
+    assert_eq!(refused.code(), Some(&SqlState::INSUFFICIENT_PRIVILEGE));
+    database
+        .execute(&format!("GRANT SELECT ON kept TO \"{}\"", grantee.user))
+        .await;
+    let rows = client.query("SELECT * FROM kept", &[]).await.unwrap();
+    assert!(rows.is_empty(), "row-level security binds a grantee");
+    let again = database.grantee().await;
+    assert_ne!(again.user, grantee.user);
+}
+
+/// A schema a test makes is its database's role's, which may create in it.
+#[tokio::test]
+async fn a_schema_is_its_databases_roles() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database.schema("Quoted \"Name\"").await;
+    let client = connect_plain(&database).await;
+    client
+        .batch_execute("CREATE TABLE \"Quoted \"\"Name\"\"\".t ()")
+        .await
+        .unwrap();
+    let owner: String = client
+        .query_one(
+            "SELECT nspowner::regrole::text FROM pg_namespace WHERE nspname = $1",
+            &[&"Quoted \"Name\""],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(owner.trim_matches('"'), database.user);
+}
+
+/// What `database`'s [`Database::execute`] of `statement`, which the server refuses, panics with.
+async fn refusal(database: &Database, statement: String) -> String {
+    let database = database.clone();
+    let ran = tokio::spawn(async move { database.execute(&statement).await }).await;
+    let panic = ran
+        .expect_err("the server refuses the statement")
+        .into_panic();
+    *panic.downcast::<String>().expect("the panic says why")
+}
+
+/// A statement a test runs that the server refuses says why, its `SQLSTATE` and what is left of
+/// the statement and the server's message once each of the database's secrets, and each name and
+/// literal the statement quotes, are left out: the database's name, its role and password, and a
+/// password the statement plants.
+#[tokio::test]
+async fn a_refused_statement_names_no_secret() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let planted = "canary-planted-6f1d";
+    let (name, user, password) = (&database.name, &database.user, &database.password);
+    let cast = format!("SELECT '{planted} {user} {password}'::text::integer");
+    let named = format!("SELECT * FROM \"{name}\"");
+    let refused = [
+        (refusal(&database, cast).await, "22P02"),
+        (refusal(&database, named).await, "42P01"),
+    ];
+    for (said, sqlstate) in refused {
+        assert!(said.contains(sqlstate), "{said}");
+        for secret in [planted, name.as_str(), user.as_str(), password.as_str()] {
+            assert!(!said.contains(secret), "{said}");
+        }
+    }
+    let admin = database.admin().await;
+    let refused = admin
+        .batch_execute(&format!("SELECT '{password}'::text::integer"))
+        .await
+        .expect_err("the server refuses the cast");
+    let said = database.said(&refused);
+    assert!(said.starts_with("22P02: "), "{said}");
+    assert!(!said.contains(password.as_str()), "{said}");
+}
+
+#[tokio::test]
+#[should_panic(expected = "CREATE TABLE (: 42601: syntax error")]
+async fn a_statement_the_server_refuses_says_why() {
+    let Some(postgres) = Postgres::shared().await else {
+        panic!("CREATE TABLE (: 42601: syntax error, with no server to say so");
+    };
+    postgres.database().await.execute("CREATE TABLE (").await;
 }
 
 #[tokio::test]

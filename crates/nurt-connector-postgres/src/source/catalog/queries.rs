@@ -1,0 +1,146 @@
+//! The statements discovery runs, each of the system's catalog alone, every value bound.
+//!
+//! Each names the catalog's relations, functions and types in `pg_catalog`, as the destination's
+//! reads of its own catalog do, so no schema a session's `search_path` reaches stands in for one.
+
+/// Each schema of `$1`, in its order: its name, and whether the role may use it, null where it
+/// does not exist.
+///
+/// The privilege is looked up past the snapshot, so it is null too for a schema the snapshot holds
+/// that was dropped since it began: it does not exist either.
+pub(super) const SCHEMAS: &str = "\
+    SELECT s.name, pg_catalog.has_schema_privilege(n.oid, 'USAGE') \
+    FROM pg_catalog.unnest($1::pg_catalog.text[]) WITH ORDINALITY AS s(name, place) \
+    LEFT JOIN pg_catalog.pg_namespace n ON n.nspname = s.name \
+    ORDER BY s.place";
+
+/// The tables, partitioned tables, views and materialized views of the schemas `$1` names, or of
+/// every schema but the system's where it is null, by schema and then name, as their bytes order
+/// them.
+///
+/// Each row holds the relation's oid, schema, name and `relkind`, then whether the role may use
+/// its schema and select from it, whether row-level security binds the role on it, whether it is
+/// a partition, and whether it holds data, as a materialized view never refreshed does not:
+/// discovery leaves out each relation a read could not read whole. The privileges are looked up
+/// past the snapshot, and are null for a relation, or a schema, dropped since it began.
+pub(super) const RELATIONS: &str = "\
+    SELECT c.oid, n.nspname::pg_catalog.text, c.relname::pg_catalog.text, \
+        c.relkind::pg_catalog.text, pg_catalog.has_schema_privilege(n.oid, 'USAGE'), \
+        pg_catalog.has_table_privilege(c.oid, 'SELECT'), pg_catalog.row_security_active(c.oid), \
+        c.relispartition, c.relispopulated \
+    FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+    WHERE c.relkind IN ('r', 'p', 'v', 'm') \
+        AND CASE WHEN $1::pg_catalog.text[] IS NULL \
+            THEN n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' \
+            ELSE n.nspname = ANY ($1::pg_catalog.text[]) END \
+    ORDER BY n.nspname COLLATE \"C\", c.relname COLLATE \"C\"";
+
+/// Each relation of `$1`, in its order, as it stands: the columns of [`RELATIONS`], then whether
+/// it still exists, where the others are null.
+pub(super) const STANDING: &str = "\
+    SELECT h.oid, n.nspname::pg_catalog.text, c.relname::pg_catalog.text, \
+        c.relkind::pg_catalog.text, pg_catalog.has_schema_privilege(n.oid, 'USAGE'), \
+        pg_catalog.has_table_privilege(c.oid, 'SELECT'), pg_catalog.row_security_active(c.oid), \
+        c.relispartition, c.relispopulated, c.oid IS NOT NULL \
+    FROM pg_catalog.unnest($1::pg_catalog.oid[]) WITH ORDINALITY AS h(oid, place) \
+    LEFT JOIN pg_catalog.pg_class c ON c.oid = h.oid \
+    LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+    ORDER BY h.place";
+
+/// Whether the relation `$1` exists now, past the transaction's snapshot, which still holds a
+/// relation dropped since it was taken.
+///
+/// `has_table_privilege` looks the relation up in the server's cache of the catalog, as a
+/// statement's lookup of a name does, which holds each change committed by then, and answers null
+/// for an oid no relation has.
+pub(super) const EXISTS: &str =
+    "SELECT pg_catalog.has_table_privilege($1::pg_catalog.oid, 'SELECT') IS NOT NULL";
+
+/// The columns of the relations `$1` names, by relation and then `attnum`, as the catalog states
+/// each.
+///
+/// Each row holds the column's relation, its name, and its type as `format_type` prints it, a
+/// domain resolved through its bases to the first type that is none, with the typmod the
+/// innermost domain gives it. Beside it come that type's `typtype`, and whether it is an array.
+/// Then three facts about the type's tree, the types below it through domains' bases, arrays'
+/// elements and composites' attributes: whether an array lies below its top, whether any type in
+/// it has a function cast to `json` or `jsonb`, and whether an array whose output is not
+/// `array_out` lies below its top. Last, whether the column holds no nulls, and where it stands
+/// in the primary key.
+///
+/// A column holds no nulls where the catalog marks it so and no not-null constraint of it is
+/// unvalidated: on Postgres 18 and later, a constraint added `NOT VALID` marks its column while
+/// rows that hold a null may stand, and before 18 the catalog holds no such constraint. A
+/// domain's own `NOT NULL` is not counted, as a column of the domain can still read null.
+///
+/// The primary key is a valid one alone: a primary key added to a partitioned table `ONLY` is not
+/// valid until each partition has its index, and its rows may repeat it until then.
+///
+/// The walk of a type's tree starts once at each type the columns have, and keeps each type
+/// below it once with whether it lies below the top, `UNION` and not `UNION ALL`, so it reads a
+/// type once however many columns, or paths of one type, lead to it.
+pub(super) const COLUMNS: &str = "\
+    WITH RECURSIVE attributes AS ( \
+        SELECT a.attrelid, a.attnum, a.attname::pg_catalog.text, a.atttypid, a.atttypmod, \
+            a.attnotnull AND NOT EXISTS ( \
+                SELECT 1 FROM pg_catalog.pg_constraint k \
+                WHERE k.conrelid = a.attrelid AND k.contype = 'n' AND NOT k.convalidated \
+                    AND a.attnum = ANY (k.conkey)) AS not_null, \
+            (SELECT p.place FROM pg_catalog.pg_index i \
+                CROSS JOIN LATERAL pg_catalog.generate_series(0, i.indnkeyatts - 1) \
+                    AS p(place) \
+                WHERE i.indrelid = a.attrelid AND i.indisprimary AND i.indisvalid \
+                    AND i.indkey[p.place] = a.attnum) AS key_place \
+        FROM pg_catalog.pg_attribute a \
+        WHERE a.attrelid = ANY ($1::pg_catalog.oid[]) AND a.attnum > 0 AND NOT a.attisdropped \
+    ), \
+    resolved(root, rootmod, type, typmod, depth) AS ( \
+        SELECT DISTINCT atttypid, atttypmod, atttypid, atttypmod, 0 FROM attributes \
+        UNION ALL \
+        SELECT r.root, r.rootmod, d.typbasetype, d.typtypmod, r.depth + 1 FROM resolved r \
+        JOIN pg_catalog.pg_type d ON d.oid = r.type WHERE d.typtype = 'd' \
+    ), \
+    base AS ( \
+        SELECT DISTINCT ON (root, rootmod) root, rootmod, type, typmod FROM resolved \
+        ORDER BY root, rootmod, depth DESC \
+    ), \
+    tree(root, type, nested) AS ( \
+        SELECT DISTINCT atttypid, atttypid, false FROM attributes \
+        UNION \
+        SELECT tree.root, below.type, tree.nested OR below.deeper FROM tree \
+        JOIN pg_catalog.pg_type t ON t.oid = tree.type \
+        CROSS JOIN LATERAL ( \
+            SELECT t.typbasetype, false WHERE t.typtype = 'd' \
+            UNION ALL \
+            SELECT t.typelem, true WHERE t.typelem <> 0 \
+                AND t.typsubscript = 'pg_catalog.array_subscript_handler'::pg_catalog.regproc \
+            UNION ALL \
+            SELECT e.atttypid, true FROM pg_catalog.pg_attribute e WHERE t.typtype = 'c' \
+                AND e.attrelid = t.typrelid AND e.attnum > 0 AND NOT e.attisdropped \
+        ) AS below(type, deeper) \
+    ), \
+    shape AS ( \
+        SELECT tree.root, \
+            pg_catalog.bool_or(tree.nested AND n.typelem <> 0 \
+                AND n.typsubscript = 'pg_catalog.array_subscript_handler'::pg_catalog.regproc) \
+                AS nests_array, \
+            pg_catalog.bool_or(EXISTS (SELECT 1 FROM pg_catalog.pg_cast j \
+                WHERE j.castsource = tree.type \
+                AND j.casttarget IN ('pg_catalog.json'::pg_catalog.regtype, \
+                    'pg_catalog.jsonb'::pg_catalog.regtype) \
+                AND j.castmethod = 'f')) AS casts_to_json, \
+            pg_catalog.bool_or(tree.nested AND n.typelem <> 0 \
+                AND n.typsubscript = 'pg_catalog.array_subscript_handler'::pg_catalog.regproc \
+                AND n.typoutput <> 'pg_catalog.array_out'::pg_catalog.regproc) AS nests_vector \
+        FROM tree JOIN pg_catalog.pg_type n ON n.oid = tree.type \
+        GROUP BY tree.root \
+    ) \
+    SELECT c.attrelid, c.attname, pg_catalog.format_type(b.type, b.typmod), \
+        t.typtype::pg_catalog.text, t.typelem <> 0 \
+            AND t.typsubscript = 'pg_catalog.array_subscript_handler'::pg_catalog.regproc, \
+        s.nests_array, s.casts_to_json, s.nests_vector, c.not_null, c.key_place \
+    FROM attributes c \
+    JOIN base b ON b.root = c.atttypid AND b.rootmod = c.atttypmod \
+    JOIN pg_catalog.pg_type t ON t.oid = b.type \
+    JOIN shape s ON s.root = c.atttypid \
+    ORDER BY c.attrelid, c.attnum";

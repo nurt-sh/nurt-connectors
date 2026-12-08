@@ -30,6 +30,11 @@ fn the_sqlstate_map() {
         ("55P03", Transient, Some("lock_timeout")),
         ("53100", Transient, Some("disk_full")),
         ("53300", Transient, Some("too_many_connections")),
+        // Memory, the shared memory locks are kept in, or a limit the server is configured
+        // with: what ends as the server's other sessions end their work.
+        ("53000", Transient, Some("out_of_resources")),
+        ("53200", Transient, Some("out_of_resources")),
+        ("53400", Transient, Some("out_of_resources")),
         ("57014", Transient, Some("statement_timeout")),
         ("28000", Auth, Some("login_failed")),
         ("28P01", Auth, Some("login_failed")),
@@ -58,7 +63,6 @@ fn the_sqlstate_map() {
         ("42P01", Internal, None),
         ("40002", Internal, None),
         ("57P04", Internal, None),
-        ("53200", Internal, None),
         ("P0001", Internal, None),
         ("X", Internal, None),
     ];
@@ -337,6 +341,7 @@ fn purpose() -> Purpose {
         application_name: "nurt-postgres-destination",
         search_path: "public".to_owned(),
         read_only: false,
+        row_security: true,
     }
 }
 

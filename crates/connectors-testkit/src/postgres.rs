@@ -17,7 +17,7 @@ pub use self::certificates::ClientCertificate;
 pub(crate) use self::container::Purpose;
 use self::container::{Container, as_asked, find_runtime, requested_major, start};
 use self::dropping::Dropping;
-use self::error::{SetupError, quoted, told};
+use self::error::{SetupError, left_out, quoted, told};
 use self::target::{Credentials, Target, attached, connect};
 pub use self::{
     error::Refused,
@@ -85,7 +85,9 @@ impl Login {
 /// One database of a [`Postgres`] and how to reach it.
 ///
 /// The database is dropped as its last clone is, as a test that made it ends, so a server that
-/// many runs reuse does not keep every database each made.
+/// many runs reuse does not keep every database each made; and with it each role whose name
+/// starts with the database's: its own, each [grantee](Self::grantee), and each a test names after
+/// it, as `{name}_keeper`.
 #[derive(Clone)]
 pub struct Database {
     /// The host to dial.
@@ -377,6 +379,86 @@ impl Database {
         })
     }
 
+    /// Runs `statements`, one or more of a test's own, as the server's superuser in this database.
+    ///
+    /// # Panics
+    ///
+    /// Where the server cannot be reached, and where it refuses a statement, as
+    /// [`refused`](Self::refused) words it.
+    pub async fn execute(&self, statements: &str) {
+        let admin = self.admin().await;
+        if let Err(error) = admin.batch_execute(statements).await {
+            panic!("{}", self.refused(statements, &error));
+        }
+    }
+
+    /// What the server said of `error`, its `SQLSTATE` and message, or, where it did not answer,
+    /// the client's words and their causes, with this database's secrets left out: the server's
+    /// host, port, superuser and password, the database's name, and its role and the role's
+    /// password, and so each role a test names after the database.
+    pub fn said(&self, error: &tokio_postgres::Error) -> String {
+        told(error, &self.parts())
+    }
+
+    /// What a test shows of `statements`, which the server refused with `error`: the statements
+    /// and what the server said, as [`said`](Self::said) words it, with each name and literal the
+    /// statements quote also left out, as a password a statement sets is.
+    pub fn refused(&self, statements: &str, error: &tokio_postgres::Error) -> String {
+        let mut parts = self.parts();
+        parts.extend(quoted(statements));
+        let shown = left_out(statements.to_owned(), &parts);
+        format!("{shown}: {}", told(error, &parts))
+    }
+
+    /// What names this database and its secrets: the server's host, port, superuser and password,
+    /// the database's name, and its role and the role's password.
+    fn parts(&self) -> Vec<String> {
+        let mut parts = self.dropping.target.parts(&self.name);
+        parts.extend([self.user.clone(), self.password.clone()]);
+        parts
+    }
+
+    /// Makes the schema `name`, owned by this database's role, which may then create in it.
+    ///
+    /// # Panics
+    ///
+    /// Where the server cannot be reached or refuses the schema.
+    pub async fn schema(&self, name: &str) {
+        let schema = format!(
+            "CREATE SCHEMA {} AUTHORIZATION {}",
+            identifier(name),
+            identifier(&self.user)
+        );
+        self.execute(&schema).await;
+    }
+
+    /// This database, reached as a new role that logs in to it and holds nothing else: it owns
+    /// nothing, so it reads only what a test grants it, and row-level security binds it.
+    ///
+    /// # Panics
+    ///
+    /// Where the server cannot be reached or refuses the role.
+    pub async fn grantee(&self) -> Self {
+        // Named after the database, so the database's drop drops the role.
+        let (user, password) = (format!("{}_grantee_{}", self.name, token()), token());
+        let target = Target {
+            host: self.host.clone(),
+            port: self.port,
+            superuser: self.superuser.clone(),
+            ca: self.ca.clone(),
+        };
+        let admin = self.admin().await;
+        let role = format!("CREATE ROLE \"{user}\" LOGIN PASSWORD '{password}'");
+        setup(&admin, &target, &role).await;
+        let grant = format!("GRANT CONNECT ON DATABASE \"{}\" TO \"{user}\"", self.name);
+        setup(&admin, &target, &grant).await;
+        Self {
+            user,
+            password,
+            ..self.clone()
+        }
+    }
+
     /// This database's role, server and CA, for the database named `name`, which is dropped as
     /// the last clone of what this returns is.
     pub(crate) fn named(&self, name: String) -> Self {
@@ -387,6 +469,11 @@ impl Database {
             ..self.clone()
         }
     }
+}
+
+/// `name` as one quoted identifier.
+fn identifier(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 /// Runs `statement`, a step of a test database's setup, on `client`, a superuser's of the server

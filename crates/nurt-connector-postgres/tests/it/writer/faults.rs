@@ -214,11 +214,8 @@ async fn a_flush_refuses_a_table_another_pipeline_took_since_it_opened() {
     writer.write(SegmentId(1), named(&[1])).await.unwrap();
     loading
         .database
-        .admin()
-        .await
-        .batch_execute("UPDATE _nurt_owners SET pipeline = 'other' WHERE name = 't'")
-        .await
-        .expect("the owner changes");
+        .execute("UPDATE _nurt_owners SET pipeline = 'other' WHERE name = 't'")
+        .await;
     let error = refused(writer.flush().await);
     assert_eq!(error.kind(), ConnectorErrorKind::Config);
     assert_eq!(error.code(), Some("table_owned"));

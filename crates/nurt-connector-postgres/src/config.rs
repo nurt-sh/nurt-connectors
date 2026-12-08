@@ -33,6 +33,10 @@ pub(crate) const TLS_CA_MISSING: &str = "tls_ca_missing";
 /// The code of a `dsn` that is not a URL this connector reads.
 pub(crate) const DSN_INVALID: &str = "dsn_invalid";
 
+/// The code of a schema the connector refuses to write in or read: one Postgres keeps for
+/// itself.
+pub(crate) const SCHEMA_RESERVED: &str = "schema_reserved";
+
 /// The port a server listens on where the configuration names none.
 const DEFAULT_PORT: u16 = 5432;
 
@@ -287,4 +291,21 @@ fn parse_dsn(dsn: &str, mode: TlsMode) -> Result<Target, ConnectorError> {
         user: present(url.username())?,
         password: url.password().map_or(Ok(None), present)?.map(Secret::new),
     })
+}
+
+/// Whether Postgres keeps `schema` for itself: it starts with `pg_`, or is `information_schema`.
+pub(crate) fn system(schema: &str) -> bool {
+    schema.starts_with("pg_") || schema == "information_schema"
+}
+
+/// Refuses a `schema` that starts with `pg_` or is `information_schema`, which Postgres keeps for
+/// itself, as a `Config` error coded `schema_reserved`.
+pub(crate) fn reserved(schema: &str) -> Result<(), ConnectorError> {
+    if system(schema) {
+        return Err(refusal(
+            SCHEMA_RESERVED,
+            format!("the schema {schema:?} is one Postgres keeps for itself"),
+        ));
+    }
+    Ok(())
 }

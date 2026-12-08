@@ -290,17 +290,14 @@ async fn made_before(server: &Server) -> (Database, PostgresDestination) {
     let destination = destination(&database).await;
     drop(committing(&destination, ROWS).await);
     database
-        .admin()
-        .await
-        .batch_execute(
+        .execute(
             "ALTER TABLE t REPLICA IDENTITY DEFAULT, SET (autovacuum_enabled = false); \
              ALTER TABLE _nurt_staging__t REPLICA IDENTITY DEFAULT, \
              SET (autovacuum_enabled = false); \
              ALTER TABLE _nurt_segments REPLICA IDENTITY DEFAULT, \
              SET (autovacuum_enabled = false)",
         )
-        .await
-        .expect("the tables are as a database made before holds them");
+        .await;
     (database, destination)
 }
 

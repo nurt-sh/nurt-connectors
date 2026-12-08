@@ -216,15 +216,6 @@ async fn rows(database: &Database, sql: &str) -> Vec<String> {
         .collect()
 }
 
-async fn execute(database: &Database, sql: &str) {
-    database
-        .admin()
-        .await
-        .batch_execute(sql)
-        .await
-        .expect("the statement runs");
-}
-
 fn set(segments: &[u64]) -> SegmentSet {
     segments.iter().copied().map(SegmentId).collect()
 }
@@ -473,7 +464,10 @@ async fn a_dropped_column_fails_the_commit() {
     let t = table("t");
     committing.create(&t, &NAMED).await;
     committing.stage(&t, 1, named(&[1, 2])).await;
-    execute(&committing.database, "ALTER TABLE t DROP COLUMN name").await;
+    committing
+        .database
+        .execute("ALTER TABLE t DROP COLUMN name")
+        .await;
     let mut meta = committing.meta(&[1]);
     meta.state_delta = vec![put("cursor", "lost")];
     let error = refused(committing.commit(&meta).await);
@@ -497,11 +491,10 @@ async fn a_commit_whose_table_was_removed_outside_the_pipeline_is_refused() {
     committing.create(&t, &NAMED).await;
     committing.stage(&t, 1, named(&[1, 2])).await;
     // The table and its owner record, gone by hand; its staged rows and their segment are left.
-    execute(
-        &committing.database,
-        "DROP TABLE t; DELETE FROM _nurt_owners WHERE name = 't'",
-    )
-    .await;
+    committing
+        .database
+        .execute("DROP TABLE t; DELETE FROM _nurt_owners WHERE name = 't'")
+        .await;
     let error = refused(committing.commit(&committing.meta(&[1])).await);
     assert_eq!(error.kind(), ConnectorErrorKind::Config);
     assert_eq!(error.code(), Some("table_unowned"));
@@ -521,7 +514,7 @@ async fn a_commit_without_its_pipelines_fence_row_is_refused() {
     committing.create(&t, &NAMED).await;
     committing.stage(&t, 1, named(&[1])).await;
     let fence = format!("DELETE FROM _nurt_epochs WHERE pipeline = '{PIPELINE}'");
-    execute(&committing.database, &fence).await;
+    committing.database.execute(&fence).await;
     let mut meta = committing.meta(&[1]);
     meta.state_delta = vec![put("cursor", "unfenced")];
     let error = refused(committing.commit(&meta).await);
@@ -638,28 +631,26 @@ async fn a_commit_is_durable_whatever_the_servers_default() {
     ];
     for (default, committed) in defaults {
         let database = postgres.database().await;
-        execute(
-            &database,
-            &format!(
+        database
+            .execute(&format!(
                 "ALTER DATABASE \"{}\" SET synchronous_commit TO {default}",
                 database.name
-            ),
-        )
-        .await;
+            ))
+            .await;
         let mut committing = Committing::with(database.clone(), config(&database)).await;
         assert_eq!(committing.rows("SHOW synchronous_commit").await, [default]);
         let t = table("t");
         committing.create(&t, &NAMED).await;
         committing.stage(&t, 1, named(&[1])).await;
         // What the commit's transaction runs under, as each row it publishes sees it.
-        execute(
-            &database,
-            "CREATE TABLE seen (setting text); GRANT INSERT ON seen TO PUBLIC; \
+        database
+            .execute(
+                "CREATE TABLE seen (setting text); GRANT INSERT ON seen TO PUBLIC; \
              CREATE FUNCTION seen() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
              INSERT INTO seen VALUES (current_setting('synchronous_commit')); RETURN NEW; END $$; \
              CREATE TRIGGER seen BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION seen()",
-        )
-        .await;
+            )
+            .await;
         committing.publish(&[1]).await;
         let seen = committing.rows("SELECT setting FROM seen").await;
         assert_eq!(seen, [committed], "under a default of {default}");
@@ -672,27 +663,28 @@ async fn staging_and_a_commit_run_without_jit_whatever_the_servers_default() {
         return;
     };
     let database = postgres.database().await;
-    execute(
-        &database,
-        &format!("ALTER DATABASE \"{}\" SET jit TO on", database.name),
-    )
-    .await;
+    database
+        .execute(&format!(
+            "ALTER DATABASE \"{}\" SET jit TO on",
+            database.name
+        ))
+        .await;
     let mut committing = Committing::with(database.clone(), config(&database)).await;
     assert_eq!(committing.rows("SHOW jit").await, ["on"]);
     let t = table("t");
     committing.create(&t, &NAMED).await;
     // What a table writer's `COPY` and the commit's transaction run under, as each row they
     // write sees it.
-    execute(
-        &database,
-        "CREATE TABLE seen (written text, setting text); GRANT INSERT ON seen TO PUBLIC; \
+    database
+        .execute(
+            "CREATE TABLE seen (written text, setting text); GRANT INSERT ON seen TO PUBLIC; \
          CREATE FUNCTION seen() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
          INSERT INTO seen VALUES (TG_TABLE_NAME, current_setting('jit')); RETURN NEW; END $$; \
          CREATE TRIGGER seen BEFORE INSERT ON _nurt_staging__t \
          FOR EACH ROW EXECUTE FUNCTION seen(); \
          CREATE TRIGGER seen BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION seen()",
-    )
-    .await;
+        )
+        .await;
     committing.stage(&t, 1, named(&[1])).await;
     committing.publish(&[1]).await;
     let seen = committing

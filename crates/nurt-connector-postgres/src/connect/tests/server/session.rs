@@ -49,14 +49,11 @@ async fn a_session_is_set_as_its_purpose_says() {
     let database = postgres.database().await;
     // A database whose own defaults differ is set all the same.
     database
-        .admin()
-        .await
-        .batch_execute(&format!(
+        .execute(&format!(
             "ALTER DATABASE \"{}\" SET bytea_output = 'escape'",
             database.name
         ))
-        .await
-        .expect("a database's default");
+        .await;
     let dialer = Dialer::new(&configuration(&database, "localhost", &trusting(&database)))
         .expect("a dialer");
     let reading = dialer.dial(&purpose(true)).await.expect("a connection");
@@ -84,8 +81,15 @@ async fn a_session_is_set_as_its_purpose_says() {
         show(&reading, "client_connection_check_interval").await,
         "5s"
     );
+    assert_eq!(show(&reading, "row_security").await, "on");
     let writing = dialer.dial(&purpose(false)).await.expect("a connection");
     assert_eq!(show(&writing, "default_transaction_read_only").await, "off");
+    let whole = Purpose {
+        row_security: false,
+        ..purpose(true)
+    };
+    let whole = dialer.dial(&whole).await.expect("a connection");
+    assert_eq!(show(&whole, "row_security").await, "off");
     // A schema's name is quoted: a name with a quote or a comma is one schema.
     let odd = Purpose {
         search_path: "a\"b,c".to_owned(),

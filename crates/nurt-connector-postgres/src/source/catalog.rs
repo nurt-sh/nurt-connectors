@@ -1,0 +1,462 @@
+//! Discovery: the tables of a database a source reads, each with its columns, its key and the
+//! settings its configuration gives it, all read from the system's catalog in one snapshot.
+//!
+//! A table is found where a read can read it whole, in the schemas the configuration names, or
+//! in every schema but the system's: the role may use its schema and select from it, row-level
+//! security does not bind the role on it, it holds data, and, a view, the role may run its query.
+//! A partition is read with its partitioned table, and a name the engine keeps is left out. Each
+//! entry of the configuration's `tables` must find its table, and each column an entry names must
+//! be one of its table's.
+
+mod queries;
+mod relations;
+mod standing;
+#[cfg(test)]
+pub(crate) mod tests;
+
+use std::collections::BTreeMap;
+
+use nurt_connector::text::shown;
+use nurt_connector::{COLUMN_MISSING, ConnectorError, ConnectorErrorKind, Result, StreamName};
+use tokio_postgres::error::SqlState;
+use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
+
+use super::{PostgresSourceConfig, TableConfig};
+use crate::connect::{PERMISSION_DENIED, SCHEMA_MISSING, failed, quoted};
+use crate::types::{CatalogColumn, LIMIT_EXCEEDED, Reading, Tree, reading};
+use relations::{LeftOut, Relation};
+pub(crate) use standing::holds;
+
+/// The code of a table the configuration's `tables` names that discovery did not find.
+pub(crate) const TABLE_MISSING: &str = "table_missing";
+/// The code of a cursor column that may hold nulls.
+pub(crate) const CURSOR_NULLABLE: &str = "cursor_nullable";
+/// The code of a cursor column of a type Postgres does not order.
+pub(crate) const CURSOR_UNORDERED: &str = "cursor_unordered";
+/// The code of a table whose name no stream can take.
+pub(crate) const STREAM_NAME_INVALID: &str = "stream_name_invalid";
+/// The code of a table that changed since the source connected: the source reads it as it was
+/// then, until it is connected again.
+pub(crate) const STREAM_CHANGED: &str = "stream_changed";
+
+/// The most bytes of a table's name an error shows.
+const NAME_BYTES: usize = 512;
+
+/// What a relation is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TableKind {
+    /// A table, `relkind` `r`.
+    Table,
+    /// A partitioned table, `p`, read with its partitions.
+    Partitioned,
+    /// A view, `v`.
+    View,
+    /// A materialized view, `m`.
+    Materialized,
+}
+
+/// A table discovery found, as the catalog states it, and how a read reads each of its columns.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Table {
+    /// The schema the table is in.
+    pub schema: String,
+    /// The table's name.
+    pub name: String,
+    /// The table's oid.
+    pub oid: u32,
+    /// The stream the table is: its name in its schema.
+    pub stream: StreamName,
+    /// What the relation is.
+    pub kind: TableKind,
+    /// Each column, in the order of the table's, as the catalog states it and as it is read.
+    pub columns: Vec<(CatalogColumn, Reading)>,
+    /// The columns of the primary key, in its order, each an index of `columns`; none for a table
+    /// with no primary key.
+    pub key: Vec<usize>,
+    /// The cursor column the configuration names, an index of `columns`.
+    pub cursor: Option<usize>,
+}
+
+impl Table {
+    /// Whether a read reads the relation alone, `FROM ONLY`, as it reads a table.
+    ///
+    /// A table's rows are its own then, and honour its key, while each table that inherits from it
+    /// is a stream of its own. A partitioned table is read whole, its partitions with it, and a
+    /// view or a materialized view has nothing that inherits from it.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Task 3's read selects from the table as this says"
+        )
+    )]
+    pub(crate) fn only(&self) -> bool {
+        self.kind == TableKind::Table
+    }
+}
+
+/// A column of a relation, as the catalog states it.
+#[derive(Debug)]
+pub(crate) struct Attribute {
+    /// The relation's oid.
+    pub table: u32,
+    /// The column.
+    pub column: CatalogColumn,
+    /// Where the column stands in the relation's primary key, from 0.
+    pub key: Option<i32>,
+}
+
+/// A transaction of `client` that reads one snapshot and writes nothing.
+pub(crate) async fn snapshot(client: &mut Client) -> Result<Transaction<'_>> {
+    client
+        .build_transaction()
+        .isolation_level(IsolationLevel::RepeatableRead)
+        .read_only(true)
+        .start()
+        .await
+        .map_err(failed("reading the catalog"))
+}
+
+/// The tables `config` has the source read, by schema and then name as their bytes order them,
+/// read in `tx`, or a `Config` error naming what of `config` the catalog refuses: a schema that is
+/// missing or not the role's to use, a `tables` entry that finds no table or one discovery leaves
+/// out, saying why, or a column it names that is missing, or a cursor that may hold nulls or is
+/// of a type Postgres does not order.
+///
+/// More tables than `most`, the streams a catalog holds, are refused as `limit_exceeded`. A
+/// relation dropped since `tx`'s snapshot began is `stream_changed`, transient, which connecting
+/// again mends.
+pub(crate) async fn discover(
+    tx: &Transaction<'_>,
+    config: &PostgresSourceConfig,
+    most: usize,
+) -> Result<Vec<Table>> {
+    if let Some(schemas) = &config.schemas {
+        usable(tx, schemas).await?;
+    }
+    let rows = tx
+        .query(queries::RELATIONS, &[&config.schemas])
+        .await
+        .map_err(failed("discovering the tables"))?;
+    let mut relations = rows
+        .iter()
+        .map(relations::relation)
+        .collect::<Result<Vec<Relation>>>()?;
+    probed(tx, &mut relations).await?;
+    for (schema, tables) in &config.tables {
+        for name in tables.keys() {
+            let found = relations
+                .iter()
+                .find(|relation| relation.schema == *schema && relation.name == *name);
+            let why = match found {
+                None => {
+                    "it does not exist, or is no table, partitioned table, view or materialized \
+                     view of a schema discovery reads"
+                }
+                Some(relation) => match &relation.left_out {
+                    Some(left_out) => left_out.why(),
+                    None => continue,
+                },
+            };
+            return Err(missing(schema, name, why));
+        }
+    }
+    relations.retain(|relation| relation.left_out.is_none());
+    if relations.len() > most {
+        return Err(ConnectorError::config(format!(
+            "the role may read {} tables, over the {most} streams a catalog holds: list the \
+             schemas to read in schemas",
+            relations.len()
+        ))
+        .with_code(LIMIT_EXCEEDED));
+    }
+    described(tx, relations, &config.tables).await
+}
+
+/// Runs each view of `relations` that nothing else leaves out for no row, and leaves out, warning
+/// that it does, each the server refuses to run for a reason of the view's own.
+///
+/// A relation dropped since `tx`'s snapshot began, as one the server's lookups no longer find or
+/// a view dropped before it runs, is `stream_changed`, transient: connecting again finds the
+/// catalog without it.
+async fn probed(tx: &Transaction<'_>, relations: &mut [Relation]) -> Result<()> {
+    for relation in relations {
+        let named = named(&relation.schema, &relation.name);
+        if relation.left_out == Some(LeftOut::Gone) {
+            return Err(vanished(&named));
+        }
+        if relation.left_out.is_some() || relation.kind != TableKind::View {
+            continue;
+        }
+        if let Some(refusal) = relations::refused(tx, &relation.schema, &relation.name).await? {
+            if !relations::exists(tx, relation.oid).await? {
+                return Err(vanished(&named));
+            }
+            tracing::warn!(
+                "discovery leaves out the view {named}, whose query the server refuses with an \
+                 error of SQLSTATE class {}",
+                refusal.class
+            );
+            relation.left_out = Some(LeftOut::View(refusal.why));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses the first of `schemas` that does not exist, or that the role may not use.
+async fn usable(tx: &Transaction<'_>, schemas: &[String]) -> Result<()> {
+    let rows = tx
+        .query(queries::SCHEMAS, &[&schemas])
+        .await
+        .map_err(failed("reading the schemas"))?;
+    for row in rows {
+        let (schema, usage): (String, Option<bool>) = (row.get(0), row.get(1));
+        // None where the schema does not exist, or was dropped since the snapshot began.
+        let Some(usage) = usage else {
+            return Err(ConnectorError::config(format!(
+                "the schema {} that schemas lists does not exist",
+                shown(quoted(&schema), NAME_BYTES)
+            ))
+            .with_code(SCHEMA_MISSING));
+        };
+        if !usage {
+            return Err(denied(format!(
+                "the role may not use the schema {schema}: GRANT USAGE ON SCHEMA {schema} to it",
+                schema = shown(quoted(&schema), NAME_BYTES)
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The columns of the relations `tables` names, by relation and then in each relation's order,
+/// as the catalog states them.
+pub(crate) async fn columns<C>(client: &C, tables: &[u32]) -> Result<Vec<Attribute>>
+where
+    C: GenericClient + Sync,
+{
+    let rows = client
+        .query(queries::COLUMNS, &[&tables])
+        .await
+        .map_err(failed("reading the columns"))?;
+    let mut attributes = Vec::with_capacity(rows.len());
+    for row in rows {
+        let typtype: String = row.get(3);
+        attributes.push(Attribute {
+            table: row.get(0),
+            column: CatalogColumn {
+                name: row.get(1),
+                declared: row.get(2),
+                typtype: typtype.bytes().next().unwrap_or_default(),
+                array: row.get(4),
+                tree: Tree {
+                    nests_array: row.get(5),
+                    casts_to_json: row.get(6),
+                    nests_vector: row.get(7),
+                },
+                not_null: row.get(8),
+            },
+            key: row.get(9),
+        });
+    }
+    Ok(attributes)
+}
+
+/// Each of `relations` as a table, its columns read as `settings` say, in the order given.
+async fn described(
+    tx: &Transaction<'_>,
+    relations: Vec<Relation>,
+    settings: &BTreeMap<String, BTreeMap<String, TableConfig>>,
+) -> Result<Vec<Table>> {
+    let oids: Vec<u32> = relations.iter().map(|relation| relation.oid).collect();
+    let mut by_table: BTreeMap<u32, Vec<Attribute>> = BTreeMap::new();
+    for attribute in columns(tx, &oids).await? {
+        by_table.entry(attribute.table).or_default().push(attribute);
+    }
+    let mut tables = Vec::with_capacity(relations.len());
+    for relation in relations {
+        let attributes = by_table.remove(&relation.oid).unwrap_or_default();
+        let setting = settings
+            .get(&relation.schema)
+            .and_then(|tables| tables.get(&relation.name));
+        tables.push(table(relation, attributes, setting)?);
+    }
+    for table in &tables {
+        if let Some(cursor) = table.cursor {
+            ordered(tx, table, cursor).await?;
+        }
+    }
+    Ok(tables)
+}
+
+/// `relation`, of `attributes`, as a table whose columns are read as `setting` says.
+fn table(
+    relation: Relation,
+    attributes: Vec<Attribute>,
+    setting: Option<&TableConfig>,
+) -> Result<Table> {
+    let Relation {
+        oid,
+        schema,
+        name,
+        kind,
+        left_out: _,
+    } = relation;
+    let stream = StreamName::with_namespace(&schema, &name).map_err(|error| {
+        ConnectorError::config(format!(
+            "the table {} has a name no stream takes, as {error}: rename it, or revoke the role's \
+             SELECT on it",
+            named(&schema, &name)
+        ))
+        .with_code(STREAM_NAME_INVALID)
+    })?;
+    let table = named(&schema, &name);
+    let as_text: &[String] = setting.map_or(&[], |setting| &setting.as_text);
+    for column in as_text {
+        index(&attributes, column, "to read as text of", &table)?;
+    }
+    let cursor = match setting.and_then(|setting| setting.cursor.as_deref()) {
+        Some(column) => Some(index(&attributes, column, "as the cursor of", &table)?),
+        None => None,
+    };
+    if let Some(cursor) = cursor
+        && !attributes[cursor].column.not_null
+    {
+        return Err(ConnectorError::config(format!(
+            "the cursor {} of {table} may hold nulls, which a read past a cursor value never \
+             reaches: name a column that holds none",
+            shown(quoted(&attributes[cursor].column.name), NAME_BYTES),
+        ))
+        .with_code(CURSOR_NULLABLE));
+    }
+    let key = key(&attributes);
+    let columns = attributes
+        .into_iter()
+        .map(|attribute| {
+            let text = as_text.contains(&attribute.column.name);
+            let read = reading(&attribute.column, text);
+            (attribute.column, read)
+        })
+        .collect();
+    Ok(Table {
+        schema,
+        name,
+        oid,
+        stream,
+        kind,
+        columns,
+        key,
+        cursor,
+    })
+}
+
+/// Where among `attributes`, the columns of `table`, the column `column` is, which `tables`
+/// names `as_what` the table; refused as `column_missing` where it is none of them.
+fn index(attributes: &[Attribute], column: &str, as_what: &str, table: &str) -> Result<usize> {
+    attributes
+        .iter()
+        .position(|attribute| attribute.column.name == column)
+        .ok_or_else(|| {
+            ConnectorError::config(format!(
+                "the column {} that tables names {as_what} {table} is not one of its columns",
+                shown(quoted(column), NAME_BYTES),
+            ))
+            .with_code(COLUMN_MISSING)
+        })
+}
+
+/// The columns of the primary key among `attributes`, in the key's order, each an index of
+/// `attributes`.
+fn key(attributes: &[Attribute]) -> Vec<usize> {
+    let mut key: Vec<(i32, usize)> = attributes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, attribute)| attribute.key.map(|place| (place, index)))
+        .collect();
+    key.sort_unstable();
+    key.into_iter().map(|(_, index)| index).collect()
+}
+
+/// Refuses the cursor of `table`, the column at `cursor`, where Postgres cannot order it: its type
+/// has no default ordering of a btree, as `json`, `xml` and `point` have none, or an array or a
+/// composite of it holds such a type.
+///
+/// Postgres says so as it plans a statement that orders by the column, before it reads any row. A
+/// table or a column it no longer finds there, as one dropped since the catalog was read, is
+/// `stream_changed`.
+///
+/// The statement runs in a savepoint that `tx` rolls back to, which releases the lock it took of
+/// the table: held to the snapshot's end, it would block an `ALTER TABLE` of the table until
+/// discovery ends.
+async fn ordered(tx: &Transaction<'_>, table: &Table, cursor: usize) -> Result<()> {
+    let column = quoted(&table.columns[cursor].0.name);
+    let probe = format!(
+        "SAVEPOINT nurt_order; SELECT {column} FROM {}.{} ORDER BY {column} LIMIT 0; \
+         ROLLBACK TO SAVEPOINT nurt_order; RELEASE SAVEPOINT nurt_order",
+        quoted(&table.schema),
+        quoted(&table.name)
+    );
+    let Err(error) = tx.batch_execute(&probe).await else {
+        return Ok(());
+    };
+    let named = named(&table.schema, &table.name);
+    match error.code() {
+        Some(code) if *code == SqlState::UNDEFINED_FUNCTION => {
+            Err(ConnectorError::config(format!(
+                "the cursor {} of {named} is of a type Postgres does not order: name a column of \
+                 a type with a default btree ordering",
+                shown(&column, NAME_BYTES),
+            ))
+            .with_code(CURSOR_UNORDERED))
+        }
+        Some(code) if *code == SqlState::UNDEFINED_TABLE || *code == SqlState::UNDEFINED_COLUMN => {
+            Err(vanished(&named))
+        }
+        _ => Err(failed("ordering by the cursor")(error)),
+    }
+}
+
+/// `schema` and `name` as SQL names the table: each a quoted identifier.
+pub(super) fn named(schema: &str, name: &str) -> String {
+    shown(format!("{}.{}", quoted(schema), quoted(name)), NAME_BYTES)
+}
+
+/// The refusal of a `tables` entry, `schema` and `name`, that finds no stream, for `why`.
+fn missing(schema: &str, name: &str, why: &str) -> ConnectorError {
+    ConnectorError::config(format!(
+        "the table {} that tables names is no stream of the source's: {why}",
+        named(schema, name)
+    ))
+    .with_code(TABLE_MISSING)
+}
+
+/// A `Config` error coded `permission_denied`, saying `message`.
+fn denied(message: String) -> ConnectorError {
+    ConnectorError::config(message).with_code(PERMISSION_DENIED)
+}
+
+/// The refusal of `named`, a table or a view, or a column it reads, that vanished while the source
+/// read the catalog as it connected: a `Transient` error, since connecting again finds it as it
+/// stands.
+fn vanished(named: &str) -> ConnectorError {
+    ConnectorError::new(
+        ConnectorErrorKind::Transient,
+        format!(
+            "the table {named} changed as the source connected: it, or a column it reads, is \
+             gone; connecting again reads it as it stands"
+        ),
+    )
+    .with_code(STREAM_CHANGED)
+}
+
+/// The refusal of `named`, a table that changed as `why` says since the source read the catalog.
+///
+/// The source reads each table as it was then, whatever attempt reads it, so it is a `Config`
+/// error: the source must be connected again, as a new run of its pipeline does.
+fn changed(named: &str, why: &str) -> ConnectorError {
+    ConnectorError::config(format!(
+        "the table {named} changed since the source connected: {why}; connect the source again, \
+         as a new run of its pipeline does, to read it as it stands"
+    ))
+    .with_code(STREAM_CHANGED)
+}

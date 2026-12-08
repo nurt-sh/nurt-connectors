@@ -1,9 +1,10 @@
 //! The values the scan plants: a password, a whole `dsn` with its variants, and a client key,
 //! each of text found nowhere else, and the role, the host and the store that make them real.
 //!
-//! The `dsn`'s user is a role of its own, made with the planted password, and its host an
-//! address of the loopback other than `127.0.0.1`, where a forwarder of this test listens: both
-//! are parts of a connection string, and the scan looks for each on its own.
+//! The `dsn`'s user is a role of its own, made with the planted password and named after its
+//! database, which drops it, and its host an address of the loopback other than `127.0.0.1`,
+//! where a forwarder of this test listens: both are parts of a connection string, and the scan
+//! looks for each on its own.
 
 use std::collections::BTreeMap;
 use std::collections::hash_map::RandomState;
@@ -88,7 +89,9 @@ impl Planted {
             Forwarder::new(address, (database.host.clone(), database.port)).await?,
             Forwarder::new(address, (proxied.host, proxied.port)).await?,
         ];
-        let user = format!("canaryuser{first}");
+        // Named after the database, so the testkit leaves it out where it says the database's
+        // secrets, and the database's drop drops it.
+        let user = format!("{}_canaryuser{first}", database.name);
         let host = address.to_string();
         let password = format!("canary pass \"{second}\" \\ {first}");
         let certified = rcgen::generate_simple_self_signed(vec!["canary".to_owned()])
@@ -190,6 +193,20 @@ impl Planted {
         } else {
             format!("REVOKE CONNECT ON DATABASE \"{name}\" FROM \"{user}\"")
         };
+        own(database, &statement).await;
+    }
+
+    /// Makes the view `name` of `public`, which the role may select from and whose query the
+    /// server refuses as it plans it: it casts the planted password, `dsn` and key, written out,
+    /// to an integer, and the server's refusal says the text it could not cast.
+    pub(super) async fn refused_view(&self, database: &Database, name: &str) {
+        let planted = ["password", "dsn", "key"].map(|secret| self.secrets[secret].as_str());
+        let text = planted.join(" ").replace('\'', "''");
+        let user = &self.user;
+        let statement = format!(
+            "CREATE VIEW public.\"{name}\" AS SELECT ('{text}'::text)::integer AS refused; \
+             GRANT SELECT ON public.\"{name}\" TO \"{user}\""
+        );
         own(database, &statement).await;
     }
 

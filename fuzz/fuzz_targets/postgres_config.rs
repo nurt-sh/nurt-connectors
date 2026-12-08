@@ -1,5 +1,5 @@
-//! Resolving any JSON as the connection's configuration never panics and, refusing it, quotes no
-//! run of 8 characters or more of any string the configuration holds.
+//! Resolving any JSON as the connection's configuration, or as the source's, never panics and,
+//! refusing it, quotes no run of 8 characters or more of any string the configuration holds.
 
 #![forbid(unsafe_code)]
 #![no_main]
@@ -7,12 +7,28 @@
 use std::sync::OnceLock;
 
 use libfuzzer_sys::fuzz_target;
-use nurt_connector_postgres::ConnectionConfig;
-use nurt_connector_postgres::fuzzing::resolve;
+use nurt_connector_postgres::fuzzing::{resolve, resolve_source};
+use nurt_connector_postgres::{ConnectionConfig, PostgresSourceConfig};
 use serde_json::Value;
 
 /// Characters: how long a run of a value an error may not quote is.
 const QUOTED: usize = 8;
+
+/// How JSON is read as one kind of configuration and resolved: the refusal's text, where the
+/// JSON is that configuration and resolving it refuses it.
+type Refusal = fn(&Value) -> Option<String>;
+
+/// The refusal of `value` read as the connection's configuration.
+fn connection(value: &Value) -> Option<String> {
+    let config = serde_json::from_value::<ConnectionConfig>(value.clone()).ok()?;
+    resolve(&config).err().map(|error| error.to_string())
+}
+
+/// The refusal of `value` read as the source's configuration.
+fn source(value: &Value) -> Option<String> {
+    let config = serde_json::from_value::<PostgresSourceConfig>(value.clone()).ok()?;
+    resolve_source(&config).err().map(|error| error.to_string())
+}
 
 /// Every string `value` holds as a value, not as a key.
 fn strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
@@ -34,6 +50,7 @@ fn said() -> &'static str {
             include_str!("../../crates/nurt-connector-postgres/src/config.rs"),
             include_str!("../../crates/nurt-connector-postgres/src/config/login.rs"),
             include_str!("../../crates/nurt-connector-postgres/src/config/tls.rs"),
+            include_str!("../../crates/nurt-connector-postgres/src/source/config.rs"),
         ];
         let mut said = String::new();
         for source in sources {
@@ -83,27 +100,25 @@ fn rewritten(value: &Value, run: &str, to: &str) -> Value {
 /// Whether the refusal of `value` says `run` because a string holds it: it is not one of the
 /// code's own words (`said`), and the refusal of the value with the run changed, which says
 /// whatever the code says in any case, does not say it.
-fn follows(value: &Value, run: &str) -> bool {
+fn follows(value: &Value, run: &str, refusal: Refusal) -> bool {
     let to = shifted(run);
     if said().contains(run) || to == run {
         return false;
     }
-    let Ok(config) = serde_json::from_value::<ConnectionConfig>(rewritten(value, run, &to)) else {
-        return true;
-    };
-    resolve(&config).map_or_else(|error| !error.to_string().contains(run), |()| true)
+    refusal(&rewritten(value, run, &to)).is_none_or(|text| !text.contains(run))
 }
 
-/// The first run of `QUOTED` characters of `text` that a string of `value` holds and `text` says
-/// because of it.
-fn quoted<'a>(text: &'a str, value: &Value) -> Option<&'a str> {
+/// The first run of `QUOTED` characters of `text`, the refusal of `value`, that a string of
+/// `value` holds and `text` says because of it.
+fn quoted<'a>(text: &'a str, value: &Value, refusal: Refusal) -> Option<&'a str> {
     let mut values = Vec::new();
     strings(value, &mut values);
     let starts: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
     (0..starts.len().saturating_sub(QUOTED - 1)).find_map(|first| {
         let end = starts.get(first + QUOTED).copied().unwrap_or(text.len());
         let run = &text[starts[first]..end];
-        (values.iter().any(|held| held.contains(run)) && follows(value, run)).then_some(run)
+        (values.iter().any(|held| held.contains(run)) && follows(value, run, refusal))
+            .then_some(run)
     })
 }
 
@@ -111,15 +126,14 @@ fuzz_target!(|input: &[u8]| {
     let Ok(value) = serde_json::from_slice::<Value>(input) else {
         return;
     };
-    let Ok(config) = serde_json::from_value::<ConnectionConfig>(value.clone()) else {
-        return;
-    };
-    let Err(error) = resolve(&config) else {
-        return;
-    };
-    // The text an error shows: its Debug form names its own fields, which a value may repeat.
-    let text = error.to_string();
-    if let Some(run) = quoted(&text, &value) {
-        panic!("an error quotes {run:?}, which the configuration holds: {text}");
+    let refusals: [Refusal; 2] = [connection, source];
+    for refusal in refusals {
+        // The text an error shows: its Debug form names its own fields, which a value may repeat.
+        let Some(text) = refusal(&value) else {
+            continue;
+        };
+        if let Some(run) = quoted(&text, &value, refusal) {
+            panic!("an error quotes {run:?}, which the configuration holds: {text}");
+        }
     }
 });

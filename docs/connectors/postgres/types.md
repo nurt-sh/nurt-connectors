@@ -129,8 +129,9 @@ whose every value a logical type holds is read as itself, in its binary form, an
 ordinary values fit and which holds a few special values that do not: a read refuses a special
 value where it meets one, and the column's text is the way out. Every other type lands as its
 exact text, as its type's output function writes it, and an array or a composite as JSON. A
-column the source's configuration lists in `as_text` lands as its exact text whatever its type,
-special values included; text of any kind is still read in its binary form, which is its text.
+column [the source's configuration](source.md#configuration) lists in `as_text` lands as its exact
+text whatever its type, special values included; text of any kind is still read in its binary
+form, which is its text.
 
 | Postgres type | Lands as | Read by | Refused |
 |---|---|---|---|

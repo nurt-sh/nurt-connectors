@@ -134,11 +134,8 @@ async fn a_change_streams_writer_readies_its_flags_after_a_schema_change() {
     // Something readying adds, gone: a table writer that readies the flags adds it back.
     loading
         .database
-        .admin()
-        .await
-        .batch_execute("ALTER TABLE \"_nurt_staging__orders\" DROP COLUMN unchanged")
-        .await
-        .expect("the column is dropped");
+        .execute("ALTER TABLE \"_nurt_staging__orders\" DROP COLUMN unchanged")
+        .await;
     let mut writer = loading.writer(&at(&orders, 2)).await;
     let mut seq = [0; 16];
     seq[15] = 1;

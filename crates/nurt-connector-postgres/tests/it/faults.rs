@@ -494,11 +494,8 @@ fn met(outcome: &Outcome, told: &[Event]) -> Vec<(ErrorKind, bool, Option<String
 async fn alter_the_catalog(database: &Database, ending: Ending) {
     ending.before("the catalog was altered");
     database
-        .admin()
-        .await
-        .batch_execute("ALTER TABLE _nurt_owners ALTER COLUMN pipeline TYPE varchar(200)")
-        .await
-        .expect("the catalog's column is altered");
+        .execute("ALTER TABLE _nurt_owners ALTER COLUMN pipeline TYPE varchar(200)")
+        .await;
 }
 
 /// An operator alters a column of the destination's catalog once the run has created its table.

@@ -14,9 +14,11 @@ pub mod fuzzing;
 
 pub use config::{ChannelBinding, ConnectionConfig, Login, Timeouts, TlsConfig, TlsMode};
 mod destination;
+mod source;
 mod types;
 
 pub use destination::{
     PostgresDestination, PostgresDestinationConfig, PostgresSession, PostgresWriter,
 };
+pub use source::{PostgresSource, PostgresSourceConfig, TableConfig};
 pub use types::JsonColumn;

@@ -45,11 +45,10 @@ async fn a_stale_statement_costs_one_try_whatever_connections_kept_it() {
     // The session's connection keeps a commit's statements.
     committing.publish(&[1]).await;
     // Every connection kept the owner read, whose rows' type this changes.
-    super::execute(
-        &committing.database,
-        "ALTER TABLE _nurt_owners ALTER COLUMN pipeline TYPE varchar(200)",
-    )
-    .await;
+    committing
+        .database
+        .execute("ALTER TABLE _nurt_owners ALTER COLUMN pipeline TYPE varchar(200)")
+        .await;
     let written = (
         writing_t.write(SegmentId(2), named(&[3])).await,
         writing_u.write(SegmentId(2), named(&[4])).await,
