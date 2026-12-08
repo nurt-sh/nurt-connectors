@@ -25,11 +25,20 @@ use serde::Serialize;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use super::PostgresSource;
-use super::catalog::{Table, changed, named, standing};
+use super::catalog::{Table, changed, in_sql, named, standing};
 use super::cursor::Position;
 use super::query::{Part, lock, query};
 use crate::connect::{commit, failed_on};
 use crate::types::{BatchLimits, Decoder};
+
+/// Why a relation the read checked is not the one its `COPY` read: a materialized view, which
+/// Postgres does not lock, dropped and made again under its name.
+const MADE_AGAIN: &str =
+    "it was dropped since the read checked it, and another stands under its name";
+
+/// Which relation a name, bound as SQL names a table, finds as the server stands: its oid, or
+/// none.
+const RESOLVED: &str = "SELECT pg_catalog.to_regclass($1)::pg_catalog.oid";
 
 /// What a frame keeps beside the values of one row, as the decoder counts them, at most: its
 /// schema, its buffers' padding and bitmaps, and the spare capacity of the batch it came from;
@@ -98,7 +107,11 @@ pub(crate) async fn read(
     })
     .await?;
     let mut decoder = Decoder::new(query.columns, limits, query.key);
-    pushing.copied(out, chunks, &mut decoder).await?;
+    let pushed = pushing.copied(out, chunks, &mut decoder).await?;
+    let last = decoder.finish().map_err(|error| error.context(&subject))?;
+    if nothing(pushed, last.as_ref()) {
+        stoppable(out, resolved(&tx, table, &subject)).await?;
+    }
     // The transaction ends as its rows do, before the last batch waits to be taken.
     let committed = stoppable(out, async {
         commit(tx, ticket)
@@ -107,10 +120,34 @@ pub(crate) async fn read(
     })
     .await?;
     pooled.release(committed);
-    if let Some(last) = decoder.finish().map_err(|error| error.context(&subject))? {
+    if let Some(last) = last {
         pushing.push(out, last).await?;
     }
     Ok(())
+}
+
+/// Whether a read read no row: it pushed none of its batches, `pushed`, and holds none, `last`.
+fn nothing(pushed: usize, last: Option<&RecordBatch>) -> bool {
+    pushed == 0 && last.is_none()
+}
+
+/// Refuses `table` where its name, by which the read's `COPY` found it, finds another relation
+/// now than the source found, or none, as a materialized view made again since the read's check,
+/// whose rows the read's snapshot does not hold, or which holds none: `stream_changed`, never a
+/// table reported empty. A failure to ask is named by `subject`.
+///
+/// The name is bound, as SQL names the table, and the server looks it up as it stands.
+async fn resolved(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()> {
+    let row = tx
+        .query_one(RESOLVED, &[&in_sql(&table.schema, &table.name)])
+        .await
+        .map_err(failed_on(subject, "finding the table by its name"))?;
+    let named = named(&table.schema, &table.name);
+    match row.get::<_, Option<u32>>(0) {
+        Some(oid) if oid == table.oid => Ok(()),
+        Some(_) => Err(changed(&named, MADE_AGAIN)),
+        None => Err(changed(&named, "it is gone")),
+    }
 }
 
 /// How a read pushes the batches it decodes, and names its errors.
@@ -128,14 +165,16 @@ struct Pushing<'a> {
 
 impl Pushing<'_> {
     /// Decodes `chunks`, the messages of the read's `COPY`, through `decoder`, pushing each batch
-    /// to `out` as it fills, until the data ends; the last batch is left in `decoder`.
+    /// to `out` as it fills, until the data ends: the batches it pushed. The last batch is left in
+    /// `decoder`.
     async fn copied(
         &self,
         out: &mut Emitter<Position>,
         chunks: impl Stream<Item = Result<Bytes, tokio_postgres::Error>>,
         decoder: &mut Decoder,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         let mut chunks = pin!(chunks);
+        let mut pushed = 0;
         loop {
             let chunk = tokio::select! {
                 biased;
@@ -143,12 +182,13 @@ impl Pushing<'_> {
                 chunk = chunks.next() => chunk,
             };
             let Some(chunk) = chunk else {
-                return Ok(());
+                return Ok(pushed);
             };
             let chunk = chunk.map_err(failed_on(self.subject, "reading the rows"))?;
             let mut answered = self.decoded(decoder.push(chunk))?;
             while let Some(batch) = answered {
                 self.push(out, batch).await?;
+                pushed += 1;
                 answered = self.decoded(decoder.push(Bytes::new()))?;
             }
         }
@@ -172,9 +212,7 @@ impl Pushing<'_> {
                         .context(self.subject)
                 })?;
             if values.values().iter().any(|value| *value != oid) {
-                let why =
-                    "it was dropped since the read checked it, and another stands under its name";
-                return Err(changed(&self.named, why));
+                return Err(changed(&self.named, MADE_AGAIN));
             }
         }
         let pushed = match shown(batch, &self.visible) {

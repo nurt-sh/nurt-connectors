@@ -1,10 +1,14 @@
-//! What a read's batches hold, from the source's settings and the limits of whoever takes them.
+//! What a read's batches hold, from the source's settings and the limits of whoever takes them,
+//! and when a read asks which relation its table's name finds.
 
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use nurt_connector::Limits;
+use nurt_connector::arrow_array::{RecordBatch, RecordBatchOptions};
+use nurt_connector::arrow_schema::Schema;
 
-use super::batch_limits;
+use super::{batch_limits, nothing};
 use crate::types::BatchLimits;
 
 fn rows(rows: u32) -> NonZeroU32 {
@@ -66,4 +70,20 @@ fn a_batch_holds_no_more_rows_than_its_taker_takes_or_its_values_allow() {
     };
     assert_eq!(batch_limits(rows(65_536), &few, 0).rows, 65_536);
     assert_eq!(batch_limits(rows(65_536), &few, 1).rows, 100);
+}
+
+/// A read asks which relation its table's name finds only where it read no row: none pushed, and
+/// none left for the last batch.
+#[test]
+fn a_read_of_no_row_is_one_that_pushed_none_and_holds_none() {
+    let row = RecordBatch::try_new_with_options(
+        Arc::new(Schema::empty()),
+        Vec::new(),
+        &RecordBatchOptions::new().with_row_count(Some(1)),
+    )
+    .expect("a batch of a row");
+    assert!(nothing(0, None));
+    assert!(!nothing(1, None));
+    assert!(!nothing(0, Some(&row)));
+    assert!(!nothing(2, Some(&row)));
 }

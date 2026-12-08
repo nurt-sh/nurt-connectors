@@ -228,7 +228,7 @@ which at most `readers` are open at once. In turn, it:
 1. locks the relation in `ACCESS SHARE` mode, before anything takes the transaction's snapshot: a
    table alone, `ONLY`, a partitioned table with its partitions, and a view with the relations its
    query reads. Postgres locks no materialized view, which is read without a lock, and with the
-   relation each of its rows comes from (step 4);
+   relation each of its rows comes from (below);
 2. reads the catalog, and refuses the relation where `check` would refuse it, in `check`'s words,
    before any row: one that no longer stands as the source found it, or that the role may no
    longer read whole. Binary `COPY` carries no types, so a column retyped since the source
@@ -244,13 +244,17 @@ which at most `readers` are open at once. In turn, it:
    [the type table](types.md#reading-a-table) reads it. A table is read without the tables that
    inherit from it, and an excluded column is never read;
 4. decodes the rows into batches as they come, pushing each as it fills without the key's and
-   the cursor's text, which name a refused row, and the `tableoid`; the transaction ends as the
-   rows do, before the last batch is pushed. A materialized view dropped after the read's check
-   and made again under its name, which no lock holds off, has its `COPY` read the new view, whose
-   rows Postgres 17 and later make for any snapshot to see: a row of another relation than the
-   source found is refused, `stream_changed`, before any is pushed, never decoded as the types
-   the source found. Before 17, the new view's rows are none the read's snapshot holds, and the
-   read reads none.
+   the cursor's text, which name a refused row, and the `tableoid`. A read that read no row then
+   asks which relation the table's name finds now, and the transaction ends as the rows do,
+   before the last batch is pushed.
+
+A materialized view dropped after the read's check and made again under its name, which no lock
+holds off, has its `COPY` read the new view. Postgres 17 and later make its rows for any snapshot
+to see: a row of another relation than the source found is refused, `stream_changed`, before any
+is pushed, never decoded as the types the source found. Before 17 its rows are none the read's
+snapshot holds, and a view made again with no row has none on any major: the read, having read no
+row, finds the name naming another relation than the source found, and refuses it so too, never
+reporting the view empty.
 
 While a read runs, its lock holds off each change of the relation that takes a stronger one, as
 `ALTER TABLE` and `DROP TABLE` do, and the statements that queue behind such a change, until the

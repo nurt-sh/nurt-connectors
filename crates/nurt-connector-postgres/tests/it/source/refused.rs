@@ -126,49 +126,49 @@ async fn a_table_changed_while_a_read_waits_for_its_lock_is_refused() {
 }
 
 /// A materialized view, which Postgres does not lock, made again of another type of the same
-/// width while a read of it waits to run its `COPY`, is refused before any row: the read takes
-/// the relation each row comes from beside it, which is no longer the view the source found.
+/// width while a read of it waits to run its `COPY`, is refused before any row, on every major,
+/// with rows or none.
 ///
-/// On Postgres 17 and later a materialized view is made with rows any snapshot sees, so the read
-/// meets them, and would read the new view's `real`s as the old view's `integer`s; before 17 its
-/// rows are none the read's snapshot holds, and it reads none.
+/// On Postgres 17 and later a materialized view is made with rows any snapshot sees: the read
+/// meets them, and holds the relation each comes from to the view the source found, where it
+/// would read the new view's `real`s as the old view's `integer`s. Before 17 its rows are none the
+/// read's snapshot holds, and a view made again with no row has none on any major: a read that
+/// read no row asks which relation the view's name finds now, never reporting the view empty.
 #[tokio::test]
 async fn a_materialized_view_made_again_while_a_read_waits_is_refused() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
-    let database = reader(postgres).await;
-    let source = connected(&database, reader_settings()).await;
-    let holder = database.admin().await;
-    holder
-        .batch_execute(&format!(
-            "BEGIN; DROP MATERIALIZED VIEW shown; \
-             CREATE MATERIALIZED VIEW shown AS SELECT 1.5::real AS i; \
-             GRANT SELECT ON shown TO \"{}\"",
-            database.user
-        ))
-        .await
-        .expect("a view made again, held");
-    let committing = async {
-        waiting_for_a_lock(&database).await;
+    for rows in ["", " WHERE false"] {
+        let database = reader(postgres).await;
+        let source = connected(&database, reader_settings()).await;
+        let holder = database.admin().await;
         holder
-            .batch_execute("COMMIT")
+            .batch_execute(&format!(
+                "BEGIN; DROP MATERIALIZED VIEW shown; \
+                 CREATE MATERIALIZED VIEW shown AS SELECT 1.5::real AS i{rows}; \
+                 GRANT SELECT ON shown TO \"{}\"",
+                database.user
+            ))
             .await
-            .expect("the view commits");
-    };
-    let (read, ()) = tokio::join!(read(&*source, whole("public", "shown")), committing);
-    if postgres.major() < 17 {
-        assert!(read.batches().is_empty(), "no row of the new view");
-        return;
+            .expect("a view made again, held");
+        let committing = async {
+            waiting_for_a_lock(&database).await;
+            holder
+                .batch_execute("COMMIT")
+                .await
+                .expect("the view commits");
+        };
+        let (read, ()) = tokio::join!(read(&*source, whole("public", "shown")), committing);
+        let error = read.refused();
+        assert_eq!(error.kind(), ConnectorErrorKind::Config, "{rows}: {error}");
+        assert_eq!(error.code(), Some("stream_changed"), "{rows}: {error}");
+        named_once(&error, "public", "shown");
+        assert!(
+            error.to_string().contains("another stands under its name"),
+            "{rows}: {error}"
+        );
     }
-    let error = read.refused();
-    assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
-    assert_eq!(error.code(), Some("stream_changed"), "{error}");
-    named_once(&error, "public", "shown");
-    assert!(
-        error.to_string().contains("another stands under its name"),
-        "{error}"
-    );
 }
 
 /// A read of a relation the role may no longer read whole, as [`unreadable`] says, is refused
