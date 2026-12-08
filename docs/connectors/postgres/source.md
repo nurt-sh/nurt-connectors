@@ -316,7 +316,9 @@ of it, as `pg_table_size` counts it, its partitions' for a partitioned table, at
 bounds of the histogram evenly among them, in the column's order. A table never analysed has no
 histogram, and is one partition, `whole`, read by one connection whatever its size: autovacuum
 analyses a table once enough of it has changed, and `ANALYZE` analyses it at once. So is a table
-of less than two ranges' bytes, or whose histogram parts nothing.
+of less than two ranges' bytes, or whose histogram parts nothing. An id holds at most 256 bytes,
+so a bound longer than 126 of them, escaped, is none a split takes, and its neighbours take its
+rows.
 
 A partitioned table's own histogram, of all its rows, is kept by an `ANALYZE` of the partitioned
 table alone, which autovacuum never runs, though it analyses each partition. Where it has none, the
@@ -324,11 +326,10 @@ split reads the histogram of each leaf partition that has one, the bounds of all
 together by the column's type. Each bucket of a leaf's histogram weighs as much as the leaf's
 bytes, shared among its buckets, and the split takes as points the bounds where the weight below
 them reaches each of as many equal shares of the whole as it reads ranges. A leaf with no
-histogram, as one never analysed, or one the role may not select from, whose statistics `pg_stats`
-does not show, weighs nothing: points only balance the ranges, which cover the key whatever points
-they part it at. An id holds at most 256 bytes,
-so a bound longer than 126 of them, escaped, is none a split takes, and its neighbours take its
-rows.
+histogram, as one never analysed, weighs nothing, and so does one the role may not select from,
+whose statistics `pg_stats` does not show: [the role's](#the-role) `GRANT SELECT ON ALL TABLES IN
+SCHEMA` covers the leaves in its schema, and a leaf in another takes a grant of its own. Points only
+balance the ranges, which cover the key whatever points they part it at.
 
 A plan from state that is not empty, as of a full read a later attempt resumes, names the ranges
 its state's ids carry, and covers each stretch of the key they leave out with a range of its own:

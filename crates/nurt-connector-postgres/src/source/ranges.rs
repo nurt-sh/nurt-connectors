@@ -336,8 +336,7 @@ pub(crate) async fn split(
     let bytes = u64::try_from(size).unwrap_or_default();
     let histograms = match histogram {
         Some(bounds) => vec![Histogram { bounds, bytes }],
-        None if inherited => leaves(tx, table, subject).await?,
-        None => Vec::new(),
+        None => leaves(tx, table, subject).await?,
     };
     let bounds: Vec<&str> = histograms
         .iter()
@@ -351,9 +350,10 @@ pub(crate) async fn split(
     Ok(parted(points(&weighed(&histograms, &ranks), ranges)))
 }
 
-/// The histograms `pg_stats` keeps of the leading column of the key of `table`, a partitioned
-/// table, in its leaves, each with its leaf's bytes, read in `tx`; a failure is named by
-/// `subject`.
+/// The histograms `pg_stats` keeps of the leading column of the key of `table` in its leaf
+/// partitions, each with its leaf's bytes, read in `tx`; a failure is named by `subject`.
+///
+/// A table that is not partitioned has none, as `pg_partition_tree` gives it no leaf.
 async fn leaves(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<Vec<Histogram>> {
     let lead = &table.columns[table.key[0]].0.name;
     let rows = tx

@@ -154,6 +154,13 @@ fn a_split_takes_its_points_at_equal_shares_of_the_weight() {
         points(&weighed_out, 5),
         texts(&["100", "110", "120", "130"])
     );
+    // Bounds that weigh nothing, as of leaves of no bytes, part nothing: no share of no weight
+    // passes the first, and none takes the last.
+    let weightless: Vec<(String, u128)> = texts(&["0", "10", "20", "30"])
+        .into_iter()
+        .map(|bound| (bound, 0))
+        .collect();
+    assert_eq!(points(&weightless, 4), Vec::<String>::new());
     // Weighed alike, the same bounds part it elsewhere.
     let bounds: Vec<String> = weighed_out.into_iter().map(|(bound, _)| bound).collect();
     assert_eq!(

@@ -117,7 +117,7 @@ async fn keys(
 /// Each relation of the round trip, the statements that make it as the superuser, and the
 /// columns of the key it is read by: its primary key, or for a view and a materialized view,
 /// which have none, a column a test reads it by.
-const TYPED: [(&str, &str, &[&str]); 26] = [
+const TYPED: [(&str, &str, &[&str]); 27] = [
     (
         "k_bigint",
         "CREATE TABLE k_bigint (k bigint PRIMARY KEY); INSERT INTO k_bigint VALUES \
@@ -197,6 +197,13 @@ const TYPED: [(&str, &str, &[&str]); 26] = [
         "CREATE DOMAIN strict_text AS text NOT NULL; \
          CREATE TABLE k_strict (k bigint PRIMARY KEY, note strict_text); \
          INSERT INTO k_strict VALUES (1, 'a'), (2, 'b'), (3, 'c')",
+        &["k"],
+    ),
+    (
+        "k_nested",
+        "CREATE TYPE holder AS (v strict_text); \
+         CREATE TABLE k_nested (k bigint PRIMARY KEY, h holder, l strict_text[]); \
+         INSERT INTO k_nested VALUES (1, ROW('a'), '{a}'), (2, NULL, NULL), (3, ROW('c'), '{}')",
         &["k"],
     ),
     (
@@ -322,6 +329,10 @@ fn based(name: &str, table: &Table, row: bool) {
 ///
 /// A key of a collation other than the database's default is read in the key's collation, which
 /// takes a bound blind to case for the key it differs from in case alone.
+///
+/// A table whose columns hold a domain that holds no nulls only below their top, `k_nested`, in a
+/// composite and as an array's element, is populated over a null: its input reads such a column
+/// as a null of its type, and never runs the domain's.
 ///
 /// The table `nurt_bounds` bears the statement's own names, and is keyed by a column named as the
 /// read names its columns' texts, `format`, whose values' texts order apart from the values; and
