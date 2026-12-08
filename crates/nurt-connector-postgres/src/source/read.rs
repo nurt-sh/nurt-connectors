@@ -25,6 +25,15 @@ use super::query::{Part, lock, query};
 use crate::connect::{commit, failed};
 use crate::types::{BatchLimits, Decoder};
 
+/// What lifts, for a read's transaction alone, each timeout of the session's that a read's length
+/// is no reason to end it at: of a statement, as its `COPY`, of a transaction idle between
+/// statements while the engine takes the rows it has, and of a whole transaction, which Postgres
+/// 17 and later have and earlier majors do not know.
+const UNTIMED: &str = "SET LOCAL statement_timeout TO 0; \
+    SET LOCAL idle_in_transaction_session_timeout TO 0; \
+    SELECT pg_catalog.set_config('transaction_timeout', '0', true) \
+        WHERE pg_catalog.current_setting('transaction_timeout', true) IS NOT NULL";
+
 /// Reads `part` of `table` from `from`, pushing its rows to `out` in batches of at most the
 /// source's `batch_rows` rows and about a frame's bytes, and no checkpoint: a read that pushes
 /// rows finishes its partition, and one that pushes none records nothing.
@@ -71,11 +80,10 @@ async fn copied(
     let tx = stoppable(out, begin(&mut pooled)).await?;
     stoppable(out, locked(&tx, table)).await?;
     stoppable(out, holds(&tx, &[table])).await?;
-    // A long read is no statement the session's timeout should end.
     stoppable(out, async {
-        tx.batch_execute("SET LOCAL statement_timeout TO 0")
+        tx.batch_execute(UNTIMED)
             .await
-            .map_err(failed("lifting the statement timeout"))
+            .map_err(failed("lifting the session's timeouts"))
     })
     .await?;
     let chunks = stoppable(out, async {

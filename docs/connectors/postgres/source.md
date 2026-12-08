@@ -231,8 +231,12 @@ which at most `readers` are open at once. In turn, it:
    before any row: one that no longer stands as the source found it, or that the role may no
    longer read whole. Binary `COPY` carries no types, so a column retyped since the source
    connected is refused, never read as its old type;
-3. lifts the session's statement timeout for the transaction, so no read is cut for its length,
-   and runs `COPY (SELECT …) TO STDOUT (FORMAT binary)`: the text of the key's columns and of the
+3. lifts, for the transaction alone, the session's timeouts that a read's length is no reason to
+   end it at: `timeouts.statement`, of its `COPY`; `timeouts.idle_in_transaction`, of a
+   transaction left idle while the engine takes rows the server has sent them all of; and, on
+   Postgres 17 and later, `transaction_timeout`, of a whole transaction, which a role or a
+   database may set and earlier majors do not have. Then it runs
+   `COPY (SELECT …) TO STDOUT (FORMAT binary)`: the text of the key's columns and of the
    cursor's, each its type's own output, then each column the stream does not exclude, as
    [the type table](types.md#reading-a-table) reads it. A table is read without the tables that
    inherit from it, and an excluded column is never read;

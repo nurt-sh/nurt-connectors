@@ -389,6 +389,70 @@ async fn a_long_read_is_not_cut_by_the_statement_timeout() {
     );
 }
 
+/// A read whose rows have all come waits on the engine as long as the engine takes, whatever the
+/// session's timeout of a transaction left idle: a read of one row a batch, into a channel of one
+/// event that is not taken from for three seconds, outlasts an idle timeout of one.
+#[tokio::test]
+async fn a_read_waiting_on_the_engine_outlasts_the_idle_timeout() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    given(
+        &database,
+        "CREATE TABLE kept (i integer); INSERT INTO kept VALUES (1), (2), (3)",
+        &["kept"],
+    )
+    .await;
+    let settings = json!({"batch_rows": 1, "timeouts": {"idle_in_transaction": "1s"}});
+    let source = connected(&database, settings).await;
+    let (sink, mut feed) = partition_channel(NonZeroUsize::MIN);
+    let slow = async move {
+        let first = feed.recv().await.expect("a first batch");
+        time::sleep(Duration::from_secs(3)).await;
+        let mut events = vec![first];
+        while let Some(event) = feed.recv().await {
+            events.push(event);
+        }
+        events
+    };
+    let (ended, events) = tokio::join!(source.read(whole("public", "kept"), sink), slow);
+    let batches = super::Read { ended, events }.batches();
+    assert_eq!(integers(&batches, "i"), [Some(1), Some(2), Some(3)]);
+}
+
+/// A read runs as long as its rows take, whatever a timeout of a whole transaction a role is
+/// given on Postgres 17 and later, which earlier majors do not have.
+#[tokio::test]
+async fn a_long_read_is_not_cut_by_a_transaction_timeout() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    if postgres.major() < 17 {
+        return;
+    }
+    let database = postgres.database().await;
+    given(
+        &database,
+        "CREATE VIEW slow AS SELECT i FROM generate_series(1, 4) AS i \
+             CROSS JOIN LATERAL (SELECT pg_catalog.pg_sleep(0.5 + i * 0)) AS s",
+        &["slow"],
+    )
+    .await;
+    database
+        .execute(&format!(
+            "ALTER ROLE \"{}\" IN DATABASE \"{}\" SET transaction_timeout TO '1s'",
+            database.user, database.name
+        ))
+        .await;
+    let source = connected(&database, json!({})).await;
+    let batches = read(&*source, whole("public", "slow")).await.batches();
+    assert_eq!(
+        integers(&batches, "i"),
+        [Some(1), Some(2), Some(3), Some(4)]
+    );
+}
+
 /// A read the engine stops ends cleanly wherever it waits: for a connection the pool has none of,
 /// for rows the server has not sent, and for a batch the engine has not taken.
 ///
