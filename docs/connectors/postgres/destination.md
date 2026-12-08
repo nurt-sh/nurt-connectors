@@ -388,7 +388,7 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
   a merge replaces, a change stream deletes or a history closes; the children a nested merge
   replaces; and the rows emptying a replaced table deletes.
   Deleting a million rows of about 100 bytes logged about 62 MB more and took 0.2 to 0.3 s more
-  on Postgres 18 ([the engine's ADR 0028](https://github.com/nurt-sh/nurt/blob/02dd9ebd9fad91128e14946cdbf2ecd315868ce5/docs/adr/0028-portable-sqlgen.md)). A key the destination added instead would cost
+  on Postgres 18 ([the engine's ADR 0028](https://github.com/nurt-sh/nurt/blob/76f46c74a08fbeab60bded84aae23cef43c724d9/docs/adr/0028-portable-sqlgen.md)). A key the destination added instead would cost
   every load at every `wal_level`.
 - **A table without its identity is given it at the next open.** A table of the destination's
   with the default identity and no primary key has none until a session of its pipeline opens.

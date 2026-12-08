@@ -19,7 +19,7 @@ const MAX_PARAMS: usize = 65_535;
 const MAX_TABLE_COLUMNS: usize = 1_600;
 
 /// The prefix of the names Postgres keeps for its own relations.
-const RESERVED_PREFIX: &str = "pg_";
+const SYSTEM_PREFIX: &str = "pg_";
 
 /// The oid of the current schema, which the catalog queries look in and no other.
 pub(super) const CURRENT_SCHEMA: &str = "(SELECT _nurt_n.oid FROM pg_catalog.pg_namespace _nurt_n \
@@ -277,6 +277,6 @@ impl SqlDialect for Postgres {
         // Postgres cuts a longer name, so two names may become one. Its own relations are named
         // in lower case, and a quoted name compares as written, so the prefix compares with its
         // case, as the engine compares the prefix it escapes.
-        name.len() > usize::from(MAX_IDENTIFIER.get()) || name.starts_with(RESERVED_PREFIX)
+        name.len() > usize::from(MAX_IDENTIFIER.get()) || name.starts_with(SYSTEM_PREFIX)
     }
 }

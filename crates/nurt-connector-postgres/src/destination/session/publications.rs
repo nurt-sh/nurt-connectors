@@ -50,9 +50,11 @@ mod refused;
 mod tests;
 
 use nurt_connector::sqlgen::{
-    CATALOG_EPOCHS, CATALOG_TABLES, SqlDialect as _, SqlPlanner, SqlValue, Statement, TABLE_PREFIX,
+    CATALOG_EPOCHS, CATALOG_TABLES, SqlDialect as _, SqlPlanner, SqlValue, Statement,
 };
-use nurt_connector::{ConnectorError, ConnectorErrorKind, PipelineId, Result, TableRef};
+use nurt_connector::{
+    ConnectorError, ConnectorErrorKind, PipelineId, RESERVED_PREFIX, Result, TableRef,
+};
 
 use super::super::database::{Tx, integer, query, text};
 use super::super::dialect::{CURRENT_SCHEMA, DEFAULT_IDENTITY, Postgres};
@@ -161,7 +163,7 @@ fn exposures(rows: &[Vec<SqlValue>]) -> Result<Vec<Exposed>> {
 pub(super) fn replicable(dialect: Postgres, schema: &str, exposed: &[Exposed]) -> Result<()> {
     let taken: Vec<&Exposed> = exposed
         .iter()
-        .filter(|table| !table.pending && table.table.starts_with(TABLE_PREFIX))
+        .filter(|table| !table.pending && table.table.starts_with(RESERVED_PREFIX))
         .collect();
     if taken.is_empty() {
         return Ok(());
@@ -179,7 +181,7 @@ pub(super) async fn pending(
     (schema, pipeline): (&str, &PipelineId),
     exposed: &[Exposed],
 ) -> Result<()> {
-    let own = |table: &&Exposed| table.pending && table.table.starts_with(TABLE_PREFIX);
+    let own = |table: &&Exposed| table.pending && table.table.starts_with(RESERVED_PREFIX);
     let lacking: Vec<Vec<SqlValue>> = exposed
         .iter()
         .filter(own)

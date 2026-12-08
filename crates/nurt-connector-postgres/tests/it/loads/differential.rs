@@ -80,8 +80,8 @@ fn kinds() -> impl Strategy<Value = Shape> {
 /// A value of `shape` that both destinations store, or null.
 ///
 /// Text holding NUL is refused by this destination as `text_unstorable`, and a float that is no
-/// number or is negative zero by the SQLite destination as `float_unstorable`: each a refusal of
-/// its own, tested where it is made, and no difference of the dialect.
+/// number or is negative zero by the SQLite destination as `value_unrepresentable`: each a
+/// refusal of its own, tested where it is made, and no difference of the dialect.
 fn stored(shape: &Shape) -> BoxedStrategy<Scalar> {
     let zero = |float: f64| float == 0.0 && float.is_sign_negative();
     value(shape, true)

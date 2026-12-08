@@ -3,8 +3,8 @@ mod server;
 use std::collections::BTreeSet;
 use std::num::NonZeroU16;
 
-use nurt_connector::sqlgen::{STAGING_COLUMNS, TABLE_PREFIX};
-use nurt_connector::{LogicalType, TimeUnit, TypeKind};
+use nurt_connector::sqlgen::STAGING_COLUMNS;
+use nurt_connector::{LogicalType, RESERVED_PREFIX, TimeUnit, TypeKind};
 
 use crate::JsonColumn;
 use crate::destination;
@@ -107,7 +107,7 @@ fn identifiers_are_kept_as_given() {
     assert_eq!(rules.reserved, words);
     assert_eq!(
         rules.reserved_table_prefixes,
-        BTreeSet::from([TABLE_PREFIX.to_owned(), "pg_".to_owned()])
+        BTreeSet::from([RESERVED_PREFIX.to_owned(), "pg_".to_owned()])
     );
     rules.validate().expect("the engine accepts these rules");
 }
