@@ -17,13 +17,15 @@ pub(crate) mod tests;
 use std::collections::BTreeMap;
 
 use nurt_connector::text::shown;
-use nurt_connector::{COLUMN_MISSING, ConnectorError, ConnectorErrorKind, Result, StreamName};
+use nurt_connector::{
+    COLUMN_MISSING, ConnectorError, ConnectorErrorKind, LIMIT_EXCEEDED, Result, StreamName,
+};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
 
 use super::{PostgresSourceConfig, TableConfig};
 use crate::connect::{PERMISSION_DENIED, SCHEMA_MISSING, failed, quoted};
-use crate::types::{CatalogColumn, LIMIT_EXCEEDED, Reading, Tree, reading};
+use crate::types::{CatalogColumn, Reading, Tree, reading};
 use relations::{LeftOut, Relation};
 pub(crate) use standing::holds;
 

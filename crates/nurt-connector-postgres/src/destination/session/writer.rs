@@ -14,7 +14,7 @@ use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{
     self, BulkStage, Column, Owned, SqlDialect as _, SqlPlanner, SqlValue, Statement,
 };
-use nurt_connector::{COLUMN_MISSING, Epoch, PipelineId, SegmentId};
+use nurt_connector::{COLUMN_MISSING, Epoch, PipelineId, SegmentId, TYPE_UNSTORABLE};
 use tokio_postgres::error::{Severity, SqlState};
 
 use super::super::database::{Flight, Tx, columns, copy_in, listed, run_all};
@@ -23,7 +23,7 @@ use super::owners::{changed, derived, distinct};
 use super::publications::identified;
 use super::{Written, begin};
 use crate::connect::{Pool, commit, failed};
-use crate::types::{self, COPY_HEADER, COPY_TRAILER, Native, TYPE_UNSTORABLE, encode, storable};
+use crate::types::{self, COPY_HEADER, COPY_TRAILER, Native, encode, storable};
 
 /// The most bytes one message of `COPY` data carries; a flush holds at most one, and one slice of
 /// rows, beyond its batches.

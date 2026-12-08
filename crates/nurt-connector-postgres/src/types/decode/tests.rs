@@ -9,12 +9,13 @@ use nurt_connector::arrow_array::{
 };
 use nurt_connector::arrow_buffer::i256;
 use nurt_connector::arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
-use nurt_connector::{ConnectorError, ConnectorErrorKind, LimitExceeded, LogicalType};
+use nurt_connector::{
+    ConnectorError, ConnectorErrorKind, LIMIT_EXCEEDED, LogicalType, VALUE_UNREPRESENTABLE,
+};
 use proptest::prelude::*;
 
 use super::builder::Builder;
-use super::{BatchLimits, Column, Decoder, LIMIT_EXCEEDED};
-use crate::types::encode::VALUE_UNREPRESENTABLE;
+use super::{BatchLimits, Column, Decoder};
 use crate::types::{COPY_HEADER, COPY_TRAILER, numeric_to_sql};
 use crate::types::{CatalogColumn, Native, Special, Tree, encode, reading};
 
@@ -1478,17 +1479,4 @@ fn a_row_refused_at_a_length_is_named_by_the_key_before_it() {
     let message = error.to_string();
     assert!(message.contains("keyed (\"x\", ?)"), "{message}");
     assert!(message.contains("holds 100 bytes"), "{message}");
-}
-
-#[test]
-fn the_limit_code_is_the_engines() {
-    let exceeded = LimitExceeded {
-        name: "frame_bytes",
-        limit: 1,
-        actual: 2,
-    };
-    assert_eq!(
-        ConnectorError::exceeds(exceeded).code(),
-        Some(LIMIT_EXCEEDED)
-    );
 }

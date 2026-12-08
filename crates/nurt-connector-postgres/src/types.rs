@@ -29,7 +29,6 @@ use nurt_connector::{DecimalType, LogicalType, TimeUnit};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-pub(crate) use decode::LIMIT_EXCEEDED;
 #[cfg_attr(
     not(any(test, feature = "certify", feature = "fuzzing")),
     expect(
@@ -38,7 +37,7 @@ pub(crate) use decode::LIMIT_EXCEEDED;
     )
 )]
 pub(crate) use decode::{BatchLimits, Column, Decoder};
-pub(crate) use encode::{TYPE_UNSTORABLE, encode, storable};
+pub(crate) use encode::{encode, storable};
 pub(crate) use numeric::{numeric_from_sql, numeric_to_sql};
 pub(crate) use read::{CatalogColumn, Reading, Tree, reading};
 #[cfg_attr(

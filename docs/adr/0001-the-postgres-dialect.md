@@ -43,7 +43,8 @@ is `jsonb`. A pipeline that must keep the text of each value exactly selects `js
 
 `jsonb` refuses what it cannot hold: a string with the escape `\u0000`, and a number past
 numeric's range, where the engine's reader takes an exponent of up to 18 digits. The writer
-refuses such a value as `value_out_of_range` and names no value. `json` stores both.
+refuses the first with `nurt_connector`'s code `text_unstorable` and the second with its
+`value_out_of_range`, and names no value. `json` stores both.
 
 **The native type table is one `const` table.** A type is named as Postgres's `format_type`
 prints it, so what a catalog query reads back and what the dialect declares compare like with
@@ -60,7 +61,7 @@ A type is native where Postgres stores the values of it:
 - a time of any unit is `time without time zone` and a timestamp of any unit and no zone is
   `timestamp without time zone`; Postgres keeps microseconds, so a value exact to the microsecond
   is stored as itself, and a finer one is refused where it is written, as a `Data` error coded
-  `value_unrepresentable`;
+  `nurt_connector`'s `value_unrepresentable`;
 - a timestamp with the zone `UTC` is `timestamp with time zone`; any other zone is not native,
   because the column would lose it. The planner refuses it, before any row, as `Unsupported` with
   the engine's message that the destination does not store the type; that message names the type,

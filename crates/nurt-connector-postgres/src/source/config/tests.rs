@@ -1,11 +1,10 @@
 //! The source's configuration: its defaults, its tables' settings and its refusals.
 
-use nurt_connector::ConnectorErrorKind;
+use nurt_connector::{ConnectorErrorKind, LIMIT_EXCEEDED};
 use schemars::schema_for;
 use serde_json::{Value, json};
 
 use super::{MAX_BATCH_ROWS, PostgresSourceConfig, TableConfig};
-use crate::types::LIMIT_EXCEEDED;
 
 /// The configuration `value` says.
 fn config(value: Value) -> PostgresSourceConfig {

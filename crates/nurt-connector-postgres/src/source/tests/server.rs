@@ -2,7 +2,7 @@
 //! connect does at the edges the public surface cannot reach.
 
 use connectors_testkit::Postgres;
-use nurt_connector::{ConnectorErrorKind, SourceConnector};
+use nurt_connector::{ConnectorErrorKind, LIMIT_EXCEEDED, SourceConnector};
 use serde_json::json;
 
 use tokio_postgres::error::SqlState;
@@ -11,7 +11,6 @@ use super::super::catalog::tests::server::config;
 use super::super::{PostgresSource, purpose};
 use crate::connect::Dialer;
 use crate::connect::tests::server::connected;
-use crate::types::LIMIT_EXCEEDED;
 
 /// With the streams a catalog holds lowered to 2, two tables connect and three are refused,
 /// naming the way out.

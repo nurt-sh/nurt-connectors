@@ -5,13 +5,12 @@ use std::num::NonZeroU16;
 use std::path::Path;
 use std::sync::Arc;
 
-use nurt_connector::{DecimalType, Field, Fields, LogicalType, TimeUnit};
+use nurt_connector::{
+    DecimalType, Field, Fields, LIMIT_EXCEEDED, LogicalType, TEXT_UNSTORABLE, TYPE_UNSTORABLE,
+    TimeUnit, VALUE_OUT_OF_RANGE, VALUE_UNREPRESENTABLE,
+};
 
 use crate::destination::capabilities;
-use crate::types::decode::LIMIT_EXCEEDED;
-use crate::types::encode::{
-    TEXT_UNSTORABLE, TYPE_UNSTORABLE, VALUE_OUT_OF_RANGE, VALUE_UNREPRESENTABLE,
-};
 use crate::types::{self, CatalogColumn, JsonColumn, Native, Selected, Special, Tree, reading};
 
 /// The guide's page of types, from the crate's directory.

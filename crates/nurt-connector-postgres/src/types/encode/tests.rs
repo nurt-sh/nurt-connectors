@@ -14,13 +14,13 @@ use nurt_connector::arrow_array::{
 };
 use nurt_connector::arrow_buffer::{ArrowNativeType as _, i256};
 use nurt_connector::arrow_schema::{DataType, Field, Schema};
-use nurt_connector::{ConnectorError, ConnectorErrorKind, DecimalType, LogicalType, TimeUnit};
+use nurt_connector::{
+    ConnectorError, ConnectorErrorKind, DecimalType, LogicalType, TEXT_UNSTORABLE, TYPE_UNSTORABLE,
+    TimeUnit, VALUE_OUT_OF_RANGE, VALUE_UNREPRESENTABLE,
+};
 
 use super::values::length;
-use super::{
-    TEXT_UNSTORABLE, TYPE_UNSTORABLE, VALUE_OUT_OF_RANGE, VALUE_UNREPRESENTABLE, encode, storable,
-    within,
-};
+use super::{encode, storable, within};
 use crate::types::{self, JsonColumn, Native};
 
 /// A column of `array` named `name`, of the extension type `extension` names where it is one.
