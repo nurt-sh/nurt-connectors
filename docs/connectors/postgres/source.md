@@ -131,11 +131,11 @@ with `pg_` and `information_schema`:
   view and a materialized view have none.
 
 It leaves out a partition, which its partitioned table is read with, as one stream holding every
-partition's rows; a relation whose name starts with `_nurt_`, in any case, which the engine keeps
-for a destination's own tables; and a sequence, an index, a foreign table and another session's
-temporary table. A table is read alone, without the tables that inherit from it, so its rows are
-its own and its primary key holds over them: each table that inherits from it is a stream of its
-own.
+partition's rows; a relation whose name starts with `_nurt_`, in any case, the prefix the engine
+keeps for a destination's own tables, `nurt_connector::RESERVED_PREFIX`; and a sequence, an
+index, a foreign table and another session's temporary table. A table is read alone, without the
+tables that inherit from it, so its rows are its own and its primary key holds over them: each
+table that inherits from it is a stream of its own.
 
 Each is a stream named by its schema and its name, the schema its namespace, ordered by schema
 and then name as their bytes order them. Every stream can be read in full, and one whose table

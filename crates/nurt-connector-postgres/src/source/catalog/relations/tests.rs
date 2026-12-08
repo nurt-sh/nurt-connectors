@@ -1,4 +1,4 @@
-use nurt_connector::ConnectorErrorKind;
+use nurt_connector::{ConnectorErrorKind, RESERVED_PREFIX};
 
 use super::super::TableKind;
 use super::{LeftOut, kind};
@@ -31,4 +31,10 @@ fn each_reason_says_why_in_words_of_its_own() {
     said.sort_unstable();
     said.dedup();
     assert_eq!(said.len(), reasons.len());
+}
+
+#[test]
+fn a_reserved_name_is_left_out_for_the_prefix_the_engine_keeps() {
+    let why = LeftOut::Reserved.why();
+    assert!(why.contains(&format!("with {RESERVED_PREFIX},")), "{why}");
 }
