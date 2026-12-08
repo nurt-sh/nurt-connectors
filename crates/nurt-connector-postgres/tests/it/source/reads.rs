@@ -3,6 +3,7 @@
 //! partition is done.
 
 use std::num::NonZeroUsize;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +18,7 @@ use nurt_connector::{
 use serde_json::json;
 use tokio::time;
 
-use super::{connected, drained, given, read, stream, whole};
+use super::{connected, drained, given, names, read, stream, whole};
 
 /// Admits every event at once, within `limits`: a peer's, lowered.
 struct Lowered(Limits);
@@ -47,16 +48,6 @@ fn integers(batches: &[RecordBatch], name: &str) -> Vec<Option<i32>> {
         values.extend(column.iter());
     }
     values
-}
-
-/// Each column's name in `batch`, in order.
-fn names(batch: &RecordBatch) -> Vec<String> {
-    let schema = batch.schema();
-    schema
-        .fields()
-        .iter()
-        .map(|field| field.name().clone())
-        .collect()
 }
 
 /// A table with no key is planned as one partition that ends, `whole`, and read whole: every row,
@@ -419,27 +410,35 @@ async fn a_stopped_read_ends_cleanly_while_it_waits_for_a_connection_and_while_i
     let source = connected(&database, json!({"readers": 1, "batch_rows": 1})).await;
     let bound = Duration::from_secs(10);
 
-    // The pool's only connection waits for the slow view's rows; a second read waits for one.
-    let (slow, slow_feed) = partition_channel(NonZeroUsize::MIN);
-    let (waiting, waiting_feed) = partition_channel(NonZeroUsize::MIN);
-    let reads = async {
-        tokio::join!(
-            source.read(whole("public", "slow"), slow),
-            source.read(whole("public", "kept"), waiting),
-        )
+    // The slow read takes the pool's only place as it is first polled, and waits for its rows.
+    let (slow_sink, slow_feed) = partition_channel(NonZeroUsize::MIN);
+    let mut slow = pin!(source.read(whole("public", "slow"), slow_sink));
+    let early = time::timeout(Duration::from_secs(1), &mut slow).await;
+    assert!(early.is_err(), "the slow read waits for its rows");
+
+    // A second read waits for a place, and ends once stopped, while the slow read holds it.
+    let (waiting_sink, waiting_feed) = partition_channel(NonZeroUsize::MIN);
+    let waiting = async {
+        let stopping = async {
+            time::sleep(Duration::from_millis(300)).await;
+            waiting_feed.stop();
+        };
+        tokio::join!(source.read(whole("public", "kept"), waiting_sink), stopping).0
     };
-    let stops = async {
-        time::sleep(Duration::from_millis(500)).await;
-        waiting_feed.stop();
-        time::sleep(Duration::from_millis(500)).await;
-        slow_feed.stop();
-        (slow_feed, waiting_feed)
+    let waited = tokio::select! {
+        biased;
+        ended = &mut slow => panic!("the slow read ended before it was stopped: {ended:?}"),
+        waited = time::timeout(bound, waiting) => waited,
     };
-    let ((slow, waiting), _feeds) = time::timeout(bound, async { tokio::join!(reads, stops) })
+    waited
+        .expect("a read stopped while it waits for a connection ends")
+        .expect("a read stopped while it waits for a connection ends cleanly");
+
+    slow_feed.stop();
+    time::timeout(bound, slow)
         .await
-        .expect("each stopped read ends");
-    slow.expect("a read stopped while it waits for rows ends cleanly");
-    waiting.expect("a read stopped while it waits for a connection ends cleanly");
+        .expect("a read stopped while it waits for rows ends")
+        .expect("a read stopped while it waits for rows ends cleanly");
 
     // A read waiting for the engine to take a batch.
     let (sink, mut feed) = partition_channel(NonZeroUsize::MIN);

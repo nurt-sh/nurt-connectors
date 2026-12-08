@@ -1,14 +1,44 @@
 //! What a read refuses before it sends anything: a table that no longer stands as the source
-//! found it, or that the role may no longer read whole, refused as `check` refuses it; and a
-//! cursor or a partition no plan of the stream gives.
+//! found it, or that the role may no longer read whole, refused as `check` refuses it, and what
+//! `check` lets through read as found; and a cursor or a partition no plan of the stream gives.
 
 use connectors_testkit::Postgres;
 use nurt_connector::{ConnectorErrorKind, Cursor, Partition, PartitionId, ReadRequest};
 use serde_json::json;
 
 use super::{
-    CHANGED, connected, granted, read, reader, reader_settings, stream, unreadable, whole,
+    CHANGED, UNCHANGED, connected, granted, names, read, reader, reader_settings, stream,
+    unreadable, whole,
 };
+
+/// A table changed since the source connected only as [`UNCHANGED`] says is read as `check` lets
+/// it through: each of the columns the source found, and none it did not.
+#[tokio::test]
+async fn a_table_changed_as_check_lets_through_is_read_as_found() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = reader(postgres).await;
+    database
+        .execute("INSERT INTO kept VALUES (1, 'a', now()); INSERT INTO other VALUES (2)")
+        .await;
+    let source = connected(&database, reader_settings()).await;
+    for change in UNCHANGED {
+        database.execute(change).await;
+        source
+            .check()
+            .await
+            .unwrap_or_else(|error| panic!("{change}: {error}"));
+        for (table, found) in [("kept", &["k", "v", "at"][..]), ("other", &["i"])] {
+            let batches = read(&*source, whole("public", table)).await.batches();
+            let [batch] = &batches[..] else {
+                panic!("{change}: one batch of {table}, not {}", batches.len());
+            };
+            assert_eq!(names(batch), found, "{change}");
+            assert_eq!(batch.num_rows(), 1, "{change}");
+        }
+    }
+}
 
 /// A read of a table changed since the source connected, as [`CHANGED`] says, is refused before
 /// any row as `check` refuses it, `stream_changed`, a `Config` error: binary `COPY` carries no

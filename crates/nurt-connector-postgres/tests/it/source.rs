@@ -78,6 +78,16 @@ async fn drained(
     Read { ended, events }
 }
 
+/// Each column's name in `batch`, in order.
+fn names(batch: &RecordBatch) -> Vec<String> {
+    let schema = batch.schema();
+    schema
+        .fields()
+        .iter()
+        .map(|field| field.name().clone())
+        .collect()
+}
+
 /// What `request`, read by `source` within the engine's own limits, came to and sent.
 async fn read(source: &dyn Source, request: ReadRequest) -> Read {
     let (sink, feed) = partition_channel(NonZeroUsize::new(16).expect("sixteen is not zero"));
@@ -252,6 +262,17 @@ async fn reader(postgres: &Postgres) -> Database {
     database
 }
 
+/// Each change of [`reader`]'s relations since the source connected that `check` and a read let
+/// through alike: a table made, a column added, which a read of the columns found never meets,
+/// and a column made `NOT NULL`, whose values its field holds.
+const UNCHANGED: [&str; 5] = [
+    "CREATE TABLE later (i integer)",
+    "ALTER TABLE other ADD COLUMN j integer",
+    "ALTER TABLE kept ADD COLUMN added text NOT NULL DEFAULT ''",
+    "ALTER TABLE kept ALTER COLUMN v SET NOT NULL",
+    "ALTER TABLE other ALTER COLUMN i SET NOT NULL",
+];
+
 /// The settings [`reader`]'s source connects with, which name a column of `kept` in each way.
 fn reader_settings() -> Value {
     json!({"tables": {"public": {"kept": {"cursor": "at", "as_text": ["v"]}}}})
@@ -418,9 +439,8 @@ fn unreadable(
     ]
 }
 
-/// `check` passes where every column the source read still stands as it was: a table made since,
-/// a column added since, which a read of the columns it found never meets, and a column made
-/// `NOT NULL`, whose values its field holds, change nothing.
+/// `check` passes where every column the source read still stands as it was, whatever else
+/// changed, as [`UNCHANGED`] says.
 #[tokio::test]
 async fn check_passes_where_reading_can() {
     let Some(postgres) = Postgres::shared().await else {
@@ -430,13 +450,7 @@ async fn check_passes_where_reading_can() {
     let source = connected(&database, reader_settings()).await;
     source.check().await.expect("a check of what stands");
     source.check().await.expect("a check again");
-    for change in [
-        "CREATE TABLE later (i integer)",
-        "ALTER TABLE other ADD COLUMN j integer",
-        "ALTER TABLE kept ADD COLUMN added text NOT NULL DEFAULT ''",
-        "ALTER TABLE kept ALTER COLUMN v SET NOT NULL",
-        "ALTER TABLE other ALTER COLUMN i SET NOT NULL",
-    ] {
+    for change in UNCHANGED {
         database.execute(change).await;
         source
             .check()
