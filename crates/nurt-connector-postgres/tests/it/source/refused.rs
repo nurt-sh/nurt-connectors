@@ -2,16 +2,13 @@
 //! found it, or that the role may no longer read whole, refused as `check` refuses it, and what
 //! `check` lets through read as found; and a cursor or a partition no plan of the stream gives.
 
-use std::time::Duration;
-
 use connectors_testkit::Postgres;
 use nurt_connector::{ConnectorErrorKind, Cursor, Partition, PartitionId, ReadRequest};
 use serde_json::json;
-use tokio::time;
 
 use super::{
     CHANGED, UNCHANGED, connected, granted, named_once, names, read, reader, reader_settings,
-    stream, unreadable, whole,
+    stream, unreadable, waiting_for_a_lock, whole,
 };
 
 /// A table changed since the source connected only as [`UNCHANGED`] says is read as `check` lets
@@ -105,7 +102,7 @@ async fn a_table_changed_while_a_read_waits_for_its_lock_is_refused() {
             .await
             .expect("a change held");
         let committing = async {
-            time::sleep(Duration::from_millis(1_500)).await;
+            waiting_for_a_lock(&database).await;
             holder
                 .batch_execute("COMMIT")
                 .await
@@ -149,7 +146,7 @@ async fn a_materialized_view_made_again_while_a_read_waits_is_refused() {
         .await
         .expect("a view made again, held");
     let committing = async {
-        time::sleep(Duration::from_millis(1_500)).await;
+        waiting_for_a_lock(&database).await;
         holder
             .batch_execute("COMMIT")
             .await

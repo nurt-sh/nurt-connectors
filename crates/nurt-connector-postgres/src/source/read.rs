@@ -25,7 +25,7 @@ use serde::Serialize;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use super::PostgresSource;
-use super::catalog::{Table, changed, holds, named};
+use super::catalog::{Table, changed, named, standing};
 use super::cursor::Position;
 use super::query::{Part, lock, query};
 use crate::connect::{commit, failed_on};
@@ -84,7 +84,7 @@ pub(crate) async fn read(
     let ticket = pooled.ticket();
     let tx = stoppable(out, begin(&mut pooled, &subject)).await?;
     stoppable(out, locked(&tx, table, &subject)).await?;
-    stoppable(out, holds(&tx, &[table])).await?;
+    stoppable(out, checked(&tx, table, &subject)).await?;
     stoppable(out, async {
         tx.batch_execute(UNTIMED)
             .await
@@ -256,8 +256,20 @@ async fn locked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()
     tx.batch_execute("ROLLBACK TO SAVEPOINT nurt_lock; RELEASE SAVEPOINT nurt_lock")
         .await
         .map_err(failed_on(subject, "locking the table"))?;
-    holds(tx, &[table]).await?;
+    checked(tx, table, subject).await?;
     Err(refused)
+}
+
+/// Refuses `table` in `tx` where `check` would, in `check`'s words, which name it; a failure to
+/// read the catalog named by `subject`.
+async fn checked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()> {
+    let standing = standing(tx, &[table])
+        .await
+        .map_err(|error| error.context(subject))?;
+    match standing {
+        Some(refusal) => Err(refusal),
+        None => Ok(()),
+    }
 }
 
 /// `batch` with only its `visible` columns: what it drops goes with it, so the batch pushed holds

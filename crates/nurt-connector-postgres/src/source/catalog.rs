@@ -27,7 +27,7 @@ use super::{PostgresSourceConfig, TableConfig};
 use crate::connect::{PERMISSION_DENIED, SCHEMA_MISSING, failed, quoted};
 use crate::types::{CatalogColumn, Reading, Tree, reading};
 use relations::{LeftOut, Relation};
-pub(crate) use standing::holds;
+pub(crate) use standing::{holds, standing};
 
 /// The code of a table the configuration's `tables` names that discovery did not find.
 pub(crate) const TABLE_MISSING: &str = "table_missing";

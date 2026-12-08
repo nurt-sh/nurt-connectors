@@ -142,17 +142,17 @@ pub(super) async fn refused(
     let Err(error) = tx.batch_execute(&probe).await else {
         return Ok(None);
     };
+    let running = format!("running the view {} for no row", named(schema, name));
     let Some(code) = error.code().cloned() else {
-        return Err(failed("reading a view")(error));
+        return Err(failed(&running)(error));
     };
     if transient(code.code()) {
-        let running = format!("running the view {} for no row", named(schema, name));
         return Err(failed(running)(error));
     }
     let said = failed("it is a view whose query the server refuses")(error);
     tx.batch_execute("ROLLBACK TO SAVEPOINT nurt_view; RELEASE SAVEPOINT nurt_view")
         .await
-        .map_err(failed("reading a view"))?;
+        .map_err(failed(&running))?;
     let why = if code == SqlState::INSUFFICIENT_PRIVILEGE {
         "it is a view whose query the role may not run: the view reads its tables as its owner, \
          or as the role where it is security_invoker, which may not select from one of them, or \

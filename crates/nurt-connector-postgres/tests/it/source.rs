@@ -5,6 +5,7 @@ mod reads;
 mod refused;
 
 use std::num::NonZeroUsize;
+use std::time::Duration;
 
 use connectors_testkit::{Database, Postgres};
 use nurt_connector::arrow_array::RecordBatch;
@@ -16,6 +17,7 @@ use nurt_connector::{
 };
 use nurt_connector_postgres::PostgresSource;
 use serde_json::{Value, json};
+use tokio::time;
 
 use super::config;
 
@@ -76,6 +78,23 @@ async fn drained(
     };
     let (ended, events) = tokio::join!(source.read(request, sink), events);
     Read { ended, events }
+}
+
+/// Waits until a session of `database` waits for a lock another holds, as a read does for a lock
+/// a change holds; at most 30 seconds.
+async fn waiting_for_a_lock(database: &Database) {
+    let watcher = database.admin().await;
+    let waiting = "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks l \
+        JOIN pg_catalog.pg_database d ON d.oid = l.database \
+        WHERE NOT l.granted AND d.datname = pg_catalog.current_database())";
+    for _ in 0..600 {
+        let row = watcher.query_one(waiting, &[]).await.expect("the locks");
+        if row.get::<_, bool>(0) {
+            return;
+        }
+        time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no session of the database waited for a lock in 30 seconds");
 }
 
 /// Asserts that `error` names the table `schema`.`name` once, quoted as the SDK quotes a name,
