@@ -116,7 +116,7 @@ async fn keys(
 /// Each relation of the round trip, the statements that make it as the superuser, and the
 /// columns of the key it is read by: its primary key, or for a view and a materialized view,
 /// which have none, a column a test reads it by.
-const TYPED: [(&str, &str, &[&str]); 16] = [
+const TYPED: [(&str, &str, &[&str]); 23] = [
     (
         "k_bigint",
         "CREATE TABLE k_bigint (k bigint PRIMARY KEY); INSERT INTO k_bigint VALUES \
@@ -201,6 +201,51 @@ const TYPED: [(&str, &str, &[&str]); 16] = [
         "k_float",
         "CREATE TABLE k_float (k double precision PRIMARY KEY); INSERT INTO k_float VALUES \
          (0.1), (-0.0), ('NaN'), ('Infinity'), (1e308), (5e-324)",
+        &["k"],
+    ),
+    (
+        "k_bytea",
+        "CREATE TABLE k_bytea (k bytea PRIMARY KEY); INSERT INTO k_bytea VALUES ('\\x00ff'), \
+         ('\\x'), ('a\"b\\\\c'), ('{1,2}')",
+        &["k"],
+    ),
+    (
+        "k_interval",
+        "CREATE TABLE k_interval (k interval PRIMARY KEY); INSERT INTO k_interval VALUES \
+         ('1 day'), ('25 hours'), ('1 mon -3 days 00:00:01.5'), ('-178000000 years')",
+        &["k"],
+    ),
+    (
+        "k_char",
+        "CREATE TABLE k_char (k char(5) PRIMARY KEY); \
+         INSERT INTO k_char VALUES ('ab'), ('ab  c'), ('\"')",
+        &["k"],
+    ),
+    (
+        "k_timestamp",
+        "CREATE TABLE k_timestamp (k timestamp PRIMARY KEY); INSERT INTO k_timestamp VALUES \
+         ('2026-12-08 10:00:00.5'), ('infinity'), ('-infinity'), ('4713-01-01 00:00:00 BC')",
+        &["k"],
+    ),
+    (
+        "k_pair",
+        "CREATE TYPE pair AS (a integer, b text); \
+         CREATE TABLE k_pair (k pair PRIMARY KEY); INSERT INTO k_pair VALUES \
+         (ROW(1, 'x,\"y')), (ROW(NULL, 'z')), (ROW(1, NULL)), (ROW(2, '(a)'))",
+        &["k"],
+    ),
+    (
+        "k_span",
+        "CREATE TABLE k_span (k int4range PRIMARY KEY); INSERT INTO k_span VALUES \
+         ('[1,5)'), ('empty'), ('(,3]'), ('[2,)')",
+        &["k"],
+    ),
+    (
+        "nurt_bounds",
+        "CREATE TABLE nurt_bounds (nurt_row integer, low text, \"from\" text, \"row\" text, \
+         texts text, nurt_bounds text, k bigint PRIMARY KEY); \
+         INSERT INTO nurt_bounds VALUES (1, 'a', 'b', 'c', 'd', 'e', 10), \
+         (2, 'a', 'b', 'c', 'd', 'e', 20), (3, 'a', 'b', 'c', 'd', 'e', 30)",
         &["k"],
     ),
     (
@@ -311,56 +356,134 @@ async fn round_trip(client: &mut Client, name: &str, table: &Table) {
     }
 }
 
-/// Postgres orders a plan's bounds by their column's type, each bound as one array in text, which
-/// its type reads: an enum by its labels' order, text by its collation, a domain and `jsonb` as
-/// their types, and bounds equal by the type, as `numeric`'s `1.0` and `1.00`, alike.
+/// The statement a read of a range runs from a key holds its rows to its bounds by the key's
+/// index: Postgres takes each bound, read once, as a condition of an index scan, the row
+/// comparison past the key among them, in place of filtering every row of the table.
 #[tokio::test]
-async fn bounds_are_ranked_in_their_column_s_order() {
+async fn a_range_is_read_by_the_key_s_index() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
     let database = postgres.database().await;
     database
         .execute(
-            "CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy'); \
-             CREATE DOMAIN posint AS integer CHECK (VALUE > 0); \
-             CREATE TABLE r_enum (k mood PRIMARY KEY); \
-             CREATE TABLE r_text (k text COLLATE \"en-x-icu\" PRIMARY KEY); \
-             CREATE TABLE r_domain (k posint PRIMARY KEY); \
-             CREATE TABLE r_jsonb (k jsonb PRIMARY KEY); \
-             CREATE TABLE r_numeric (k numeric PRIMARY KEY); \
-             CREATE TABLE r_tstz (k timestamptz PRIMARY KEY)",
+            "CREATE TABLE big (a bigint, b text, pad text, PRIMARY KEY (a, b)); \
+             INSERT INTO big SELECT i / 3, 'x' || (i % 3), repeat('p', 50) \
+                 FROM generate_series(1, 300000) AS i; \
+             ANALYZE big",
         )
         .await;
     database
+        .execute(&format!("GRANT SELECT ON big TO \"{}\"", database.user))
+        .await;
+    let found = tables(&database).await;
+    let table = texted(&found, "big");
+    let ranged = Part::Range(Range {
+        low: Some("1000".to_owned()),
+        high: Some("50000".to_owned()),
+    });
+    let resumed = Position::Key(vec!["2000".to_owned(), "x1".to_owned()]);
+    let query = query(&table, &ranged, &resumed, &Exclusion::default()).expect("a query");
+    let select = query
+        .sql
+        .strip_prefix("COPY (")
+        .and_then(|sql| sql.strip_suffix(") TO STDOUT (FORMAT binary)"))
+        .expect("a COPY of a SELECT");
+    let mut client = session(&database).await;
+    let tx = client.transaction().await.expect("a transaction");
+    let bounds = query.bounds.expect("bounds");
+    tx.execute(SET_BOUNDS, &[&bounds.as_str()])
+        .await
+        .expect("the bounds set");
+    let rows = tx
+        .query(&format!("EXPLAIN {select}"), &[])
+        .await
+        .expect("a plan");
+    let plan: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
+    let plan = plan.join("\n");
+    let condition = plan
+        .lines()
+        .find(|line| line.trim_start().starts_with("Index Cond:"))
+        .unwrap_or_else(|| panic!("an index scan:\n{plan}"));
+    for part in ["(a >= ", "(a < ", "(ROW(a, b) > ROW("] {
+        assert!(condition.contains(part), "{part} in\n{plan}");
+    }
+}
+
+/// The relations the ranking of bounds is held on, each of its key `k`, which the role may read.
+const RANKED_TABLES: &str = "\
+    CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy'); \
+    CREATE DOMAIN posint AS integer CHECK (VALUE > 0); \
+    CREATE TYPE pair AS (a integer, b text); \
+    CREATE TABLE r_enum (k mood PRIMARY KEY); \
+    CREATE TABLE r_text (k text COLLATE \"en-x-icu\" PRIMARY KEY); \
+    CREATE TABLE r_domain (k posint PRIMARY KEY); \
+    CREATE TABLE r_jsonb (k jsonb PRIMARY KEY); \
+    CREATE TABLE r_numeric (k numeric PRIMARY KEY); \
+    CREATE TABLE r_tstz (k timestamptz PRIMARY KEY); \
+    CREATE TABLE r_pair (k pair PRIMARY KEY); \
+    CREATE TABLE r_bytea (k bytea PRIMARY KEY); \
+    CREATE TABLE r_span (k int4range PRIMARY KEY); \
+    CREATE TABLE r_char (k char(3) PRIMARY KEY)";
+
+/// Each relation of [`RANKED_TABLES`], bounds of its key, and the rank of each in the key's
+/// order.
+const RANKED: [(&str, &[&str], &[i64]); 10] = [
+    ("r_enum", &["happy", "sad", "ok"], &[3, 1, 2]),
+    ("r_text", &["b", "a", "B", "ä", "a"], &[3, 1, 4, 2, 1]),
+    ("r_domain", &["10", "9", "100"], &[2, 1, 3]),
+    (
+        "r_jsonb",
+        &["{\"a\": 1}", "\"str\"", "[1, 2]", "null"],
+        &[4, 2, 3, 1],
+    ),
+    ("r_numeric", &["1.00", "1.0", "-1", "NaN"], &[2, 2, 1, 3]),
+    (
+        "r_tstz",
+        &[
+            "2026-12-08 10:00:00+00",
+            "infinity",
+            "2026-12-08 11:00:00+01",
+        ],
+        &[1, 2, 1],
+    ),
+    (
+        "r_pair",
+        &["(2,a)", "(1,\"x,\\\"y\")", "(1,)", "(,z)"],
+        &[3, 1, 2, 4],
+    ),
+    (
+        "r_bytea",
+        &["\\x02", "\\x0100", "\\x", "\\x01"],
+        &[4, 3, 1, 2],
+    ),
+    ("r_span", &["[2,)", "empty", "(,3]", "[1,5)"], &[4, 1, 2, 3]),
+    ("r_char", &["b  ", "a", "a  "], &[2, 1, 1]),
+];
+
+/// Postgres orders a plan's bounds by their column's type, each bound as one array in text, which
+/// its type reads: an enum by its labels' order, text by its collation, a domain, `jsonb`, a
+/// composite, `bytea`, a range and `char` as their types, and bounds equal by the type, as
+/// `numeric`'s `1.0` and `1.00`, alike.
+#[tokio::test]
+async fn bounds_are_ranked_in_their_column_s_order() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database.execute(RANKED_TABLES).await;
+    let names: Vec<&str> = RANKED.iter().map(|(name, _, _)| *name).collect();
+    database
         .execute(&format!(
-            "GRANT SELECT ON r_enum, r_text, r_domain, r_jsonb, r_numeric, r_tstz TO \"{}\"",
+            "GRANT SELECT ON {} TO \"{}\"",
+            names.join(", "),
             database.user
         ))
         .await;
     let found = tables(&database).await;
     let mut client = session(&database).await;
     let tx = client.transaction().await.expect("a transaction");
-    for (name, bounds, ranks) in [
-        ("r_enum", &["happy", "sad", "ok"][..], &[3, 1, 2][..]),
-        ("r_text", &["b", "a", "B", "ä", "a"], &[3, 1, 4, 2, 1]),
-        ("r_domain", &["10", "9", "100"], &[2, 1, 3]),
-        (
-            "r_jsonb",
-            &["{\"a\": 1}", "\"str\"", "[1, 2]", "null"],
-            &[4, 2, 3, 1],
-        ),
-        ("r_numeric", &["1.00", "1.0", "-1", "NaN"], &[2, 2, 1, 3]),
-        (
-            "r_tstz",
-            &[
-                "2026-12-08 10:00:00+00",
-                "infinity",
-                "2026-12-08 11:00:00+01",
-            ],
-            &[1, 2, 1],
-        ),
-    ] {
+    for (name, bounds, ranks) in RANKED {
         let table = texted(&found, name);
         let bounds: Vec<String> = bounds.iter().map(|bound| (*bound).to_owned()).collect();
         let ranked = rank(&tx, &table, &bounds, name).await.expect("ranks");

@@ -91,7 +91,8 @@ takes as index conditions.
   `CASE WHEN false THEN ARRAY[(SELECT k FROM t LIMIT 0)] ELSE $n END`, so each is read by its
   type's input, and a text the type refuses is the server's refusal of a value. An array keeps a
   domain's own type, where Postgres would read a parameter of the column's type alone as the
-  type the domain is over, and never check the domain's constraints.
+  type the domain is over, and never check the domain's constraints. Each bound is taken from the
+  array by its subscript, since `unnest` in a `FROM` spreads a composite's fields.
 
 **A table keyed by an array is read whole**, as a table with no key is: its key's text would be
 bound as an element of an array of the column's type, and an array of arrays is one array of more

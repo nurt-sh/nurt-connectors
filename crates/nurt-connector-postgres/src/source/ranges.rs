@@ -387,8 +387,9 @@ pub(crate) async fn replanned(
 /// order, as Postgres orders its type: its dense rank, equal for bounds equal by it.
 ///
 /// The bounds are bound as one array, in text, which Postgres reads as an array of the column's
-/// type. A bound the type does not read is refused, a `Data` error coded `value_refused`; any
-/// failure is named by `subject`.
+/// type, each taken by its subscript: `unnest` in a `FROM` would spread a composite's fields. A
+/// bound the type does not read is refused, a `Data` error coded `value_refused`; any failure is
+/// named by `subject`.
 async fn rank(
     tx: &Transaction<'_>,
     table: &Table,
@@ -396,8 +397,9 @@ async fn rank(
     subject: &str,
 ) -> Result<Vec<i64>> {
     let statement = format!(
-        "SELECT u.place, pg_catalog.dense_rank() OVER (ORDER BY u.bound) \
-         FROM pg_catalog.unnest({}) WITH ORDINALITY AS u(bound, place)",
+        "SELECT s.place, pg_catalog.dense_rank() OVER (ORDER BY (b.bounds)[s.place]) \
+         FROM (SELECT {} AS bounds) AS b, \
+             pg_catalog.generate_subscripts(b.bounds, 1) AS s(place)",
         typed(table, table.key[0], 1)
     );
     let texts: Vec<&str> = bounds.iter().map(String::as_str).collect();
@@ -408,7 +410,7 @@ async fn rank(
         .map_err(failed_on(subject, "ordering the bounds of its ranges"))?;
     let mut ranks = vec![0; bounds.len()];
     for row in rows {
-        let (place, rank): (i64, i64) = (row.get(0), row.get(1));
+        let (place, rank): (i32, i64) = (row.get(0), row.get(1));
         if let Some(slot) = usize::try_from(place - 1)
             .ok()
             .and_then(|place| ranks.get_mut(place))
