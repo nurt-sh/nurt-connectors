@@ -22,8 +22,8 @@ use tokio_postgres::Transaction;
 use super::PostgresSource;
 use super::catalog::{Table, TableKind, named};
 use super::query::{PARTITION_INVALID, Text, array, typed};
-use super::read::{begin, checked, locked};
-use crate::connect::{VALUE_REFUSED, commit, failed_on};
+use super::read::{begin, checked, locked, refusing_values};
+use crate::connect::{commit, failed_on};
 
 /// The bytes of a table a range reads, about: a split reads a table in one range a `RANGE_BYTES`
 /// of its size, as `pg_table_size` counts it.
@@ -373,11 +373,9 @@ pub(crate) async fn replanned(
         ))
         .with_code(PARTITION_INVALID)
     };
-    let ranks = match rank(tx, table, &bounds, subject).await {
-        Ok(ranks) => ranks,
-        Err(error) if error.code() == Some(VALUE_REFUSED) => return Err(refused()),
-        Err(error) => return Err(error),
-    };
+    let ranks = rank(tx, table, &bounds, subject)
+        .await
+        .map_err(|error| refusing_values(error, refused))?;
     let places: BTreeMap<String, i64> = bounds.into_iter().zip(ranks).collect();
     let rank = |bound: &str| places.get(bound).copied().unwrap_or_default();
     covered(carried, &rank).ok_or_else(refused)

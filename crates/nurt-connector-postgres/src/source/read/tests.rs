@@ -9,10 +9,11 @@ use nurt_connector::arrow_array::{
     ArrayRef, Int64Array, RecordBatch, RecordBatchOptions, StringArray,
 };
 use nurt_connector::arrow_schema::Schema;
-use nurt_connector::{Cursor, Limits, StreamName};
+use nurt_connector::{ConnectorError, ConnectorErrorKind, Cursor, Limits, StreamName};
 use tokio_postgres::error::SqlState;
 
-use super::{batch_limits, fits, last_key, lost, nothing, refused_value};
+use super::{batch_limits, fits, last_key, lost, nothing, refusing_values};
+use crate::connect::VALUE_REFUSED;
 use crate::source::catalog::{Table, TableKind};
 use crate::source::cursor::Position;
 use crate::types::BatchLimits;
@@ -29,29 +30,30 @@ fn a_checkpoint_goes_where_its_cursor_fits() {
     assert!(!fits(&position, limit - 1));
 }
 
-/// A key a read resumes past is refused as no key of the table where the server refuses a value of
-/// it: a data exception, or a constraint, as a domain's, it breaks; any other refusal is the
-/// server's own.
+/// A statement that read texts a read was given, by their columns' types, failed with the
+/// server's refusal of one of them, `value_refused`, gives the read's own refusal of them; any
+/// other failure, as a lost connection or a lock not had, is its own.
 #[test]
-fn a_refused_value_is_a_data_exception_or_a_broken_constraint() {
-    for code in [
-        SqlState::INVALID_TEXT_REPRESENTATION,
-        SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
-        SqlState::INVALID_DATETIME_FORMAT,
-        SqlState::CHECK_VIOLATION,
-        SqlState::NOT_NULL_VIOLATION,
+fn a_refused_value_gives_the_read_s_refusal_and_another_failure_its_own() {
+    let refusal = || ConnectorError::data("a key no read sends").with_code("cursor_invalid");
+    let value = ConnectorError::data("22P02").with_code(VALUE_REFUSED);
+    assert_eq!(
+        refusing_values(value, refusal).code(),
+        Some("cursor_invalid")
+    );
+    for (kind, code) in [
+        (ConnectorErrorKind::Transient, Some("connection_lost")),
+        (ConnectorErrorKind::Transient, Some("lock_timeout")),
+        (ConnectorErrorKind::Config, Some("permission_denied")),
+        (ConnectorErrorKind::Internal, None),
     ] {
-        assert!(refused_value(Some(&code)), "{code:?}");
+        let mut failure = ConnectorError::new(kind, "a failure");
+        if let Some(code) = code {
+            failure = failure.with_code(code);
+        }
+        let failed = refusing_values(failure, refusal);
+        assert_eq!((failed.kind(), failed.code()), (kind, code));
     }
-    for code in [
-        SqlState::UNDEFINED_TABLE,
-        SqlState::INSUFFICIENT_PRIVILEGE,
-        SqlState::T_R_SERIALIZATION_FAILURE,
-        SqlState::ADMIN_SHUTDOWN,
-    ] {
-        assert!(!refused_value(Some(&code)), "{code:?}");
-    }
-    assert!(!refused_value(None));
 }
 
 /// A read stands, after a batch, past the key of its last row, its texts in the key's order.

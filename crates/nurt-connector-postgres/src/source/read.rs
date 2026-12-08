@@ -34,7 +34,7 @@ use super::PostgresSource;
 use super::catalog::{Table, UNPOPULATED, changed, in_sql, named, standing};
 use super::cursor::{Position, outside, unread};
 use super::query::{Part, SET_BOUNDS, Text, array, lock, query, within};
-use crate::connect::{commit, failed_on};
+use crate::connect::{VALUE_REFUSED, commit, failed_on};
 use crate::types::{BatchLimits, Decoder};
 
 /// Why the relation a read's `COPY` read is not the relation it checked: a materialized view,
@@ -222,11 +222,15 @@ async fn bounded(
             .iter()
             .map(|text| text as &(dyn ToSql + Sync))
             .collect();
-        match tx.query_one(&within(table, part), &parameters).await {
-            Ok(row) if row.get::<_, bool>(0) => {}
-            Ok(_) => return Err(outside(table)),
-            Err(error) if refused_value(error.code()) => return Err(unread(table)),
-            Err(error) => return Err(failed_on(subject, "checking where the read resumes")(error)),
+        let checked = tx
+            .query_one(&within(table, part), &parameters)
+            .await
+            .map_err(|error| {
+                let failed = failed_on(subject, "checking where the read resumes")(error);
+                refusing_values(failed, || unread(table))
+            })?;
+        if !checked.get::<_, bool>(0) {
+            return Err(outside(table));
         }
     }
     tx.execute(SET_BOUNDS, &[&bounds])
@@ -235,10 +239,18 @@ async fn bounded(
     Ok(())
 }
 
-/// Whether `code`, the server's refusal, refuses a value: a data exception, or a constraint, as of
-/// a domain, the value broke.
-fn refused_value(code: Option<&SqlState>) -> bool {
-    code.is_some_and(|code| matches!(code.code().get(..2), Some("22" | "23")))
+/// `error`, the failure of a statement that read texts a read was given by their columns' types; or
+/// `refusal`, where it is the server's refusal of one of them, `value_refused`: a data exception,
+/// or a constraint, as a domain's, the value broke.
+pub(super) fn refusing_values(
+    error: ConnectorError,
+    refusal: impl FnOnce() -> ConnectorError,
+) -> ConnectorError {
+    if error.code() == Some(VALUE_REFUSED) {
+        refusal()
+    } else {
+        error
+    }
 }
 
 /// How a read pushes the batches it decodes, checkpoints where it stands after them, and names
