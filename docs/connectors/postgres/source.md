@@ -268,7 +268,7 @@ frame, the engine's `frame_bytes`: 64 MiB by default, and less where a host lowe
 at the least. The read counts a value as [the type table says](types.md#values-a-read-refuses),
 and leaves out what Arrow keeps beside the values, as a bitmap of nulls, which half a frame leaves
 room for, so the engine takes each batch whole. A row may take a frame of values less what a
-frame keeps beside them, 64 KiB and 128 bytes a column, so every row the read takes the engine
+frame keeps beside them, 64 KiB and 768 bytes a column, so every row the read takes the engine
 takes too; a larger one is refused as the read meets it, `limit_exceeded`, naming its column and
 its key. The key's and the cursor's text, which the read selects and never pushes, count toward
 the batch, which holds them, and not toward the row, which the engine takes without them.

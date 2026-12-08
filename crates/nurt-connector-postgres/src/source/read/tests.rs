@@ -29,7 +29,7 @@ fn a_batch_aims_at_half_a_frame_and_a_row_may_take_a_frame_less_what_it_keeps_be
         BatchLimits {
             rows: 65_536,
             aim: 32 << 20,
-            row_bytes: (64 << 20) - (64 << 10) - 10 * 128,
+            row_bytes: (64 << 20) - (64 << 10) - 10 * 768,
         }
     );
     let small = Limits {
@@ -39,7 +39,7 @@ fn a_batch_aims_at_half_a_frame_and_a_row_may_take_a_frame_less_what_it_keeps_be
     let limits = batch_limits(rows(65_536), &small, 3);
     assert_eq!(
         (limits.aim, limits.row_bytes),
-        (2 << 20, (4 << 20) - (64 << 10) - 3 * 128)
+        (2 << 20, (4 << 20) - (64 << 10) - 3 * 768)
     );
     // A frame smaller than what it keeps beside a row holds no row.
     let tiny = Limits {

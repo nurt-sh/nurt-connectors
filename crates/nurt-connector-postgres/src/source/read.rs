@@ -54,8 +54,11 @@ const RESOLVED: &str = "SELECT pg_catalog.to_regclass($1)::pg_catalog.oid";
 const FRAME_BESIDE: u64 = 64 << 10;
 
 /// What a frame keeps beside the values of one row for each of its columns, at most, beside
-/// [`FRAME_BESIDE`].
-const COLUMN_BESIDE: u64 = 128;
+/// [`FRAME_BESIDE`]: a column's buffers, its node and its field in the schema, which the SDK's
+/// own counts put at about 330 bytes, and about 600 where the field names an extension type.
+///
+/// It stands until the SDK says its figure, as [`FRAME_BESIDE`] does.
+const COLUMN_BESIDE: u64 = 768;
 
 /// What lifts, for a read's transaction alone, each timeout of the session's that a read's length
 /// is no reason to end it at: of a statement, as its `COPY`, of a transaction idle between
