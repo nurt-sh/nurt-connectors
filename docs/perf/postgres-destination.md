@@ -148,6 +148,9 @@ What the destination does, as far as it bears on time. The
   - an open, and a `check`, read what stands of the catalog, its tables and their index, and
     what the role may do to each of its tables, in one round trip, where `8c14879` read each
     name in a round trip of its own;
+  - the check of a batch's values before it is sent adds each value's bytes to its row's and
+    compares them with the row's limit before it judges the value, where `8c14879` judged the
+    value first: the same steps in another order;
   - the engine it pins, `76f46c74a`, whose planner plans these differently from `48f716480`'s:
     - an open, and a `check`, create none of what stands of the catalog, where `48f716480`'s
       planned its seven statements again at each, the six tables' `CREATE TABLE IF NOT EXISTS`
