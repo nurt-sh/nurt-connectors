@@ -3,9 +3,9 @@
 //!
 //! A table stands as it was found where it bears its name, each column the source found bears its
 //! name and type and holds no nulls where it held none, and its primary key is the same. A column
-//! added since changes nothing a read of the columns found reads, but one of a domain added to a
-//! table none of whose columns was one: a read populates its bounds over a null of the table's
-//! row type, which the domain's input may refuse. One made `NOT NULL` holds what its field holds.
+//! added since changes nothing a read of the columns found reads, and one made `NOT NULL` holds
+//! what its field holds. A column's type is the type its domains resolve to: whether a column is of
+//! a domain is read as it stands, where a read takes the base of its bounds from it.
 
 use std::collections::BTreeMap;
 
@@ -39,6 +39,19 @@ pub(crate) async fn standing(
     tx: &Transaction<'_>,
     held: &[&Table],
 ) -> Result<Option<ConnectorError>> {
+    Ok(stands(tx, held).await?.err())
+}
+
+/// Each of `held`, the tables a source found as it connected, as it stands: whether a column of
+/// each is of a domain now, in `held`'s order, where each still stands as the source found it and
+/// a read could still read it whole; or the refusal of the first that does not, as [`standing`]
+/// gives it.
+///
+/// An error is a failure to read the catalog, which names no table.
+pub(crate) async fn stands(
+    tx: &Transaction<'_>,
+    held: &[&Table],
+) -> Result<Result<Vec<bool>, ConnectorError>> {
     let oids: Vec<u32> = held.iter().map(|table| table.oid).collect();
     let rows = tx
         .query(queries::STANDING, &[&oids])
@@ -47,11 +60,11 @@ pub(crate) async fn standing(
     for (table, row) in held.iter().zip(&rows) {
         let named = named(&table.schema, &table.name);
         if !row.get::<_, bool>(9) {
-            return Ok(Some(changed(&named, "it is gone")));
+            return Ok(Err(changed(&named, "it is gone")));
         }
         let mut relation = relations::relation(row)?;
         if relation.schema != table.schema || relation.name != table.name {
-            return Ok(Some(changed(&named, "it was renamed")));
+            return Ok(Err(changed(&named, "it was renamed")));
         }
         if relation.left_out.is_none() && relation.kind == TableKind::View {
             // The probe's errors name the view.
@@ -59,29 +72,30 @@ pub(crate) async fn standing(
                 Ok(refusal) => {
                     relation.left_out = refusal.map(|refusal| LeftOut::View(refusal.why));
                 }
-                Err(error) => return Ok(Some(error)),
+                Err(error) => return Ok(Err(error)),
             }
         }
         if let Some(left_out) = relation.left_out {
-            return Ok(Some(refused(table, &left_out)));
+            return Ok(Err(refused(table, &left_out)));
         }
     }
     let mut by_table: BTreeMap<u32, Vec<Attribute>> = BTreeMap::new();
     for attribute in columns(tx, &oids).await? {
         by_table.entry(attribute.table).or_default().push(attribute);
     }
+    let mut domained = Vec::with_capacity(held.len());
     for table in held {
         let now = by_table.remove(&table.oid).unwrap_or_default();
         if let Err(refusal) = unchanged(table, &now) {
-            return Ok(Some(refusal));
+            return Ok(Err(refusal));
         }
+        domained.push(now.iter().any(|attribute| attribute.column.domain));
     }
-    Ok(None)
+    Ok(Ok(domained))
 }
 
 /// Refuses `table` where `now`, its columns as they stand, no longer holds a column the source
-/// found as it was found, its own type a domain or not among it, or holds one of a domain where
-/// none of the columns found was, or its primary key changed.
+/// found as it was found, its type resolved through any domain, or its primary key changed.
 fn unchanged(table: &Table, now: &[Attribute]) -> Result<()> {
     let named = named(&table.schema, &table.name);
     for (held, _) in &table.columns {
@@ -97,6 +111,7 @@ fn unchanged(table: &Table, now: &[Attribute]) -> Result<()> {
         };
         let retyped = CatalogColumn {
             not_null: held.not_null,
+            domain: held.domain,
             ..standing.clone()
         } != *held;
         if retyped {
@@ -111,16 +126,6 @@ fn unchanged(table: &Table, now: &[Attribute]) -> Result<()> {
                 &format!("its column {column} may hold nulls"),
             ));
         }
-    }
-    // Each column found stands as it was, so a column of a domain now is one added since.
-    if !table.has_domain()
-        && let Some(added) = now.iter().find(|attribute| attribute.column.domain)
-    {
-        let column = text::quoted(&added.column.name, QUOTED_BYTES);
-        return Err(changed(
-            &named,
-            &format!("its column {column}, added since, is of a domain"),
-        ));
     }
     let held_key = table.key.iter().map(|&index| &table.columns[index].0.name);
     let now_key = key(now).into_iter().map(|index| &now[index].column.name);

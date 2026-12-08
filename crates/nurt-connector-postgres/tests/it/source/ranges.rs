@@ -460,6 +460,37 @@ async fn a_range_with_no_rows_records_nothing_and_a_full_one_ends_on_a_batch() {
     assert!(open.checkpoints.is_empty());
 }
 
+/// A read populates its bounds over the table as it stands as the read locks it: a column of a
+/// domain added since the source connected, or one retyped to a domain, neither of which holds a
+/// null, takes a row of the table as their base, so `check` lets either through and a range and a
+/// resume read their rows; and a table whose domain column went is read over a null again.
+#[tokio::test]
+async fn a_domain_since_connect_bounds_a_read_over_the_table_as_it_stands() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    hundred(&database).await;
+    let source = connected(&database, json!({})).await;
+    let twenty = range(Some("20"), Some("60"));
+    let cursor = json!({ "key": ["30"] });
+    for change in [
+        "CREATE DOMAIN tag AS text NOT NULL; ALTER TABLE t ADD COLUMN tag tag DEFAULT 'x'",
+        "ALTER TABLE t DROP COLUMN tag",
+        "CREATE DOMAIN counted AS bigint NOT NULL; ALTER TABLE t ALTER COLUMN n TYPE counted",
+    ] {
+        database.execute(change).await;
+        source
+            .check()
+            .await
+            .unwrap_or_else(|error| panic!("{change}: {error}"));
+        let sent = Sent::of(read(&*source, request("t", &twenty, None)).await);
+        assert_eq!(sent.numbers(), (20..60).collect::<Vec<i64>>(), "{change}");
+        let rest = Sent::of(read(&*source, request("t", &twenty, Some(&cursor))).await);
+        assert_eq!(rest.numbers(), (31..60).collect::<Vec<i64>>(), "{change}");
+    }
+}
+
 /// A key a read of a range resumes past is refused before anything is pushed, `cursor_invalid`,
 /// naming the table and no value, where it lies outside the range, its high bound among it, or is
 /// no text its column's type reads; one at the range's low bound is the start of the rest.

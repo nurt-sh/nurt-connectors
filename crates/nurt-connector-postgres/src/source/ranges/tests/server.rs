@@ -21,7 +21,7 @@ use crate::source::catalog::{Table, discover, snapshot};
 use crate::source::cursor::Position;
 use crate::source::part::{Part, Range};
 use crate::source::purpose;
-use crate::source::query::{SET_BOUNDS, query};
+use crate::source::query::{Base, SET_BOUNDS, query};
 use crate::types::{BatchLimits, Decoder, reading};
 
 /// A session of the source's own, of `database`.
@@ -58,15 +58,16 @@ fn texted(tables: &[Table], name: &str) -> Table {
     table
 }
 
-/// The key of each row a read of `part` of `table` from `from` reads, in order, as the texts of
-/// its columns: the statement a read runs, and the bounds it sets, in a transaction of `client`.
+/// The key of each row a read of `part` of `table` from `from`, its bounds over `base`, reads, in
+/// order, as the texts of its columns: the statement a read runs, and the bounds it sets, in a
+/// transaction of `client`.
 async fn keys(
     client: &mut Client,
-    table: &Table,
+    (table, base): (&Table, Base),
     part: &Part,
     from: &Position,
 ) -> Vec<Vec<String>> {
-    let query = query(table, part, from, &Exclusion::default()).expect("a query");
+    let query = query(table, part, from, &Exclusion::default(), base).expect("a query");
     let tx = client
         .build_transaction()
         .isolation_level(IsolationLevel::RepeatableRead)
@@ -305,27 +306,25 @@ const COLLATED: [(&str, &[&str]); 2] =
     [("k_c", &["B", "a", "b"]), ("k_loose", &["a9", "a10", "B2"])];
 
 /// The relations of [`TYPED`] that hold a column of a domain, whose bounds a read populates over a
-/// row of their own: every other's are populated over a null.
-const ROW_BASED: [&str; 4] = ["k_domain", "k_strict", "k_jsonb_domain", "k_named"];
+/// row of their own: every other's it populates over a null.
+const DOMAINED: [&str; 4] = ["k_domain", "k_strict", "k_jsonb_domain", "k_named"];
 
-/// Holds the statement a read of `table`, the relation `name`, runs past a key to populate its
-/// bounds over a row of the table, its first by its key, where `row` says, and over a null of
-/// its row type otherwise.
-fn based(name: &str, table: &Table, row: bool) {
-    let past = Position::Key(vec!["1".to_owned(); table.key.len()]);
-    let query = query(table, &Part::Whole, &past, &Exclusion::default()).expect("a query");
-    let null = format!("json_populate_record(NULL::\"public\".\"{name}\", ");
-    assert_eq!(query.sql.contains(&null), !row, "{name}: {}", query.sql);
-    let first = " AS \"nurt_row\" ORDER BY \"nurt_row\".";
-    assert_eq!(query.sql.contains(first), row, "{name}: {}", query.sql);
+/// The bases a read may populate the bounds of `table` over: a row of it, which any table takes,
+/// and a null of its row type, where no column of it is of a domain, as a read then takes.
+fn bases(table: &Table) -> Vec<Base> {
+    if table.columns.iter().any(|(column, _)| column.domain) {
+        vec![Base::Row]
+    } else {
+        vec![Base::Null, Base::Row]
+    }
 }
 
 /// The bounds a read sets are read back by each key's type exactly, as the statement a read
 /// runs reads them: past each key a read reads exactly the rows after it, and between the
 /// leading values of any two rows exactly the rows from the first to the second, for every type
 /// a key may be of, on a table holding a domain that holds no nulls, a partitioned table, a view
-/// and a materialized view, each over the base its columns' types take; and a range of a table
-/// that holds no row reads none, over either base.
+/// and a materialized view, each over a row of it, and over a null where no column of it is of a
+/// domain; and a range of a table that holds no row reads none, over either base.
 ///
 /// A key of a collation other than the database's default is read in the key's collation, which
 /// takes a bound blind to case for the key it differs from in case alone.
@@ -334,9 +333,9 @@ fn based(name: &str, table: &Table, row: bool) {
 /// composite and as an array's element, is populated over a null: its input reads such a column
 /// as a null of its type, and never runs the domain's.
 ///
-/// The table `nurt_bounds` bears the statement's own names, and is keyed by a column named as the
-/// read names its columns' texts, `format`, whose values' texts order apart from the values; and
-/// `k_named`, keyed by columns named as the bounds the statement populates.
+/// The table `nurt_bounds` bears the statement's own names, over either base, and is keyed by a
+/// column named as the read names its columns' texts, `format`, whose values' texts order apart
+/// from the values; and `k_named`, keyed by columns named as the bounds the statement populates.
 #[tokio::test]
 async fn bounds_round_trip_by_every_key_type_on_every_kind_of_relation() {
     let Some(postgres) = Postgres::shared().await else {
@@ -375,8 +374,11 @@ async fn bounds_round_trip_by_every_key_type_on_every_kind_of_relation() {
                     .expect("a key column")
             })
             .collect();
-        based(name, &table, ROW_BASED.contains(&name));
-        round_trip(&mut client, name, &table).await;
+        let over = bases(&table);
+        assert_eq!(over == [Base::Row], DOMAINED.contains(&name), "{name}");
+        for base in over {
+            round_trip(&mut client, name, (&table, base)).await;
+        }
     }
     let ranged = Part::Range(Range {
         low: Some("1".to_owned()),
@@ -384,11 +386,12 @@ async fn bounds_round_trip_by_every_key_type_on_every_kind_of_relation() {
     });
     let resumed = Position::Key(vec!["3".to_owned()]);
     blind_to_case(&mut client, &texted(&found, "k_loose")).await;
-    for (name, row) in [("k_empty", true), ("k_void", false)] {
+    for name in ["k_empty", "k_void"] {
         let empty = texted(&found, name);
-        based(name, &empty, row);
-        let read = keys(&mut client, &empty, &ranged, &resumed).await;
-        assert!(read.is_empty(), "{name}: {read:?}");
+        for base in bases(&empty) {
+            let read = keys(&mut client, (&empty, base), &ranged, &resumed).await;
+            assert!(read.is_empty(), "{name} over {base:?}: {read:?}");
+        }
     }
 }
 
@@ -403,18 +406,21 @@ async fn blind_to_case(client: &mut Client, loose: &Table) {
         low: Some("A9".to_owned()),
         high: None,
     });
-    let read = keys(client, loose, &from_upper, &Position::Start).await;
-    assert_eq!(read, texts(&["a9", "a10", "B2"]), "from A9");
     let past_upper = Position::Key(vec!["A9".to_owned()]);
-    let read = keys(client, loose, &Part::Whole, &past_upper).await;
-    assert_eq!(read, texts(&["a10", "B2"]), "past A9");
+    for base in bases(loose) {
+        let read = keys(client, (loose, base), &from_upper, &Position::Start).await;
+        assert_eq!(read, texts(&["a9", "a10", "B2"]), "from A9 over {base:?}");
+        let read = keys(client, (loose, base), &Part::Whole, &past_upper).await;
+        assert_eq!(read, texts(&["a10", "B2"]), "past A9 over {base:?}");
+    }
 }
 
-/// Holds the reads of `table`, the relation `name`, in `client` to its rows: past each key, the
-/// rows after it, and between the leading values of any two rows, or from the start of the key,
-/// the rows from the first to the second.
-async fn round_trip(client: &mut Client, name: &str, table: &Table) {
-    let all = keys(client, table, &Part::Whole, &Position::Start).await;
+/// Holds the reads of `table`, the relation `name`, its bounds over `base`, in `client` to its
+/// rows: past each key, the rows after it, and between the leading values of any two rows, or
+/// from the start of the key, the rows from the first to the second.
+async fn round_trip(client: &mut Client, name: &str, (table, base): (&Table, Base)) {
+    let read = (table, base);
+    let all = keys(client, read, &Part::Whole, &Position::Start).await;
     assert!(all.len() >= 3, "{name}: {all:?}");
     if let Some((_, order)) = COLLATED.iter().find(|(collated, _)| *collated == name) {
         let leading: Vec<&str> = all.iter().map(|key| key[0].as_str()).collect();
@@ -427,8 +433,12 @@ async fn round_trip(client: &mut Client, name: &str, table: &Table) {
     };
     for (index, key) in all.iter().enumerate() {
         let resumed = Position::Key(key.clone());
-        let after = keys(client, table, &Part::Whole, &resumed).await;
-        assert_eq!(after, all[index + 1..], "{name}: past {key:?}");
+        let after = keys(client, read, &Part::Whole, &resumed).await;
+        assert_eq!(
+            after,
+            all[index + 1..],
+            "{name} over {base:?}: past {key:?}"
+        );
         let low = Some(key[0].clone());
         let ends = (index + 1..all.len()).map(|next| (Some(all[next][0].clone()), first(next)));
         for (high, end) in [(None, all.len())].into_iter().chain(ends) {
@@ -436,29 +446,32 @@ async fn round_trip(client: &mut Client, name: &str, table: &Table) {
                 low: low.clone(),
                 high: high.clone(),
             });
-            let within = keys(client, table, &ranged, &Position::Start).await;
+            let within = keys(client, read, &ranged, &Position::Start).await;
             let from = first(index);
             let expected = if from < end { &all[from..end] } else { &[][..] };
-            assert_eq!(within, expected, "{name}: from {low:?} to {high:?}");
+            assert_eq!(
+                within, expected,
+                "{name} over {base:?}: from {low:?} to {high:?}"
+            );
             let open = Part::Range(Range {
                 low: None,
                 high: high.clone(),
             });
-            let below = keys(client, table, &open, &Position::Start).await;
-            assert_eq!(below, all[..end], "{name}: to {high:?}");
+            let below = keys(client, read, &open, &Position::Start).await;
+            assert_eq!(below, all[..end], "{name} over {base:?}: to {high:?}");
         }
     }
 }
 
-/// The plan of the `SELECT` a read of a range of `table`, `big`, runs from a key in `client`, as
-/// `EXPLAIN` gives it, its bounds set.
-async fn explained(client: &mut Client, table: &Table) -> String {
+/// The plan of the `SELECT` a read of a range of `table`, `big`, runs from a key in `client`, its
+/// bounds over `base`, as `EXPLAIN` gives it, its bounds set.
+async fn explained(client: &mut Client, table: &Table, base: Base) -> String {
     let ranged = Part::Range(Range {
         low: Some("1000".to_owned()),
         high: Some("50000".to_owned()),
     });
     let resumed = Position::Key(vec!["2000".to_owned(), "x1".to_owned()]);
-    let query = query(table, &ranged, &resumed, &Exclusion::default()).expect("a query");
+    let query = query(table, &ranged, &resumed, &Exclusion::default(), base).expect("a query");
     let select = query
         .sql
         .strip_prefix("COPY (")
@@ -500,9 +513,9 @@ fn by_the_index(plan: &str) -> Vec<&str> {
 /// index: Postgres takes each bound, read once, as a condition of an index scan, the row
 /// comparison past the key among them, in place of filtering every row of the table.
 ///
-/// Its bounds read no row of a table of no column of a domain, populated over a null; and over a
-/// row of one that holds such a column, they read its first by the key's index, which neither
-/// scans the table nor sorts it, though the key's columns bear the names of the bounds.
+/// Its bounds read no row of the table, populated over a null; and over a row of it, they read
+/// its first by the key's index, which neither scans the table nor sorts it, though the key's
+/// columns bear the names of the bounds.
 #[tokio::test]
 async fn a_range_is_read_by_the_key_s_index() {
     let Some(postgres) = Postgres::shared().await else {
@@ -522,19 +535,14 @@ async fn a_range_is_read_by_the_key_s_index() {
         .await;
     let mut client = session(&database).await;
     let found = tables(&database).await;
-    let plan = explained(&mut client, &texted(&found, "big")).await;
+    let big = texted(&found, "big");
+    let plan = explained(&mut client, &big, Base::Null).await;
     let bounds = by_the_index(&plan);
     assert!(
         bounds.iter().all(|line| !line.contains("Scan")),
         "a null base reads no row of the table:\n{plan}"
     );
-    database
-        .execute(
-            "CREATE DOMAIN tag AS text CHECK (VALUE <> ''); ALTER TABLE big ADD COLUMN tag tag",
-        )
-        .await;
-    let found = tables(&database).await;
-    let plan = explained(&mut client, &texted(&found, "big")).await;
+    let plan = explained(&mut client, &big, Base::Row).await;
     let bounds = by_the_index(&plan);
     assert!(
         bounds

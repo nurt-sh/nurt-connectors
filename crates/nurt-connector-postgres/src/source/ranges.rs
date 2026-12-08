@@ -235,7 +235,7 @@ pub(crate) async fn planned(
         .await
         .map_err(|error| error.context(&subject))?;
     let ticket = pooled.ticket();
-    let tx = snapshot::taken(&mut pooled, table, &subject).await?;
+    let snapshot::Taken { tx, .. } = snapshot::taken(&mut pooled, table, &subject).await?;
     let fresh = carried.is_empty();
     let ranges = if fresh {
         split(&tx, table, &subject).await?

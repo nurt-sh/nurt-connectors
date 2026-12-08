@@ -383,13 +383,18 @@ async fn reader(postgres: &Postgres) -> Database {
 
 /// Each change of [`reader`]'s relations since the source connected that `check` and a read let
 /// through alike: a table made, a column added, which a read of the columns found never meets,
-/// and a column made `NOT NULL`, whose values its field holds.
-const UNCHANGED: [&str; 5] = [
+/// a column made `NOT NULL`, whose values its field holds, and a column retyped to a domain over
+/// its own type, or one of a domain added, which a read populates its bounds over as it finds
+/// them.
+const UNCHANGED: [&str; 8] = [
     "CREATE TABLE later (i integer)",
     "ALTER TABLE other ADD COLUMN j integer",
     "ALTER TABLE kept ADD COLUMN added text NOT NULL DEFAULT ''",
     "ALTER TABLE kept ALTER COLUMN v SET NOT NULL",
     "ALTER TABLE other ALTER COLUMN i SET NOT NULL",
+    "CREATE DOMAIN whole AS integer; ALTER TABLE other ALTER COLUMN i TYPE whole",
+    "CREATE DOMAIN tag AS text NOT NULL; ALTER TABLE other ADD COLUMN tag tag DEFAULT 'x'",
+    "CREATE DOMAIN note AS text; ALTER TABLE kept ALTER COLUMN v TYPE note",
 ];
 
 /// The settings [`reader`]'s source connects with, which name a column of `kept` in each way.
@@ -402,10 +407,9 @@ fn reader_settings() -> Value {
 /// change changes, the change, and what the refusal says.
 ///
 /// A table dropped or renamed, or its schema renamed, and one renamed whose name a new table took;
-/// a column the source read dropped, renamed, retyped, to a domain over its own type among it, or
-/// let hold nulls it did not; a column of a domain added to a table that held none; a primary key
+/// a column the source read dropped, renamed, retyped or let hold nulls it did not; a primary key
 /// changed; and a materialized view made again, of another type.
-const CHANGED: [(&str, &str, &str); 14] = [
+const CHANGED: [(&str, &str, &str); 12] = [
     ("other", "DROP TABLE other", "it is gone"),
     (
         "other",
@@ -426,16 +430,6 @@ const CHANGED: [(&str, &str, &str); 14] = [
         "other",
         "ALTER TABLE other ALTER COLUMN i TYPE bigint",
         "its column \"i\" changed type",
-    ),
-    (
-        "other",
-        "CREATE DOMAIN whole AS integer; ALTER TABLE other ALTER COLUMN i TYPE whole",
-        "its column \"i\" changed type",
-    ),
-    (
-        "kept",
-        "CREATE DOMAIN tag AS text NOT NULL; ALTER TABLE kept ADD COLUMN tag tag DEFAULT 'x'",
-        "its column \"tag\", added since, is of a domain",
     ),
     (
         "other",

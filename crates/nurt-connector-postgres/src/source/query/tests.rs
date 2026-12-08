@@ -4,7 +4,7 @@
 use nurt_connector::arrow_schema::DataType;
 use nurt_connector::{ConnectorError, ConnectorErrorKind, Exclusion, StreamName};
 
-use super::{array, lock, query, refusing_values, typed, within};
+use super::{Base, array, lock, query, refusing_values, typed, within};
 use crate::connect::VALUE_REFUSED;
 use crate::source::catalog::{Table, TableKind};
 use crate::source::cursor::Position;
@@ -89,7 +89,14 @@ fn a_keyless_table_selects_each_column_from_itself_alone() {
         vec![column("at", "date", false), column("said", "text", false)],
         &[],
     );
-    let query = query(&keyless, &Part::Whole, &Position::Start, &nothing()).unwrap();
+    let query = query(
+        &keyless,
+        &Part::Whole,
+        &Position::Start,
+        &nothing(),
+        Base::Null,
+    )
+    .unwrap();
     assert_eq!(
         query.sql,
         "COPY (SELECT \"at\", \"said\" FROM ONLY \"public\".\"log\") TO STDOUT (FORMAT binary)"
@@ -111,7 +118,14 @@ fn a_keyless_table_selects_each_column_from_itself_alone() {
 /// it named with its relation, and from its start, reads no bound.
 #[test]
 fn a_keyed_table_selects_its_key_as_text_first_in_its_order() {
-    let query = query(&keyed(), &Part::Whole, &Position::Start, &nothing()).unwrap();
+    let query = query(
+        &keyed(),
+        &Part::Whole,
+        &Position::Start,
+        &nothing(),
+        Base::Null,
+    )
+    .unwrap();
     assert_eq!(
         query.sql,
         format!(
@@ -146,7 +160,14 @@ fn a_key_of_two_columns_and_a_cursor_are_each_hidden_in_order() {
     );
     table.key = vec![1, 0];
     table.cursor = Some(2);
-    let query = query(&table, &Part::Whole, &Position::Start, &nothing()).unwrap();
+    let query = query(
+        &table,
+        &Part::Whole,
+        &Position::Start,
+        &nothing(),
+        Base::Null,
+    )
+    .unwrap();
     assert_eq!(
         query.sql,
         format!(
@@ -169,6 +190,7 @@ fn an_excluded_key_column_is_refused_as_the_engine_s_mistake() {
         &Part::Whole,
         &Position::Start,
         &Exclusion::new(["v", "k"]),
+        Base::Null,
     )
     .unwrap_err();
     assert_eq!(error.kind(), ConnectorErrorKind::Internal, "{error}");
@@ -186,6 +208,7 @@ fn an_excluded_column_is_not_selected() {
         &Part::Whole,
         &Position::Start,
         &Exclusion::new(["v", "none"]),
+        Base::Null,
     )
     .unwrap();
     assert_eq!(
@@ -214,6 +237,7 @@ fn every_column_excluded_selects_rows_of_none() {
         &Part::Whole,
         &Position::Start,
         &Exclusion::new(["said"]),
+        Base::Null,
     )
     .unwrap();
     assert_eq!(
@@ -232,7 +256,14 @@ fn a_column_as_text_is_selected_as_its_text() {
         vec![column("n", "numeric(10,2)", false)],
         &["n"],
     );
-    let query = query(&table, &Part::Whole, &Position::Start, &nothing()).unwrap();
+    let query = query(
+        &table,
+        &Part::Whole,
+        &Position::Start,
+        &nothing(),
+        Base::Null,
+    )
+    .unwrap();
     assert_eq!(
         query.sql,
         format!(
@@ -253,7 +284,14 @@ fn names_are_quoted_identifiers() {
         vec![column("select", "integer", false)],
         &[],
     );
-    let query = query(&table, &Part::Whole, &Position::Start, &nothing()).unwrap();
+    let query = query(
+        &table,
+        &Part::Whole,
+        &Position::Start,
+        &nothing(),
+        Base::Null,
+    )
+    .unwrap();
     assert_eq!(
         query.sql,
         "COPY (SELECT \"select\" FROM ONLY \"a.b\".\"Quoted \"\"Name\"\"\") TO STDOUT (FORMAT \
@@ -288,7 +326,14 @@ fn a_table_alone_is_read_and_locked_only_and_the_rest_whole() {
         ),
     ] {
         let table = table("public", "r", kind, columns(), &[]);
-        let query = query(&table, &Part::Whole, &Position::Start, &nothing()).unwrap();
+        let query = query(
+            &table,
+            &Part::Whole,
+            &Position::Start,
+            &nothing(),
+            Base::Null,
+        )
+        .unwrap();
         assert_eq!(
             query.sql,
             format!("COPY (SELECT \"i\" FROM {from}) TO STDOUT (FORMAT binary)"),
@@ -310,7 +355,14 @@ fn a_materialized_view_is_read_with_the_relation_each_row_comes_from() {
         vec![column("i", "integer", false)],
         &[],
     );
-    let query = query(&view, &Part::Whole, &Position::Start, &nothing()).unwrap();
+    let query = query(
+        &view,
+        &Part::Whole,
+        &Position::Start,
+        &nothing(),
+        Base::Null,
+    )
+    .unwrap();
     assert_eq!(
         query.sql,
         "COPY (SELECT \"tableoid\"::bigint, \"i\" FROM \"public\".\"r\") TO STDOUT (FORMAT \
@@ -363,7 +415,7 @@ fn with(names: &[&str], relation: &str) -> String {
 #[test]
 fn a_range_reads_its_rows_between_its_bounds_by_the_key_s_type() {
     let part = Part::Range(range(Some("1"), Some("20")));
-    let ranged = query(&keyed(), &part, &Position::Start, &nothing()).unwrap();
+    let ranged = query(&keyed(), &part, &Position::Start, &nothing(), Base::Null).unwrap();
     assert_eq!(
         ranged.sql,
         format!(
@@ -381,7 +433,7 @@ fn a_range_reads_its_rows_between_its_bounds_by_the_key_s_type() {
     );
     // An open end bounds nothing.
     let part = Part::Range(range(None, Some("20")));
-    let open = query(&keyed(), &part, &Position::Start, &nothing()).unwrap();
+    let open = query(&keyed(), &part, &Position::Start, &nothing(), Base::Null).unwrap();
     assert!(!open.sql.contains("'low'"), "{}", open.sql);
     assert!(!open.sql.contains(">="), "{}", open.sql);
     assert_eq!(
@@ -408,7 +460,7 @@ fn a_read_past_a_key_reads_the_rows_after_it_as_a_row() {
     table.key = vec![1, 0];
     let from = Position::Key(vec!["7".to_owned(), "x\"y".to_owned()]);
     let part = Part::Range(range(Some("5"), None));
-    let ranged = query(&table, &part, &from, &nothing()).unwrap();
+    let ranged = query(&table, &part, &from, &nothing(), Base::Null).unwrap();
     assert_eq!(
         ranged.sql,
         format!(
@@ -429,17 +481,17 @@ fn a_read_past_a_key_reads_the_rows_after_it_as_a_row() {
     );
     assert!(!ranged.sql.contains("x\\\"y"), "{}", ranged.sql);
     // The whole table past a key reads every row after it.
-    let whole = query(&table, &Part::Whole, &from, &nothing()).unwrap();
+    let whole = query(&table, &Part::Whole, &from, &nothing(), Base::Null).unwrap();
     assert!(whole.sql.contains(" WHERE (\"b\", \"a\") > (SELECT "));
     assert!(!whole.sql.contains("'low'"), "{}", whole.sql);
 }
 
-/// A table with a column of a domain, whose input may refuse the null a row populated over a null
-/// reads each column the bound does not name as, has its bounds populated over a row of its own:
-/// its first by its key, each column of the key named with the row's alias, which no output of
-/// the expression takes.
+/// Bounds populated over a row of the table, as where a column of it is of a domain, whose input
+/// may refuse the null a row populated over a null reads each column the bound does not name as,
+/// are populated over its first row by its key, each column of the key named with the row's
+/// alias, which no output of the expression takes.
 #[test]
-fn a_table_with_a_column_of_a_domain_bounds_over_its_first_row_by_its_key() {
+fn bounds_over_a_row_are_over_the_first_row_by_the_key() {
     let mut table = table(
         "public",
         "t",
@@ -452,11 +504,8 @@ fn a_table_with_a_column_of_a_domain_bounds_over_its_first_row_by_its_key() {
         &[],
     );
     table.key = vec![0, 1];
-    assert!(!table.has_domain());
-    table.columns[2].0.domain = true;
-    assert!(table.has_domain());
     let from = Position::Key(vec!["7".to_owned(), "x".to_owned()]);
-    let query = query(&table, &Part::Whole, &from, &nothing()).unwrap();
+    let query = query(&table, &Part::Whole, &from, &nothing(), Base::Row).unwrap();
     assert!(
         query.sql.starts_with(&format!(
             "COPY (WITH \"nurt_bounds\" AS MATERIALIZED (SELECT {} FROM ONLY \"public\".\"t\" AS \
@@ -482,7 +531,7 @@ fn a_jsonb_key_is_read_by_a_cast_of_its_text() {
     );
     table.key = vec![0, 1];
     let from = Position::Key(vec!["null".to_owned(), "3".to_owned()]);
-    let query = query(&table, &Part::Whole, &from, &nothing()).unwrap();
+    let query = query(&table, &Part::Whole, &from, &nothing(), Base::Null).unwrap();
     assert!(
         query.sql.contains(
             "(\"k\", \"n\") > (SELECT (pg_catalog.current_setting('nurt.bounds')::\

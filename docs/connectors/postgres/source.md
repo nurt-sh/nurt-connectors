@@ -62,12 +62,11 @@ and a read can still read it whole. It dials the server as the source's sessions
 TLS, the login and the database's encoding, then in one snapshot of the catalog:
 
 - each table still exists under its name, or `stream_changed`;
-- each column the source found still bears its name and its type, a domain or not among it, and
-  holds no nulls where it held none, and the primary key is the same, or `stream_changed`,
+- each column the source found still bears its name and its type, as its domains resolve it,
+  and holds no nulls where it held none, and the primary key is the same, or `stream_changed`,
   whether or not `tables` names the column. A column added since, which a read of the columns
-  found never meets, or one made `NOT NULL`, passes; but a column of a domain added to a table
-  none of whose columns was one fails, as a read of a range of it, or past a key, populates its
-  bounds over a null the domain may refuse ([ranges of a key](#ranges-of-a-key));
+  found never meets, one made `NOT NULL`, and one retyped to a domain over its type, or from one,
+  pass;
 - the role may still use each table's schema and select from each table, and row-level security
   does not bind it, or `permission_denied`, with the `GRANT` that is missing where one mends it;
 - the server still runs each view's query, each materialized view still holds data, and no table
@@ -369,7 +368,9 @@ text. The row type is populated over a null of it, which reads no row of the tab
 column of the table is of a domain. A domain's input may refuse the null each column a bound does
 not name is read as, so a table with a column of a domain is populated over a row of its own: its
 first by its key, which the key's index finds, each of its values stored out of line fetched, a
-column the stream excludes among them, once for each bounded read.
+column the stream excludes among them, once for each bounded read. A read finds which columns
+are of a domain as the table stands under its lock, so a domain added since the source
+connected, or retyped away, takes the base it needs.
 
 A key a read resumes past is refused before any row, `cursor_invalid`, where it is of another
 count of columns than the key, or its columns' types do not read it, or it lies outside the range.

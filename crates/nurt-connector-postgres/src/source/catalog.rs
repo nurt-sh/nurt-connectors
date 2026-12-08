@@ -27,7 +27,7 @@ use super::{PostgresSourceConfig, TableConfig};
 use crate::connect::{PERMISSION_DENIED, SCHEMA_MISSING, failed, quoted};
 use crate::types::{CatalogColumn, Reading, Tree, reading};
 use relations::{LeftOut, Relation};
-pub(crate) use standing::{holds, standing};
+pub(crate) use standing::{holds, stands};
 
 /// The code of a table the configuration's `tables` names that discovery did not find.
 pub(crate) const TABLE_MISSING: &str = "table_missing";
@@ -101,12 +101,6 @@ impl Table {
         !self.key.is_empty()
             && self.cursor.is_none()
             && self.key.iter().all(|&index| !self.columns[index].0.array)
-    }
-
-    /// Whether a column of the table is of a domain: a read populates its bounds over a row of
-    /// the table then, not over a null, which the domain's input may refuse.
-    pub(crate) fn has_domain(&self) -> bool {
-        self.columns.iter().any(|(column, _)| column.domain)
     }
 }
 

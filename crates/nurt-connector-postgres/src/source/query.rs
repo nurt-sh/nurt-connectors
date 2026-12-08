@@ -12,7 +12,8 @@
 //! them, as one JSON object of the columns' texts, as the transaction's `nurt.bounds`, and the
 //! `COPY` reads each back as its column's own type: through the table's row type, populated over
 //! a null of it, or over the table's first row by its key where a column of the table is of a
-//! domain, by each type's input function, and a `jsonb`'s by a cast of its text.
+//! domain as the read finds it, by each type's input function, and a `jsonb`'s by a cast of its
+//! text.
 
 #[cfg(test)]
 mod tests;
@@ -36,6 +37,25 @@ pub(crate) const SET_BOUNDS: &str = "SELECT pg_catalog.set_config('nurt.bounds',
 
 /// The bounds a `COPY` reads, the setting [`SET_BOUNDS`] sets, as JSON.
 const SETTING: &str = "pg_catalog.current_setting('nurt.bounds')::pg_catalog.json";
+
+/// What a read populates the rows of its bounds over, the table's row type's values of the
+/// columns a bound does not name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Base {
+    /// A null of the table's row type, which reads no row of the table: where no column of it is
+    /// of a domain.
+    Null,
+    /// The table's first row by its key, which the key's index finds: where a column of it is of
+    /// a domain, whose input may refuse the null a column is read as over a null.
+    Row,
+}
+
+impl Base {
+    /// The base of a table a column of which is of a domain where `domained` says.
+    pub(crate) fn of(domained: bool) -> Self {
+        if domained { Self::Row } else { Self::Null }
+    }
+}
 
 /// The `COPY` a read runs, and how its rows are read.
 #[derive(Debug)]
@@ -100,7 +120,8 @@ fn bounds<'a>(table: &Table, part: &'a Part, from: &'a Position) -> Vec<Bound<'a
     bounds
 }
 
-/// The `COPY` that reads `part` of `table` from `from`, without the columns `excluded` names;
+/// The `COPY` that reads `part` of `table` from `from`, without the columns `excluded` names, its
+/// bounds populated over `base`;
 /// refused as `Internal`, naming the column, where `excluded` names a column of the key, which the
 /// engine never excludes: an exclusion comes from a host, which may be another's over the wire.
 ///
@@ -112,6 +133,7 @@ pub(crate) fn query(
     part: &Part,
     from: &Position,
     excluded: &Exclusion,
+    base: Base,
 ) -> Result<Query> {
     for &index in &table.key {
         let column = &table.columns[index].0.name;
@@ -160,7 +182,7 @@ pub(crate) fn query(
     let (with, filter, set) = if bounds.is_empty() {
         (String::new(), String::new(), None)
     } else {
-        bounded(table, &bounds, &from_table)
+        bounded(table, &bounds, &from_table, base)
     };
     let order = order(table);
     Ok(Query {
@@ -204,29 +226,25 @@ fn order(table: &Table) -> String {
 /// What a `COPY` of `from_table`, `table` named as it is read, holds its rows to `bounds` by: the
 /// common table expression that reads them, its `WHERE`, and the JSON object it reads them from.
 ///
-/// The expression `nurt_bounds` populates the table's row type from each bound's object, over a
-/// null of it, which reads no row of the table. Over a null, each column the bound does not name
-/// is read by its type's input as a null, which a domain may refuse, so a table with a column of
-/// a domain is populated over a row of its own instead: its first by its key, which the key's
+/// The expression `nurt_bounds` populates the table's row type from each bound's object over
+/// `base`. Over a null, each column the bound does not name is read by its type's input as a
+/// null, which a domain may refuse; over a row of the table, its first by its key, which the key's
 /// index finds, its columns named with the row's alias, as [`order`] names them with the
-/// relation's; and none of a table that holds none, which then reads no bound, and no row.
+/// relation's, and none of a table that holds none, which then reads no bound, and no row.
 fn bounded(
     table: &Table,
     bounds: &[Bound<'_>],
     from_table: &str,
+    base: Base,
 ) -> (String, String, Option<String>) {
-    let base = if table.has_domain() {
-        "\"nurt_row\".*".to_owned()
-    } else {
-        format!("NULL::{}", catalog::in_sql(&table.schema, &table.name))
-    };
+    let (over, from) = over(table, from_table, base);
     let mut populated = Vec::with_capacity(bounds.len());
     let mut conditions = Vec::with_capacity(bounds.len());
     let mut object = Map::new();
     for bound in bounds {
         let name = bound.name;
         populated.push(format!(
-            "pg_catalog.json_populate_record({base}, {SETTING} -> '{name}' -> 'row') AS \"{name}\""
+            "pg_catalog.json_populate_record({over}, {SETTING} -> '{name}' -> 'row') AS \"{name}\""
         ));
         let mut keys = Vec::with_capacity(bound.columns.len());
         let mut fields = Vec::with_capacity(bound.columns.len());
@@ -253,27 +271,40 @@ fn bounded(
         object.insert(name.to_owned(), Value::Object(entry));
     }
     let populated = populated.join(", ");
-    let with = if table.has_domain() {
-        let first: Vec<String> = table
-            .key
-            .iter()
-            .map(|&index| {
-                format!(
-                    "\"nurt_row\".{}",
-                    connect::quoted(&table.columns[index].0.name)
-                )
-            })
-            .collect();
-        format!(
-            "WITH \"nurt_bounds\" AS MATERIALIZED (SELECT {populated} FROM {from_table} AS \
-             \"nurt_row\" ORDER BY {} LIMIT 1) ",
-            first.join(", ")
-        )
-    } else {
-        format!("WITH \"nurt_bounds\" AS MATERIALIZED (SELECT {populated}) ")
-    };
+    let with = format!("WITH \"nurt_bounds\" AS MATERIALIZED (SELECT {populated}{from}) ");
     let filter = format!(" WHERE {}", conditions.join(" AND "));
     (with, filter, Some(Value::Object(object).to_string()))
+}
+
+/// What the expression `nurt_bounds` populates `table`'s row type over, `base`, and the `FROM` it
+/// reads that from: none for a null; `from_table` for a row of it, its first by its key, each
+/// column of the key named with the row's alias.
+fn over(table: &Table, from_table: &str, base: Base) -> (String, String) {
+    match base {
+        Base::Null => (
+            format!("NULL::{}", catalog::in_sql(&table.schema, &table.name)),
+            String::new(),
+        ),
+        Base::Row => {
+            let first: Vec<String> = table
+                .key
+                .iter()
+                .map(|&index| {
+                    format!(
+                        "\"nurt_row\".{}",
+                        connect::quoted(&table.columns[index].0.name)
+                    )
+                })
+                .collect();
+            (
+                "\"nurt_row\".*".to_owned(),
+                format!(
+                    " FROM {from_table} AS \"nurt_row\" ORDER BY {} LIMIT 1",
+                    first.join(", ")
+                ),
+            )
+        }
+    }
 }
 
 /// The value of `column`, the `place`th the bound `name` holds, as the `COPY` reads it from the

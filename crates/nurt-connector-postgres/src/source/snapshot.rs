@@ -5,26 +5,39 @@
 //! takes its snapshot, so no change to the table's columns comes between the snapshot the
 //! catalog is read in and what the transaction reads after it: binary `COPY` carries no types,
 //! and a column retyped since the source connected would otherwise be decoded as its old type.
+//! So the base a read populates its bounds over is taken from the table's columns as they stand
+//! there, which the lock holds until the read ends.
+
+#[cfg(test)]
+mod tests;
 
 use nurt_connector::Result;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use super::catalog::{self, Table};
-use super::query;
+use super::query::{self, Base};
 use crate::connect::failed_on;
+
+/// The transaction [`taken`] opens, and what it found of its table there.
+pub(super) struct Taken<'a> {
+    /// The transaction, of one snapshot, which holds the table's lock.
+    pub tx: Transaction<'a>,
+    /// What a read of the table populates its bounds over, as its columns stand.
+    pub base: Base,
+}
 
 /// A transaction of `client` that reads one snapshot and writes nothing, in which `table` is
 /// locked, as [`query::lock`] says, and refused where `check` would refuse it, in `check`'s
-/// words; a failure is named by `subject`.
+/// words, with the base a read of it populates its bounds over; a failure is named by `subject`.
 pub(super) async fn taken<'a>(
     client: &'a mut Client,
     table: &Table,
     subject: &str,
-) -> Result<Transaction<'a>> {
+) -> Result<Taken<'a>> {
     let tx = begin(client, subject).await?;
     locked(&tx, table, subject).await?;
-    checked(&tx, table, subject).await?;
-    Ok(tx)
+    let base = checked(&tx, table, subject).await?;
+    Ok(Taken { tx, base })
 }
 
 /// A transaction of `client` that reads one snapshot and writes nothing, its refusal named by
@@ -70,14 +83,13 @@ async fn locked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()
     Err(refused)
 }
 
-/// Refuses `table` in `tx` where `check` would, in `check`'s words, which name it; a failure to
-/// read the catalog named by `subject`.
-async fn checked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()> {
-    let standing = catalog::standing(tx, &[table])
+/// Refuses `table` in `tx` where `check` would, in `check`'s words, which name it; otherwise the
+/// base a read of it populates its bounds over, as its columns stand.
+///
+/// A failure to read the catalog is named by `subject`.
+async fn checked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<Base> {
+    let domained = catalog::stands(tx, &[table])
         .await
-        .map_err(|error| error.context(subject))?;
-    match standing {
-        Some(refusal) => Err(refusal),
-        None => Ok(()),
-    }
+        .map_err(|error| error.context(subject))??;
+    Ok(Base::of(domained.contains(&true)))
 }

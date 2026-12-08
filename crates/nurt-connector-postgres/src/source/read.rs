@@ -101,7 +101,13 @@ pub(crate) async fn read(
 ) -> Result<()> {
     from.starts(table, part)?;
     let subject = format!("table {}", catalog::named(&table.schema, &table.name));
-    let query = query::query(table, part, from, out.excluded())?;
+    let mut pooled = stoppable(out, source.readers.get())
+        .await
+        .map_err(|error| error.context(&subject))?;
+    let ticket = pooled.ticket();
+    let snapshot::Taken { tx, base } =
+        stoppable(out, snapshot::taken(&mut pooled, table, &subject)).await?;
+    let query = query::query(table, part, from, out.excluded(), base)?;
     let mut pushing = Pushing {
         visible: (query.hidden..query.columns.len()).collect(),
         relation: query.relation.map(|index| (index, i64::from(table.oid))),
@@ -111,11 +117,6 @@ pub(crate) async fn read(
         subject: &subject,
     };
     let limits = batch_limits(source.batch_rows, &out.limits(), pushing.visible.len());
-    let mut pooled = stoppable(out, source.readers.get())
-        .await
-        .map_err(|error| error.context(&subject))?;
-    let ticket = pooled.ticket();
-    let tx = stoppable(out, snapshot::taken(&mut pooled, table, &subject)).await?;
     stoppable(out, async {
         tx.batch_execute(UNTIMED)
             .await

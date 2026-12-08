@@ -92,9 +92,10 @@ a key, `(k1) >= (…) AND (k1) < (…)` within a range, which the planner takes 
   own: its first by its key, `… FROM s.t AS nurt_row ORDER BY nurt_row.k LIMIT 1`, which the key's
   index finds, each column of the key named with the row's alias, which no output of the
   expression can take. Such a table that holds no row reads no bound, and no row.
-- Which base a table takes is decided by the columns the source found as it connected. `check`
-  and a read refuse a column retyped to or from a domain, and a column of a domain added to a
-  table none of whose columns was one, `stream_changed`: its reads populate over a null.
+- A read takes the base from the table's columns as its own check reads them, under the lock it
+  holds until it ends, not as the source found them: a column retyped to a domain over its type
+  or from one, or a column of a domain added, since the source connected, moves the base of the
+  reads after it, and neither `check` nor a read refuses it.
 - A `jsonb` column, or one of a domain over it, is read by a cast of its text to `jsonb`, not
   through the row: populated from JSON, a `jsonb` field holds the JSON value it is given, so its
   text would land as a JSON string, and the value `null` as no value at all.
