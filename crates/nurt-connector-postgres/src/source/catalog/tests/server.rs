@@ -580,6 +580,7 @@ fn probed(schema: &str, name: &str, column: &str) -> Table {
         array: false,
         tree: Tree::default(),
         not_null: true,
+        domain: false,
     };
     let read = reading(&column, false);
     Table {

@@ -970,6 +970,8 @@ async fn a_deep_composite_is_discovered_quickly() {
     );
 }
 
+/// A column of a domain is read and lands as a column of the type the domain is over, however
+/// deep: the catalog states it as that type's, and as of a domain.
 #[tokio::test]
 async fn domains_land_as_their_base() {
     let Some((client, _database)) = client().await else {
@@ -1002,7 +1004,12 @@ async fn domains_land_as_their_base() {
         let (base_reading, base_landed) = read(&client, false, usize::MAX).await;
         table(&client, domain, values).await;
         let column = catalog(&client, "v").await;
-        assert_eq!(column, based, "{domain}");
+        assert!(!based.domain && column.domain, "{domain}");
+        let of_domain = CatalogColumn {
+            domain: true,
+            ..based
+        };
+        assert_eq!(column, of_domain, "{domain}");
         let (reading, landed) = read(&client, false, usize::MAX).await;
         assert_eq!(reading, base_reading, "{domain}");
         let landed = shown(&landed.expect(domain));

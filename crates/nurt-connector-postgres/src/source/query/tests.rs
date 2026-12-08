@@ -20,6 +20,7 @@ fn column(name: &str, declared: &str, not_null: bool) -> CatalogColumn {
         array: false,
         tree: Tree::default(),
         not_null,
+        domain: false,
     }
 }
 
@@ -331,21 +332,28 @@ fn range(low: Option<&str>, high: Option<&str>) -> Range {
     }
 }
 
-/// The common table expression that reads the bounds `names` from a row of `from`.
-fn with(names: &[&str], from: &str) -> String {
+/// Each bound of `names` populated over `base`, as the common table expression that reads the
+/// bounds selects it.
+fn populated(names: &[&str], base: &str) -> String {
     let populated: Vec<String> = names
         .iter()
         .map(|name| {
             format!(
-                "pg_catalog.json_populate_record(\"nurt_row\".*, \
+                "pg_catalog.json_populate_record({base}, \
                  pg_catalog.current_setting('nurt.bounds')::pg_catalog.json -> '{name}' -> \
                  'row') AS \"{name}\""
             )
         })
         .collect();
+    populated.join(", ")
+}
+
+/// The common table expression that reads the bounds `names` over a null of the row type of
+/// `relation`, which reads no row of it.
+fn with(names: &[&str], relation: &str) -> String {
     format!(
-        "WITH \"nurt_bounds\" AS MATERIALIZED (SELECT {} FROM {from} AS \"nurt_row\" LIMIT 1) ",
-        populated.join(", ")
+        "WITH \"nurt_bounds\" AS MATERIALIZED (SELECT {}) ",
+        populated(names, &format!("NULL::{relation}"))
     )
 }
 
@@ -363,7 +371,7 @@ fn a_range_reads_its_rows_between_its_bounds_by_the_key_s_type() {
              (SELECT (\"nurt_bounds\".\"low\").\"k\" FROM \"nurt_bounds\") AND (\"k\") < (SELECT \
              (\"nurt_bounds\".\"high\").\"k\" FROM \"nurt_bounds\") ORDER BY \
              \"public\".\"t\".\"k\") TO STDOUT (FORMAT binary)",
-            with(&["low", "high"], "ONLY \"public\".\"t\""),
+            with(&["low", "high"], "\"public\".\"t\""),
             text_of("k")
         )
     );
@@ -424,6 +432,40 @@ fn a_read_past_a_key_reads_the_rows_after_it_as_a_row() {
     let whole = query(&table, &Part::Whole, &from, &nothing()).unwrap();
     assert!(whole.sql.contains(" WHERE (\"b\", \"a\") > (SELECT "));
     assert!(!whole.sql.contains("'low'"), "{}", whole.sql);
+}
+
+/// A table with a column of a domain, whose input may refuse the null a row populated over a null
+/// reads each column the bound does not name as, has its bounds populated over a row of its own:
+/// its first by its key, each column of the key named with the row's alias, which no output of
+/// the expression takes.
+#[test]
+fn a_table_with_a_column_of_a_domain_bounds_over_its_first_row_by_its_key() {
+    let mut table = table(
+        "public",
+        "t",
+        TableKind::Table,
+        vec![
+            column("low", "integer", true),
+            column("from", "text", true),
+            column("note", "text", false),
+        ],
+        &[],
+    );
+    table.key = vec![0, 1];
+    assert!(!table.has_domain());
+    table.columns[2].0.domain = true;
+    assert!(table.has_domain());
+    let from = Position::Key(vec!["7".to_owned(), "x".to_owned()]);
+    let query = query(&table, &Part::Whole, &from, &nothing()).unwrap();
+    assert!(
+        query.sql.starts_with(&format!(
+            "COPY (WITH \"nurt_bounds\" AS MATERIALIZED (SELECT {} FROM ONLY \"public\".\"t\" AS \
+             \"nurt_row\" ORDER BY \"nurt_row\".\"low\", \"nurt_row\".\"from\" LIMIT 1) SELECT ",
+            populated(&["from"], "\"nurt_row\".*")
+        )),
+        "{}",
+        query.sql
+    );
 }
 
 /// A `jsonb` key's value is read by a cast of its text, which a row populated from JSON would

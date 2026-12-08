@@ -19,6 +19,7 @@ fn table(names: &[&str], key: Vec<usize>, cursor: Option<usize>) -> Table {
                 array: false,
                 tree: Tree::default(),
                 not_null: true,
+                domain: false,
             };
             let read = reading(&column, false);
             (column, read)

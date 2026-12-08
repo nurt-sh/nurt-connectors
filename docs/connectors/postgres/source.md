@@ -62,10 +62,12 @@ and a read can still read it whole. It dials the server as the source's sessions
 TLS, the login and the database's encoding, then in one snapshot of the catalog:
 
 - each table still exists under its name, or `stream_changed`;
-- each column the source found still bears its name and its type, and holds no nulls where it
-  held none, and the primary key is the same, or `stream_changed`, whether or not `tables` names
-  the column. A column added since, which a read of the columns found never meets, or one made
-  `NOT NULL`, passes;
+- each column the source found still bears its name and its type, a domain or not among it, and
+  holds no nulls where it held none, and the primary key is the same, or `stream_changed`,
+  whether or not `tables` names the column. A column added since, which a read of the columns
+  found never meets, or one made `NOT NULL`, passes; but a column of a domain added to a table
+  none of whose columns was one fails, as a read of a range of it, or past a key, populates its
+  bounds over a null the domain may refuse ([ranges of a key](#ranges-of-a-key));
 - the role may still use each table's schema and select from each table, and row-level security
   does not bind it, or `permission_denied`, with the `GRANT` that is missing where one mends it;
 - the server still runs each view's query, each materialized view still holds data, and no table
@@ -255,7 +257,8 @@ which at most `readers` are open at once. In turn, it:
    cursor's, each its type's own output, a materialized view's `tableoid`, then each column the
    stream does not exclude, as [the type table](types.md#reading-a-table) reads it, in the key's
    order where it reads by the key. A table is read without the tables that inherit from it, and
-   an excluded column is never read;
+   an excluded column is never read, but in the one row a bounded read of a table with a column
+   of a domain reads for its bounds ([below](#ranges-of-a-key));
 4. decodes the rows into batches as they come, pushing each as it fills without the key's and
    the cursor's text, which name a refused row, and the `tableoid`. A read that read no row then
    asks which relation the table's name finds now, and the transaction ends as the rows do,
@@ -324,12 +327,17 @@ A read of a range reads the rows whose leading key column lies within it, and a 
 a key the rows whose key is greater, the key's columns compared as a row. A `COPY` takes no
 parameters, so the read sets its bounds, a JSON object of each value's text, as `nurt.bounds`
 for its transaction alone, and the `COPY` reads them back once, each by its column's type: through
-the table's row type, populated over one row of the table, by each type's input function, and a
-`jsonb`'s by a cast of its text. A key a read resumes past is refused before any row,
-`cursor_invalid`, where it is of another count of columns than the key, or its columns' types do
-not read it, or it lies outside the range. A key too long for the cursors whoever takes the read
-takes, 4 KiB at the least, has its checkpoint passed over, never cut: the next checkpoint, or the
-read's end, stands for it.
+the table's row type, populated by each type's input function, and a `jsonb`'s by a cast of its
+text. The row type is populated over a null of it, which reads no row of the table, where no
+column of the table is of a domain. A domain's input may refuse the null each column a bound does
+not name is read as, so a table with a column of a domain is populated over a row of its own: its
+first by its key, which the key's index finds, each of its values stored out of line fetched, a
+column the stream excludes among them, once for each bounded read.
+
+A key a read resumes past is refused before any row, `cursor_invalid`, where it is of another
+count of columns than the key, or its columns' types do not read it, or it lies outside the range.
+A key too long for the cursors whoever takes the read takes, 4 KiB at the least, has its
+checkpoint passed over, never cut: the next checkpoint, or the read's end, stands for it.
 
 Each range is read in a transaction of its own, which takes the table's lock while that range is
 read and checks the table as a read does, so its rows are as of its own snapshot, not one the

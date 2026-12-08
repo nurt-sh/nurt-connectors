@@ -102,6 +102,12 @@ impl Table {
             && self.cursor.is_none()
             && self.key.iter().all(|&index| !self.columns[index].0.array)
     }
+
+    /// Whether a column of the table is of a domain: a read populates its bounds over a row of
+    /// the table then, not over a null, which the domain's input may refuse.
+    pub(crate) fn has_domain(&self) -> bool {
+        self.columns.iter().any(|(column, _)| column.domain)
+    }
 }
 
 /// A column of a relation, as the catalog states it.
@@ -266,6 +272,7 @@ where
                     nests_vector: row.get(7),
                 },
                 not_null: row.get(8),
+                domain: row.get(10),
             },
             key: row.get(9),
         });

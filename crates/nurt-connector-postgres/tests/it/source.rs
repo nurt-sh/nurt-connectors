@@ -316,9 +316,10 @@ fn reader_settings() -> Value {
 /// change changes, the change, and what the refusal says.
 ///
 /// A table dropped or renamed, or its schema renamed, and one renamed whose name a new table took;
-/// a column the source read dropped, renamed, retyped or let hold nulls it did not; a primary key
+/// a column the source read dropped, renamed, retyped, to a domain over its own type among it, or
+/// let hold nulls it did not; a column of a domain added to a table that held none; a primary key
 /// changed; and a materialized view made again, of another type.
-const CHANGED: [(&str, &str, &str); 12] = [
+const CHANGED: [(&str, &str, &str); 14] = [
     ("other", "DROP TABLE other", "it is gone"),
     (
         "other",
@@ -339,6 +340,16 @@ const CHANGED: [(&str, &str, &str); 12] = [
         "other",
         "ALTER TABLE other ALTER COLUMN i TYPE bigint",
         "its column \"i\" changed type",
+    ),
+    (
+        "other",
+        "CREATE DOMAIN whole AS integer; ALTER TABLE other ALTER COLUMN i TYPE whole",
+        "its column \"i\" changed type",
+    ),
+    (
+        "kept",
+        "CREATE DOMAIN tag AS text NOT NULL; ALTER TABLE kept ADD COLUMN tag tag DEFAULT 'x'",
+        "its column \"tag\", added since, is of a domain",
     ),
     (
         "other",

@@ -75,14 +75,20 @@ is `cursor_invalid` before any row.
 **Bounds reach a `COPY` as a setting.** In the read's transaction, after it lifts its timeouts,
 `SELECT pg_catalog.set_config('nurt.bounds', $1, true)` binds one JSON object of the bounds' texts.
 The `COPY` reads it once, in a materialized common table expression that populates the table's
-row type from each bound's object over one row of the table, and compares each bound as a row:
-`(k1, k2) > (SELECT …)` past a key, `(k1) >= (…) AND (k1) < (…)` within a range, which the planner
-takes as index conditions.
+row type from each bound's object, and compares each bound as a row: `(k1, k2) > (SELECT …)` past
+a key, `(k1) >= (…) AND (k1) < (…)` within a range, which the planner takes as index conditions.
 
-- The row of the table, not a null, is the base the record is populated over: over a null, each
-  column a bound does not name goes through its type's input as a null, and a domain that holds no
-  nulls refuses it, whatever column of the table it types. A table that holds no row reads no
-  bound, and no row.
+- A record is populated over a null of the row type, `json_populate_record(NULL::s.t, …)`, which
+  reads no row of the table, where no column of the table is of a domain. Over a null, each
+  column a bound does not name goes through its type's input as a null, and a domain may refuse
+  it, as one that holds no nulls does, whatever column of the table it types. So a table with a
+  column of a domain, its declared type before it is resolved, is populated over a row of its
+  own: its first by its key, `… FROM s.t AS nurt_row ORDER BY nurt_row.k LIMIT 1`, which the key's
+  index finds, each column of the key named with the row's alias, which no output of the
+  expression can take. Such a table that holds no row reads no bound, and no row.
+- Which base a table takes is decided by the columns the source found as it connected. `check`
+  and a read refuse a column retyped to or from a domain, and a column of a domain added to a
+  table none of whose columns was one, `stream_changed`: its reads populate over a null.
 - A `jsonb` column, or one of a domain over it, is read by a cast of its text to `jsonb`, not
   through the row: populated from JSON, a `jsonb` field holds the JSON value it is given, so its
   text would land as a JSON string, and the value `null` as no value at all.
@@ -104,13 +110,15 @@ it too. Its rows are as of its own snapshot, not one the table's ranges share.
 
 ## Consequences
 
-- The verification of the binding, run on Postgres 15 and 19 before it was built, found two
-  cases a null base fails: a `jsonb` key, sent as a JSON string and read back as one, none of its
-  rows exactly; and any table holding a column of a domain that refuses nulls, refused with
-  `23502`. Both are read as above, and the round trip of every key type is a test of the
-  statement a read runs, on every major.
-- Every read of a range, or past a key, reads one row of its table more, which a table's first
-  row's TOASTed values make costlier.
+- A null base would refuse every bounded read of a table holding a column of a domain that
+  refuses nulls, `23502`, and would read a `jsonb` key's text back as a JSON string, none of its
+  rows exactly: so such a table takes a row of its own as its base, and a `jsonb` key is cast
+  from its text. The round trip of every key type, over each base, is a test of the statement a
+  read runs, on every major.
+- A read of a range, or past a key, of a table with a column of a domain reads one row of the
+  table more, by its key's index: each of its values stored out of line is fetched, a column the
+  stream excludes among them, and the expression holds a record of it for each bound. A table of
+  no such column reads none.
 - A resumed read never reads a row twice or misses one whose key is unchanged; a row whose key
   changes while the ranges are read may be read in both its ranges, or in neither.
 - A database of many large tables plans up to 32 ranges each, so an attempt reads at most 512

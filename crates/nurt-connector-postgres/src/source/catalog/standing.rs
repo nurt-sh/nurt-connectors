@@ -3,8 +3,9 @@
 //!
 //! A table stands as it was found where it bears its name, each column the source found bears its
 //! name and type and holds no nulls where it held none, and its primary key is the same. A column
-//! added since changes nothing a read of the columns found reads, and one made `NOT NULL` holds
-//! what its field holds.
+//! added since changes nothing a read of the columns found reads, but one of a domain added to a
+//! table none of whose columns was one: a read populates its bounds over a null of the table's
+//! row type, which the domain's input may refuse. One made `NOT NULL` holds what its field holds.
 
 use std::collections::BTreeMap;
 
@@ -79,7 +80,8 @@ pub(crate) async fn standing(
 }
 
 /// Refuses `table` where `now`, its columns as they stand, no longer holds a column the source
-/// found as it was found, or its primary key changed.
+/// found as it was found, its own type a domain or not among it, or holds one of a domain where
+/// none of the columns found was, or its primary key changed.
 fn unchanged(table: &Table, now: &[Attribute]) -> Result<()> {
     let named = named(&table.schema, &table.name);
     for (held, _) in &table.columns {
@@ -109,6 +111,16 @@ fn unchanged(table: &Table, now: &[Attribute]) -> Result<()> {
                 &format!("its column {column} may hold nulls"),
             ));
         }
+    }
+    // Each column found stands as it was, so a column of a domain now is one added since.
+    if !table.has_domain()
+        && let Some(added) = now.iter().find(|attribute| attribute.column.domain)
+    {
+        let column = text::quoted(&added.column.name, QUOTED_BYTES);
+        return Err(changed(
+            &named,
+            &format!("its column {column}, added since, is of a domain"),
+        ));
     }
     let held_key = table.key.iter().map(|&index| &table.columns[index].0.name);
     let now_key = key(now).into_iter().map(|index| &now[index].column.name);

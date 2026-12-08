@@ -117,7 +117,7 @@ async fn keys(
 /// Each relation of the round trip, the statements that make it as the superuser, and the
 /// columns of the key it is read by: its primary key, or for a view and a materialized view,
 /// which have none, a column a test reads it by.
-const TYPED: [(&str, &str, &[&str]); 23] = [
+const TYPED: [(&str, &str, &[&str]); 24] = [
     (
         "k_bigint",
         "CREATE TABLE k_bigint (k bigint PRIMARY KEY); INSERT INTO k_bigint VALUES \
@@ -250,6 +250,13 @@ const TYPED: [(&str, &str, &[&str]); 23] = [
         &["format"],
     ),
     (
+        "k_named",
+        "CREATE TABLE k_named (low bigint, \"from\" text, tag posint, \
+             PRIMARY KEY (low, \"from\")); \
+         INSERT INTO k_named VALUES (1, 'b', 1), (1, 'a', 2), (2, 'a', 3), (10, 'a', 4)",
+        &["low", "from"],
+    ),
+    (
         "k_root",
         "CREATE TABLE k_root (k bigint PRIMARY KEY, v text) PARTITION BY RANGE (k); \
          CREATE TABLE k_low PARTITION OF k_root FOR VALUES FROM (MINVALUE) TO (10); \
@@ -269,14 +276,32 @@ const TYPED: [(&str, &str, &[&str]); 23] = [
     ),
 ];
 
+/// The relations of [`TYPED`] that hold a column of a domain, whose bounds a read populates over a
+/// row of their own: every other's are populated over a null.
+const ROW_BASED: [&str; 4] = ["k_domain", "k_strict", "k_jsonb_domain", "k_named"];
+
+/// Holds the statement a read of `table`, the relation `name`, runs past a key to populate its
+/// bounds over a row of the table, its first by its key, where `row` says, and over a null of
+/// its row type otherwise.
+fn based(name: &str, table: &Table, row: bool) {
+    let past = Position::Key(vec!["1".to_owned(); table.key.len()]);
+    let query = query(table, &Part::Whole, &past, &Exclusion::default()).expect("a query");
+    let null = format!("json_populate_record(NULL::\"public\".\"{name}\", ");
+    assert_eq!(query.sql.contains(&null), !row, "{name}: {}", query.sql);
+    let first = " AS \"nurt_row\" ORDER BY \"nurt_row\".";
+    assert_eq!(query.sql.contains(first), row, "{name}: {}", query.sql);
+}
+
 /// The bounds a read sets are read back by each key's type exactly, as the statement a read
 /// runs reads them: past each key a read reads exactly the rows after it, and between the
 /// leading values of any two rows exactly the rows from the first to the second, for every type
 /// a key may be of, on a table holding a domain that holds no nulls, a partitioned table, a view
-/// and a materialized view; and a range of a table that holds no row reads none.
+/// and a materialized view, each over the base its columns' types take; and a range of a table
+/// that holds no row reads none, over either base.
 ///
 /// The table `nurt_bounds` bears the statement's own names, and is keyed by a column named as the
-/// read names its columns' texts, `format`, whose values' texts order apart from the values.
+/// read names its columns' texts, `format`, whose values' texts order apart from the values; and
+/// `k_named`, keyed by columns named as the bounds the statement populates.
 #[tokio::test]
 async fn bounds_round_trip_by_every_key_type_on_every_kind_of_relation() {
     let Some(postgres) = Postgres::shared().await else {
@@ -290,10 +315,16 @@ async fn bounds_round_trip_by_every_key_type_on_every_kind_of_relation() {
             .await;
     }
     database
-        .execute("CREATE TABLE k_empty (k bigint PRIMARY KEY, note strict_text)")
+        .execute(
+            "CREATE TABLE k_empty (k bigint PRIMARY KEY, note strict_text); \
+             CREATE TABLE k_void (k bigint PRIMARY KEY, note text)",
+        )
         .await;
     database
-        .execute(&format!("GRANT SELECT ON k_empty TO \"{}\"", database.user))
+        .execute(&format!(
+            "GRANT SELECT ON k_empty, k_void TO \"{}\"",
+            database.user
+        ))
         .await;
     let found = tables(&database).await;
     let mut client = session(&database).await;
@@ -309,19 +340,20 @@ async fn bounds_round_trip_by_every_key_type_on_every_kind_of_relation() {
                     .expect("a key column")
             })
             .collect();
+        based(name, &table, ROW_BASED.contains(&name));
         round_trip(&mut client, name, &table).await;
     }
-    let empty = texted(&found, "k_empty");
     let ranged = Part::Range(Range {
         low: Some("1".to_owned()),
         high: Some("9".to_owned()),
     });
     let resumed = Position::Key(vec!["3".to_owned()]);
-    assert!(
-        keys(&mut client, &empty, &ranged, &resumed)
-            .await
-            .is_empty()
-    );
+    for (name, row) in [("k_empty", true), ("k_void", false)] {
+        let empty = texted(&found, name);
+        based(name, &empty, row);
+        let read = keys(&mut client, &empty, &ranged, &resumed).await;
+        assert!(read.is_empty(), "{name}: {read:?}");
+    }
 }
 
 /// Holds the reads of `table`, the relation `name`, in `client` to its rows: past each key, the
@@ -360,40 +392,20 @@ async fn round_trip(client: &mut Client, name: &str, table: &Table) {
     }
 }
 
-/// The statement a read of a range runs from a key holds its rows to its bounds by the key's
-/// index: Postgres takes each bound, read once, as a condition of an index scan, the row
-/// comparison past the key among them, in place of filtering every row of the table.
-#[tokio::test]
-async fn a_range_is_read_by_the_key_s_index() {
-    let Some(postgres) = Postgres::shared().await else {
-        return;
-    };
-    let database = postgres.database().await;
-    database
-        .execute(
-            "CREATE TABLE big (a bigint, b text, pad text, PRIMARY KEY (a, b)); \
-             INSERT INTO big SELECT i / 3, 'x' || (i % 3), repeat('p', 50) \
-                 FROM generate_series(1, 300000) AS i; \
-             ANALYZE big",
-        )
-        .await;
-    database
-        .execute(&format!("GRANT SELECT ON big TO \"{}\"", database.user))
-        .await;
-    let found = tables(&database).await;
-    let table = texted(&found, "big");
+/// The plan of the `SELECT` a read of a range of `table`, `big`, runs from a key in `client`, as
+/// `EXPLAIN` gives it, its bounds set.
+async fn explained(client: &mut Client, table: &Table) -> String {
     let ranged = Part::Range(Range {
         low: Some("1000".to_owned()),
         high: Some("50000".to_owned()),
     });
     let resumed = Position::Key(vec!["2000".to_owned(), "x1".to_owned()]);
-    let query = query(&table, &ranged, &resumed, &Exclusion::default()).expect("a query");
+    let query = query(table, &ranged, &resumed, &Exclusion::default()).expect("a query");
     let select = query
         .sql
         .strip_prefix("COPY (")
         .and_then(|sql| sql.strip_suffix(") TO STDOUT (FORMAT binary)"))
         .expect("a COPY of a SELECT");
-    let mut client = session(&database).await;
     let tx = client.transaction().await.expect("a transaction");
     let bounds = query.bounds.expect("bounds");
     tx.execute(SET_BOUNDS, &[&bounds.as_str()])
@@ -404,14 +416,80 @@ async fn a_range_is_read_by_the_key_s_index() {
         .await
         .expect("a plan");
     let plan: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
-    let plan = plan.join("\n");
+    plan.join("\n")
+}
+
+/// Holds `plan`, the plan of the `SELECT` a read of a range of `big` runs from a key, to read
+/// `big` by its key's index, each bound a condition of the index scan; and returns the plan of the
+/// common table expression that populates its bounds, each of its lines.
+fn by_the_index(plan: &str) -> Vec<&str> {
     let condition = plan
         .lines()
         .find(|line| line.trim_start().starts_with("Index Cond:"))
         .unwrap_or_else(|| panic!("an index scan:\n{plan}"));
-    for part in ["(a >= ", "(a < ", "(ROW(a, b) > ROW("] {
+    for part in ["(low >= ", "(low < ", "(ROW(low, \"from\") > ROW("] {
         assert!(condition.contains(part), "{part} in\n{plan}");
     }
+    let mut lines = plan.lines();
+    let head = lines
+        .find(|line| line.trim_start().starts_with("CTE nurt_bounds"))
+        .unwrap_or_else(|| panic!("the bounds' expression:\n{plan}"));
+    let depth = |line: &str| line.len() - line.trim_start().len();
+    lines.take_while(|line| depth(line) > depth(head)).collect()
+}
+
+/// The statement a read of a range runs from a key holds its rows to its bounds by the key's
+/// index: Postgres takes each bound, read once, as a condition of an index scan, the row
+/// comparison past the key among them, in place of filtering every row of the table.
+///
+/// Its bounds read no row of a table of no column of a domain, populated over a null; and over a
+/// row of one that holds such a column, they read its first by the key's index, which neither
+/// scans the table nor sorts it, though the key's columns bear the names of the bounds.
+#[tokio::test]
+async fn a_range_is_read_by_the_key_s_index() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database
+        .execute(
+            "CREATE TABLE big (low bigint, \"from\" text, pad text, PRIMARY KEY (low, \"from\")); \
+             INSERT INTO big SELECT i / 3, 'x' || (i % 3), repeat('p', 50) \
+                 FROM generate_series(1, 300000) AS i; \
+             ANALYZE big",
+        )
+        .await;
+    database
+        .execute(&format!("GRANT SELECT ON big TO \"{}\"", database.user))
+        .await;
+    let mut client = session(&database).await;
+    let found = tables(&database).await;
+    let plan = explained(&mut client, &texted(&found, "big")).await;
+    let bounds = by_the_index(&plan);
+    assert!(
+        bounds.iter().all(|line| !line.contains("Scan")),
+        "a null base reads no row of the table:\n{plan}"
+    );
+    database
+        .execute(
+            "CREATE DOMAIN tag AS text CHECK (VALUE <> ''); ALTER TABLE big ADD COLUMN tag tag",
+        )
+        .await;
+    let found = tables(&database).await;
+    let plan = explained(&mut client, &texted(&found, "big")).await;
+    let bounds = by_the_index(&plan);
+    assert!(
+        bounds
+            .iter()
+            .any(|line| line.contains("Index Scan using big_pkey on big nurt_row")),
+        "the row base by the key's index:\n{plan}"
+    );
+    assert!(
+        bounds
+            .iter()
+            .all(|line| !line.contains("Seq Scan") && !line.contains("Sort")),
+        "the row base, its first by the key's index:\n{plan}"
+    );
 }
 
 /// The relations the ranking of bounds is held on, each of its key `k`, which the role may read.

@@ -11,7 +11,8 @@
 //! resumes past a key, holds its rows to bounds a `COPY` cannot take as parameters. The read sets
 //! them, as one JSON object of the columns' texts, as the transaction's `nurt.bounds`, and the
 //! `COPY` reads each back as its column's own type: through the table's row type, populated over
-//! a row of the table, by each type's input function, and a `jsonb`'s by a cast of its text.
+//! a null of it, or over the table's first row by its key where a column of the table is of a
+//! domain, by each type's input function, and a `jsonb`'s by a cast of its text.
 
 #[cfg(test)]
 mod tests;
@@ -105,7 +106,7 @@ fn bounds<'a>(table: &Table, part: &'a Part, from: &'a Position) -> Vec<Bound<'a
 ///
 /// A table read by its key is read in its key's order. Each bound is the row comparison of the
 /// key's columns it bounds with their values, which the `COPY` reads from the bounds once, each by
-/// its column's type. A table that holds no row reads no bound, and no row.
+/// its column's type.
 pub(crate) fn query(
     table: &Table,
     part: &Part,
@@ -204,22 +205,28 @@ fn order(table: &Table) -> String {
 /// common table expression that reads them, its `WHERE`, and the JSON object it reads them from.
 ///
 /// The expression `nurt_bounds` populates the table's row type from each bound's object, over a
-/// row of the table: a null in place of that row would have each column the bound does not name
-/// read by its type's input as a null, which a domain that holds no nulls refuses. It reads one
-/// row, and none of a table that holds none.
+/// null of it, which reads no row of the table. Over a null, each column the bound does not name
+/// is read by its type's input as a null, which a domain may refuse, so a table with a column of
+/// a domain is populated over a row of its own instead: its first by its key, which the key's
+/// index finds, its columns named with the row's alias, as [`order`] names them with the
+/// relation's; and none of a table that holds none, which then reads no bound, and no row.
 fn bounded(
     table: &Table,
     bounds: &[Bound<'_>],
     from_table: &str,
 ) -> (String, String, Option<String>) {
+    let base = if table.has_domain() {
+        "\"nurt_row\".*".to_owned()
+    } else {
+        format!("NULL::{}", catalog::in_sql(&table.schema, &table.name))
+    };
     let mut populated = Vec::with_capacity(bounds.len());
     let mut conditions = Vec::with_capacity(bounds.len());
     let mut object = Map::new();
     for bound in bounds {
         let name = bound.name;
         populated.push(format!(
-            "pg_catalog.json_populate_record(\"nurt_row\".*, {SETTING} -> '{name}' -> 'row') \
-             AS \"{name}\""
+            "pg_catalog.json_populate_record({base}, {SETTING} -> '{name}' -> 'row') AS \"{name}\""
         ));
         let mut keys = Vec::with_capacity(bound.columns.len());
         let mut fields = Vec::with_capacity(bound.columns.len());
@@ -245,11 +252,26 @@ fn bounded(
         entry.insert("texts".to_owned(), Value::Array(texts));
         object.insert(name.to_owned(), Value::Object(entry));
     }
-    let with = format!(
-        "WITH \"nurt_bounds\" AS MATERIALIZED (SELECT {} FROM {from_table} AS \"nurt_row\" \
-         LIMIT 1) ",
-        populated.join(", ")
-    );
+    let populated = populated.join(", ");
+    let with = if table.has_domain() {
+        let first: Vec<String> = table
+            .key
+            .iter()
+            .map(|&index| {
+                format!(
+                    "\"nurt_row\".{}",
+                    connect::quoted(&table.columns[index].0.name)
+                )
+            })
+            .collect();
+        format!(
+            "WITH \"nurt_bounds\" AS MATERIALIZED (SELECT {populated} FROM {from_table} AS \
+             \"nurt_row\" ORDER BY {} LIMIT 1) ",
+            first.join(", ")
+        )
+    } else {
+        format!("WITH \"nurt_bounds\" AS MATERIALIZED (SELECT {populated}) ")
+    };
     let filter = format!(" WHERE {}", conditions.join(" AND "));
     (with, filter, Some(Value::Object(object).to_string()))
 }
@@ -393,6 +415,7 @@ fn relation() -> CatalogColumn {
         array: false,
         tree: Tree::default(),
         not_null: true,
+        domain: false,
     }
 }
 

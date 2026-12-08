@@ -57,6 +57,9 @@ pub(crate) struct CatalogColumn {
     pub tree: Tree,
     /// Whether the column holds no nulls.
     pub not_null: bool,
+    /// Whether the column's own type is a domain, before it is resolved to the type it is over:
+    /// a row populated over a null runs a domain's input with a null, which it may refuse.
+    pub domain: bool,
 }
 
 /// What a column's type holds, found by walking its tree: a domain's base, an array's element
