@@ -104,16 +104,16 @@ fn a_keyless_table_selects_each_column_from_itself_alone() {
 }
 
 /// A key's columns come first, each as its text, which names a refused row and which a read
-/// drops before it pushes; a table read by its key is read in its key's order, and from its
-/// start, reads no bound.
+/// drops before it pushes; a table read by its key is read in its key's order, each column of
+/// it named with its relation, and from its start, reads no bound.
 #[test]
 fn a_keyed_table_selects_its_key_as_text_first_in_its_order() {
     let query = query(&keyed(), &Part::Whole, &Position::Start, &nothing()).unwrap();
     assert_eq!(
         query.sql,
         format!(
-            "COPY (SELECT {}, \"k\", \"v\", \"at\" FROM ONLY \"public\".\"t\" ORDER BY \"k\") TO \
-             STDOUT (FORMAT binary)",
+            "COPY (SELECT {}, \"k\", \"v\", \"at\" FROM ONLY \"public\".\"t\" ORDER BY \
+             \"public\".\"t\".\"k\") TO STDOUT (FORMAT binary)",
             text_of("k")
         )
     );
@@ -188,8 +188,8 @@ fn an_excluded_column_is_not_selected() {
     assert_eq!(
         query.sql,
         format!(
-            "COPY (SELECT {}, \"k\", \"at\" FROM ONLY \"public\".\"t\" ORDER BY \"k\") TO STDOUT \
-             (FORMAT binary)",
+            "COPY (SELECT {}, \"k\", \"at\" FROM ONLY \"public\".\"t\" ORDER BY \
+             \"public\".\"t\".\"k\") TO STDOUT (FORMAT binary)",
             text_of("k")
         )
     );
@@ -414,8 +414,8 @@ fn a_range_reads_its_rows_between_its_bounds_by_the_key_s_type() {
         format!(
             "COPY ({}SELECT {}, \"k\", \"v\", \"at\" FROM ONLY \"public\".\"t\" WHERE (\"k\") >= \
              (SELECT (\"nurt_bounds\".\"low\").\"k\" FROM \"nurt_bounds\") AND (\"k\") < (SELECT \
-             (\"nurt_bounds\".\"high\").\"k\" FROM \"nurt_bounds\") ORDER BY \"k\") TO STDOUT \
-             (FORMAT binary)",
+             (\"nurt_bounds\".\"high\").\"k\" FROM \"nurt_bounds\") ORDER BY \
+             \"public\".\"t\".\"k\") TO STDOUT (FORMAT binary)",
             with(&["low", "high"], "ONLY \"public\".\"t\""),
             text_of("k")
         )
@@ -460,7 +460,8 @@ fn a_read_past_a_key_reads_the_rows_after_it_as_a_row() {
             "COPY ({}SELECT {}, \"a\", \"a\", \"b\", \"v\" FROM \"s\".\"t\" WHERE (\"b\") >= \
              (SELECT (\"nurt_bounds\".\"low\").\"b\" FROM \"nurt_bounds\") AND (\"b\", \"a\") > \
              (SELECT (\"nurt_bounds\".\"from\").\"b\", (\"nurt_bounds\".\"from\").\"a\" FROM \
-             \"nurt_bounds\") ORDER BY \"b\", \"a\") TO STDOUT (FORMAT binary)",
+             \"nurt_bounds\") ORDER BY \"s\".\"t\".\"b\", \"s\".\"t\".\"a\") TO STDOUT (FORMAT \
+             binary)",
             with(&["low", "from"], "\"s\".\"t\""),
             text_of("b")
         )

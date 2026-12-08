@@ -214,14 +214,21 @@ pub(crate) fn query(
 
 /// The order a read of `table` reads its rows in, as a statement's clause: its key's, where it
 /// reads by its key, and none otherwise.
+///
+/// Each column is named with its relation, `"s"."t"."k"`: Postgres takes a bare name in an
+/// `ORDER BY` for an output of the `SELECT` first, and the read names its outputs after the
+/// columns they read, as `"k"::numeric::text` is named `k`, or after a function, `format` and
+/// `to_json`, so a bare key column would order the rows by another output's values, or be
+/// ambiguous with one. An order by a cursor column, and by the key after it, names them so too.
 fn order(table: &Table) -> String {
     if !table.ranged() {
         return String::new();
     }
+    let relation = in_sql(&table.schema, &table.name);
     let key: Vec<String> = table
         .key
         .iter()
-        .map(|&index| quoted(&table.columns[index].0.name))
+        .map(|&index| format!("{relation}.{}", quoted(&table.columns[index].0.name)))
         .collect();
     format!(" ORDER BY {}", key.join(", "))
 }

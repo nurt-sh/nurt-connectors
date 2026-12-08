@@ -243,10 +243,10 @@ const TYPED: [(&str, &str, &[&str]); 23] = [
     (
         "nurt_bounds",
         "CREATE TABLE nurt_bounds (nurt_row integer, low text, \"from\" text, \"row\" text, \
-         texts text, nurt_bounds text, k bigint PRIMARY KEY); \
-         INSERT INTO nurt_bounds VALUES (1, 'a', 'b', 'c', 'd', 'e', 10), \
-         (2, 'a', 'b', 'c', 'd', 'e', 20), (3, 'a', 'b', 'c', 'd', 'e', 30)",
-        &["k"],
+         texts text, nurt_bounds text, format bigint PRIMARY KEY); \
+         INSERT INTO nurt_bounds VALUES (1, 'a', 'b', 'c', 'd', 'e', 5), \
+         (2, 'a', 'b', 'c', 'd', 'e', 10), (3, 'a', 'b', 'c', 'd', 'e', 20)",
+        &["format"],
     ),
     (
         "k_root",
@@ -273,6 +273,9 @@ const TYPED: [(&str, &str, &[&str]); 23] = [
 /// leading values of any two rows exactly the rows from the first to the second, for every type
 /// a key may be of, on a table holding a domain that holds no nulls, a partitioned table, a view
 /// and a materialized view; and a range of a table that holds no row reads none.
+///
+/// The table `nurt_bounds` bears the statement's own names, and is keyed by a column named as the
+/// read names its columns' texts, `format`, whose values' texts order apart from the values.
 #[tokio::test]
 async fn bounds_round_trip_by_every_key_type_on_every_kind_of_relation() {
     let Some(postgres) = Postgres::shared().await else {

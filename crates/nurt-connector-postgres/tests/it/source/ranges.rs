@@ -364,15 +364,87 @@ async fn a_read_resumed_from_a_key_reads_the_rest_of_its_range() {
             .position(|number| *number == rows[0])
             .expect("the range's first row");
         assert_eq!(all[start..start + rows.len()], rows, "{kind}");
-        for (after, key) in &sent.checkpoints {
-            let cursor = json!({ "key": key });
-            let rest = Sent::of(read(&*source, request("t", &range, Some(&cursor))).await);
-            let read_before: usize = sent.batches[..*after]
-                .iter()
-                .map(RecordBatch::num_rows)
-                .sum();
-            assert_eq!(rest.numbers(), rows[read_before..], "{kind}: past {key:?}");
-        }
+        resumed(&*source, "t", &range, &sent).await;
+    }
+}
+
+/// Holds the read of the partition `id` of `public`.`name` that sent `sent`, resumed from each
+/// checkpoint it sent, to read exactly the rows it sent after that checkpoint.
+async fn resumed(source: &dyn Source, name: &str, id: &str, sent: &Sent) {
+    let rows = sent.numbers();
+    for (after, key) in &sent.checkpoints {
+        let cursor = json!({ "key": key });
+        let rest = Sent::of(read(source, request(name, id, Some(&cursor))).await);
+        let read_before: usize = sent.batches[..*after]
+            .iter()
+            .map(RecordBatch::num_rows)
+            .sum();
+        assert_eq!(
+            rest.numbers(),
+            rows[read_before..],
+            "{name} {id}: past {key:?}"
+        );
+    }
+}
+
+/// A `money` key, which the read selects as its number's text under the key's own name, is read
+/// in the key's order, whole and in a range, and each read resumed from each checkpoint it sent
+/// reads exactly the rows it sent after it.
+#[tokio::test]
+async fn a_money_key_is_read_and_resumed_in_its_own_order() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    given(
+        &database,
+        "CREATE TABLE t (k money PRIMARY KEY, n bigint NOT NULL); \
+         INSERT INTO t SELECT i::numeric::money, i FROM generate_series(1, 40) AS i",
+        &["t"],
+    )
+    .await;
+    let source = connected(&database, json!({"batch_rows": 3})).await;
+    let whole = Sent::of(read(&*source, request("t", "whole", None)).await);
+    assert_eq!(whole.numbers(), (1..=40).collect::<Vec<i64>>());
+    resumed(&*source, "t", "whole", &whole).await;
+    // From the key of the sixth row to that of the twenty-seventh.
+    let (low, high) = (&whole.checkpoints[1].1[0], &whole.checkpoints[8].1[0]);
+    let range = format!("r:{}:{}", escaped(low), escaped(high));
+    let sent = Sent::of(read(&*source, request("t", &range, None)).await);
+    assert_eq!(sent.numbers(), (6..27).collect::<Vec<i64>>());
+    resumed(&*source, "t", &range, &sent).await;
+}
+
+/// A key column named as the read names one of its outputs, `format` beside a column read by its
+/// text, or `to_json` beside an array and a composite, is read in the key's order, whole and in a
+/// range whose bounds the read sets, and resumed from each checkpoint.
+#[tokio::test]
+async fn a_key_named_as_an_output_of_the_read_is_read_in_its_order() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    for made in [
+        "CREATE TYPE pair AS (a integer, b text); \
+         CREATE TABLE t (to_json integer PRIMARY KEY, n bigint NOT NULL, list integer[], \
+             two pair); \
+         INSERT INTO t SELECT i, i, ARRAY[i, 31 - i], ROW(31 - i, 'x')::pair \
+             FROM generate_series(1, 30) AS i",
+        "CREATE TABLE t (format text PRIMARY KEY, n bigint NOT NULL, span interval); \
+         INSERT INTO t SELECT lpad(i::text, 3, '0'), i, i * interval '1 hour' \
+             FROM generate_series(1, 30) AS i",
+    ] {
+        let database = postgres.database().await;
+        given(&database, made, &["t"]).await;
+        let source = connected(&database, json!({"batch_rows": 4})).await;
+        let whole = Sent::of(read(&*source, request("t", "whole", None)).await);
+        assert_eq!(whole.numbers(), (1..=30).collect::<Vec<i64>>(), "{made}");
+        resumed(&*source, "t", "whole", &whole).await;
+        // From the key of the eighth row to that of the twentieth.
+        let (low, high) = (&whole.checkpoints[1].1[0], &whole.checkpoints[4].1[0]);
+        let range = format!("r:{}:{}", escaped(low), escaped(high));
+        let sent = Sent::of(read(&*source, request("t", &range, None)).await);
+        assert_eq!(sent.numbers(), (8..20).collect::<Vec<i64>>(), "{made}");
+        resumed(&*source, "t", &range, &sent).await;
     }
 }
 
