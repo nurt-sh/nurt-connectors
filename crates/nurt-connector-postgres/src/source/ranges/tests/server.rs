@@ -117,7 +117,7 @@ async fn keys(
 /// Each relation of the round trip, the statements that make it as the superuser, and the
 /// columns of the key it is read by: its primary key, or for a view and a materialized view,
 /// which have none, a column a test reads it by.
-const TYPED: [(&str, &str, &[&str]); 24] = [
+const TYPED: [(&str, &str, &[&str]); 26] = [
     (
         "k_bigint",
         "CREATE TABLE k_bigint (k bigint PRIMARY KEY); INSERT INTO k_bigint VALUES \
@@ -136,6 +136,20 @@ const TYPED: [(&str, &str, &[&str]); 24] = [
         "CREATE TABLE k_text (k text COLLATE \"en-x-icu\" PRIMARY KEY); INSERT INTO k_text \
          VALUES ('a'), ('B'), ('b'), ('ä'), ('a\"b'), (E'tab\\there'), ('{x,y}'), (E'\\\\'), \
          (''), ('  spaced  '), ('ß'), ('🙂')",
+        &["k"],
+    ),
+    (
+        "k_c",
+        "CREATE TABLE k_c (k text COLLATE \"C\" PRIMARY KEY); \
+         INSERT INTO k_c VALUES ('a'), ('B'), ('b')",
+        &["k"],
+    ),
+    (
+        "k_loose",
+        "CREATE COLLATION loose (provider = icu, locale = 'und-u-kn-ks-level2', \
+             deterministic = false); \
+         CREATE TABLE k_loose (k text COLLATE loose PRIMARY KEY); \
+         INSERT INTO k_loose VALUES ('a10'), ('a9'), ('B2')",
         &["k"],
     ),
     (
@@ -276,6 +290,13 @@ const TYPED: [(&str, &str, &[&str]); 24] = [
     ),
 ];
 
+/// The relations of [`TYPED`] keyed by text of a collation that orders it apart from the
+/// database's default, and the text of each row's key in the key's order: `C`, which orders by
+/// bytes, and a nondeterministic ICU collation, which orders the numbers in text by their values
+/// and is blind to case.
+const COLLATED: [(&str, &[&str]); 2] =
+    [("k_c", &["B", "a", "b"]), ("k_loose", &["a9", "a10", "B2"])];
+
 /// The relations of [`TYPED`] that hold a column of a domain, whose bounds a read populates over a
 /// row of their own: every other's are populated over a null.
 const ROW_BASED: [&str; 4] = ["k_domain", "k_strict", "k_jsonb_domain", "k_named"];
@@ -298,6 +319,9 @@ fn based(name: &str, table: &Table, row: bool) {
 /// a key may be of, on a table holding a domain that holds no nulls, a partitioned table, a view
 /// and a materialized view, each over the base its columns' types take; and a range of a table
 /// that holds no row reads none, over either base.
+///
+/// A key of a collation other than the database's default is read in the key's collation, which
+/// takes a bound blind to case for the key it differs from in case alone.
 ///
 /// The table `nurt_bounds` bears the statement's own names, and is keyed by a column named as the
 /// read names its columns' texts, `format`, whose values' texts order apart from the values; and
@@ -348,6 +372,7 @@ async fn bounds_round_trip_by_every_key_type_on_every_kind_of_relation() {
         high: Some("9".to_owned()),
     });
     let resumed = Position::Key(vec!["3".to_owned()]);
+    blind_to_case(&mut client, &texted(&found, "k_loose")).await;
     for (name, row) in [("k_empty", true), ("k_void", false)] {
         let empty = texted(&found, name);
         based(name, &empty, row);
@@ -356,12 +381,34 @@ async fn bounds_round_trip_by_every_key_type_on_every_kind_of_relation() {
     }
 }
 
+/// Holds the reads of `loose`, `k_loose`, keyed by text of a collation blind to case, in `client`,
+/// to bound it by a key that differs from one of its rows' in case alone as by that row's: from
+/// `A9` its range reads `a9` on, and past it a read reads what follows `a9`.
+async fn blind_to_case(client: &mut Client, loose: &Table) {
+    let texts = |keys: &[&str]| -> Vec<Vec<String>> {
+        keys.iter().map(|key| vec![(*key).to_owned()]).collect()
+    };
+    let from_upper = Part::Range(Range {
+        low: Some("A9".to_owned()),
+        high: None,
+    });
+    let read = keys(client, loose, &from_upper, &Position::Start).await;
+    assert_eq!(read, texts(&["a9", "a10", "B2"]), "from A9");
+    let past_upper = Position::Key(vec!["A9".to_owned()]);
+    let read = keys(client, loose, &Part::Whole, &past_upper).await;
+    assert_eq!(read, texts(&["a10", "B2"]), "past A9");
+}
+
 /// Holds the reads of `table`, the relation `name`, in `client` to its rows: past each key, the
 /// rows after it, and between the leading values of any two rows, or from the start of the key,
 /// the rows from the first to the second.
 async fn round_trip(client: &mut Client, name: &str, table: &Table) {
     let all = keys(client, table, &Part::Whole, &Position::Start).await;
     assert!(all.len() >= 3, "{name}: {all:?}");
+    if let Some((_, order)) = COLLATED.iter().find(|(collated, _)| *collated == name) {
+        let leading: Vec<&str> = all.iter().map(|key| key[0].as_str()).collect();
+        assert_eq!(leading, *order, "{name} in its key's collation");
+    }
     let first = |index: usize| {
         all.iter()
             .position(|key| key[0] == all[index][0])
@@ -506,11 +553,14 @@ const RANKED_TABLES: &str = "\
     CREATE TABLE r_pair (k pair PRIMARY KEY); \
     CREATE TABLE r_bytea (k bytea PRIMARY KEY); \
     CREATE TABLE r_span (k int4range PRIMARY KEY); \
-    CREATE TABLE r_char (k char(3) PRIMARY KEY)";
+    CREATE TABLE r_char (k char(3) PRIMARY KEY); \
+    CREATE COLLATION loose (provider = icu, locale = 'und-u-kn-ks-level2', deterministic = false); \
+    CREATE TABLE r_c (k text COLLATE \"C\" PRIMARY KEY); \
+    CREATE TABLE r_loose (k text COLLATE loose PRIMARY KEY)";
 
 /// Each relation of [`RANKED_TABLES`], bounds of its key, and the rank of each in the key's
 /// order.
-const RANKED: [(&str, &[&str], &[i64]); 10] = [
+const RANKED: [(&str, &[&str], &[i64]); 12] = [
     ("r_enum", &["happy", "sad", "ok"], &[3, 1, 2]),
     ("r_text", &["b", "a", "B", "ä", "a"], &[3, 1, 4, 2, 1]),
     ("r_domain", &["10", "9", "100"], &[2, 1, 3]),
@@ -541,12 +591,15 @@ const RANKED: [(&str, &[&str], &[i64]); 10] = [
     ),
     ("r_span", &["[2,)", "empty", "(,3]", "[1,5)"], &[4, 1, 2, 3]),
     ("r_char", &["b  ", "a", "a  "], &[2, 1, 1]),
+    ("r_c", &["b", "B", "a"], &[3, 1, 2]),
+    ("r_loose", &["a10", "A9", "a9", "b"], &[2, 1, 1, 3]),
 ];
 
 /// Postgres orders a plan's bounds by their column's type, each bound as one array in text, which
-/// its type reads: an enum by its labels' order, text by its collation, a domain, `jsonb`, a
-/// composite, `bytea`, a range and `char` as their types, and bounds equal by the type, as
-/// `numeric`'s `1.0` and `1.00`, alike.
+/// its type reads: an enum by its labels' order, text by its collation, an ICU one, `C` and a
+/// nondeterministic one blind to case among them, a domain, `jsonb`, a composite, `bytea`, a range
+/// and `char` as their types, and bounds equal by the type, as `numeric`'s `1.0` and `1.00`, or by
+/// the collation, as `a9` and `A9`, alike.
 #[tokio::test]
 async fn bounds_are_ranked_in_their_column_s_order() {
     let Some(postgres) = Postgres::shared().await else {
@@ -565,11 +618,15 @@ async fn bounds_are_ranked_in_their_column_s_order() {
     let found = tables(&database).await;
     let mut client = session(&database).await;
     let tx = client.transaction().await.expect("a transaction");
+    let mut otherwise = Vec::new();
     for (name, bounds, ranks) in RANKED {
         let table = texted(&found, name);
         let ranked = rank(&tx, &table, bounds, name).await.expect("ranks");
-        assert_eq!(ranked, ranks, "{name}");
+        if ranked != ranks {
+            otherwise.push((name, ranked, ranks));
+        }
     }
+    assert!(otherwise.is_empty(), "ranked, and ranks: {otherwise:?}");
     // A bound its type does not read is the server's refusal of a value.
     let table = texted(&found, "r_domain");
     let error = rank(&tx, &table, &["0"], "r_domain")
