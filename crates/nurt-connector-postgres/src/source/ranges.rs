@@ -28,13 +28,13 @@ use crate::connect::{VALUE_REFUSED, commit, failed_on};
 
 /// The bytes of a table a range reads, about: a split reads a table in one range a `RANGE_BYTES`
 /// of its size, as `pg_table_size` counts it.
-pub(crate) const RANGE_BYTES: u64 = 32 << 20;
+const RANGE_BYTES: u64 = 32 << 20;
 
 /// The most ranges a split reads a table in.
 ///
 /// The engine holds the partitions an attempt's streams read at once to
 /// [`MAX_PLAN_PARTITIONS`](nurt_connector::limits::MAX_PLAN_PARTITIONS), so a table takes few.
-pub(crate) const MAX_RANGES: usize = 32;
+const MAX_RANGES: usize = 32;
 
 /// How many ranges a split reads a table of `size` bytes in: one a [`RANGE_BYTES`], at least one
 /// and at most [`MAX_RANGES`].
@@ -319,11 +319,7 @@ const LEAVES: &str = "\
 /// and the ranges cover the key whatever their points. Postgres places every bound in the
 /// column's order, and of bounds equal by it a split takes one; a bound the column's type now
 /// refuses leaves the table unsplit, as [`ranked`] says. A failure is named by `subject`.
-pub(crate) async fn split(
-    tx: &Transaction<'_>,
-    table: &Table,
-    subject: &str,
-) -> Result<Vec<Range>> {
+async fn split(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<Vec<Range>> {
     let lead = &table.columns[table.key[0]].0.name;
     let inherited = table.kind == TableKind::Partitioned;
     let row = tx
@@ -335,6 +331,11 @@ pub(crate) async fn split(
         .map_err(failed_on(subject, "reading the table's statistics"))?;
     let (histogram, size): (Option<Vec<String>>, i64) = (row.get(0), row.get(1));
     let bytes = u64::try_from(size).unwrap_or_default();
+    // A table too small for two ranges is read whole, whatever its leaves hold.
+    let ranges = count(bytes);
+    if ranges < 2 {
+        return Ok(Vec::new());
+    }
     let histograms = match histogram {
         Some(bounds) => vec![Histogram { bounds, bytes }],
         None => leaves(tx, table, subject).await?,
@@ -343,7 +344,6 @@ pub(crate) async fn split(
         .iter()
         .flat_map(|histogram| histogram.bounds.iter().map(String::as_str))
         .collect();
-    let ranges = count(bytes);
     if !splits(ranges, bounds.len()) {
         return Ok(Vec::new());
     }
@@ -392,7 +392,7 @@ async fn leaves(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<Ve
 ///
 /// Ranges that overlap, or bounds the column's type does not read, are no plan's, and are refused
 /// as `Data`, coded `partition_invalid`. A failure is named by `subject`.
-pub(crate) async fn replanned(
+async fn replanned(
     tx: &Transaction<'_>,
     table: &Table,
     carried: Vec<Range>,
