@@ -72,9 +72,11 @@ async fn a_table_changed_since_connect_is_refused_before_any_row_as_check_refuse
 }
 
 /// A change a transaction holds the table's lock for as a read starts, and commits while the read
-/// waits for the lock, is refused before any row: the read takes its snapshot after its lock, so
-/// it reads the catalog as the change left it. A snapshot taken before would hold the catalog as
-/// it was, and none of the rows the change wrote again.
+/// waits for the lock, is refused before any row.
+///
+/// The read takes its snapshot after its lock, so it reads the catalog as the change left it. A
+/// snapshot taken before would hold the catalog as it was, and none of the rows the change wrote
+/// again.
 ///
 /// The changes are a column retyped, and the table renamed while a new table takes its name,
 /// which the read's lock, taken by name, then locks.
@@ -124,7 +126,7 @@ async fn a_table_changed_while_a_read_waits_for_its_lock_is_refused() {
 
 /// A materialized view, which Postgres does not lock, made again of another type of the same
 /// width while a read of it waits to run its `COPY`, is refused before any row: the read takes
-/// the relation each row comes from beside it, and it is no longer the one the source found.
+/// the relation each row comes from beside it, which is no longer the view the source found.
 ///
 /// On Postgres 17 and later a materialized view is made with rows any snapshot sees, so the read
 /// meets them, and would read the new view's `real`s as the old view's `integer`s; before 17 its

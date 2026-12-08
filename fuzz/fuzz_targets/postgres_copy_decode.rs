@@ -44,8 +44,9 @@ const ROWS: u8 = 32;
 const CUTS: u8 = 4;
 
 /// The most bytes a row's values take, which the high bits of the byte of the rows draw: no limit
-/// but Arrow's where they are clear, and from a few bytes to more than an input holds. A batch is
-/// ended at half of them, as a read ends one at half a frame.
+/// but Arrow's where they are clear, and from a few bytes to more than an input holds.
+///
+/// A batch is ended at half of them, as a read ends one at half a frame.
 const BYTES: [usize; 8] = [usize::MAX, 8, 24, 64, 256, 1024, 4096, 65_536];
 
 /// What the input holds before the stream: the rows and bytes of a batch, the columns, and where

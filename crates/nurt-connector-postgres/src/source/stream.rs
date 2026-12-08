@@ -39,9 +39,11 @@ impl QueriedTable {
     }
 }
 
-/// What the stream of `table` declares: its columns as they land, its primary key, and the one
-/// mode it is read in, a full read, cursor or none: no read yet reads past a cursor value, so an
-/// incremental run would read the table whole once and its one partition no more.
+/// What the stream of `table` declares: its columns as they land, its primary key, and a full
+/// read alone, cursor or none.
+///
+/// No read yet reads past a cursor value, so an incremental run would read the table whole once,
+/// and its only partition no more.
 ///
 /// A queried table can be read again from any cursor, and checkpoints where its read chooses.
 fn spec(table: &Table) -> Result<StreamSpec> {
