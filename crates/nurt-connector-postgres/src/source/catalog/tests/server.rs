@@ -11,10 +11,10 @@ use nurt_connector::limits::MAX_CATALOG_STREAMS;
 use nurt_connector::{ConnectorError, ConnectorErrorKind, LogicalType, StreamName};
 use serde_json::{Value, json};
 
-use super::super::{STREAM_CHANGED, Table, TableKind, discover, ordered, snapshot};
+use super::super::{STREAM_CHANGED, Table, TableKind, begin, discover, ordered};
 use crate::PostgresSourceConfig;
-use crate::connect::Dialer;
 use crate::connect::tests::server::connected;
+use crate::connect::{self, Dialer};
 use crate::source::purpose;
 use crate::types::{CatalogColumn, Tree, reading};
 
@@ -47,7 +47,9 @@ pub(crate) fn config(database: &Database, settings: Value) -> PostgresSourceConf
 async fn discovered(database: &Database, settings: Value) -> Result<Vec<Table>, ConnectorError> {
     let config = config(database, settings);
     let mut client = Dialer::new(&config.connection)?.dial(&purpose()).await?;
-    let tx = snapshot(&mut client).await?;
+    let tx = begin(&mut client)
+        .await
+        .map_err(connect::failed("reading the catalog"))?;
     discover(&tx, &config, MAX_CATALOG_STREAMS).await
 }
 
@@ -618,7 +620,7 @@ async fn an_ordering_refused_otherwise_says_why() {
         ("public", "t", "gone", Transient, STREAM_CHANGED),
         ("closed", "t", "c", Config, "permission_denied"),
     ] {
-        let tx = snapshot(&mut client).await.expect("a snapshot");
+        let tx = begin(&mut client).await.expect("a snapshot");
         let error = ordered(&tx, &probed(schema, name, column), 0)
             .await
             .expect_err("a refused ordering");

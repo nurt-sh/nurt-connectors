@@ -17,7 +17,7 @@ use tokio_postgres::{Client, IsolationLevel};
 use super::super::{rank, split};
 use crate::connect::Dialer;
 use crate::source::catalog::tests::server::config;
-use crate::source::catalog::{Table, discover, snapshot};
+use crate::source::catalog::{Table, begin, discover};
 use crate::source::cursor::Position;
 use crate::source::part::{Part, Range};
 use crate::source::purpose;
@@ -38,7 +38,7 @@ async fn session(database: &Database) -> Client {
 async fn tables(database: &Database) -> Vec<Table> {
     let config = config(database, json!({"schemas": ["public"]}));
     let mut client = session(database).await;
-    let tx = snapshot(&mut client).await.expect("a snapshot");
+    let tx = begin(&mut client).await.expect("a snapshot");
     discover(&tx, &config, MAX_CATALOG_STREAMS)
         .await
         .expect("discovery")

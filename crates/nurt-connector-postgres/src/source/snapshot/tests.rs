@@ -9,7 +9,7 @@ use tokio_postgres::Client;
 use super::taken;
 use crate::connect::Dialer;
 use crate::source::catalog::tests::server::config;
-use crate::source::catalog::{Table, discover, snapshot};
+use crate::source::catalog::{Table, begin, discover};
 use crate::source::purpose;
 use crate::source::query::Base;
 
@@ -51,7 +51,7 @@ async fn a_read_s_base_follows_its_table_as_it_stands() {
         .dial(&purpose())
         .await
         .expect("a session");
-    let tx = snapshot(&mut client).await.expect("a snapshot");
+    let tx = begin(&mut client).await.expect("a snapshot");
     let found = discover(&tx, &config, MAX_CATALOG_STREAMS)
         .await
         .expect("discovery");

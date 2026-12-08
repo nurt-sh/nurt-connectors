@@ -8,7 +8,7 @@ use nurt_connector::limits::MAX_CATALOG_STREAMS;
 use serde_json::json;
 use tokio_postgres::{Client, Transaction};
 
-use super::super::super::{STREAM_CHANGED, Table, discover, holds, snapshot};
+use super::super::super::{STREAM_CHANGED, Table, begin, discover, holds};
 use super::{config, database, discovered, names, owned};
 use crate::connect::Dialer;
 use crate::source::purpose;
@@ -28,7 +28,7 @@ async fn begun_before<'a>(
     database: &Database,
     dropping: &str,
 ) -> Transaction<'a> {
-    let tx = snapshot(client).await.expect("a snapshot");
+    let tx = begin(client).await.expect("a snapshot");
     tx.query_one("SELECT 1", &[])
         .await
         .expect("the snapshot begins");
@@ -74,7 +74,7 @@ async fn a_probe_leaves_no_lock_behind() {
         json!({ "tables": { "public": { "c": { "cursor": "i" } } } }),
     );
     let mut client = session(&database).await;
-    let tx = snapshot(&mut client).await.expect("a snapshot");
+    let tx = begin(&mut client).await.expect("a snapshot");
     let tables = discover(&tx, &config, MAX_CATALOG_STREAMS)
         .await
         .expect("discovery");
@@ -82,7 +82,7 @@ async fn a_probe_leaves_no_lock_behind() {
     assert_eq!(locked(&tx).await, 0, "locks held after discovery");
     tx.rollback().await.expect("the snapshot ends");
     let held: Vec<&Table> = tables.iter().collect();
-    let tx = snapshot(&mut client).await.expect("a snapshot");
+    let tx = begin(&mut client).await.expect("a snapshot");
     holds(&tx, &held).await.expect("the tables stand");
     assert_eq!(locked(&tx).await, 0, "locks held after check");
 }

@@ -12,7 +12,7 @@
 mod tests;
 
 use nurt_connector::Result;
-use tokio_postgres::{Client, IsolationLevel, Transaction};
+use tokio_postgres::{Client, Transaction};
 
 use super::catalog::{self, Table};
 use super::query::{self, Base};
@@ -34,22 +34,12 @@ pub(super) async fn taken<'a>(
     table: &Table,
     subject: &str,
 ) -> Result<Taken<'a>> {
-    let tx = begin(client, subject).await?;
+    let tx = catalog::begin(client)
+        .await
+        .map_err(failed_on(subject, "starting the transaction"))?;
     locked(&tx, table, subject).await?;
     let base = checked(&tx, table, subject).await?;
     Ok(Taken { tx, base })
-}
-
-/// A transaction of `client` that reads one snapshot and writes nothing, its refusal named by
-/// `subject`.
-async fn begin<'a>(client: &'a mut Client, subject: &str) -> Result<Transaction<'a>> {
-    client
-        .build_transaction()
-        .isolation_level(IsolationLevel::RepeatableRead)
-        .read_only(true)
-        .start()
-        .await
-        .map_err(failed_on(subject, "starting the read"))
 }
 
 /// Locks `table` in `tx`, as [`query::lock`] says, before anything takes the transaction's
