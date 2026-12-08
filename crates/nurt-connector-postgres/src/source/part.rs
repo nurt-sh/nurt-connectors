@@ -15,7 +15,8 @@ use super::catalog::{self, Table};
 pub(crate) const PARTITION_INVALID: &str = "partition_invalid";
 
 /// The most bytes a partition id holds: the engine's limit, which `PartitionId::parse` holds an
-/// id to and no constant names.
+/// id to, a test holds this copy to, and no constant names until the SDK names it: the engine's
+/// gap D43.
 const ID_BYTES: usize = 256;
 
 /// The most bytes one bound takes in an id, escaped: any two such bounds make an id.

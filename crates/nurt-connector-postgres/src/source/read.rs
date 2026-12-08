@@ -59,14 +59,15 @@ const RESOLVED: &str = "SELECT pg_catalog.to_regclass($1)::pg_catalog.oid";
 /// [`COLUMN_BESIDE`] more for each column.
 ///
 /// A margin of the connector's own, taken wide, until the SDK says what a frame keeps beside a
-/// row's values, whose figure then stands in for both.
+/// row's values, whose figure then stands in for both: the engine's gap D37, a batch's aim by the
+/// SDK's own measure.
 const FRAME_BESIDE: u64 = 64 << 10;
 
 /// What a frame keeps beside the values of one row for each of its columns, at most, beside
 /// [`FRAME_BESIDE`]: a column's buffers, its node and its field in the schema, which the SDK's
 /// own counts put at about 330 bytes, and about 600 where the field names an extension type.
 ///
-/// It stands until the SDK says its figure, as [`FRAME_BESIDE`] does.
+/// It stands until the SDK says its figure, D37, as [`FRAME_BESIDE`] does.
 const COLUMN_BESIDE: u64 = 768;
 
 /// What lifts, for a read's transaction alone, each timeout of the session's that a read's length
@@ -355,6 +356,10 @@ fn last_key(batch: &RecordBatch, key: &[usize]) -> Result<Position> {
 /// Whether a checkpoint at `position` fits a cursor of whoever takes it, of at most `limit`
 /// bytes, as the SDK encodes it: one that does not is passed over, never cut, and the read's next
 /// checkpoint, or its end, stands for it.
+///
+/// It measures the cursor as `Cursor::encode` does, which a test holds it to, until the SDK says
+/// whether a cursor fits, as `Emitter::checkpoint` only refuses one that does not: the engine's
+/// gap D42.
 fn fits(position: &Position, limit: u64) -> bool {
     serde_json::to_vec(position)
         .is_ok_and(|cursor| u64::try_from(cursor.len()).is_ok_and(|bytes| bytes <= limit))
