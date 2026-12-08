@@ -45,9 +45,9 @@ not tell it from an open end.
 
 - A plan from empty state splits the table afresh: one range for each `RANGE_BYTES`, 32 MiB, of
   the table's `pg_table_size`, its leaf partitions' summed for a partitioned table, at most
-  `MAX_RANGES`, 32. The split points are bounds of the leading column's histogram, evenly among
-  them, never its first or last, ranked in Postgres by the column's own type, with one of each
-  run of bounds equal by it. A table never analysed, one of less than two ranges' bytes, one
+  `MAX_RANGES`, 32. The split points are bounds of the leading column's histogram at equal
+  shares of its buckets, never its first or last, ranked in Postgres by the column's own type,
+  each run of bounds equal by it one bound that carries the run's buckets. A table never analysed, one of less than two ranges' bytes, one
   whose histogram parts nothing, or one whose key's type refuses a bound of its histogram, as a
   domain's constraint added `NOT VALID` refuses a value `ANALYZE` read before, is one partition,
   `whole`.
@@ -120,18 +120,22 @@ it too. Its rows are as of its own snapshot, not one the table's ranges share.
 ## Consequences
 
 - A null base would refuse every bounded read of a table holding a column of a domain that
-  refuses nulls, `23502`, and would read a `jsonb` key's text back as a JSON string, none of its
-  rows exactly: so such a table takes a row of its own as its base, and a `jsonb` key is cast
-  from its text. The round trip of every key type, over each base, is a test of the statement a
-  read runs, on every major.
+  refuses nulls, `23502`: so such a table takes a row of its own as its base.
+- A `jsonb` field populated from JSON holds the JSON value it is given, whatever the base, so a
+  `jsonb` key's text would come back a JSON string, none of its rows exactly: so a `jsonb` key is
+  cast from its text.
+- The round trip of every key type, over each base a table may take, is a test of the statement
+  a read runs, on every major.
 - A read of a range, or past a key, of a table with a column of a domain reads one row of the
   table more, by its key's index: each of its values stored out of line is fetched, a column the
   stream excludes among them, and the expression holds a record of it for each bound. A table of
   no such column reads none.
 - A split point is a value of the key, taken from the table's statistics, and an id carries it:
   so does everything that names a partition by its id, the stream's state, the engine's events
-  and reports, the logs, and the message of a `partition_invalid` refusal. A table keyed by
-  values that are secret shows some of them there.
+  and reports, the logs, and the message of a `partition_invalid` refusal. The stream's state
+  holds keys of rows too: each partition a read leaves at a checkpoint, `whole` or a range,
+  split or not, is kept at the key of the last row it pushed past. A table keyed by values that
+  are secret shows some of them in both.
 - A resumed read never reads a row twice or misses one whose key is unchanged; a row whose key
   changes while the ranges are read may be read in both its ranges, or in neither.
 - A database of many large tables plans up to 32 ranges each, so an attempt reads at most 512
