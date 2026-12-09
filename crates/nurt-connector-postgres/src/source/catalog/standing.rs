@@ -19,36 +19,21 @@ use crate::connect;
 use crate::source::catalog;
 use crate::types::CatalogColumn;
 
-/// Refuses what of `held`, the tables a source found as it connected, no longer stands as it found
-/// it, or a read could no longer read whole, as [`standing`] finds it.
+/// Refuses the first of `held`, the tables a source found as it connected, that no longer stands
+/// as it found it, or a read could no longer read whole, as [`stands`] finds it.
 pub(crate) async fn holds(tx: &Transaction<'_>, held: &[&Table]) -> Result<()> {
-    match standing(tx, held).await? {
-        Some(refusal) => Err(refusal),
-        None => Ok(()),
-    }
-}
-
-/// The refusal of the first of `held`, the tables a source found as it connected, that no longer
-/// stands as it found it, or a read could no longer read whole, in words that name it: one the
-/// role may no longer read, as `permission_denied`, naming the grant, and one that is gone or
-/// changed, or a view the server no longer runs, as `stream_changed`, or the server's refusal to
-/// run the view; none where each stands.
-///
-/// An error is a failure to read the catalog, which names no table: its caller names what it
-/// was reading.
-pub(crate) async fn standing(
-    tx: &Transaction<'_>,
-    held: &[&Table],
-) -> Result<Option<ConnectorError>> {
-    Ok(stands(tx, held).await?.err())
+    stands(tx, held).await?.map(|_| ())
 }
 
 /// Each of `held`, the tables a source found as it connected, as it stands: whether a column of
 /// each is of a domain now, in `held`'s order, where each still stands as the source found it and
-/// a read could still read it whole; or the refusal of the first that does not, as [`standing`]
-/// gives it.
+/// a read could still read it whole; or the refusal of the first that does not, in words that name
+/// it: one the role may no longer read, as `permission_denied`, naming the grant, and one that is
+/// gone or changed, or a view the server no longer runs, as `stream_changed`, or the server's
+/// refusal to run the view.
 ///
-/// An error is a failure to read the catalog, which names no table.
+/// An error is a failure to read the catalog, which names no table: its caller names what it was
+/// reading.
 pub(crate) async fn stands(
     tx: &Transaction<'_>,
     held: &[&Table],
