@@ -91,10 +91,6 @@ pub(crate) struct Query {
     /// before its `COPY`, so that a value the column's type does not read is refused before any
     /// row; none for any other read.
     pub check: Option<String>,
-    /// The statement that answers whether the cursor column a read reads by holds a null
-    /// anywhere in the table, which no read past a value reads, and which a read refuses before
-    /// its `COPY`; none for any other read, and for a column the catalog says holds no nulls.
-    pub nulls: Option<String>,
 }
 
 /// The columns of a read by a cursor column that say where it may checkpoint.
@@ -311,14 +307,6 @@ pub(crate) fn query(
     } else {
         format!(" ORDER BY {}", ordered.join(", "))
     };
-    let nulls = cursor
-        .filter(|cursor| !table.columns[cursor.column].0.not_null)
-        .map(|cursor| {
-            format!(
-                "SELECT EXISTS (SELECT 1 FROM {from_table} WHERE {} IS NULL)",
-                qualified(table, cursor.column)
-            )
-        });
     Query {
         sql: format!(
             "COPY ({with}SELECT{list} FROM {from_table}{filter}{order}) TO STDOUT (FORMAT binary)"
@@ -330,8 +318,20 @@ pub(crate) fn query(
         key: (0..table.key.len()).collect(),
         by_cursor: selection.by_cursor,
         check,
-        nulls,
     }
+}
+
+/// The statement that answers whether the cursor column of `table` holds a null anywhere in the
+/// table, which no read past a value reads, and which a read refuses before its `COPY`; none for a
+/// table with no cursor column.
+pub(crate) fn nulls(table: &Table) -> Option<String> {
+    let cursor = table.cursor.as_ref()?;
+    Some(format!(
+        "SELECT EXISTS (SELECT 1 FROM {}{} WHERE {} IS NULL)",
+        only(table),
+        catalog::in_sql(&table.schema, &table.name),
+        qualified(table, cursor.column)
+    ))
 }
 
 /// What a read's `SELECT` selects, and how its rows are read.

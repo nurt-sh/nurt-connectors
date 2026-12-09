@@ -29,7 +29,7 @@ use crate::connect::{self, PERMISSION_DENIED, SCHEMA_MISSING};
 use crate::types::{CatalogColumn, Reading, Tree, reading};
 use ordering::Ordering;
 use relations::{LeftOut, Relation};
-pub(crate) use standing::{holds, stands};
+pub(crate) use standing::{Stood, holds, stands};
 
 /// The code of a table the configuration's `tables` names that discovery did not find.
 pub(crate) const TABLE_MISSING: &str = "table_missing";

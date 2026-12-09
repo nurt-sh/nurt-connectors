@@ -4,7 +4,7 @@
 use nurt_connector::arrow_schema::DataType;
 use nurt_connector::{ConnectorError, ConnectorErrorKind, Exclusion, StreamName};
 
-use super::{Base, ByCursor, array, key_kept, lock, query, refusing_values, typed, within};
+use super::{Base, ByCursor, array, key_kept, lock, nulls, query, refusing_values, typed, within};
 use crate::connect::VALUE_REFUSED;
 use crate::source::catalog::ordering::Ordering;
 use crate::source::catalog::{CursorColumn, Table, TableKind};
@@ -302,42 +302,19 @@ fn a_keyless_table_is_read_by_its_cursor_alone_and_based_on_its_first_row_by_it(
     assert_eq!(query.by_cursor, Some(ByCursor { text: 0, rank: 1 }));
 }
 
-/// A read by a cursor column the catalog says may hold nulls asks first whether it holds one
-/// anywhere in the table, the column named with its relation; one by a column that holds none,
-/// and any other read, asks nothing.
+/// A read by a cursor column asks whether the column holds a null anywhere in the table, the
+/// column named with its relation, which a read whose column may hold nulls as it stands runs; a
+/// table with no cursor column has no such question.
 #[test]
-fn a_read_by_a_nullable_cursor_asks_for_a_null_in_the_whole_table() {
-    let mut nullable = cursored();
-    nullable.columns[2].0.not_null = false;
-    for from in [Position::Start, Position::Value("x".to_owned())] {
-        let read = query(&nullable, &Part::Cursor, &from, &nothing(), Base::Null);
-        assert_eq!(
-            read.nulls.as_deref(),
-            Some(
-                "SELECT EXISTS (SELECT 1 FROM ONLY \"public\".\"t\" WHERE \"public\".\"t\".\"c\" \
-                 IS NULL)"
-            ),
-            "{from:?}"
-        );
-    }
-    let held = query(
-        &cursored(),
-        &Part::Cursor,
-        &Position::Start,
-        &nothing(),
-        Base::Null,
+fn a_read_by_a_cursor_asks_for_a_null_in_the_whole_table() {
+    assert_eq!(
+        nulls(&cursored()).as_deref(),
+        Some(
+            "SELECT EXISTS (SELECT 1 FROM ONLY \"public\".\"t\" WHERE \"public\".\"t\".\"c\" IS \
+             NULL)"
+        )
     );
-    assert_eq!(held.nulls, None, "a column that holds no nulls");
-    let mut whole = keyed();
-    whole.columns[1].0.not_null = false;
-    let keyed = query(
-        &whole,
-        &Part::Whole,
-        &Position::Start,
-        &nothing(),
-        Base::Null,
-    );
-    assert_eq!(keyed.nulls, None, "a read by no cursor column");
+    assert_eq!(nulls(&keyed()), None, "a table with no cursor column");
 }
 
 /// A key of columns whose operators are of other schemas, or bear other names, is compared past a

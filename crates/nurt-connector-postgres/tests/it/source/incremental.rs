@@ -690,3 +690,56 @@ async fn a_null_cursor_value_is_refused_before_any_push() {
         }
     }
 }
+
+/// Whether a read asks for a null in its cursor column is decided as the column stands under the
+/// read's lock, never as the source found it.
+///
+/// A column found `NOT NULL` that let nulls in since, and holds one, is refused before any push,
+/// as `check` refuses it: its field holds no nulls. On Postgres 18 and later, a column whose
+/// not-null constraint is not validated may hold a null, and a read asks for one, finding it.
+#[tokio::test]
+async fn a_cursor_s_nulls_are_judged_as_it_stands() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    given(
+        &database,
+        "CREATE TABLE held (n bigint PRIMARY KEY, c integer NOT NULL); \
+         INSERT INTO held VALUES (1, 1), (2, 2)",
+        &["held"],
+    )
+    .await;
+    let source = connected(&database, cursors(10, &[("held", "c")])).await;
+    database
+        .execute("ALTER TABLE held ALTER COLUMN c DROP NOT NULL; INSERT INTO held VALUES (3, NULL)")
+        .await;
+    let error = read(&*source, polled("held", "c", None)).await.refused();
+    assert_eq!(error.code(), Some("stream_changed"), "{error}");
+    assert!(error.to_string().contains("may hold nulls"), "{error}");
+    let major: i32 = database
+        .admin()
+        .await
+        .query_one(
+            "SELECT current_setting('server_version_num')::int / 10000",
+            &[],
+        )
+        .await
+        .expect("the server's major")
+        .get(0);
+    if major < 18 {
+        eprintln!("skipped: Postgres {major} has no not-null constraint NOT VALID");
+        return;
+    }
+    given(
+        &database,
+        "CREATE TABLE loose (n bigint PRIMARY KEY, c integer); \
+         INSERT INTO loose VALUES (1, 1), (2, NULL); \
+         ALTER TABLE loose ADD CONSTRAINT c_held NOT NULL c NOT VALID",
+        &["loose"],
+    )
+    .await;
+    let source = connected(&database, cursors(10, &[("loose", "c")])).await;
+    let error = read(&*source, polled("loose", "c", None)).await.refused();
+    assert_eq!(error.code(), Some("cursor_null"), "{error}");
+}

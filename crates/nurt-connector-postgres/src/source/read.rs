@@ -117,7 +117,7 @@ pub(crate) async fn read(
         .await
         .map_err(|error| error.context(&subject))?;
     let ticket = pooled.ticket();
-    let snapshot::Taken { tx, base } =
+    let snapshot::Taken { tx, base, nullable } =
         stoppable(out, snapshot::taken(&mut pooled, table, &subject)).await?;
     let query = query::query(table, part, from, out.excluded(), base);
     let mut pushing = Pushing::new(table, &query, &subject);
@@ -128,8 +128,8 @@ pub(crate) async fn read(
             .map_err(failed_on(&subject, "lifting the session's timeouts"))
     })
     .await?;
-    if let Some(nulls) = &query.nulls {
-        stoppable(out, nulled(&tx, table, nulls, &subject)).await?;
+    if nullable && let Some(nulls) = query::nulls(table) {
+        stoppable(out, nulled(&tx, table, &nulls, &subject)).await?;
     }
     if let Some(bounds) = &query.bounds {
         let check = query.check.as_deref();

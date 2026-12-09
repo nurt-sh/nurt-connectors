@@ -7,7 +7,7 @@
 //! what its field holds. A column's type is the type its domains resolve to: whether a column is of
 //! a domain is read as it stands, where a read takes the base of its bounds from it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::{ConnectorError, Result, text};
@@ -25,19 +25,28 @@ pub(crate) async fn holds(tx: &Transaction<'_>, held: &[&Table]) -> Result<()> {
     stands(tx, held).await?.map(|_| ())
 }
 
-/// Each of `held`, the tables a source found as it connected, as it stands: whether a column of
-/// each is of a domain now, in `held`'s order, where each still stands as the source found it and
-/// a read could still read it whole; or the refusal of the first that does not, in words that name
-/// it: one the role may no longer read, as `permission_denied`, naming the grant, and one that is
-/// gone or changed, or a view the server no longer runs, as `stream_changed`, or the server's
-/// refusal to run the view.
+/// What a read finds of a table as it stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Stood {
+    /// Whether a column of it is of a domain now.
+    pub domained: bool,
+    /// The names of its columns that hold no nulls now, as the catalog says, an unvalidated
+    /// constraint not counted.
+    pub not_null: BTreeSet<String>,
+}
+
+/// Each of `held`, the tables a source found as it connected, as it stands, in `held`'s order,
+/// where each still stands as the source found it and a read could still read it whole; or the
+/// refusal of the first that does not, in words that name it: one the role may no longer read, as
+/// `permission_denied`, naming the grant, and one that is gone or changed, or a view the server no
+/// longer runs, as `stream_changed`, or the server's refusal to run the view.
 ///
 /// An error is a failure to read the catalog, which names no table: its caller names what it was
 /// reading.
 pub(crate) async fn stands(
     tx: &Transaction<'_>,
     held: &[&Table],
-) -> Result<Result<Vec<bool>, ConnectorError>> {
+) -> Result<Result<Vec<Stood>, ConnectorError>> {
     let oids: Vec<u32> = held.iter().map(|table| table.oid).collect();
     let rows = tx
         .query(queries::STANDING, &[&oids])
@@ -69,15 +78,22 @@ pub(crate) async fn stands(
     for attribute in catalog::columns(tx, &oids).await? {
         by_table.entry(attribute.table).or_default().push(attribute);
     }
-    let mut domained = Vec::with_capacity(held.len());
+    let mut stood = Vec::with_capacity(held.len());
     for table in held {
         let now = by_table.remove(&table.oid).unwrap_or_default();
         if let Err(refusal) = unchanged(table, &now) {
             return Ok(Err(refusal));
         }
-        domained.push(now.iter().any(|attribute| attribute.column.domain));
+        stood.push(Stood {
+            domained: now.iter().any(|attribute| attribute.column.domain),
+            not_null: now
+                .iter()
+                .filter(|attribute| attribute.column.not_null)
+                .map(|attribute| attribute.column.name.clone())
+                .collect(),
+        });
     }
-    Ok(Ok(domained))
+    Ok(Ok(stood))
 }
 
 /// Refuses `table` where `now`, its columns as they stand, no longer holds a column the source
