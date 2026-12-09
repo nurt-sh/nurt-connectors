@@ -26,6 +26,32 @@ use tokio::time;
 
 use super::config;
 
+/// What makes the type `odd`, a composite of one `integer`, `v`, and its default btree ordering, by
+/// operators of names no built-in type's ordering holds, `~<~`, `~=~`, `~>=~` and `~>~`; and the
+/// schema `other`, which such an operator may be moved to.
+const ODD: &str = "CREATE SCHEMA other; \
+     CREATE TYPE odd AS (v integer); \
+     CREATE FUNCTION odd_cmp(odd, odd) RETURNS integer IMMUTABLE LANGUAGE sql \
+         AS 'SELECT pg_catalog.btint4cmp(($1).v, ($2).v)'; \
+     CREATE FUNCTION odd_lt(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
+         AS 'SELECT ($1).v < ($2).v'; \
+     CREATE FUNCTION odd_le(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
+         AS 'SELECT ($1).v <= ($2).v'; \
+     CREATE FUNCTION odd_eq(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
+         AS 'SELECT ($1).v = ($2).v'; \
+     CREATE FUNCTION odd_ge(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
+         AS 'SELECT ($1).v >= ($2).v'; \
+     CREATE FUNCTION odd_gt(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
+         AS 'SELECT ($1).v > ($2).v'; \
+     CREATE OPERATOR ~<~ (LEFTARG = odd, RIGHTARG = odd, FUNCTION = odd_lt); \
+     CREATE OPERATOR ~<=~ (LEFTARG = odd, RIGHTARG = odd, FUNCTION = odd_le); \
+     CREATE OPERATOR ~=~ (LEFTARG = odd, RIGHTARG = odd, FUNCTION = odd_eq); \
+     CREATE OPERATOR ~>=~ (LEFTARG = odd, RIGHTARG = odd, FUNCTION = odd_ge); \
+     CREATE OPERATOR ~>~ (LEFTARG = odd, RIGHTARG = odd, FUNCTION = odd_gt); \
+     CREATE OPERATOR CLASS odd_ops DEFAULT FOR TYPE odd USING btree AS \
+         OPERATOR 1 ~<~, OPERATOR 2 ~<=~, OPERATOR 3 ~=~, OPERATOR 4 ~>=~, \
+         OPERATOR 5 ~>~, FUNCTION 1 odd_cmp(odd, odd)";
+
 /// A read of the whole of `schema`.`name`, from its start.
 fn whole(schema: &str, name: &str) -> ReadRequest {
     ReadRequest::new(

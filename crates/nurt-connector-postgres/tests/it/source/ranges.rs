@@ -15,7 +15,7 @@ use nurt_connector::{
 use serde_json::{Value, json};
 
 use super::reads::Lowered;
-use super::{Sent, connected, drained, given, named_once, range, read, stream};
+use super::{ODD, Sent, connected, drained, given, named_once, range, read, stream};
 
 /// A request to read the partition `id` of `public`.`name` from `cursor`.
 fn request(name: &str, id: &str, cursor: Option<&Value>) -> ReadRequest {
@@ -801,4 +801,44 @@ async fn a_citext_key_splits_into_ranges_that_hold_every_row_once() {
     let order: Vec<i64> = (10..20).flat_map(|a| [2 * a + 1, 2 * a]).collect();
     assert_eq!(sent.numbers(), order);
     resumed(&*resumable, "pair", &small, &sent).await;
+}
+
+/// An operator of a key's ordering moved to another schema since the source connected, which no
+/// lock of the table holds off, refuses a read of a range resumed past a key as the table changed,
+/// before any push: the check of where it resumes names the operator where the source found it,
+/// and the server finds none.
+#[tokio::test]
+async fn a_key_s_operator_moved_since_connect_is_refused_as_a_change() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database.execute(ODD).await;
+    given(
+        &database,
+        "CREATE TABLE marks (k odd PRIMARY KEY, n bigint NOT NULL); \
+         INSERT INTO marks VALUES (ROW(1), 1), (ROW(2), 2), (ROW(3), 3), (ROW(4), 4)",
+        &["marks"],
+    )
+    .await;
+    let source = connected(&database, json!({})).await;
+    let id = range(Some("(1)"), Some("(9)"));
+    let past = json!({"key": ["(2)"]});
+    let rest = Sent::of(read(&*source, request("marks", &id, Some(&past))).await);
+    assert_eq!(rest.numbers(), [3, 4], "past (2) by the operator ~>~");
+    database
+        .execute("ALTER OPERATOR public.~>=~ (odd, odd) SET SCHEMA other")
+        .await;
+    let error = read(&*source, request("marks", &id, Some(&past)))
+        .await
+        .refused();
+    assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
+    assert_eq!(error.code(), Some("stream_changed"), "{error}");
+    named_once(&error, "public", "marks");
+    assert!(
+        error
+            .to_string()
+            .contains("no longer where the source found it"),
+        "{error}"
+    );
 }
