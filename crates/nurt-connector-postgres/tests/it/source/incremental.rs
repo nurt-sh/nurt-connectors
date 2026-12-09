@@ -1,6 +1,7 @@
-//! A table read by its cursor column: one partition, `cursor:<column>`, read in the column's order
-//! and then its key's, checkpointed only between rows of different values, by the type's own
-//! equality, and read again from its last checkpoint, which every read that reads a row ends at.
+//! A table read by its cursor column: one partition, `cursor:<tag>:<column>`, read in the column's
+//! order and then its key's, checkpointed only between rows of different values, by the type's
+//! own equality, and read again from its last checkpoint, which every read that reads a row ends
+//! at.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
@@ -158,8 +159,8 @@ async fn events(database: &Database) {
     .await;
 }
 
-/// A table given a cursor column is one partition, `cursor:<column>`, which every plan names, from
-/// empty state and from its own, and which its stream reads in full and incrementally.
+/// A table given a cursor column is one partition, `cursor:<tag>:<column>`, which every plan names,
+/// from empty state and from its own, and which its stream reads in full and incrementally.
 ///
 /// A read from its start reads every row once, in the cursor's order and then the key's, and
 /// checkpoints only after the last row of a value, and after its last row; a read from its last

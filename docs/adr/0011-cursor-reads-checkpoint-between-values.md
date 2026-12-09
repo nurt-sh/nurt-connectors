@@ -35,15 +35,20 @@ And four of Postgres's:
 
 ## Decision
 
-**A table with a cursor column is one partition, `cursor:<column>`,** keyed or not, which names
-the column, escaped as a range's bound is, and which every plan of it names, from empty state and
-from state, and which is never split by ranges: a resumed read starts past one value, and the
-ranges of a key are no order of the cursor's. A state that names another partition, as `whole` or
-a range a run before the configuration named the cursor left, or the partition of another cursor
-column, whose last value would be read as one of the new column's, is `partition_invalid` before
-anything is read, naming the partition the table is read in: the engine plans the next read from
-that state, and reading the table from its start beside it, or past a value of another column,
-could land rows twice or pass them over. Resetting the stream starts it over. The stream offers
+**A table with a cursor column is one partition, `cursor:<tag>:<column>`,** keyed or not, which
+carries the tag of the column's ordering, as ADR 0010 spells it, and the column's name, escaped as
+a range's bound is. Every plan of it names that partition, from empty state and from state, and
+never splits it by ranges: a resumed read starts past one value, and the ranges of a key are no
+order of the cursor's. A state that names another partition is `partition_invalid` before
+anything is read, naming the partition the table is read in: `whole` or a range a run before the
+configuration named the cursor left; the partition of another cursor column, whose last value
+would be read as one of the new column's; or the partition of the same column written under
+another ordering, its type, typmod or collation changed since, whose last value would be read
+under the new one, as a `timestamp` retyped to `timestamptz` reads its text as UTC. The engine
+plans the next read from that state, and reading the table from its start beside it, or past a
+value of another column or ordering, could land rows twice or pass them over. Resetting the stream
+starts it over. Within one connected source, a read's check refuses the column retyped or given
+another collation, `stream_changed`, as `check` does. The stream offers
 `full` and `incremental`, and both read the same way: a read from no cursor reads the table from
 its start.
 
@@ -73,16 +78,22 @@ value it read, and the partition stays there for the next read. A read past the 
 nothing and sends nothing, and the engine keeps the partition where it was. A full read of the
 stream ends at a checkpoint too, as a stream read both ways must.
 
-Probed on 15 and 19, a keyed table's `ORDER BY c, k` beside the window's `ORDER BY c` sorts by `c`
-for the window and then sorts each run of equal values by `k`, an incremental sort above it; with
-an index on `(c, k)`, 19 reads it in order with no sort, and 15 keeps the incremental sort. The
-rank holds whatever order the runs' rows come in.
+**It sorts its rows once.** The read sorts its rows in a subquery, `nurt_sorted`, by the cursor
+column and then the key, which selects each expression the read selects and each column it orders
+by; it ranks the rows over that subquery, by its cursor column, and orders them by the same columns
+again, whose order the subquery's serves whole. Probed on 15 and 19, the plan is one sort under the
+window, or, with an index on `(c, k)`, an index-only scan and no sort. A window beside the read's
+own `ORDER BY c, k` sorted by `c` for the window and then each run by `k` above it, an
+incremental sort, on both majors, which 15 kept even with the index. The rank holds whatever order
+a run's rows come in; a server test holds the plan to one sort at most and none incremental.
 
 **Its operators are the ordering's, by strategy, named with their schema.** Discovery reads, for
-the column's type resolved through its domains, the default btree operator class Postgres takes for
-it: the type's own, or, where it holds none, as an enum, an array, a composite, a range and
-`varchar` do not, the class of the polymorphic type it is a kind of, or of a type it is
-binary-coercible to, the preferred one first. Of that class's family it reads the operators of
+the column's type resolved through its domains, the default btree operator class Postgres's
+`GetDefaultOpClass` takes for it: the type's own; or, where it holds none, as an enum, an array, a
+composite, a range and `varchar` do not, of the types it is binary-coercible to, the polymorphic
+type it is a kind of among them, the single class whose type is preferred in the type's own
+category, or else the only class there is. Where two tie, it takes none, as Postgres orders no
+such type. Of that class's family it reads the operators of
 strategies 1 (`<`), 3 (`=`), 4 (`>=`) and 5 (`>`), each one's schema and name from `pg_operator`,
 never "the operator named `>` in the schema the class is in". A read past a value compares by the
 strategy 5 operator, `OPERATOR("x".>)`. A cursor whose type takes no class whose operators a
@@ -92,8 +103,9 @@ statement can name, as one of no default btree ordering, is refused as the sourc
 **What a statement splices, and what it never does.** A read's statements hold the catalog's
 identifiers, each quoted: the schema, the table and the columns, and an operator's schema. They
 hold an operator's name as the catalog holds it, in `OPERATOR("x".>)`, where no quoting is: one
-that holds a character an operator's name may not, or more than 63 bytes, is no operator a read
-names. They never hold a value, a type's name or text a host chose.
+that holds a character an operator's name may not, or `--` or `/*`, which would start a comment
+there and which `CREATE OPERATOR` refuses, or more than 63 bytes, is no operator a read names.
+They never hold a value, a type's name or text a host chose.
 
 **A resumed read binds its value as ADR 0010's reads bind a key:** the value's text is set as the
 transaction's `nurt.bounds`, and the `COPY` reads it back through the table's row type,
@@ -107,10 +119,14 @@ columns' input functions, so any row serves. On a table with no key and no index
 column, that row costs a scan of the whole table and a sort for its first row, once for each read
 that resumes past a value.
 
-**A value too long for a cursor is refused,** `limit_exceeded`, naming the table and the column,
-before the rows it would checkpoint after are pushed. A key whose cursor is too long has its
-checkpoint passed over, since the read's end, which never checkpoints, stands for it; a read by a
-cursor column must end at a checkpoint, or its partition is done for good.
+**A value too long for a cursor is passed over, but at the read's end.** A value whose cursor
+passes what whoever takes the read takes has its checkpoint passed over where the read goes on, as
+a key's is: the checkpoint of a later run stands for the rows before it. Only the read's last
+checkpoint must fit, since a read by a cursor column must end at a checkpoint, or its partition is
+done for good; one too long is refused, `limit_exceeded`, naming the table and the column and no
+value, before the rows it would checkpoint after are pushed. So one historic value over the limit
+no longer fails every full read of its table; one the read ends at still does, until a later
+value follows it.
 
 **What a read by a cursor column assumes.** A value only grows: a row committed with a value at or
 below the last checkpoint, as a transaction that took its value before another committed a greater
@@ -145,13 +161,25 @@ lifted for it.
   reads all of it again, and the read holds up to a batch of its rows meanwhile.
 - The stream's state holds the last value read, and so do the engine's events and reports and the
   logs that name the cursor: a table whose cursor values are secret shows the last of them.
-- An operator of a cursor's ordering moved to another schema after the source connected, alone or
-  with its extension, refuses each read past a value as `stream_changed`, before any row, until
-  the source connects again: the server finds no operator where the read names it, or the read's
-  check finds the column's type moved with its extension. No lock of the table holds the move off:
-  probed on 15 and 19, `ALTER EXTENSION citext SET SCHEMA` ends at once while a transaction holds
-  the table's `ACCESS SHARE` lock, whose next statement naming `OPERATOR(public.>)` is refused,
-  `operator does not exist`.
+- An operator of a cursor's ordering moved to another schema after the source connected refuses
+  each read past a value as `stream_changed`, before any row, until the source connects again. No
+  lock of the table holds the move off: probed on 15 and 19, `ALTER EXTENSION citext SET SCHEMA`
+  ends at once while a transaction holds the table's `ACCESS SHARE` lock, whose next statement
+  naming `OPERATOR(public.>)` is refused, 42883. The server refuses the read's `COPY` past the
+  value so; the read rolls its transaction back, reads the orderings of the key's columns and the
+  cursor's again in a fresh one, and calls it a change only where one stands otherwise, naming the
+  column. Any other 42883, as of a function a domain calls, dropped, stands as the server's own
+  refusal, and the null question and a cursor value's check, which name no operator of an
+  ordering, map none. An extension moved with its type is a retype, which the read's check
+  refuses first.
+- An operator moved away and another of the same name and argument types made in its old schema
+  is used without a word, and where it orders otherwise, rows are lost. The lock holds no
+  operator, and the read's check reads the catalog in its snapshot while the parser reads the
+  latest, so only a check as the statement is parsed would close it. It takes a role with
+  `CREATE` on that schema acting on purpose: an accepted risk.
+- A cursor column retyped or given another collation between runs, even in a way that keeps its
+  order, as `integer` to `bigint`, is refused at the plan of the state the old one left: reset the
+  stream after such a change, so a new full read reads the table from its start.
 - The cursor's text counts toward a batch's bytes, which hold it, and not toward a row's, which the
   engine takes without it.
 - A table whose cursor column has no index is scanned and sorted whole by every read, and one

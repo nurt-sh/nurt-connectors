@@ -39,11 +39,45 @@ And four of Postgres's:
 ## Decision
 
 **A partition's rows are a function of its id alone.** A range's id carries its bounds,
-`r:<low>:<high>`: each the leading column's text, its type's output, which its input reads back,
-with each byte that is not printable ASCII, and `%` and `:`, written `%` and two upper-case hex
-digits; an open end is empty. An id is parsed back only where writing its range gives the id
-again, so a range has one id. A bound that is empty text is none an id holds, since its id could
-not tell it from an open end.
+`r:<tag>:<low>:<high>`: each the leading column's text, its type's output, which its input reads
+back, with each byte that is not printable ASCII, and `%` and `:`, written `%` and two upper-case
+hex digits; an open end is empty. An id is parsed back only where writing its range, under the
+table's tag, gives the id again, so a range has one id. A bound that is empty text is none an id
+holds, since its id could not tell it from an open end.
+
+**Each id of a part bounded or positioned under an ordering carries the tag of that ordering.** A
+bound's text, and a position's, mean something only under the ordering they were written under:
+the column's type as its domains resolve it, its typmod and its collation. So every id that one
+holds names the ordering after its kind: a range, `r:<tag>:<low>:<high>`; the whole of a table read
+by its key, `whole:<tag>`; and the partition of a table read by its cursor column,
+`cursor:<tag>:<column>` (ADR 0011). A table read whole by no ordering keeps `whole`.
+
+- The ordering is the columns the part is bounded or positioned by, in order: the key's, or the
+  cursor column. The tag is FNV-1a 64, its offset basis `0xcbf29ce484222325` and its prime
+  `0x100000001b3`, of these bytes: for each column in order, its name, its type as `format_type`
+  prints it with the typmod its innermost domain gives it, its domains resolved (`bigint`,
+  `character varying(20)`, `public.citext`), and its collation, `quote_ident` of its schema, `.`,
+  and `quote_ident` of its name (`pg_catalog."C"`), or nothing for a type of none, each followed
+  by one zero byte, which none of them holds. It is written as 16 lower-case hex digits. A key of
+  one column `k` of `integer` is `k\0integer\0\0`, whose tag is `803699c6be8592b8`; a unit test
+  holds that and FNV-1a 64's own vectors, since ids persist between runs and releases.
+- A state written under another ordering, its columns retyped or given another collation since,
+  names partitions no plan of the table names, so the plan refuses it, `partition_invalid`, before
+  any read, as any foreign state. Where the id is of the kind the table's partitions take but
+  carries another tag, the refusal says the state was written under another ordering of the
+  columns, names them with their types and collations as they stand now, and says to reset the
+  stream; the tag is a digest, so what they were is not known. It names no value.
+- A retype that keeps the order, as `integer` to `bigint` or `varchar(10)` to `varchar(20)`, is
+  refused too: it changes the tag. Reset the stream after it, so a new full read plans the table
+  from empty state.
+- An id holds 256 bytes. A range's kind, its tag and its three `:` take 20, so each bound takes at
+  most 118 bytes escaped, and any two make an id. A cursor's id of a 63-byte name, all escaped,
+  takes `cursor:`, the tag, a `:` and 189 bytes, 213 in all. An id past 256 bytes, as of a name a
+  server built with a longer `NAMEDATALEN` allows, is a `Config` refusal as the source connects.
+
+Within one connected source, `holds` refuses a column whose type or collation changed as
+`stream_changed`, under each read's lock, as `check` does, so the tag's ordering is the one a read
+reads under.
 
 **Statistics decide a plan from empty state, and never one from state.**
 
@@ -54,7 +88,7 @@ not tell it from an open end.
   each run of bounds equal by it one bound that carries the run's buckets. A table never
   analysed, one of less than two ranges' bytes, one whose histogram parts nothing, or one whose
   key's type refuses a bound of its histogram, as a domain's constraint added `NOT VALID` refuses
-  a value `ANALYZE` read before, is one partition, `whole`.
+  a value `ANALYZE` read before, is one partition, `whole:<tag>`.
 - A partitioned table with no histogram of its own is split by its leaf partitions' histograms,
   their bounds ranked together. Each bucket weighs its leaf's bytes, shared among the leaf's
   buckets, and the points are the bounds where the weight below them reaches each of as many
@@ -66,23 +100,24 @@ not tell it from an open end.
   equals the other's by the type, whatever their texts. The gaps of a resumed plan are the
   stretches of ranges no position landed for, whose rows nothing committed. Statistics that moved
   since change nothing: the same state plans the same ranges.
-- A state that names a partition no plan of the table names, `whole` beside ranges, ranges that
+- A state that names a partition no plan of the table names, its whole beside ranges, ranges that
   overlap, or a gap whose bounds no id holds, is refused, `partition_invalid`, before any read:
   reading around it could land rows twice.
 
 **A split point too long for an id is left out.** Each bound a split takes is at most half an id's
-room, 126 bytes escaped, so that any two make an id, and so does every gap between them. A point
+room beside its tag, 118 bytes escaped, so that any two make an id, and so does every gap between
+them. A point
 past that is left out, and its neighbours take its rows; a table whose points are all left out is
-one partition, `whole`.
+one partition, `whole:<tag>`.
 
-**A table read by its key is read in its key's order and checkpointed.** Each partition, `whole`
-or a range, reads its rows ordered by the key, and checkpoints at the key of the last row of each
-batch as it pushes the next, so its last batch goes with no checkpoint after it, and the engine
-records it done. A read of no row sends nothing. A key whose cursor passes the limit of whoever
-takes the read has its checkpoint passed over, never cut: the next, or the read's end, stands for
-it. A read resumed past a key reads the rows past it in the key's order, within its range;
-a key of another count of columns, one its columns' types do not read, or one outside the range,
-is `cursor_invalid` before any row.
+**A table read by its key is read in its key's order and checkpointed.** Each partition,
+`whole:<tag>` or a range, reads its rows ordered by the key, and checkpoints at the key of the last
+row of each batch as it pushes the next, so its last batch goes with no checkpoint after it, and
+the engine records it done. A read of no row sends nothing. A key whose cursor passes the limit of
+whoever takes the read has its checkpoint passed over, never cut: the next, or the read's end,
+stands for it. A read resumed past a key reads the rows past it in the key's order, within its
+range; a key of another count of columns, one its columns' types do not read, or one outside the
+range, is `cursor_invalid` before any row.
 
 **Bounds reach a `COPY` as a setting.** In the read's transaction, after it lifts its timeouts,
 `SELECT pg_catalog.set_config('nurt.bounds', $1, true)` binds one JSON object of the bounds' texts.
@@ -103,13 +138,15 @@ key column by column, `k1 OPERATOR(a.>=) v1 AND (k1 OPERATOR(a.>) v1 OR (k1 OPER
 the planner takes the range's bounds, a row comparison and the leading `>=` of a key read column
 by column as index conditions, and filters the rest, which only the rows of the leading column's
 bound reach; reading such a key whole would read it unsplit. A key a column of which takes no
-class whose operators a statement can name is read whole.
+class whose operators a statement can name is read whole, by no ordering, as `whole`, unread in
+any order and never checkpointed.
 
 **What a statement splices, and what it never does.** A read's statements, and a plan's, hold the
 catalog's identifiers, each quoted: the schema, the table, the columns and an operator's schema.
 They hold an operator's name as the catalog holds it, where no quoting is: one that holds a
-character an operator's name may not, or more than 63 bytes, is no operator a read names, and its
-key is read whole. They never hold a bound's value, a type's name or text a host chose: values
+character an operator's name may not, or `--` or `/*`, which would start a comment there and which
+`CREATE OPERATOR` refuses, or more than 63 bytes, is no operator a read names, and its key is read
+whole. They never hold a bound's value, a type's name or text a host chose: values
 reach a statement as the setting, or as parameters.
 
 - A record is populated over a null of the row type, `json_populate_record(NULL::s.t, …)`, which
@@ -123,7 +160,8 @@ reach a statement as the setting, or as parameters.
 - A read takes the base from the table's columns as its own check reads them, under the lock it
   holds until it ends, not as the source found them: a column retyped to a domain over its type
   or from one, or a column of a domain added, since the source connected, moves the base of the
-  reads after it, and neither `check` nor a read refuses it.
+  reads after it, and neither `check` nor a read refuses it, since the type a domain resolves to,
+  and so the ordering, is the same.
 - A `jsonb` column, or one of a domain over it, is read by a cast of its text to `jsonb`, not
   through the row: populated from JSON, a `jsonb` field holds the JSON value it is given, so its
   text would land as a JSON string, and the value `null` as no value at all.
@@ -150,21 +188,29 @@ it too. Its rows are as of its own snapshot, not one the table's ranges share.
 - A `jsonb` field populated from JSON holds the JSON value it is given, whatever the base, so a
   `jsonb` key's text would come back a JSON string, none of its rows exactly: so a `jsonb` key is
   cast from its text.
-- The round trip of every key type, over each base a table may take, `citext` and a key of an
-  `integer` and a `citext` among them, is a test of the statement a read runs, on every major.
-- An operator of a key's ordering moved to another schema after the source connected, alone or
-  with its extension, which no lock of the table holds off, refuses each bounded read of the table
-  as `stream_changed`, before any row, until the source connects again: the server finds no
-  operator where the read, or its check of where it resumes, names it, or the read's check finds
-  the column's type moved with its extension.
+- The round trip of every key type, over each base a table may take, `citext`, a key of an
+  `integer` and a `citext` and one of a `citext` and a `bigint` among them, is a test of the
+  statement a read runs, on every major.
+- An operator of a key's ordering moved to another schema after the source connected, which no
+  lock of the table holds off, refuses each bounded read of the table as `stream_changed`, before
+  any row, until the source connects again. The server refuses the read's `COPY`, or its check of
+  where a range resumes, 42883; the read rolls its transaction back and reads the key's orderings
+  again in a fresh one, and calls it a change only where one stands otherwise, naming the column.
+  Otherwise the server's refusal stands as it is: a function a key's domain calls, dropped, is
+  the source's failure, not a moved operator. An extension moved with its type is a retype, which
+  `holds` refuses first.
+- A state carried between connections that was written under another ordering is refused, and
+  the stream is reset; so is one written before ids carried their ordering. This closes, for this
+  source, a key changed between attempts: its columns are named in the tag.
 - A read of a range, or past a key, of a table with a column of a domain reads one row of the
   table more, by its key's index: each of its values stored out of line is fetched, a column the
   stream excludes among them, and the expression holds a record of it for each bound. A table of
   no such column reads none.
 - A split point is a value of the key, taken from the table's statistics, and an id carries it:
   so does everything that names a partition by its id, the stream's state, the engine's events
-  and reports, the logs, and the message of a `partition_invalid` refusal. The stream's state
-  holds keys of rows too: each partition a read leaves at a checkpoint, `whole` or a range,
+  and reports, and the logs. A `partition_invalid` refusal never quotes a range's id: it names it
+  "a range of its key". The stream's state
+  holds keys of rows too: each partition a read leaves at a checkpoint, `whole:<tag>` or a range,
   split or not, is kept at the key of the last row it pushed past. A table keyed by values that
   are secret shows some of them in both.
 - A resumed read never reads a row twice or misses one whose key is unchanged; a row whose key
