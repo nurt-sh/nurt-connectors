@@ -178,7 +178,7 @@ gives names them as SQL does, to run as it stands:
 | `permission_denied` | `schemas` lists a schema the role may not use, with the `GRANT` that is missing |
 | `table_missing` | An entry of `tables` finds no stream: the table does not exist, is no table, view or materialized view of a schema discovery reads, or is one discovery leaves out, and the message says why |
 | `column_missing` | An entry's `cursor` or `as_text` names a column its table does not have |
-| `cursor_unordered` | An entry's `cursor` is of a type Postgres does not order, as `json`, `xml` and `point`, or an array or a composite holding one, are not: one of no default btree ordering, or of one whose operators no statement can name |
+| `cursor_unordered` | An entry's `cursor` is of a type Postgres does not order, as `json`, `xml` and `point`, or an array or a composite holding one, are not: one of no default btree ordering, or of one whose operators no statement can name. Or it is ordered by a collation inside its type, as a range over `text`, a composite holding a `text`, a domain over either, an array of either and a multirange over such a range are, which no stream's state holds ([ranges of a key](#ranges-of-a-key)) |
 | `stream_name_invalid` | A table's name, or its schema's, holds a character no stream's name may, one that acts on a terminal, or reorders or hides text: rename the table, or revoke the role's `SELECT` on it |
 | `limit_exceeded` | More tables than a catalog holds, 65,536: list fewer schemas in `schemas`; or an entry's `cursor` whose name, escaped in its partition's id, takes the id past the engine's 256 bytes, which only a name longer than 63 bytes does, on a server built to allow one |
 
@@ -228,14 +228,15 @@ A plan of a stream names partitions that each end, which the engine reads in par
   column's order and then its key's, and checkpointed only between rows of different values,
   after the last row it reads among them, so the next read reads past the last value this one read
   ([a cursor column](#a-cursor-column)).
-- **A table read whole:** any other table with no primary key, a view, a materialized view, a
-  table a column of whose key is an array, and one a column of whose key is of a type whose
-  ordering's operators no statement can name, is one partition, `whole`. Its read reads the
-  relation from its start, in no order, and pushes the rows with no checkpoint, so the engine
-  records the partition done as the read ends. A read cut short, by a stop or a fault, leaves no
-  position behind: the next read of the partition reads the relation from its start again. A key's
-  array would be bound as an element of an array of its type, which Postgres reads as one array of
-  more dimensions.
+- **A table read whole:** any other table with no primary key, a view, a materialized view, a table
+  a column of whose key is an array, one a column of whose key is of a type whose ordering's
+  operators no statement can name, and one a column of whose key is ordered by a collation inside
+  its type, as a range over `text` or a composite holding a `text` is, is one partition, `whole`.
+  Its read reads the relation from its start, in no order, and pushes the rows with no checkpoint,
+  so the engine records the partition done as the read ends. A read cut short, by a stop or a fault,
+  leaves no position behind: the next read of the partition reads the relation from its start again.
+  A key's array would be bound as an element of an array of its type, which Postgres reads as one
+  array of more dimensions.
 - **A table read by its key:** any other table with a primary key is read in
   [ranges of its key](#ranges-of-a-key), or as one partition, `whole:<tag>`, where it is not split.
   Each partition's read reads its rows in the key's order, and checkpoints at the key of the last
@@ -401,6 +402,12 @@ again. A plan takes the table's lock and reads its catalog as a read does, and r
   `NOT VALID` over rows that break it, and `ANALYZE` took one of those rows' values: it is read
   whole.
 - **A column of its key is an array**: it is read whole, as a table with no key is.
+- **A column of its key is ordered by a collation inside its type**: a range over `text`, a
+  composite holding a `text`, a domain over either, an array of either or a multirange over such
+  a range. Postgres orders it by the collation of the `text` inside, which the tag of an id does
+  not hold, so it is read whole, by no ordering, as `whole`. A domain over `text`, or a `text[]`,
+  takes the column's own collation, which the tag holds, and a range or a composite of no
+  collatable type, as `int4range` or one of two `integer`s, is ordered as any key is.
 - **A split point is too long for an id**, over 118 bytes escaped: its neighbours take its rows,
   and a table whose every point is so is read whole.
 - **An attempt reads more than about 512 split tables.** The engine reads at most 16,384

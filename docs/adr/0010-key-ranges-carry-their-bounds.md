@@ -180,7 +180,7 @@ the planner takes the range's bounds, a row comparison and the leading `>=` of a
 by column as index conditions, and filters the rest, which only the rows of the leading column's
 bound reach; reading such a key whole would read it unsplit. A key a column of which takes no
 class whose operators a statement can name is read whole, by no ordering, as `whole`, unread in
-any order and never checkpointed.
+any order and never checkpointed, and so is a key ordered by a collation inside its type (below).
 
 **What a statement splices, and what it never does.** A read's statements, and a plan's, hold the
 catalog's identifiers, each quoted: the schema, the table, the columns and an operator's schema.
@@ -217,6 +217,20 @@ reach a statement as the setting, or as parameters.
 **A table keyed by an array is read whole**, as a table with no key is: its key's text would be
 bound as an element of an array of the column's type, and an array of arrays is one array of more
 dimensions, whose elements are no arrays.
+
+**A key ordered by a collation inside its type is read whole**, by no ordering, as `whole`: a
+range over `text`, a composite holding a `text`, a domain over either, an array of either and a
+multirange over such a range. Postgres orders a range by its subtype's collation,
+`pg_range.rngcollation`, and a composite by each attribute's own `attcollation`, while the
+column's `attcollation`, which the tag holds, is none for either. So a state carried to a database
+whose default collation orders otherwise would keep its ids, and its bounds and resumed keys would
+cut the rows elsewhere. Discovery walks each column's type, through domains' bases, arrays'
+elements, ranges' subtypes, multiranges' ranges and composites' attributes, and a type below a
+range, a multirange or a composite that is collatable, its `typcollation` not 0, makes the column
+ordered by a collation inside its type. A domain over `text`, and an array of `text`, take the
+column's own collation, which the tag holds, and are ordered; so is a range or a composite that
+holds no collatable type, as `int4range` or one of two `integer`s. A cursor of such a type is
+refused (ADR 0011).
 
 **Each range is read as a whole table is read.** Its read is one `REPEATABLE READ` transaction
 that locks the table and refuses it where `check` would, before any row. A plan locks and checks
@@ -270,3 +284,6 @@ it too. Its rows are as of its own snapshot, not one the table's ranges share.
   such tables at once before the engine's 16,384 partitions refuse its plan, `plan_invalid`.
 - A table that `ANALYZE` never reached, or a partitioned table none of whose leaves it reached,
   is read whole, by one connection, in its key's order, however large it is.
+- A table keyed by a range over `text`, a composite holding a `text`, or another type ordered by a
+  collation inside it, is read whole, by one connection, in no order and with no checkpoint, so a
+  read cut short reads it again from its start.

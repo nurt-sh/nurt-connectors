@@ -99,7 +99,11 @@ strategies 1 (`<`), 3 (`=`), 4 (`>=`) and 5 (`>`), each one's schema and name fr
 never "the operator named `>` in the schema the class is in". A read past a value compares by the
 strategy 5 operator, `OPERATOR("x".>)`. A cursor whose type takes no class whose operators a
 statement can name, as one of no default btree ordering, is refused as the source connects,
-`cursor_unordered`.
+`cursor_unordered`. So is a cursor ordered by a collation inside its type, as a range over `text`,
+a composite holding a `text`, a domain over either, an array of either and a multirange over such
+a range are: the tag of its partition's id holds the column's own collation, which is none for
+such a type, never the collation inside it, so a value carried to a database whose collations
+order otherwise would be read past in the other order (ADR 0010).
 
 **What a statement splices, and what it never does.** A read's statements hold the catalog's
 identifiers, each quoted: the schema, the table and the columns, and an operator's schema. They
