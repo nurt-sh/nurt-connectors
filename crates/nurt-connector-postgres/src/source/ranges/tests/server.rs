@@ -16,6 +16,7 @@ use tokio_postgres::{Client, IsolationLevel};
 
 use super::super::{rank, split};
 use crate::connect::Dialer;
+use crate::source::catalog::ordering::orderings;
 use crate::source::catalog::tests::server::config;
 use crate::source::catalog::{Table, begin, discover};
 use crate::source::cursor::Position;
@@ -118,7 +119,20 @@ async fn keys(
 /// Each relation of the round trip, the statements that make it as the superuser, and the
 /// columns of the key it is read by: its primary key, or for a view and a materialized view,
 /// which have none, a column a test reads it by.
-const TYPED: [(&str, &str, &[&str]); 27] = [
+const TYPED: [(&str, &str, &[&str]); 29] = [
+    (
+        "k_citext",
+        "CREATE EXTENSION IF NOT EXISTS citext; \
+         CREATE TABLE k_citext (k citext COLLATE \"C\" PRIMARY KEY); \
+         INSERT INTO k_citext VALUES ('a'), ('B'), ('c'), ('D')",
+        &["k"],
+    ),
+    (
+        "k_mixed",
+        "CREATE TABLE k_mixed (a bigint, b citext COLLATE \"C\", PRIMARY KEY (a, b)); \
+         INSERT INTO k_mixed VALUES (1, 'a'), (1, 'B'), (1, 'c'), (2, 'a'), (2, 'B')",
+        &["a", "b"],
+    ),
     (
         "k_bigint",
         "CREATE TABLE k_bigint (k bigint PRIMARY KEY); INSERT INTO k_bigint VALUES \
@@ -302,8 +316,11 @@ const TYPED: [(&str, &str, &[&str]); 27] = [
 /// database's default, and the text of each row's key in the key's order: `C`, which orders by
 /// bytes, and a nondeterministic ICU collation, which orders the numbers in text by their values
 /// and is blind to case.
-const COLLATED: [(&str, &[&str]); 2] =
-    [("k_c", &["B", "a", "b"]), ("k_loose", &["a9", "a10", "B2"])];
+const COLLATED: [(&str, &[&str]); 3] = [
+    ("k_c", &["B", "a", "b"]),
+    ("k_loose", &["a9", "a10", "B2"]),
+    ("k_citext", &["a", "B", "c", "D"]),
+];
 
 /// The relations of [`TYPED`] that hold a column of a domain, whose bounds a read populates over a
 /// row of their own: every other's it populates over a null.
@@ -317,6 +334,34 @@ fn bases(table: &Table) -> Vec<Base> {
     } else {
         vec![Base::Null, Base::Row]
     }
+}
+
+/// `table` read as if keyed by its columns `key`, a view's among them, each compared by its
+/// type's ordering as discovery finds a key's, in `client`.
+async fn keyed(client: &mut Client, mut table: Table, key: &[&str]) -> Table {
+    table.key = key
+        .iter()
+        .map(|column| {
+            table
+                .columns
+                .iter()
+                .position(|(found, _)| found.name == *column)
+                .expect("a key column")
+        })
+        .collect();
+    let asked: Vec<(u32, String)> = table
+        .key
+        .iter()
+        .map(|&index| (table.oid, table.columns[index].0.name.clone()))
+        .collect();
+    let tx = client.transaction().await.expect("a transaction");
+    let orderings = orderings(&tx, &asked).await.expect("the orderings");
+    drop(tx);
+    table.compared = asked
+        .iter()
+        .map(|column| orderings[column].clone())
+        .collect();
+    table
 }
 
 /// The bounds a read sets are read back by each key's type exactly, as the statement a read
@@ -363,17 +408,7 @@ async fn bounds_round_trip_by_every_key_type_on_every_kind_of_relation() {
     let found = tables(&database).await;
     let mut client = session(&database).await;
     for (name, _, key) in TYPED {
-        let mut table = texted(&found, name);
-        table.key = key
-            .iter()
-            .map(|column| {
-                table
-                    .columns
-                    .iter()
-                    .position(|(found, _)| found.name == *column)
-                    .expect("a key column")
-            })
-            .collect();
+        let table = keyed(&mut client, texted(&found, name), key).await;
         let over = bases(&table);
         assert_eq!(over == [Base::Row], DOMAINED.contains(&name), "{name}");
         for base in over {

@@ -4,6 +4,7 @@ use nurt_connector::{ColumnPath, ConnectorErrorKind, ReadMode, ReadStream, Strea
 
 use super::QueriedTable;
 use crate::source::PostgresSource;
+use crate::source::catalog::ordering::Ordering;
 use crate::source::catalog::{CursorColumn, Table, TableKind};
 use crate::types::{CatalogColumn, Tree, reading};
 
@@ -31,11 +32,12 @@ fn table(names: &[&str], key: Vec<usize>, cursor: Option<usize>) -> Table {
         oid: 1,
         stream: StreamName::with_namespace("public", "t").unwrap(),
         kind: TableKind::Table,
+        compared: key.iter().map(|_| Ordering::of("pg_catalog")).collect(),
         columns,
         key,
         cursor: cursor.map(|column| CursorColumn {
             column,
-            schema: "pg_catalog".to_owned(),
+            ordering: Ordering::of("pg_catalog"),
         }),
     }
 }

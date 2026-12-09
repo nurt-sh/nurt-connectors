@@ -712,3 +712,93 @@ async fn a_plan_of_a_table_changed_since_connect_is_refused() {
     assert_eq!(error.code(), Some("stream_changed"), "{error}");
     named_once(&error, "public", "t");
 }
+
+/// A key of an extension's type, `citext`, under a collation that orders its text apart from its
+/// values, `C`, is read in its own order and resumed from each checkpoint, alone and as the second
+/// column of a key.
+///
+/// Its bounds compare by its own operators, which order its rows: a bare `>` in the source's
+/// sessions, whose `search_path` is `pg_catalog` alone, would compare it as `text`, by bytes, and
+/// pass over `B` past `a`.
+#[tokio::test]
+async fn a_citext_key_is_read_and_resumed_in_its_own_order() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database
+        .execute("CREATE EXTENSION IF NOT EXISTS citext")
+        .await;
+    given(
+        &database,
+        "CREATE TABLE t (k citext COLLATE \"C\" PRIMARY KEY, n bigint NOT NULL); \
+         INSERT INTO t VALUES ('a', 1), ('B', 2), ('c', 3), ('D', 4), ('e', 5); \
+         CREATE TABLE pair (a integer, b citext COLLATE \"C\", n bigint NOT NULL, \
+             PRIMARY KEY (a, b)); \
+         INSERT INTO pair VALUES (1, 'a', 1), (1, 'B', 2), (1, 'c', 3), (2, 'a', 4), \
+             (2, 'B', 5)",
+        &["t", "pair"],
+    )
+    .await;
+    let source = connected(&database, json!({"batch_rows": 1})).await;
+    for name in ["t", "pair"] {
+        let whole = Sent::of(read(&*source, request(name, "whole", None)).await);
+        assert_eq!(whole.numbers(), [1, 2, 3, 4, 5], "{name}");
+        assert_eq!(whole.checkpoints.len(), 4, "{name}");
+        resumed(&*source, name, "whole", &whole).await;
+    }
+}
+
+/// A `citext` key under `C`, lower case in its first half and upper case in its second, is split
+/// into ranges whose reads hold every row once, and so is a key of an `integer` and a `citext`.
+///
+/// Postgres ranks a split's bounds by the key's own type, and each range's read bounds the key by
+/// its own operators; a range of the second key, resumed from each of its checkpoints, reads the
+/// rest of it.
+#[tokio::test]
+async fn a_citext_key_splits_into_ranges_that_hold_every_row_once() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database
+        .execute("CREATE EXTENSION IF NOT EXISTS citext")
+        .await;
+    given(
+        &database,
+        "CREATE TABLE t (k citext COLLATE \"C\" PRIMARY KEY, n bigint NOT NULL, pad text) \
+             WITH (autovacuum_enabled = false); \
+         INSERT INTO t SELECT CASE WHEN i <= 150000 THEN 'x' ELSE 'X' END \
+             || pg_catalog.lpad(i::text, 7, '0'), i, repeat('p', 250) \
+             FROM generate_series(1, 300000) AS i; \
+         CREATE TABLE pair (a integer, b citext COLLATE \"C\", n bigint NOT NULL, pad text, \
+             PRIMARY KEY (a, b)) WITH (autovacuum_enabled = false); \
+         INSERT INTO pair SELECT i / 2, CASE WHEN i % 2 = 0 THEN 'B' ELSE 'a' END, i, \
+             repeat('p', 250) FROM generate_series(1, 300000) AS i; \
+         ANALYZE t, pair",
+        &["t", "pair"],
+    )
+    .await;
+    let source = connected(&database, json!({"batch_rows": 100_000})).await;
+    for name in ["t", "pair"] {
+        let ids = planned(&*source, name, &StreamState::default()).await;
+        assert!(ids.len() >= 2, "{name}: {ids:?}");
+        let mut every: Vec<i64> = read_all(&*source, name, &ids)
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
+        every.sort_unstable();
+        assert!(
+            every.iter().copied().eq(1..=300_000),
+            "{name}: each row once"
+        );
+    }
+    let resumable = connected(&database, json!({"batch_rows": 3})).await;
+    let small = range(Some("10"), Some("20"));
+    let sent = Sent::of(read(&*resumable, request("pair", &small, None)).await);
+    // From the key (10, 'a'), the row 21, to (19, 'B'), the row 38: `a` sorts before `B`.
+    let order: Vec<i64> = (10..20).flat_map(|a| [2 * a + 1, 2 * a]).collect();
+    assert_eq!(sent.numbers(), order);
+    resumed(&*resumable, "pair", &small, &sent).await;
+}

@@ -17,11 +17,11 @@
 //! where a column of the table is of a domain as the read finds it, by each type's input
 //! function, and a `jsonb`'s by a cast of its text.
 //!
-//! A cursor column's values are compared by the operators of its type's default btree ordering,
-//! named with their schema, `OPERATOR("s".>)`: a bare operator is found through the session's
-//! `search_path`, `pg_catalog` alone, where Postgres takes a type of an extension, as `citext`,
-//! by an operator of the type it casts to, which tells apart values the type holds equal. Every
-//! column a statement orders or compares by is named with its relation.
+//! A key's values and a cursor column's are compared by the operators of their type's default
+//! btree ordering, named with their schema, `OPERATOR("s".>)`: a bare operator is found through
+//! the session's `search_path`, `pg_catalog` alone, where Postgres takes a type of an extension, as
+//! `citext`, by an operator of the type it casts to, which tells apart values the type holds equal.
+//! Every column a statement orders or compares by is named with its relation.
 
 mod parameters;
 #[cfg(test)]
@@ -31,6 +31,7 @@ use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::{ConnectorError, Exclusion, Result, text};
 use serde_json::{Map, Value};
 
+use super::catalog::ordering::{Operator, Ordering};
 use super::catalog::{self, CursorColumn, Table, TableKind};
 use super::cursor::Position;
 use super::part::Part;
@@ -107,66 +108,135 @@ pub(crate) struct ByCursor {
     pub rank: usize,
 }
 
+/// What the columns of a bound are to its values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Compared {
+    /// Greater than or equal: a range's low bound.
+    AtLeast,
+    /// Less: a range's high bound.
+    Less,
+    /// Greater, as a row: past the key, or the cursor value, a read resumes from.
+    Greater,
+}
+
 /// A bound a read holds its rows to: of some of the key's columns, or of the cursor column, by
 /// their texts.
 struct Bound<'a> {
     /// Its name in the bounds' JSON object.
     name: &'static str,
-    /// What the columns are to it, in the row comparison it is.
-    operator: String,
-    /// Each column it bounds, an index of the table's columns, and its text.
-    columns: Vec<(usize, &'a str)>,
+    /// What the columns are to its values.
+    compared: Compared,
+    /// Each column it bounds, an index of the table's columns, how Postgres compares its values,
+    /// and its text.
+    columns: Vec<(usize, &'a Ordering, &'a str)>,
 }
 
 /// The bounds a read of `part` of `table` from `from` holds its rows to: from its range's low
 /// bound, before its high one, and past the key, or the cursor value, it resumes from.
-fn bounds<'a>(table: &Table, part: &'a Part, from: &'a Position) -> Vec<Bound<'a>> {
+///
+/// A key bounds only a table read by its key, as [`Table::ranged`] says, whose key's operators a
+/// statement can name: any other table is read whole, from its start, as
+/// [`Position::starts`] holds it.
+fn bounds<'a>(table: &'a Table, part: &'a Part, from: &'a Position) -> Vec<Bound<'a>> {
     let mut bounds = Vec::new();
-    if let (Part::Range(range), Some(&lead)) = (part, table.key.first()) {
-        let ends = [("low", ">=", &range.low), ("high", "<", &range.high)];
-        for (name, operator, end) in ends {
+    let lead = table.key.first().zip(table.compared.first());
+    if let (Part::Range(range), Some((&lead, ordering))) = (part, lead) {
+        let ends = [
+            ("low", Compared::AtLeast, &range.low),
+            ("high", Compared::Less, &range.high),
+        ];
+        for (name, compared, end) in ends {
             if let Some(end) = end {
                 bounds.push(Bound {
                     name,
-                    operator: operator.to_owned(),
-                    columns: vec![(lead, end.as_str())],
+                    compared,
+                    columns: vec![(lead, ordering, end.as_str())],
                 });
             }
         }
     }
     match (from, by_cursor(table, part)) {
-        (Position::Key(key), _) => {
+        (Position::Key(key), _) if table.ranged() => {
             let columns = table
                 .key
                 .iter()
                 .copied()
-                .zip(key.iter().map(String::as_str));
+                .zip(&table.compared)
+                .zip(key.iter().map(String::as_str))
+                .map(|((index, ordering), text)| (index, ordering, text));
             bounds.push(Bound {
                 name: "from",
-                operator: ">".to_owned(),
+                compared: Compared::Greater,
                 columns: columns.collect(),
             });
         }
         (Position::Value(value), Some(cursor)) => bounds.push(Bound {
             name: "from",
-            operator: compared(cursor, ">"),
-            columns: vec![(cursor.column, value.as_str())],
+            compared: Compared::Greater,
+            columns: vec![(cursor.column, &cursor.ordering, value.as_str())],
         }),
-        (Position::Start | Position::Value(_), _) => {}
+        (Position::Start | Position::Key(_) | Position::Value(_), _) => {}
     }
     bounds
+}
+
+/// The condition that holds `keys`, columns each named with its relation and compared by its
+/// ordering of `orderings`, to `values`, theirs as a statement reads them, as `compared` says.
+///
+/// A row past a key or a value is compared as a row, `(k1, k2) OPERATOR(s.>) (v1, v2)`, where
+/// every column's `>` is one operator of one schema and name, which a key's index takes as one
+/// condition; otherwise column by column, its leading column's bound first, which the index
+/// takes, `k1 >= v1 AND (k1 > v1 OR (k1 = v1 AND k2 > v2))`, each operator the column's own.
+fn condition(
+    compared: Compared,
+    keys: &[String],
+    orderings: &[&Ordering],
+    values: &[String],
+) -> String {
+    let value = |place: usize| format!("(SELECT {} FROM \"nurt_bounds\")", values[place]);
+    let single = |operator: &Operator| format!("({}) {} {}", keys[0], operator.sql(), value(0));
+    match compared {
+        Compared::AtLeast => single(&orderings[0].at_least),
+        Compared::Less => single(&orderings[0].less),
+        Compared::Greater if orderings.iter().all(|o| o.greater == orderings[0].greater) => {
+            format!(
+                "({}) {} (SELECT {} FROM \"nurt_bounds\")",
+                keys.join(", "),
+                orderings[0].greater.sql(),
+                values.join(", ")
+            )
+        }
+        Compared::Greater => {
+            let last = keys.len() - 1;
+            let mut tail = format!(
+                "{} {} {}",
+                keys[last],
+                orderings[last].greater.sql(),
+                value(last)
+            );
+            for place in (0..last).rev() {
+                tail = format!(
+                    "{key} {greater} {value} OR ({key} {equal} {value} AND ({tail}))",
+                    key = keys[place],
+                    greater = orderings[place].greater.sql(),
+                    equal = orderings[place].equal.sql(),
+                    value = value(place),
+                );
+            }
+            format!(
+                "{} {} {} AND ({tail})",
+                keys[0],
+                orderings[0].at_least.sql(),
+                value(0)
+            )
+        }
+    }
 }
 
 /// The cursor column a read of `part` of `table` reads by: the table's, where `part` is the
 /// partition such a table is read in, its only one.
 fn by_cursor<'a>(table: &'a Table, part: &Part) -> Option<&'a CursorColumn> {
     table.cursor.as_ref().filter(|_| *part == Part::Cursor)
-}
-
-/// The operator `symbol`, `>`, of the default btree ordering of `cursor`'s type, named with its
-/// schema, which the catalog gave `cursor`.
-fn compared(cursor: &CursorColumn, symbol: &str) -> String {
-    format!("OPERATOR({}.{symbol})", connect::quoted(&cursor.schema))
 }
 
 /// The column `index` of `table`, named with its relation, `"s"."t"."c"`.
@@ -199,9 +269,9 @@ pub(crate) fn key_kept(table: &Table, excluded: &Exclusion) -> Result<()> {
 /// which keeps the key, as [`key_kept`] holds it, and with its bounds populated over `base`.
 ///
 /// A table read by its key is read in its key's order, and one read by its cursor column in that
-/// column's order and then its key's, each row with the rank of its value. Each
-/// bound is the row comparison of the columns it bounds with their values, which the `COPY` reads
-/// from the bounds once, each by its column's type.
+/// column's order and then its key's, each row with the rank of its value. Each bound compares
+/// the columns it bounds with their values, which the `COPY` reads from the bounds once, each by
+/// its column's type, by the operators of each column's ordering, as [`condition`] writes it.
 pub(crate) fn query(
     table: &Table,
     part: &Part,
@@ -384,26 +454,23 @@ fn bounded(table: &Table, bounds: &[Bound<'_>], from_table: &str, base: Base) ->
             "pg_catalog.json_populate_record({over}, {SETTING} -> '{name}' -> 'row') AS \"{name}\""
         ));
         let mut keys = Vec::with_capacity(bound.columns.len());
+        let mut orderings = Vec::with_capacity(bound.columns.len());
         let mut fields = Vec::with_capacity(bound.columns.len());
         let mut row = Map::new();
         let mut texts = Vec::with_capacity(bound.columns.len());
-        for (place, &(index, value)) in bound.columns.iter().enumerate() {
+        for (place, &(index, ordering, value)) in bound.columns.iter().enumerate() {
             let column = &table.columns[index].0;
             keys.push(qualified(table, index));
+            orderings.push(ordering);
             fields.push(field(column, name, place));
             if !cast(column) {
                 row.insert(column.name.clone(), Value::from(value));
             }
             texts.push(Value::from(value));
         }
-        let fields = fields.join(", ");
-        conditions.push(format!(
-            "({}) {} (SELECT {fields} FROM \"nurt_bounds\")",
-            keys.join(", "),
-            bound.operator,
-        ));
+        conditions.push(condition(bound.compared, &keys, &orderings, &fields));
         if name == "from" {
-            past = Some(fields);
+            past = Some(fields.join(", "));
         }
         let mut entry = Map::new();
         entry.insert("row".to_owned(), Value::Object(row));

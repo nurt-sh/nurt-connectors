@@ -12,6 +12,7 @@ use nurt_connector::limits::MAX_CATALOG_STREAMS;
 use nurt_connector::{ConnectorError, ConnectorErrorKind, LogicalType, StreamName};
 use serde_json::{Value, json};
 
+use super::super::ordering::Ordering;
 use super::super::{STREAM_CHANGED, Table, TableKind, begin, discover, ordered};
 use crate::PostgresSourceConfig;
 use crate::connect::tests::server::connected;
@@ -465,7 +466,10 @@ async fn a_tables_entry_finds_its_table() {
     assert_eq!(dotted.cursor, None);
     let t = found(&tables, "t");
     let cursor = t.cursor.as_ref().expect("a cursor");
-    assert_eq!((cursor.column, cursor.schema.as_str()), (1, "pg_catalog"));
+    assert_eq!(
+        (cursor.column, cursor.ordering.greater.schema.as_str()),
+        (1, "pg_catalog")
+    );
     assert_eq!(t.columns[1].1.field.logical_type(), &LogicalType::Int32);
     assert_eq!(t.columns[2].1.field.logical_type(), &LogicalType::Utf8);
     assert_eq!(found(&tables, "T").cursor, None);
@@ -610,16 +614,28 @@ fn ordered_type(name: &str, operators: [&str; 5]) -> String {
     made
 }
 
-/// A cursor's values are compared by the operators of its type's default btree ordering, of the
-/// schema discovery finds them in.
+/// The operators of `ordering`, by strategy, `<`, `=`, `>=` and `>`, each `schema.name`.
+fn operators(ordering: &Ordering) -> String {
+    [
+        &ordering.less,
+        &ordering.equal,
+        &ordering.at_least,
+        &ordering.greater,
+    ]
+    .map(|operator| format!("{}.{}", operator.schema, operator.name))
+    .join(" ")
+}
+
+/// A cursor's values, and a key's, are compared by the operators of their type's default btree
+/// ordering, by strategy, each with its schema and its name as the catalog holds them.
 ///
 /// They are an extension's for `citext` and a domain over it, and `pg_catalog`'s for a built-in
 /// type, a domain over one, and a type Postgres orders by an operator class of another type, as an
-/// enum, `varchar` and an array. A type whose ordering compares by operators not named `=` and
-/// `>`, which a read would have to name, is refused as unordered: one of no such name, one whose
-/// `=` is but whose `>` is not, and one whose `=` and `>` are of two schemas.
+/// enum, `varchar` (by `text`'s) and an array. A type whose ordering's operators bear other names,
+/// or are of two schemas, is compared by them as they are, never by an operator named `>` of the
+/// schema its class is in.
 #[tokio::test]
-async fn a_cursor_s_operators_are_found_with_their_schema() {
+async fn a_column_s_operators_are_found_by_strategy() {
     let Some((_, database)) = database().await else {
         return;
     };
@@ -636,37 +652,41 @@ async fn a_cursor_s_operators_are_found_with_their_schema() {
              CREATE TABLE t (k integer PRIMARY KEY, c citext NOT NULL, f folded NOT NULL, \
                  m moment NOT NULL, e mood NOT NULL, v varchar(20) NOT NULL, \
                  a integer[] NOT NULL, o odd NOT NULL, h half NOT NULL, s split NOT NULL); \
-             GRANT SELECT ON t TO \"{}\"",
+             CREATE TABLE keyed (a odd, b citext, PRIMARY KEY (a, b)); \
+             GRANT SELECT ON t, keyed TO \"{}\"",
             database.user
         ))
         .await;
     let cursor = |column: &str| json!({"tables": {"public": {"t": {"cursor": column}}}});
-    for (column, schema) in [
-        ("c", "public"),
-        ("f", "public"),
-        ("k", "pg_catalog"),
-        ("m", "pg_catalog"),
-        ("e", "pg_catalog"),
-        ("v", "pg_catalog"),
-        ("a", "pg_catalog"),
+    for (column, expected) in [
+        ("c", "public.< public.= public.>= public.>"),
+        ("f", "public.< public.= public.>= public.>"),
+        ("k", "pg_catalog.< pg_catalog.= pg_catalog.>= pg_catalog.>"),
+        ("m", "pg_catalog.< pg_catalog.= pg_catalog.>= pg_catalog.>"),
+        ("e", "pg_catalog.< pg_catalog.= pg_catalog.>= pg_catalog.>"),
+        ("v", "pg_catalog.< pg_catalog.= pg_catalog.>= pg_catalog.>"),
+        ("a", "pg_catalog.< pg_catalog.= pg_catalog.>= pg_catalog.>"),
+        ("o", "public.~<~ public.~=~ public.~>=~ public.~>~"),
+        ("h", "public.< public.= public.>= public.~>~"),
+        ("s", "public.< public.= public.>= other.>"),
     ] {
         let tables = discovered(&database, cursor(column))
             .await
             .unwrap_or_else(|error| panic!("{column} orders: {error}"));
-        let found = tables[0].cursor.as_ref().expect("a cursor");
-        assert_eq!(found.schema, schema, "{column}");
+        let found = found(&tables, "t").cursor.as_ref().expect("a cursor");
+        assert_eq!(operators(&found.ordering), expected, "{column}");
     }
-    for column in ["o", "h", "s"] {
-        refused(
-            discovered(&database, cursor(column)).await,
-            "cursor_unordered",
-            &[
-                &format!("\"{column}\""),
-                "\"public\".\"t\"",
-                "other than = and >",
-            ],
-        );
-    }
+    let tables = discovered(&database, json!({})).await.expect("discovery");
+    let keyed = found(&tables, "keyed");
+    let compared: Vec<String> = keyed.compared.iter().map(operators).collect();
+    assert_eq!(
+        compared,
+        [
+            "public.~<~ public.~=~ public.~>=~ public.~>~",
+            "public.< public.= public.>= public.>"
+        ]
+    );
+    assert!(keyed.ranged());
 }
 
 /// A table `schema`.`name` of one column, `column`, an `integer` that holds no nulls, as discovery
@@ -690,6 +710,7 @@ fn probed(schema: &str, name: &str, column: &str) -> Table {
         kind: TableKind::Table,
         columns: vec![(column, read)],
         key: Vec::new(),
+        compared: Vec::new(),
         cursor: None,
     }
 }

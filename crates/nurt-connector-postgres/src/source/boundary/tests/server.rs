@@ -235,7 +235,13 @@ async fn a_read_by_a_cursor_marks_each_value_s_last_row_and_resumes_past_it() {
     let mut client = session(&database).await;
     for (name, _, null, runs) in CURSORED {
         let table = texted(&found, name);
-        let schema = &table.cursor.as_ref().expect("a cursor").schema;
+        let schema = &table
+            .cursor
+            .as_ref()
+            .expect("a cursor")
+            .ordering
+            .greater
+            .schema;
         let ordered_by = if EXTENDED.contains(&name) {
             "public"
         } else {

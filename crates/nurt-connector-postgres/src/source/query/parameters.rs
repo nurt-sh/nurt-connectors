@@ -52,7 +52,7 @@ pub(crate) fn array(texts: &[&str]) -> String {
 /// The statement that answers whether a read of `part` of `table` may resume past the key whose
 /// texts are `$1` to `$n`, the key's columns', each the text of an array of it alone: true where
 /// the key's leading column lies in the range, from the low bound that follows them to the high
-/// one that follows it, as the range has them.
+/// one that follows it, as the range has them, compared by the operators of the column's ordering.
 ///
 /// Each text is read by its column's type, which refuses one it does not read.
 pub(crate) fn within(table: &Table, part: &Part) -> String {
@@ -64,12 +64,21 @@ pub(crate) fn within(table: &Table, part: &Part) -> String {
         .map(|(place, &column)| element(column, place + 1))
         .collect();
     let mut conditions = vec![format!("pg_catalog.num_nulls({}) = 0", keys.join(", "))];
-    if let (Part::Range(range), Some(&lead)) = (part, table.key.first()) {
+    let lead = table.key.first().zip(table.compared.first());
+    if let (Part::Range(range), Some((&lead, ordering))) = (part, lead) {
         let mut next = keys.len();
-        for (end, operator) in [(&range.low, ">="), (&range.high, "<")] {
+        for (end, operator) in [
+            (&range.low, &ordering.at_least),
+            (&range.high, &ordering.less),
+        ] {
             if end.is_some() {
                 next += 1;
-                conditions.push(format!("{} {operator} {}", keys[0], element(lead, next)));
+                conditions.push(format!(
+                    "{} {} {}",
+                    keys[0],
+                    operator.sql(),
+                    element(lead, next)
+                ));
             }
         }
     }

@@ -4,6 +4,7 @@
 use nurt_connector::{ConnectorErrorKind, Partition, PartitionId, StreamName};
 
 use super::{BOUND_BYTES, CURSOR, ID_BYTES, PARTITION_INVALID, Part, Range, cursor};
+use crate::source::catalog::ordering::Ordering;
 use crate::source::catalog::{CursorColumn, Table, TableKind};
 use crate::types::{CatalogColumn, Tree, reading};
 
@@ -43,11 +44,12 @@ fn table(key: Vec<usize>, cursor: Option<usize>) -> Table {
         oid: 1,
         stream: StreamName::with_namespace("public", "t").unwrap(),
         kind: TableKind::Table,
+        compared: key.iter().map(|_| Ordering::of("pg_catalog")).collect(),
         columns,
         key,
         cursor: cursor.map(|column| CursorColumn {
             column,
-            schema: "pg_catalog".to_owned(),
+            ordering: Ordering::of("pg_catalog"),
         }),
     }
 }
@@ -151,12 +153,15 @@ fn a_partition_s_id_alone_decides_its_part() {
         "the table \"public\".\"t\" has no partition \"r:1:2:3\": it is read whole, as the \
          partition \"whole\", or by ranges of its key"
     );
-    // A table with no key, or keyed by an array, is read whole alone, and has no `cursor`.
+    // A table with no key, keyed by an array, or keyed by a column whose operators cannot be
+    // named, is read whole alone, and has no `cursor`.
     let keyless = table(Vec::new(), None);
     let mut arrayed = table(vec![0], None);
     arrayed.columns[0].0.array = true;
+    let mut unnamed = table(vec![0], None);
+    unnamed.compared.clear();
     let cursor = Partition::new(PartitionId::parse(CURSOR).unwrap());
-    for table in [keyless, arrayed] {
+    for table in [keyless, arrayed, unnamed] {
         for partition in [&ranged, &cursor] {
             let error = Part::of(&table, partition).unwrap_err();
             assert_eq!(error.code(), Some(PARTITION_INVALID), "{error}");

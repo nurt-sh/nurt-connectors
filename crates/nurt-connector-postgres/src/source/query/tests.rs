@@ -6,6 +6,7 @@ use nurt_connector::{ConnectorError, ConnectorErrorKind, Exclusion, StreamName};
 
 use super::{Base, ByCursor, array, key_kept, lock, query, refusing_values, typed, within};
 use crate::connect::VALUE_REFUSED;
+use crate::source::catalog::ordering::Ordering;
 use crate::source::catalog::{CursorColumn, Table, TableKind};
 use crate::source::cursor::Position;
 use crate::source::part::{Part, Range};
@@ -48,6 +49,7 @@ fn table(
         kind,
         columns,
         key: Vec::new(),
+        compared: Vec::new(),
         cursor: None,
     }
 }
@@ -66,6 +68,7 @@ fn keyed() -> Table {
         &[],
     );
     keyed.key = vec![0];
+    keyed.compared = vec![Ordering::of("pg_catalog")];
     keyed
 }
 
@@ -163,7 +166,7 @@ fn a_keyed_table_selects_its_key_as_text_first_in_its_order() {
 fn cursor(index: usize, schema: &str) -> CursorColumn {
     CursorColumn {
         column: index,
-        schema: schema.to_owned(),
+        ordering: Ordering::of(schema),
     }
 }
 
@@ -182,6 +185,7 @@ fn cursored() -> Table {
         &[],
     );
     table.key = vec![1, 0];
+    table.compared = vec![Ordering::of("pg_catalog"); 2];
     table.cursor = Some(cursor(2, "ext"));
     table
 }
@@ -334,6 +338,70 @@ fn a_read_by_a_nullable_cursor_asks_for_a_null_in_the_whole_table() {
         Base::Null,
     );
     assert_eq!(keyed.nulls, None, "a read by no cursor column");
+}
+
+/// A key of columns whose operators are of other schemas, or bear other names, is compared past a
+/// key column by column, each by its own operators, its leading column's bound first, which the
+/// key's index takes; one whose every column compares by one operator is compared as a row.
+#[test]
+fn a_key_of_columns_of_two_orderings_is_compared_column_by_column() {
+    let mut mixed = table(
+        "public",
+        "m",
+        TableKind::Table,
+        vec![column("a", "integer", true), column("b", "citext", true)],
+        &[],
+    );
+    mixed.key = vec![0, 1];
+    mixed.compared = vec![Ordering::of("pg_catalog"), Ordering::of("ext")];
+    let from = Position::Key(vec!["1".to_owned(), "x".to_owned()]);
+    let past = query(&mixed, &Part::Whole, &from, &nothing(), Base::Null);
+    let a = "\"public\".\"m\".\"a\"";
+    let b = "\"public\".\"m\".\"b\"";
+    let x = "(SELECT (\"nurt_bounds\".\"from\").\"a\" FROM \"nurt_bounds\")";
+    let y = "(SELECT (\"nurt_bounds\".\"from\").\"b\" FROM \"nurt_bounds\")";
+    assert!(
+        past.sql.contains(&format!(
+            " WHERE {a} OPERATOR(\"pg_catalog\".>=) {x} AND ({a} OPERATOR(\"pg_catalog\".>) {x} OR \
+             ({a} OPERATOR(\"pg_catalog\".=) {x} AND ({b} OPERATOR(\"ext\".>) {y}))) ORDER BY "
+        )),
+        "{}",
+        past.sql
+    );
+    // One schema, one name: a row.
+    mixed.compared = vec![Ordering::of("pg_catalog"); 2];
+    let row = query(&mixed, &Part::Whole, &from, &nothing(), Base::Null);
+    assert!(
+        row.sql.contains(&format!(
+            " WHERE ({a}, {b}) OPERATOR(\"pg_catalog\".>) (SELECT "
+        )),
+        "{}",
+        row.sql
+    );
+}
+
+/// A keyed table whose key's operators no statement can name is read whole, with no bound and in
+/// no order: a key it is given to resume past, which [`Position::starts`] refuses first, bounds
+/// nothing.
+#[test]
+fn a_key_of_no_ordering_a_read_can_name_bounds_nothing() {
+    let mut unnamed = table(
+        "public",
+        "m",
+        TableKind::Table,
+        vec![column("a", "integer", true)],
+        &[],
+    );
+    unnamed.key = vec![0];
+    unnamed.compared = Vec::new();
+    let from = Position::Key(vec!["1".to_owned()]);
+    let past = query(&unnamed, &Part::Whole, &from, &nothing(), Base::Null);
+    assert_eq!(past.bounds, None);
+    assert!(
+        !past.sql.contains(" WHERE ") && !past.sql.contains(" ORDER BY "),
+        "{}",
+        past.sql
+    );
 }
 
 /// A cursor column the stream excludes is still selected as its text, ordered and compared by,
@@ -586,8 +654,9 @@ fn a_range_reads_its_rows_between_its_bounds_by_the_key_s_type() {
         ranged.sql,
         format!(
             "COPY ({}SELECT {}, \"k\", \"v\", \"at\" FROM ONLY \"public\".\"t\" WHERE \
-             (\"public\".\"t\".\"k\") >= (SELECT (\"nurt_bounds\".\"low\").\"k\" FROM \
-             \"nurt_bounds\") AND (\"public\".\"t\".\"k\") < (SELECT \
+             (\"public\".\"t\".\"k\") OPERATOR(\"pg_catalog\".>=) (SELECT \
+             (\"nurt_bounds\".\"low\").\"k\" FROM \"nurt_bounds\") AND (\"public\".\"t\".\"k\") \
+             OPERATOR(\"pg_catalog\".<) (SELECT \
              (\"nurt_bounds\".\"high\").\"k\" FROM \"nurt_bounds\") ORDER BY \
              \"public\".\"t\".\"k\") TO STDOUT (FORMAT binary)",
             with(&["low", "high"], "\"public\".\"t\""),
@@ -625,6 +694,7 @@ fn a_read_past_a_key_reads_the_rows_after_it_as_a_row() {
         &[],
     );
     table.key = vec![1, 0];
+    table.compared = vec![Ordering::of("pg_catalog"); 2];
     let from = Position::Key(vec!["7".to_owned(), "x\"y".to_owned()]);
     let part = Part::Range(range(Some("5"), None));
     let ranged = query(&table, &part, &from, &nothing(), Base::Null);
@@ -632,8 +702,9 @@ fn a_read_past_a_key_reads_the_rows_after_it_as_a_row() {
         ranged.sql,
         format!(
             "COPY ({}SELECT {}, \"a\", \"a\", \"b\", \"v\" FROM \"s\".\"t\" WHERE \
-             (\"s\".\"t\".\"b\") >= (SELECT (\"nurt_bounds\".\"low\").\"b\" FROM \
-             \"nurt_bounds\") AND (\"s\".\"t\".\"b\", \"s\".\"t\".\"a\") > \
+             (\"s\".\"t\".\"b\") OPERATOR(\"pg_catalog\".>=) (SELECT \
+             (\"nurt_bounds\".\"low\").\"b\" FROM \"nurt_bounds\") AND (\"s\".\"t\".\"b\", \
+             \"s\".\"t\".\"a\") OPERATOR(\"pg_catalog\".>) \
              (SELECT (\"nurt_bounds\".\"from\").\"b\", (\"nurt_bounds\".\"from\").\"a\" FROM \
              \"nurt_bounds\") ORDER BY \"s\".\"t\".\"b\", \"s\".\"t\".\"a\") TO STDOUT (FORMAT \
              binary)",
@@ -650,11 +721,9 @@ fn a_read_past_a_key_reads_the_rows_after_it_as_a_row() {
     assert!(!ranged.sql.contains("x\\\"y"), "{}", ranged.sql);
     // The whole table past a key reads every row after it.
     let whole = query(&table, &Part::Whole, &from, &nothing(), Base::Null);
-    assert!(
-        whole
-            .sql
-            .contains(" WHERE (\"s\".\"t\".\"b\", \"s\".\"t\".\"a\") > (SELECT ")
-    );
+    assert!(whole.sql.contains(
+        " WHERE (\"s\".\"t\".\"b\", \"s\".\"t\".\"a\") OPERATOR(\"pg_catalog\".>) (SELECT "
+    ));
     assert!(!whole.sql.contains("'low'"), "{}", whole.sql);
 }
 
@@ -676,6 +745,7 @@ fn bounds_over_a_row_are_over_the_first_row_by_the_key() {
         &[],
     );
     table.key = vec![0, 1];
+    table.compared = vec![Ordering::of("pg_catalog"); 2];
     let from = Position::Key(vec!["7".to_owned(), "x".to_owned()]);
     let query = query(&table, &Part::Whole, &from, &nothing(), Base::Row);
     assert!(
@@ -702,11 +772,12 @@ fn a_jsonb_key_is_read_by_a_cast_of_its_text() {
         &[],
     );
     table.key = vec![0, 1];
+    table.compared = vec![Ordering::of("pg_catalog"); 2];
     let from = Position::Key(vec!["null".to_owned(), "3".to_owned()]);
     let query = query(&table, &Part::Whole, &from, &nothing(), Base::Null);
     assert!(
         query.sql.contains(
-            "(\"public\".\"j\".\"k\", \"public\".\"j\".\"n\") > (SELECT \
+            "(\"public\".\"j\".\"k\", \"public\".\"j\".\"n\") OPERATOR(\"pg_catalog\".>) (SELECT \
              (pg_catalog.current_setting('nurt.bounds')::\
              pg_catalog.json -> 'from' -> 'texts' ->> 0)::pg_catalog.jsonb, \
              (\"nurt_bounds\".\"from\").\"n\" FROM \"nurt_bounds\")"
@@ -749,6 +820,7 @@ fn texts_are_sent_as_the_text_of_an_array() {
 fn a_key_a_read_resumes_past_is_held_to_its_types_and_its_range() {
     let mut table = keyed();
     table.key = vec![0, 1];
+    table.compared = vec![Ordering::of("pg_catalog"); 2];
     let k = |n| format!("({})[1]", typed(&table, 0, n));
     let v = |n| format!("({})[1]", typed(&table, 1, n));
     assert_eq!(
@@ -758,7 +830,8 @@ fn a_key_a_read_resumes_past_is_held_to_its_types_and_its_range() {
     assert_eq!(
         within(&table, &Part::Range(range(Some("1"), Some("9")))),
         format!(
-            "SELECT pg_catalog.num_nulls({}, {}) = 0 AND {} >= {} AND {} < {}",
+            "SELECT pg_catalog.num_nulls({}, {}) = 0 AND {} OPERATOR(\"pg_catalog\".>=) {} AND {} \
+             OPERATOR(\"pg_catalog\".<) {}",
             k(1),
             v(2),
             k(1),
@@ -770,7 +843,7 @@ fn a_key_a_read_resumes_past_is_held_to_its_types_and_its_range() {
     assert_eq!(
         within(&table, &Part::Range(range(None, Some("9")))),
         format!(
-            "SELECT pg_catalog.num_nulls({}, {}) = 0 AND {} < {}",
+            "SELECT pg_catalog.num_nulls({}, {}) = 0 AND {} OPERATOR(\"pg_catalog\".<) {}",
             k(1),
             v(2),
             k(1),

@@ -54,7 +54,8 @@ pub struct PostgresSourceConfig {
 #[serde(deny_unknown_fields)]
 pub struct TableConfig {
     /// The column the table is read incrementally by, in full and past the last value a read
-    /// read: of a type Postgres orders by operators named `=` and `>`.
+    /// read: of a type Postgres orders by a default btree ordering whose operators a statement
+    /// can name.
     ///
     /// The source checks its type as it connects, and a read refuses the table while the column
     /// holds a null, which no read past a value reads.

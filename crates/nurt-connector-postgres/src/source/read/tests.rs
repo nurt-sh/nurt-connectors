@@ -142,6 +142,7 @@ fn relation(kind: TableKind) -> Table {
         kind,
         columns: Vec::new(),
         key: Vec::new(),
+        compared: Vec::new(),
         cursor: None,
     }
 }

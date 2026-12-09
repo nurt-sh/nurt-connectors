@@ -3,6 +3,7 @@
 use nurt_connector::{ConnectorErrorKind, Cursor, StreamName};
 
 use super::{CURSOR_INVALID, Position, outside, unread};
+use crate::source::catalog::ordering::Ordering;
 use crate::source::catalog::{CursorColumn, Table, TableKind};
 use crate::source::part::{Part, Range};
 use crate::types::{CatalogColumn, Tree, reading};
@@ -17,6 +18,7 @@ fn table() -> Table {
         kind: TableKind::Table,
         columns: Vec::new(),
         key: Vec::new(),
+        compared: Vec::new(),
         cursor: None,
     }
 }
@@ -92,6 +94,7 @@ fn ranged() -> Table {
     Table {
         columns: vec![column("a"), column("b")],
         key: vec![1, 0],
+        compared: vec![Ordering::of("pg_catalog"); 2],
         ..table()
     }
 }
@@ -133,13 +136,33 @@ fn a_read_by_the_key_starts_at_the_start_or_past_a_key_of_its_columns() {
     }
 }
 
+/// A keyed table whose key's operators no statement can name is read whole, from its start
+/// alone: a key is no cursor a read of it sends.
+#[test]
+fn a_key_of_no_ordering_a_read_can_name_is_read_from_its_start() {
+    let mut unnamed = ranged();
+    unnamed.compared = Vec::new();
+    Position::Start
+        .starts(&unnamed, &Part::Whole)
+        .expect("the start");
+    let error = Position::Key(vec!["7".to_owned(), "8".to_owned()])
+        .starts(&unnamed, &Part::Whole)
+        .expect_err("no cursor of it");
+    assert_eq!(error.code(), Some(CURSOR_INVALID), "{error}");
+    assert_eq!(
+        error.to_string(),
+        "the table \"public\".\"t\" is read whole, from its start, and a read of it sends no \
+         cursor past a key"
+    );
+}
+
 /// A table read by its cursor column, keyed or not, is read from its start, or past a value of
 /// its cursor column; a key is no cursor a read of it sends, refused naming no value.
 #[test]
 fn a_read_by_the_cursor_starts_at_the_start_or_past_a_value() {
     let cursor = Some(CursorColumn {
         column: 0,
-        schema: "pg_catalog".to_owned(),
+        ordering: Ordering::of("pg_catalog"),
     });
     let keyed = Table {
         cursor: cursor.clone(),

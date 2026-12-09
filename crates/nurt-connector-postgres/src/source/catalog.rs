@@ -8,6 +8,7 @@
 //! entry of the configuration's `tables` must find its table, and each column an entry names must
 //! be one of its table's.
 
+pub(crate) mod ordering;
 mod queries;
 mod relations;
 mod standing;
@@ -26,6 +27,7 @@ use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
 use super::{PostgresSourceConfig, TableConfig};
 use crate::connect::{self, PERMISSION_DENIED, SCHEMA_MISSING};
 use crate::types::{CatalogColumn, Reading, Tree, reading};
+use ordering::Ordering;
 use relations::{LeftOut, Relation};
 pub(crate) use standing::{holds, stands};
 
@@ -74,6 +76,9 @@ pub(crate) struct Table {
     /// The columns of the primary key, in its order, each an index of `columns`; none for a table
     /// with no primary key.
     pub key: Vec<usize>,
+    /// How Postgres compares the values of each column of the key, in the key's order, as
+    /// [`ordering`] finds it; none where it cannot name the operators of one.
+    pub compared: Vec<Ordering>,
     /// The cursor column the configuration names.
     pub cursor: Option<CursorColumn>,
 }
@@ -83,14 +88,9 @@ pub(crate) struct Table {
 pub(crate) struct CursorColumn {
     /// The column, an index of its table's columns.
     pub column: usize,
-    /// The schema of the operators that compare its values, `=` and `>`, of its type's default
-    /// btree ordering, which orders them too: `pg_catalog`, or an extension's, as `citext`'s.
-    ///
-    /// A read names each operator with it: a bare one is found through the session's
-    /// `search_path`, `pg_catalog` alone, where Postgres takes a type of an extension by the
-    /// operator of a type it casts to, as `citext` by `text`'s, which tells apart values the
-    /// type holds equal.
-    pub schema: String,
+    /// The operators of its type's default btree ordering, which also orders its values, as
+    /// [`ordering`] finds them.
+    pub ordering: Ordering,
 }
 
 impl Table {
@@ -106,13 +106,14 @@ impl Table {
     /// Whether a read reads the table by its key: in its key's order, checkpointed at each key it
     /// pushes past, and in ranges of its key's leading column.
     ///
-    /// A table with a primary key is, unless the configuration gives it a cursor column, or a
-    /// column of its key is an array: a key's text is bound as an element of an array of its
-    /// column's type, and an array of arrays is one array of more dimensions, whose elements are
-    /// not arrays.
+    /// A table with a primary key is, unless the configuration gives it a cursor column, a column
+    /// of its key is an array, or the operators that compare a column of its key cannot be named.
+    /// A key's text is bound as an element of an array of its column's type, and an array of
+    /// arrays is one array of more dimensions, whose elements are not arrays.
     pub(crate) fn ranged(&self) -> bool {
         !self.key.is_empty()
             && self.cursor.is_none()
+            && self.compared.len() == self.key.len()
             && self.key.iter().all(|&index| !self.columns[index].0.array)
     }
 }
@@ -145,7 +146,7 @@ pub(crate) async fn begin(
 /// read in `tx`, or a `Config` error naming what of `config` the catalog refuses: a schema that is
 /// missing or not the role's to use, a `tables` entry that finds no table or one discovery leaves
 /// out, saying why, or a column it names that is missing, or a cursor of a type Postgres does not
-/// order by operators named `=` and `>`.
+/// order by operators a statement can name.
 ///
 /// More tables than `most`, the streams a catalog holds, are refused as `limit_exceeded`, with the
 /// limit, named by `schemas`, which narrows them. A relation dropped since `tx`'s snapshot began
@@ -311,11 +312,32 @@ async fn described(
         tables.push(table);
         cursors.push(cursor);
     }
-    for (table, cursor) in tables.iter_mut().zip(cursors) {
-        if let Some(column) = cursor {
-            let schema = ordered(tx, table, column).await?;
-            table.cursor = Some(CursorColumn { column, schema });
+    let mut asked = Vec::new();
+    for (table, cursor) in tables.iter().zip(&cursors) {
+        if let Some(column) = *cursor {
+            ordered(tx, table, column).await?;
         }
+        for index in table.key.iter().chain(cursor) {
+            asked.push((table.oid, table.columns[*index].0.name.clone()));
+        }
+    }
+    let orderings = ordering::orderings(tx, &asked).await?;
+    for (table, cursor) in tables.iter_mut().zip(cursors) {
+        let of = |index: usize| orderings.get(&(table.oid, table.columns[index].0.name.clone()));
+        let compared: Option<Vec<Ordering>> =
+            table.key.iter().map(|&index| of(index).cloned()).collect();
+        let cursor = match cursor {
+            Some(column) => match of(column) {
+                Some(ordering) => Some(CursorColumn {
+                    column,
+                    ordering: ordering.clone(),
+                }),
+                None => return Err(unordered(table, column)),
+            },
+            None => None,
+        };
+        table.compared = compared.unwrap_or_default();
+        table.cursor = cursor;
     }
     Ok(tables)
 }
@@ -369,6 +391,7 @@ fn table(
         kind,
         columns,
         key,
+        compared: Vec::new(),
         cursor: None,
     };
     Ok((table, cursor))
@@ -401,21 +424,18 @@ fn key(attributes: &[Attribute]) -> Vec<usize> {
     key.into_iter().map(|(_, index)| index).collect()
 }
 
-/// The schema of the operators that compare the values of `table`'s cursor, the column at
-/// `cursor`, as [`CursorColumn`] holds it; refused where Postgres cannot order the column: its
-/// type has no default ordering of a btree, as `json`, `xml` and `point` have none, or an array or
-/// a composite of it holds such a type; or where the ordering's operators that compare a value
-/// equal to another and greater than another are not `=` and `>` of one schema, which a read
-/// names.
+/// Refuses the cursor of `table`, the column at `cursor`, where Postgres cannot order it: its type
+/// has no default ordering of a btree, as `json`, `xml` and `point` have none, or an array or a
+/// composite of it holds such a type.
 ///
-/// Postgres says it cannot order the column as it plans a statement that orders by it, before it
-/// reads any row. A table or a column it no longer finds there, as one dropped since the catalog
-/// was read, is `stream_changed`.
+/// Postgres says so as it plans a statement that orders by the column, before it reads any row. A
+/// table or a column it no longer finds there, as one dropped since the catalog was read, is
+/// `stream_changed`.
 ///
 /// The statement runs in a savepoint that `tx` rolls back to, which releases the lock it took of
 /// the table: held to the snapshot's end, it would block an `ALTER TABLE` of the table until
 /// discovery ends.
-async fn ordered(tx: &Transaction<'_>, table: &Table, cursor: usize) -> Result<String> {
+async fn ordered(tx: &Transaction<'_>, table: &Table, cursor: usize) -> Result<()> {
     let column = &table.columns[cursor].0.name;
     let probe = format!(
         "SAVEPOINT nurt_order; SELECT {column} FROM {} ORDER BY {column} LIMIT 0; \
@@ -423,47 +443,28 @@ async fn ordered(tx: &Transaction<'_>, table: &Table, cursor: usize) -> Result<S
         in_sql(&table.schema, &table.name),
         column = connect::quoted(column),
     );
-    let named = named(&table.schema, &table.name);
-    let unordered = |why: &str| {
-        ConnectorError::config(format!(
-            "the cursor {} of {named} is of a type {why}",
-            text::quoted(column, QUOTED_BYTES),
-        ))
-        .with_code(CURSOR_UNORDERED)
+    let Err(error) = tx.batch_execute(&probe).await else {
+        return Ok(());
     };
-    if let Err(error) = tx.batch_execute(&probe).await {
-        return match error.code() {
-            Some(code) if *code == SqlState::UNDEFINED_FUNCTION => Err(unordered(
-                "Postgres does not order: name a column of a type with a default btree ordering",
-            )),
-            Some(code)
-                if *code == SqlState::UNDEFINED_TABLE || *code == SqlState::UNDEFINED_COLUMN =>
-            {
-                Err(vanished(&named))
-            }
-            _ => Err(connect::failed("ordering by the cursor")(error)),
-        };
-    }
-    let rows = tx
-        .query(queries::ORDERING, &[&table.oid, column])
-        .await
-        .map_err(connect::failed("reading the cursor's ordering"))?;
-    let operators: Vec<(i32, String, String)> = rows
-        .iter()
-        .map(|row| (row.get(0), row.get(1), row.get(2)))
-        .collect();
-    match operators.as_slice() {
-        [] => Ok("pg_catalog".to_owned()),
-        [(3, schema, equal), (5, other, greater)]
-            if equal == "=" && greater == ">" && schema == other =>
-        {
-            Ok(schema.clone())
+    match error.code() {
+        Some(code) if *code == SqlState::UNDEFINED_FUNCTION => Err(unordered(table, cursor)),
+        Some(code) if *code == SqlState::UNDEFINED_TABLE || *code == SqlState::UNDEFINED_COLUMN => {
+            Err(vanished(&named(&table.schema, &table.name)))
         }
-        _ => Err(unordered(
-            "whose default btree ordering compares values by operators other than = and > of \
-             one schema, which a read names: name a column of another type",
-        )),
+        _ => Err(connect::failed("ordering by the cursor")(error)),
     }
+}
+
+/// The refusal of the cursor of `table`, the column at `cursor`, whose type Postgres does not
+/// order, or orders by operators a statement cannot name as they stand.
+fn unordered(table: &Table, cursor: usize) -> ConnectorError {
+    ConnectorError::config(format!(
+        "the cursor {} of {} is of a type Postgres does not order by operators a read can name: \
+         name a column of a type with a default btree ordering",
+        text::quoted(&table.columns[cursor].0.name, QUOTED_BYTES),
+        named(&table.schema, &table.name),
+    ))
+    .with_code(CURSOR_UNORDERED)
 }
 
 /// `schema` and `name` as a message names the table: each quoted as the SDK quotes a name.
