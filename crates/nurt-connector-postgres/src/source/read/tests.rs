@@ -1,18 +1,59 @@
 //! What a read's batches hold, from the source's settings and the limits of whoever takes them,
-//! when a read asks which relation its table's name finds, and when its `COPY` says the table is
-//! gone.
+//! when a read asks which relation its table's name finds, when its `COPY` says the table is
+//! gone, and where it checkpoints.
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use nurt_connector::arrow_array::{RecordBatch, RecordBatchOptions};
+use nurt_connector::arrow_array::{
+    ArrayRef, Int64Array, RecordBatch, RecordBatchOptions, StringArray,
+};
 use nurt_connector::arrow_schema::Schema;
-use nurt_connector::{Limits, StreamName};
+use nurt_connector::{Cursor, Limits, StreamName};
 use tokio_postgres::error::SqlState;
 
-use super::{batch_limits, gone, nothing};
+use super::{batch_limits, fits, last_key, lost, nothing};
 use crate::source::catalog::{Table, TableKind};
+use crate::source::cursor::Position;
 use crate::types::BatchLimits;
+
+/// A checkpoint is passed over where its cursor, as the SDK encodes it, passes the cursors whoever
+/// takes the read takes; one of as many bytes goes.
+#[test]
+fn a_checkpoint_goes_where_its_cursor_fits() {
+    let position = Position::Key(vec!["x".repeat(100)]);
+    let bytes = Cursor::encode(1, &position).unwrap().bytes().len();
+    let limit = u64::try_from(bytes).unwrap();
+    assert!(fits(&position, limit));
+    assert!(fits(&position, limit + 1));
+    assert!(!fits(&position, limit - 1));
+}
+
+/// A read stands, after a batch, past the key of its last row, its texts in the key's order.
+#[test]
+fn a_batch_ends_at_the_key_of_its_last_row() {
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(StringArray::from(vec!["1", "2", "3"])),
+        Arc::new(StringArray::from(vec!["a", "b", "c\"d"])),
+        Arc::new(Int64Array::from(vec![1, 2, 3])),
+    ];
+    let batch = RecordBatch::try_from_iter([
+        ("k", Arc::clone(&columns[0])),
+        ("l", Arc::clone(&columns[1])),
+        ("n", Arc::clone(&columns[2])),
+    ])
+    .unwrap();
+    assert_eq!(
+        last_key(&batch, &[0, 1]).unwrap(),
+        Position::Key(vec!["3".to_owned(), "c\"d".to_owned()])
+    );
+    // A key's text read as anything but text, or a batch of no row, is the read's mistake.
+    assert!(last_key(&batch, &[2]).is_err());
+    assert!(last_key(&batch.slice(0, 0), &[0]).is_err());
+    let nulled: ArrayRef = Arc::new(StringArray::from(vec![Some("1"), None]));
+    let nulled = RecordBatch::try_from_iter([("k", nulled)]).unwrap();
+    assert!(last_key(&nulled, &[0]).is_err());
+}
 
 fn rows(rows: u32) -> NonZeroU32 {
     NonZeroU32::new(rows).expect("rows")
@@ -29,7 +70,7 @@ fn a_batch_aims_at_half_a_frame_and_a_row_may_take_a_frame_less_what_it_keeps_be
         BatchLimits {
             rows: 65_536,
             aim: 32 << 20,
-            row_bytes: (64 << 20) - (64 << 10) - 10 * 128,
+            row_bytes: (64 << 20) - (64 << 10) - 10 * 768,
         }
     );
     let small = Limits {
@@ -39,7 +80,7 @@ fn a_batch_aims_at_half_a_frame_and_a_row_may_take_a_frame_less_what_it_keeps_be
     let limits = batch_limits(rows(65_536), &small, 3);
     assert_eq!(
         (limits.aim, limits.row_bytes),
-        (2 << 20, (4 << 20) - (64 << 10) - 3 * 128)
+        (2 << 20, (4 << 20) - (64 << 10) - 3 * 768)
     );
     // A frame smaller than what it keeps beside a row holds no row.
     let tiny = Limits {
@@ -105,18 +146,29 @@ fn relation(kind: TableKind) -> Table {
     }
 }
 
-/// A read's `COPY` that finds no relation by its name as it starts says the relation is gone only
-/// of one no lock holds, a materialized view; any other refusal is the server's own.
+/// A read's `COPY` refused as it starts says why its relation is not what the read checked only of
+/// a relation no lock holds, a materialized view, in words true of each change that refuses it so:
+/// none found by its name, a column it selects gone from what its name finds, or a view that holds
+/// no data, in `check`'s words; any other refusal is the server's own.
 #[test]
-fn a_copy_that_finds_no_relation_says_it_is_gone_of_one_no_lock_holds() {
+fn a_copy_refused_as_it_starts_says_why_of_a_relation_no_lock_holds() {
     let view = relation(TableKind::Materialized);
-    assert!(gone(&view, Some(&SqlState::UNDEFINED_TABLE)));
-    assert!(!gone(&view, Some(&SqlState::UNDEFINED_COLUMN)));
-    assert!(!gone(&view, None));
-    for kind in [TableKind::Table, TableKind::Partitioned, TableKind::View] {
-        assert!(
-            !gone(&relation(kind), Some(&SqlState::UNDEFINED_TABLE)),
-            "{kind:?}"
-        );
+    for (code, why) in [
+        (SqlState::UNDEFINED_TABLE, "it is gone"),
+        (
+            SqlState::UNDEFINED_COLUMN,
+            "a column the read selects is gone from the relation its name finds",
+        ),
+        (
+            SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+            "it is a materialized view that holds no data until refreshed",
+        ),
+    ] {
+        assert_eq!(lost(&view, Some(&code)), Some(why), "{code:?}");
+        for kind in [TableKind::Table, TableKind::Partitioned, TableKind::View] {
+            assert_eq!(lost(&relation(kind), Some(&code)), None, "{kind:?}");
+        }
     }
+    assert_eq!(lost(&view, Some(&SqlState::INSUFFICIENT_PRIVILEGE)), None);
+    assert_eq!(lost(&view, None), None);
 }

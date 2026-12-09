@@ -24,10 +24,10 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
 
 use super::{PostgresSourceConfig, TableConfig};
-use crate::connect::{PERMISSION_DENIED, SCHEMA_MISSING, failed, quoted};
+use crate::connect::{self, PERMISSION_DENIED, SCHEMA_MISSING};
 use crate::types::{CatalogColumn, Reading, Tree, reading};
 use relations::{LeftOut, Relation};
-pub(crate) use standing::{holds, standing};
+pub(crate) use standing::{holds, stands};
 
 /// The code of a table the configuration's `tables` names that discovery did not find.
 pub(crate) const TABLE_MISSING: &str = "table_missing";
@@ -40,6 +40,10 @@ pub(crate) const STREAM_NAME_INVALID: &str = "stream_name_invalid";
 /// The code of a table that changed since the source connected: the source reads it as it was
 /// then, until it is connected again.
 pub(crate) const STREAM_CHANGED: &str = "stream_changed";
+
+/// Why a materialized view is no stream, or no longer stands as the source found it, in words a
+/// message ends with: it holds no data.
+pub(super) const UNPOPULATED: &str = "it is a materialized view that holds no data until refreshed";
 
 /// What a relation is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +89,19 @@ impl Table {
     pub(crate) fn only(&self) -> bool {
         self.kind == TableKind::Table
     }
+
+    /// Whether a read reads the table by its key: in its key's order, checkpointed at each key it
+    /// pushes past, and in ranges of its key's leading column.
+    ///
+    /// A table with a primary key is, unless the configuration gives it a cursor column, or a
+    /// column of its key is an array: a key's text is bound as an element of an array of its
+    /// column's type, and an array of arrays is one array of more dimensions, whose elements are
+    /// not arrays.
+    pub(crate) fn ranged(&self) -> bool {
+        !self.key.is_empty()
+            && self.cursor.is_none()
+            && self.key.iter().all(|&index| !self.columns[index].0.array)
+    }
 }
 
 /// A column of a relation, as the catalog states it.
@@ -98,15 +115,17 @@ pub(crate) struct Attribute {
     pub key: Option<i32>,
 }
 
-/// A transaction of `client` that reads one snapshot and writes nothing.
-pub(crate) async fn snapshot(client: &mut Client) -> Result<Transaction<'_>> {
+/// A transaction of `client` that reads one snapshot and writes nothing, as discovery, `check`, a
+/// plan and a read each read in; each names its refusal in its own words.
+pub(crate) async fn begin(
+    client: &mut Client,
+) -> std::result::Result<Transaction<'_>, tokio_postgres::Error> {
     client
         .build_transaction()
         .isolation_level(IsolationLevel::RepeatableRead)
         .read_only(true)
         .start()
         .await
-        .map_err(failed("reading the catalog"))
 }
 
 /// The tables `config` has the source read, by schema and then name as their bytes order them,
@@ -129,7 +148,7 @@ pub(crate) async fn discover(
     let rows = tx
         .query(queries::RELATIONS, &[&config.schemas])
         .await
-        .map_err(failed("discovering the tables"))?;
+        .map_err(connect::failed("discovering the tables"))?;
     let mut relations = rows
         .iter()
         .map(relations::relation)
@@ -201,7 +220,7 @@ async fn usable(tx: &Transaction<'_>, schemas: &[String]) -> Result<()> {
     let rows = tx
         .query(queries::SCHEMAS, &[&schemas])
         .await
-        .map_err(failed("reading the schemas"))?;
+        .map_err(connect::failed("reading the schemas"))?;
     for row in rows {
         let (schema, usage): (String, Option<bool>) = (row.get(0), row.get(1));
         // None where the schema does not exist, or was dropped since the snapshot began.
@@ -216,7 +235,7 @@ async fn usable(tx: &Transaction<'_>, schemas: &[String]) -> Result<()> {
             return Err(denied(format!(
                 "the role may not use the schema {}: GRANT USAGE ON SCHEMA {} to it",
                 text::quoted(&schema, QUOTED_BYTES),
-                quoted(&schema)
+                connect::quoted(&schema)
             )));
         }
     }
@@ -232,7 +251,7 @@ where
     let rows = client
         .query(queries::COLUMNS, &[&tables])
         .await
-        .map_err(failed("reading the columns"))?;
+        .map_err(connect::failed("reading the columns"))?;
     let mut attributes = Vec::with_capacity(rows.len());
     for row in rows {
         let typtype: String = row.get(3);
@@ -249,6 +268,7 @@ where
                     nests_vector: row.get(7),
                 },
                 not_null: row.get(8),
+                domain: row.get(10),
             },
             key: row.get(9),
         });
@@ -388,7 +408,7 @@ async fn ordered(tx: &Transaction<'_>, table: &Table, cursor: usize) -> Result<(
         "SAVEPOINT nurt_order; SELECT {column} FROM {} ORDER BY {column} LIMIT 0; \
          ROLLBACK TO SAVEPOINT nurt_order; RELEASE SAVEPOINT nurt_order",
         in_sql(&table.schema, &table.name),
-        column = quoted(column),
+        column = connect::quoted(column),
     );
     let Err(error) = tx.batch_execute(&probe).await else {
         return Ok(());
@@ -406,7 +426,7 @@ async fn ordered(tx: &Transaction<'_>, table: &Table, cursor: usize) -> Result<(
         Some(code) if *code == SqlState::UNDEFINED_TABLE || *code == SqlState::UNDEFINED_COLUMN => {
             Err(vanished(&named))
         }
-        _ => Err(failed("ordering by the cursor")(error)),
+        _ => Err(connect::failed("ordering by the cursor")(error)),
     }
 }
 
@@ -419,7 +439,7 @@ pub(super) fn named(schema: &str, name: &str) -> String {
 /// `schema` and `name` as SQL names the table, in a statement that runs or one a message gives
 /// to run: each a quoted identifier.
 pub(super) fn in_sql(schema: &str, name: &str) -> String {
-    format!("{}.{}", quoted(schema), quoted(name))
+    format!("{}.{}", connect::quoted(schema), connect::quoted(name))
 }
 
 /// The refusal of a `tables` entry, `schema` and `name`, that finds no stream, for `why`.

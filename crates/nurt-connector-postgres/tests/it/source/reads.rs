@@ -19,10 +19,10 @@ use nurt_connector::{
 use serde_json::json;
 use tokio::time;
 
-use super::{connected, drained, given, named_once, names, read, stream, whole};
+use super::{Sent, connected, drained, given, named_once, names, read, stream, whole};
 
 /// Admits every event at once, within `limits`: a peer's, lowered.
-struct Lowered(Limits);
+pub(super) struct Lowered(pub(super) Limits);
 
 impl Admission for Lowered {
     fn admit(&self, _: &SourceEvent) -> BoxFuture<'_, nurt_connector::Result<Option<Permit>>> {
@@ -109,7 +109,8 @@ async fn a_keyless_table_is_read_whole_in_one_transaction_with_no_checkpoint() {
 }
 
 /// A batch holds at most the source's `batch_rows` rows, and a keyed table's rows each come once,
-/// without the key's text the read selects to name a row.
+/// in its key's order, without the key's text the read selects to name a row, and a checkpoint
+/// at the key of the last row of each batch but the last.
 #[tokio::test]
 async fn rows_land_as_batches_of_at_most_batch_rows() {
     let Some(postgres) = Postgres::shared().await else {
@@ -124,13 +125,17 @@ async fn rows_land_as_batches_of_at_most_batch_rows() {
     )
     .await;
     let source = connected(&database, json!({"batch_rows": 100})).await;
-    let batches = read(&*source, whole("public", "kept")).await.batches();
+    let sent = Sent::of(read(&*source, whole("public", "kept")).await);
+    let batches = &sent.batches;
     assert_eq!(batches.len(), 11);
     assert!(batches.iter().all(|batch| batch.num_rows() <= 100));
     assert_eq!(names(&batches[0]), ["k", "v"]);
-    let mut keys: Vec<i32> = integers(&batches, "k").into_iter().flatten().collect();
-    keys.sort_unstable();
+    let keys: Vec<i32> = integers(batches, "k").into_iter().flatten().collect();
     assert_eq!(keys, (1..=1050).collect::<Vec<i32>>());
+    let checkpoints: Vec<(usize, Vec<String>)> = (1..=10)
+        .map(|after| (after, vec![(after * 100).to_string()]))
+        .collect();
+    assert_eq!(sent.checkpoints, checkpoints);
 }
 
 /// A peer that takes fewer rows a batch than the source's `batch_rows` gets batches of no more:
@@ -155,10 +160,8 @@ async fn a_peer_s_fewer_rows_a_batch_bound_each_batch() {
     };
     let events = NonZeroUsize::new(16).expect("sixteen is not zero");
     let (sink, feed) = admitted_partition_channel(events, Arc::new(Lowered(lowered)));
-    let batches = drained(&*source, whole("public", "kept"), sink, feed)
-        .await
-        .batches();
-    let rows: Vec<usize> = batches.iter().map(RecordBatch::num_rows).collect();
+    let sent = Sent::of(drained(&*source, whole("public", "kept"), sink, feed).await);
+    let rows: Vec<usize> = sent.batches.iter().map(RecordBatch::num_rows).collect();
     assert_eq!(rows, [1024, 1024, 952]);
 }
 
@@ -278,9 +281,9 @@ async fn a_row_as_large_as_a_row_may_be_goes_and_a_larger_one_is_refused() {
     );
     assert!(limit.limit < frame, "{limit:?}");
 
-    // The row's values take its note's bytes and thirteen more: the key's text, `7`, and its
-    // offset, the key, and the note's offset.
-    let most = limit.limit - 13;
+    // The row's pushed values take its note's bytes and eight more, the key's and the note's
+    // offset: the key's text, `7`, which names the row and is never pushed, takes none of them.
+    let most = limit.limit - 8;
     database
         .execute(&format!("UPDATE notes SET note = repeat('x', {most})"))
         .await;
@@ -361,6 +364,29 @@ async fn excluded_columns_are_not_read() {
     let rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
     assert_eq!(rows, 3);
     assert!(batches.iter().all(|batch| batch.num_columns() == 0));
+}
+
+/// An empty table read no row, and is found by its name as it was: a dot, quotes and capitals in
+/// its names find it as SQL names it, never another relation or none.
+#[tokio::test]
+async fn an_empty_table_of_a_quoted_name_reads_no_batch() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database.schema("a.b").await;
+    let table = r#""a.b"."Quoted ""Name""""#;
+    given(
+        &database,
+        &format!("CREATE TABLE {table} (k integer PRIMARY KEY)"),
+        &[table],
+    )
+    .await;
+    let source = connected(&database, json!({})).await;
+    let batches = read(&*source, whole("a.b", "Quoted \"Name\""))
+        .await
+        .batches();
+    assert!(batches.is_empty(), "{batches:?}");
 }
 
 /// A table is read alone: a table that inherits from it is a stream of its own, and its rows are

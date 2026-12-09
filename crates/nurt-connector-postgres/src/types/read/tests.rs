@@ -16,6 +16,7 @@ fn column(declared: &str, typtype: u8) -> CatalogColumn {
         array: false,
         tree: Tree::default(),
         not_null: false,
+        domain: false,
     }
 }
 

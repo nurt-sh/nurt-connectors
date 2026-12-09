@@ -65,8 +65,8 @@ pub(super) const EXISTS: &str =
 /// Then three facts about the type's tree, the types below it through domains' bases, arrays'
 /// elements and composites' attributes: whether an array lies below its top, whether any type in
 /// it has a function cast to `json` or `jsonb`, and whether an array whose output is not
-/// `array_out` lies below its top. Last, whether the column holds no nulls, and where it stands
-/// in the primary key.
+/// `array_out` lies below its top. Then whether the column holds no nulls, and where it stands
+/// in the primary key. Last, whether the column's own type is a domain.
 ///
 /// A column holds no nulls where the catalog marks it so and no not-null constraint of it is
 /// unvalidated: on Postgres 18 and later, a constraint added `NOT VALID` marks its column while
@@ -138,9 +138,11 @@ pub(super) const COLUMNS: &str = "\
     SELECT c.attrelid, c.attname, pg_catalog.format_type(b.type, b.typmod), \
         t.typtype::pg_catalog.text, t.typelem <> 0 \
             AND t.typsubscript = 'pg_catalog.array_subscript_handler'::pg_catalog.regproc, \
-        s.nests_array, s.casts_to_json, s.nests_vector, c.not_null, c.key_place \
+        s.nests_array, s.casts_to_json, s.nests_vector, c.not_null, c.key_place, \
+        o.typtype = 'd' \
     FROM attributes c \
     JOIN base b ON b.root = c.atttypid AND b.rootmod = c.atttypmod \
     JOIN pg_catalog.pg_type t ON t.oid = b.type \
+    JOIN pg_catalog.pg_type o ON o.oid = c.atttypid \
     JOIN shape s ON s.root = c.atttypid \
     ORDER BY c.attrelid, c.attnum";

@@ -10,7 +10,7 @@ use connectors_testkit::Database;
 use nurt_connector::ConnectorErrorKind;
 use serde_json::json;
 
-use super::super::super::{STREAM_CHANGED, Table, holds, snapshot};
+use super::super::super::{STREAM_CHANGED, Table, begin, holds};
 use super::{config, database, discovered, names, owned, refused};
 use crate::connect::Dialer;
 use crate::source::purpose;
@@ -282,7 +282,7 @@ async fn a_view_dropped_as_check_runs_it_is_changed() {
     let config = config(&database, json!({}));
     let dialer = Dialer::new(&config.connection).expect("a dialer");
     let mut client = dialer.dial(&purpose()).await.expect("a session");
-    let tx = snapshot(&mut client).await.expect("a snapshot");
+    let tx = begin(&mut client).await.expect("a snapshot");
     let error = dropped_as_probed(&database, "going", holds(&tx, &held))
         .await
         .expect_err("a view gone as it is run");

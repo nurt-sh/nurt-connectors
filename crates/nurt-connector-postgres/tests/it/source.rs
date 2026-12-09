@@ -1,14 +1,18 @@
 //! The source through its public surface: what it discovers, what `check` says of it, what its
 //! reads send, and that a refused login names no part of the connection.
 
+mod ranges;
 mod reads;
 mod refused;
 
+use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use connectors_testkit::{Database, Postgres};
 use nurt_connector::arrow_array::RecordBatch;
+use nurt_connector::arrow_array::cast::AsArray as _;
+use nurt_connector::arrow_array::types::Int64Type;
 use nurt_connector::{
     Catalog, Checkpointing, ColumnPath, ConnectContext, ConnectorError, ConnectorErrorKind,
     DecimalType, Field, LogicalType, Partition, PartitionFeed, PartitionId, PartitionSink, Push,
@@ -114,6 +118,89 @@ fn names(batch: &RecordBatch) -> Vec<String> {
         .iter()
         .map(|field| field.name().clone())
         .collect()
+}
+
+/// What a read sent, which ended well: its batches, in order, and each checkpoint, after how many
+/// of them it came and the key it names.
+///
+/// No checkpoint follows the last batch.
+struct Sent {
+    batches: Vec<RecordBatch>,
+    checkpoints: Vec<(usize, Vec<String>)>,
+}
+
+impl Sent {
+    fn of(read: Read) -> Self {
+        if let Err(error) = read.ended {
+            panic!("the read failed: {error}");
+        }
+        let mut batches = Vec::new();
+        let mut checkpoints = Vec::new();
+        for event in read.events {
+            match event {
+                SourceEvent::Push(Push::Arrow(batch)) => batches.push(batch),
+                SourceEvent::Checkpoint { cursor, .. } => {
+                    let position: Value = cursor.decode(1).expect("a position");
+                    let key = position["key"]
+                        .as_array()
+                        .unwrap_or_else(|| panic!("a checkpoint past a key: {position}"))
+                        .iter()
+                        .map(|text| text.as_str().expect("a key's text").to_owned())
+                        .collect();
+                    checkpoints.push((batches.len(), key));
+                }
+                other => panic!("a read sends batches and checkpoints alone: {other:?}"),
+            }
+        }
+        if let Some((after, key)) = checkpoints.last() {
+            assert!(
+                *after < batches.len(),
+                "a checkpoint at {key:?} after the last batch"
+            );
+        }
+        Self {
+            batches,
+            checkpoints,
+        }
+    }
+
+    /// The `bigint` column `n` of the rows sent, in order.
+    fn numbers(&self) -> Vec<i64> {
+        numbers(&self.batches)
+    }
+}
+
+/// The `bigint` column `n` of `batches`, in order.
+fn numbers(batches: &[RecordBatch]) -> Vec<i64> {
+    let mut numbers = Vec::new();
+    for batch in batches {
+        let column = batch
+            .column_by_name("n")
+            .expect("a column n")
+            .as_primitive::<Int64Type>();
+        numbers.extend(column.values().iter().copied());
+    }
+    numbers
+}
+
+/// The id of the range of a table's key from `low` to `high`, as the source writes it: `r:`, then
+/// each bound with each byte of printable ASCII as itself, but `%` and `:`, and every other as `%`
+/// and two upper-case hex digits, an open end empty, apart by `:`.
+fn range(low: Option<&str>, high: Option<&str>) -> String {
+    let mut id = String::from("r:");
+    for (place, bound) in [low, high].into_iter().enumerate() {
+        if place > 0 {
+            id.push(':');
+        }
+        for byte in bound.unwrap_or_default().bytes() {
+            if matches!(byte, b'!'..=b'~') && byte != b'%' && byte != b':' {
+                id.push(char::from(byte));
+            } else {
+                write!(id, "%{byte:02X}").expect("writing to a string");
+            }
+        }
+    }
+    id
 }
 
 /// What `request`, read by `source` within the engine's own limits, came to and sent.
@@ -296,13 +383,18 @@ async fn reader(postgres: &Postgres) -> Database {
 
 /// Each change of [`reader`]'s relations since the source connected that `check` and a read let
 /// through alike: a table made, a column added, which a read of the columns found never meets,
-/// and a column made `NOT NULL`, whose values its field holds.
-const UNCHANGED: [&str; 5] = [
+/// a column made `NOT NULL`, whose values its field holds, and a column retyped to a domain over
+/// its own type, or one of a domain added, which a read populates its bounds over as it finds
+/// them.
+const UNCHANGED: [&str; 8] = [
     "CREATE TABLE later (i integer)",
     "ALTER TABLE other ADD COLUMN j integer",
     "ALTER TABLE kept ADD COLUMN added text NOT NULL DEFAULT ''",
     "ALTER TABLE kept ALTER COLUMN v SET NOT NULL",
     "ALTER TABLE other ALTER COLUMN i SET NOT NULL",
+    "CREATE DOMAIN whole AS integer; ALTER TABLE other ALTER COLUMN i TYPE whole",
+    "CREATE DOMAIN tag AS text NOT NULL; ALTER TABLE other ADD COLUMN tag tag DEFAULT 'x'",
+    "CREATE DOMAIN note AS text; ALTER TABLE kept ALTER COLUMN v TYPE note",
 ];
 
 /// The settings [`reader`]'s source connects with, which name a column of `kept` in each way.

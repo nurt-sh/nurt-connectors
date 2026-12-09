@@ -3,7 +3,8 @@
 The user's guide of the Postgres connector: its id is `sh.nurt.postgres`, and its crate and the
 binary a host spawns or reaches are `nurt-connector-postgres`. It is a destination, which the
 binary serves. Its source discovers a database's tables as streams, checks that they still stand
-as found, and reads each whole; it is reached as a library alone.
+as found, and reads each, whole or in ranges of its key read in parallel; it is reached as a
+library alone.
 
 | Page | What it says |
 |---|---|

@@ -4,8 +4,11 @@
 mod catalog;
 mod config;
 mod cursor;
+mod part;
 mod query;
+mod ranges;
 mod read;
+mod snapshot;
 mod stream;
 #[cfg(test)]
 mod tests;
@@ -62,7 +65,9 @@ impl SourceConnector for PostgresSource {
 
     async fn check(&self) -> Result<()> {
         let mut client = self.dialer.dial(&purpose()).await?;
-        let tx = catalog::snapshot(&mut client).await?;
+        let tx = catalog::begin(&mut client)
+            .await
+            .map_err(failed("reading the catalog"))?;
         let held: Vec<&Table> = self.streams.iter().map(QueriedTable::table).collect();
         catalog::holds(&tx, &held).await?;
         tx.rollback().await.map_err(failed("ending a check"))
@@ -87,7 +92,9 @@ impl PostgresSource {
         let readers = Pool::new(dialer.clone(), purpose(), config.readers);
         let mut pooled = readers.get().await?;
         let ticket = pooled.ticket();
-        let tx = catalog::snapshot(&mut pooled).await?;
+        let tx = catalog::begin(&mut pooled)
+            .await
+            .map_err(failed("reading the catalog"))?;
         let tables = catalog::discover(&tx, &config, most).await?;
         let committed = commit(tx, ticket)
             .await

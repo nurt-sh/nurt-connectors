@@ -39,6 +39,7 @@ impl Column {
             array,
             tree: Tree::default(),
             not_null: false,
+            domain: false,
         };
         Self(reading(&column, false))
     }

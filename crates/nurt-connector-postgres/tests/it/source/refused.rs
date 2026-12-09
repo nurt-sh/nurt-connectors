@@ -3,15 +3,17 @@
 //! `check` lets through read as found; and a cursor or a partition no plan of the stream gives.
 
 use std::num::NonZeroUsize;
+use std::time::Duration;
 
 use connectors_testkit::Postgres;
 use nurt_connector::{
     ConnectorErrorKind, Cursor, Exclusion, Partition, PartitionId, ReadRequest, partition_channel,
 };
 use serde_json::json;
+use tokio::time;
 
 use super::{
-    CHANGED, UNCHANGED, connected, drained, granted, named_once, names, read, reader,
+    CHANGED, UNCHANGED, connected, drained, granted, named_once, names, range, read, reader,
     reader_settings, stream, unreadable, waiting_for_a_lock, whole,
 };
 
@@ -207,6 +209,91 @@ async fn a_materialized_view_dropped_while_a_read_waits_is_refused_as_check_refu
     assert_eq!(checked.to_string(), message, "a read refuses as check does");
 }
 
+/// A materialized view, which Postgres does not lock, emptied while a read of it waits to run its
+/// `COPY` is refused as `check` refuses it, `stream_changed`, as one that holds no data until
+/// refreshed: the `COPY` finds the view unpopulated as it starts.
+#[tokio::test]
+async fn a_materialized_view_emptied_while_a_read_waits_is_refused_as_check_refuses_it() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = reader(postgres).await;
+    let source = connected(&database, reader_settings()).await;
+    let holder = database.admin().await;
+    holder
+        .batch_execute("BEGIN; REFRESH MATERIALIZED VIEW shown WITH NO DATA")
+        .await
+        .expect("a view emptied, held");
+    let committing = async {
+        waiting_for_a_lock(&database).await;
+        holder
+            .batch_execute("COMMIT")
+            .await
+            .expect("the emptying commits");
+    };
+    let (read, ()) = tokio::join!(read(&*source, whole("public", "shown")), committing);
+    let error = read.refused();
+    assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
+    assert_eq!(error.code(), Some("stream_changed"), "{error}");
+    named_once(&error, "public", "shown");
+    let message = error.to_string();
+    assert!(
+        message.contains("holds no data until refreshed"),
+        "{message}"
+    );
+    let checked = source.check().await.expect_err("the view holds no data");
+    assert_eq!(checked.to_string(), message, "a read refuses as check does");
+}
+
+/// A materialized view, which Postgres does not lock, changed while a read of it waits to run its
+/// `COPY` so that a column the read selects is gone is refused, `stream_changed`, saying so: a view
+/// made again without it, a view made under its name, which has no `tableoid`, and a column
+/// renamed.
+#[tokio::test]
+async fn a_materialized_view_that_lost_a_column_while_a_read_waits_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    for change in [
+        "DROP MATERIALIZED VIEW shown; CREATE MATERIALIZED VIEW shown AS SELECT 1 AS j",
+        "DROP MATERIALIZED VIEW shown; CREATE VIEW shown AS SELECT 1 AS i",
+        "ALTER MATERIALIZED VIEW shown RENAME COLUMN i TO j",
+    ] {
+        let database = reader(postgres).await;
+        let source = connected(&database, reader_settings()).await;
+        let holder = database.admin().await;
+        holder
+            .batch_execute(&format!(
+                "BEGIN; {change}; GRANT SELECT ON shown TO \"{}\"",
+                database.user
+            ))
+            .await
+            .expect("a view changed, held");
+        let committing = async {
+            waiting_for_a_lock(&database).await;
+            holder
+                .batch_execute("COMMIT")
+                .await
+                .expect("the change commits");
+        };
+        let (read, ()) = tokio::join!(read(&*source, whole("public", "shown")), committing);
+        let error = read.refused();
+        assert_eq!(
+            error.kind(),
+            ConnectorErrorKind::Config,
+            "{change}: {error}"
+        );
+        assert_eq!(error.code(), Some("stream_changed"), "{change}: {error}");
+        named_once(&error, "public", "shown");
+        assert!(
+            error
+                .to_string()
+                .contains("a column the read selects is gone from the relation its name finds"),
+            "{change}: {error}"
+        );
+    }
+}
+
 /// A read of a relation the role may no longer read whole, as [`unreadable`] says, is refused
 /// before any row as `check` refuses it, never read in part: a policy of row-level security added
 /// since the source connected among it, for a role that owns nothing.
@@ -280,7 +367,7 @@ async fn a_cursor_of_another_shape_is_refused_before_any_push() {
 
     let ranged = ReadRequest::new(
         stream("public", "kept"),
-        Partition::new(PartitionId::parse("r:1:9").unwrap()),
+        Partition::new(PartitionId::parse(range(Some("1"), Some("9"))).unwrap()),
         None,
     );
     let error = read(&*source, ranged).await.refused();
@@ -348,4 +435,43 @@ async fn a_lock_not_had_in_time_is_refused_as_a_retry_mends_it() {
             .batches()
             .is_empty()
     );
+}
+
+/// A read that waits for its lock past a `transaction_timeout` its role is given, on Postgres 17
+/// and later, is refused as a retry mends it, `transaction_timeout`, naming the table: the server
+/// ends the session as it refuses, and the read says why, never the connection it then finds
+/// lost.
+#[tokio::test]
+async fn a_transaction_timeout_met_waiting_for_the_lock_is_refused_as_such() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    if postgres.major() < 17 {
+        return;
+    }
+    let database = reader(postgres).await;
+    database
+        .execute(&format!(
+            "ALTER ROLE \"{}\" IN DATABASE \"{}\" SET transaction_timeout TO '1s'",
+            database.user, database.name
+        ))
+        .await;
+    let source = connected(&database, json!({})).await;
+    let holder = database.admin().await;
+    holder
+        .batch_execute("BEGIN; LOCK TABLE public.other IN ACCESS EXCLUSIVE MODE")
+        .await
+        .expect("a lock held");
+    let letting_go = async {
+        time::sleep(Duration::from_secs(3)).await;
+        holder
+            .batch_execute("ROLLBACK")
+            .await
+            .expect("the lock let go");
+    };
+    let (read, ()) = tokio::join!(read(&*source, whole("public", "other")), letting_go);
+    let error = read.refused();
+    named_once(&error, "public", "other");
+    assert_eq!(error.kind(), ConnectorErrorKind::Transient, "{error}");
+    assert_eq!(error.code(), Some("transaction_timeout"), "{error}");
 }
