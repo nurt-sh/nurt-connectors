@@ -192,6 +192,9 @@ async fn a_partitioned_table_whose_leaves_alone_are_analysed_splits_by_them() {
 /// A table whose histogram holds a bound its key's type now refuses, as where a domain's
 /// constraint was added `NOT VALID` over rows that break it, is not split: its plan is `whole`,
 /// whose read binds no bound and reads every row.
+///
+/// The same histogram splits the table before the constraint comes, so the plan after it is
+/// whole for the refusal alone.
 #[tokio::test]
 async fn a_histogram_its_key_s_type_refuses_leaves_a_table_whole() {
     let Some(postgres) = Postgres::shared().await else {
@@ -204,16 +207,17 @@ async fn a_histogram_its_key_s_type_refuses_leaves_a_table_whole() {
         "CREATE TABLE t (k signed PRIMARY KEY, n bigint NOT NULL, pad text) \
              WITH (autovacuum_enabled = false); \
          INSERT INTO t SELECT i - 150000, i, repeat('x', 250) \
-             FROM generate_series(1, 300000) AS i",
+             FROM generate_series(1, 300000) AS i; \
+         ANALYZE t",
         &["t"],
     )
     .await;
-    database
-        .execute(
-            "ALTER DOMAIN signed ADD CONSTRAINT positive CHECK (VALUE > 0) NOT VALID; ANALYZE t",
-        )
-        .await;
     let source = connected(&database, json!({})).await;
+    let split = planned(&*source, "t", &StreamState::default()).await;
+    assert!(split.len() >= 2, "a split before the constraint: {split:?}");
+    database
+        .execute("ALTER DOMAIN signed ADD CONSTRAINT positive CHECK (VALUE > 0) NOT VALID")
+        .await;
     let ids = planned(&*source, "t", &StreamState::default()).await;
     assert_eq!(ids, ["whole"]);
     let sent = Sent::of(read(&*source, request("t", "whole", None)).await);
@@ -494,7 +498,7 @@ async fn a_range_with_no_rows_records_nothing_and_a_full_one_ends_on_a_batch() {
 /// A read populates its bounds over the table as it stands as the read locks it: a column of a
 /// domain added since the source connected, or one retyped to a domain, neither of which holds a
 /// null, takes a row of the table as their base, so `check` lets either through and a range and a
-/// resume read their rows; and a table whose domain column went is read over a null again.
+/// resume read their rows; and once the domain's column is gone again, the read still reads them.
 #[tokio::test]
 async fn a_domain_since_connect_bounds_a_read_over_the_table_as_it_stands() {
     let Some(postgres) = Postgres::shared().await else {
