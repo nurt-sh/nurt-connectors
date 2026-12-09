@@ -137,8 +137,8 @@ pub(crate) fn key_kept(table: &Table, excluded: &Exclusion) -> Result<()> {
     Ok(())
 }
 
-/// The `COPY` that reads `part` of `table` from `from`, without the columns `excluded` names, its
-/// bounds populated over `base`; `excluded` keeps the key, as [`key_kept`] holds it.
+/// The `COPY` that reads `part` of `table` from `from`, without the columns `excluded` names,
+/// which keeps the key, as [`key_kept`] holds it, and with its bounds populated over `base`.
 ///
 /// A table read by its key is read in its key's order. Each bound is the row comparison of the
 /// key's columns it bounds with their values, which the `COPY` reads from the bounds once, each by

@@ -47,10 +47,10 @@ not tell it from an open end.
   the table's `pg_table_size`, its leaf partitions' summed for a partitioned table, at most
   `MAX_RANGES`, 32. The split points are bounds of the leading column's histogram at equal
   shares of its buckets, never its first or last, ranked in Postgres by the column's own type,
-  each run of bounds equal by it one bound that carries the run's buckets. A table never analysed, one of less than two ranges' bytes, one
-  whose histogram parts nothing, or one whose key's type refuses a bound of its histogram, as a
-  domain's constraint added `NOT VALID` refuses a value `ANALYZE` read before, is one partition,
-  `whole`.
+  each run of bounds equal by it one bound that carries the run's buckets. A table never
+  analysed, one of less than two ranges' bytes, one whose histogram parts nothing, or one whose
+  key's type refuses a bound of its histogram, as a domain's constraint added `NOT VALID` refuses
+  a value `ANALYZE` read before, is one partition, `whole`.
 - A partitioned table with no histogram of its own is split by its leaf partitions' histograms,
   their bounds ranked together. Each bucket weighs its leaf's bytes, shared among the leaf's
   buckets, and the points are the bounds where the weight below them reaches each of as many

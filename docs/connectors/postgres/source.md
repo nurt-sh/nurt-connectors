@@ -245,7 +245,7 @@ which at most `readers` are open at once. In turn, it:
 2. reads the catalog, and refuses the relation where `check` would refuse it, in `check`'s words,
    before any row: one that no longer stands as the source found it, or that the role may no
    longer read whole. Binary `COPY` carries no types, so a column retyped since the source
-   connected is refused, never read as its old type;
+   connected to another type, as its domains resolve it, is refused, never read as its old type;
 3. lifts, for the transaction alone, the session's timeouts that a read's length is no reason to
    end it at: `timeouts.statement`, of its `COPY`; `timeouts.idle_in_transaction`, of a
    transaction left idle while the engine takes rows the server has sent them all of; and, on
@@ -314,12 +314,12 @@ A plan from empty state, which is where no position of the stream's full read ha
 the start of every new full read, splits the table afresh. It reads the histogram `ANALYZE` keeps
 of the key's leading column, in `pg_stats`, and splits the table into one range for each 32 MiB
 of it, as `pg_table_size` counts it, its partitions' for a partitioned table, at most 32, at
-bounds of the histogram at equal shares of its buckets, in the column's order. A table never analysed has no
-histogram, and is one partition, `whole`, read by one connection whatever its size: autovacuum
-analyses a table once enough of it has changed, and `ANALYZE` analyses it at once. So is a table
-of less than two ranges' bytes, or whose histogram parts nothing. An id holds at most 256 bytes,
-so a bound longer than 126 of them, escaped, is none a split takes, and its neighbours take its
-rows.
+bounds of the histogram at equal shares of its buckets, in the column's order. A table never
+analysed has no histogram, and is one partition, `whole`, read by one connection whatever its
+size: autovacuum analyses a table once enough of it has changed, and `ANALYZE` analyses it at
+once. So is a table of less than two ranges' bytes, or whose histogram parts nothing. An id holds
+at most 256 bytes, so a bound longer than 126 of them, escaped, is none a split takes, and its
+neighbours take its rows.
 
 A partitioned table's own histogram, of all its rows, is kept by an `ANALYZE` of the partitioned
 table alone, which autovacuum never runs, though it analyses each partition. Where it has none, the
