@@ -173,6 +173,56 @@ async fn a_cursor_s_collation_changed_since_connect_is_refused() {
     );
 }
 
+/// A collation renamed since the source connected is the same collation, and a read past a value
+/// of a cursor of it reads on; one renamed away, made again under its old name with another locale
+/// and given to the column, is another, refused `stream_changed`, though it bears the name the
+/// source found: a collation is compared by what it is, never by its name.
+#[tokio::test]
+async fn a_renamed_collation_passes_and_one_made_again_under_its_name_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    given(
+        &database,
+        "CREATE COLLATION mine (provider = icu, locale = 'en'); \
+         CREATE TABLE notes (n bigint PRIMARY KEY, c text COLLATE mine NOT NULL); \
+         INSERT INTO notes VALUES (1, 'a'), (2, 'B'), (3, 'c')",
+        &["notes"],
+    )
+    .await;
+    let settings = json!({"batch_rows": 1, "tables": {"public": {"notes": {"cursor": "c"}}}});
+    let source = connected(&database, settings).await;
+    let id = only(&*source, "notes").await;
+    let past = json!({"value": "a"});
+    database
+        .execute("ALTER COLLATION mine RENAME TO theirs")
+        .await;
+    assert_eq!(
+        rows(&*source, request("notes", &id, Some(&past))).await,
+        [2, 3],
+        "past a, the collation renamed"
+    );
+    database
+        .execute(
+            "CREATE COLLATION mine (provider = libc, locale = 'C'); \
+             ALTER TABLE notes ALTER COLUMN c TYPE text COLLATE mine",
+        )
+        .await;
+    let error = refused(
+        &*source,
+        request("notes", &id, Some(&past)),
+        "past a under another collation of its name",
+    )
+    .await;
+    assert_eq!(error.code(), Some("stream_changed"), "{error}");
+    named_once(&error, "public", "notes");
+    assert!(
+        error.to_string().contains("\"c\" changed collation"),
+        "{error}"
+    );
+}
+
 /// A `text` key whose collation changed since the source connected is refused, `stream_changed`,
 /// for a range resumed past a key: past `a`, `C` would read `c` alone of `a B c D`.
 #[tokio::test]
