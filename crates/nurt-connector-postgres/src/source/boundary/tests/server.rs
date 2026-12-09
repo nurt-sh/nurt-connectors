@@ -323,3 +323,68 @@ async fn round_trip(
         }
     }
 }
+
+/// The plan of the `SELECT` a read of `table` by its cursor column from its start runs, as
+/// `EXPLAIN` gives it, in `client`.
+async fn planned(client: &mut Client, table: &Table) -> String {
+    let query = query(
+        table,
+        &Part::Cursor,
+        &Position::Start,
+        &Exclusion::default(),
+        Base::Null,
+    );
+    let select = query
+        .sql
+        .strip_prefix("COPY (")
+        .and_then(|sql| sql.strip_suffix(") TO STDOUT (FORMAT binary)"))
+        .expect("a COPY of a SELECT");
+    let rows = client
+        .query(&format!("EXPLAIN {select}"), &[])
+        .await
+        .expect("a plan");
+    let plan: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
+    plan.join("\n")
+}
+
+/// A read by a cursor column of a keyed table sorts its rows once, in the subquery it ranks them
+/// over, and never again above the rank.
+///
+/// The subquery sorts by the cursor column and then the key, an order that serves the rank's
+/// window, and with an index on the two it may sort none. A window by the cursor column beside an
+/// `ORDER BY` of the cursor and the key sorted each run of equal values again above the window,
+/// an incremental sort, probed on 15 and 19.
+#[tokio::test]
+async fn a_read_by_a_cursor_sorts_its_rows_once() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database
+        .execute(&format!(
+            "CREATE TABLE runs (n bigint PRIMARY KEY, c bigint NOT NULL, pad text); \
+             INSERT INTO runs SELECT i, i / 10, repeat('p', 50) FROM generate_series(1, 50000) \
+                 AS i; \
+             ANALYZE runs; \
+             GRANT SELECT ON runs TO \"{}\"",
+            database.user
+        ))
+        .await;
+    let found = cursored(&database, json!({"runs": {"cursor": "c"}})).await;
+    let runs = texted(&found, "runs");
+    let mut client = session(&database).await;
+    for index in [false, true] {
+        if index {
+            database
+                .execute("CREATE INDEX ON runs (c, n); ANALYZE runs")
+                .await;
+        }
+        let plan = planned(&mut client, &runs).await;
+        assert!(!plan.contains("Incremental Sort"), "index {index}: {plan}");
+        assert!(
+            plan.matches("Sort Key").count() <= 1,
+            "index {index}: {plan}"
+        );
+        assert!(plan.contains("WindowAgg"), "index {index}: {plan}");
+    }
+}

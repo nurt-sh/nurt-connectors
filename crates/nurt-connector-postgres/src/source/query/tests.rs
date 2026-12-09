@@ -191,13 +191,33 @@ fn cursored() -> Table {
     table
 }
 
-/// The rank of each row's value in a read of [`cursored`], by its column's ordering, which rows of
-/// one value share in whatever order they come.
-const RANK: &str = "pg_catalog.dense_rank() OVER (ORDER BY \"public\".\"t\".\"c\")";
+/// The rank of each row's value in a read by a cursor column, by its column's ordering, which
+/// rows of one value share in whatever order they come: by the column as the subquery the read
+/// sorts its rows in selects it.
+const RANK: &str = "pg_catalog.dense_rank() OVER (ORDER BY \"nurt_sorted\".\"nurt_by_0\")";
+
+/// `places` of the subquery `nurt_sorted` a read by a cursor column selects from, each as the
+/// read's `SELECT` selects it, `"nurt_sorted"."nurt_<place>"`, and the rank in place of `rank`.
+fn outer(places: usize, rank: usize) -> String {
+    (0..places)
+        .map(|place| {
+            if place == rank {
+                RANK.to_owned()
+            } else {
+                format!("\"nurt_sorted\".\"nurt_{place}\"")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
 /// A read by a cursor column selects the key's columns, in the key's own order, the cursor's text
 /// and the rank of each row's value, each hidden, and reads in the cursor's order and then the
 /// key's, each column named with its relation; from its start, it reads no bound.
+///
+/// It reads its rows in that order in a subquery, `nurt_sorted`, which selects each expression and
+/// each column it orders by, and ranks them over it and orders them again by the same columns, so
+/// the server sorts once.
 #[test]
 fn a_read_by_a_cursor_reads_in_its_order_and_marks_the_last_row_of_each_value() {
     let query = query(
@@ -210,9 +230,14 @@ fn a_read_by_a_cursor_reads_in_its_order_and_marks_the_last_row_of_each_value() 
     assert_eq!(
         query.sql,
         format!(
-            "COPY (SELECT {}, \"a\", {}, {RANK}, \"a\", \"b\", {} FROM ONLY \"public\".\"t\" \
-             ORDER BY \"public\".\"t\".\"c\", \"public\".\"t\".\"b\", \"public\".\"t\".\"a\") \
-             TO STDOUT (FORMAT binary)",
+            "COPY (SELECT {} FROM (SELECT {} AS \"nurt_0\", \"a\" AS \"nurt_1\", {} AS \"nurt_2\", \
+             \"a\" AS \"nurt_4\", \"b\" AS \"nurt_5\", {} AS \"nurt_6\", \"public\".\"t\".\"c\" AS \
+             \"nurt_by_0\", \"public\".\"t\".\"b\" AS \"nurt_by_1\", \"public\".\"t\".\"a\" AS \
+             \"nurt_by_2\" FROM ONLY \"public\".\"t\" ORDER BY \"public\".\"t\".\"c\", \
+             \"public\".\"t\".\"b\", \"public\".\"t\".\"a\") AS \"nurt_sorted\" ORDER BY \
+             \"nurt_sorted\".\"nurt_by_0\", \"nurt_sorted\".\"nurt_by_1\", \
+             \"nurt_sorted\".\"nurt_by_2\") TO STDOUT (FORMAT binary)",
+            outer(7, 3),
             text_of("b"),
             text_of("c"),
             text_of("c"),
@@ -288,12 +313,15 @@ fn a_keyless_table_is_read_by_its_cursor_alone_and_based_on_its_first_row_by_it(
     assert!(
         query.sql.starts_with(&format!(
             "COPY (WITH \"nurt_bounds\" AS MATERIALIZED (SELECT {} FROM ONLY \"public\".\"log\" AS \
-             \"nurt_row\" ORDER BY \"nurt_row\".\"format\" LIMIT 1) SELECT {}, \
-             pg_catalog.dense_rank() OVER (ORDER BY \"public\".\"log\".\"format\"), \"format\", \
-             \"note\" FROM ONLY \"public\".\"log\" WHERE (\"public\".\"log\".\"format\") \
-             OPERATOR(\"pg_catalog\".>) (SELECT (\"nurt_bounds\".\"from\").\"format\" FROM \
-             \"nurt_bounds\") ORDER BY \"public\".\"log\".\"format\") TO STDOUT (FORMAT binary)",
+             \"nurt_row\" ORDER BY \"nurt_row\".\"format\" LIMIT 1) SELECT {} FROM (SELECT {} AS \
+             \"nurt_0\", \"format\" AS \"nurt_2\", \"note\" AS \"nurt_3\", \"public\".\"log\".\
+             \"format\" AS \"nurt_by_0\" FROM ONLY \"public\".\"log\" WHERE \
+             (\"public\".\"log\".\"format\") OPERATOR(\"pg_catalog\".>) (SELECT \
+             (\"nurt_bounds\".\"from\").\"format\" FROM \"nurt_bounds\") ORDER BY \
+             \"public\".\"log\".\"format\") AS \"nurt_sorted\" ORDER BY \
+             \"nurt_sorted\".\"nurt_by_0\") TO STDOUT (FORMAT binary)",
             populated(&["from"], "\"nurt_row\".*"),
+            outer(4, 1),
             text_of("format"),
         )),
         "{}",
@@ -397,7 +425,7 @@ fn an_excluded_cursor_column_is_read_by_and_not_pushed() {
     assert!(
         query
             .sql
-            .contains(", \"a\", \"b\" FROM ONLY \"public\".\"t\" WHERE"),
+            .contains(", \"a\" AS \"nurt_4\", \"b\" AS \"nurt_5\", \"public\".\"t\".\"c\" AS"),
         "{}",
         query.sql
     );

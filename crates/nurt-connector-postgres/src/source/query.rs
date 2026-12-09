@@ -179,10 +179,12 @@ pub(crate) fn query(
     } else {
         format!(" ORDER BY {}", ordered.join(", "))
     };
+    let select = match selection.by_cursor {
+        Some(by) => sorted(&selection.list, by.rank, &ordered, &from_table, &filter),
+        None => format!("SELECT{list} FROM {from_table}{filter}{order}"),
+    };
     Query {
-        sql: format!(
-            "COPY ({with}SELECT{list} FROM {from_table}{filter}{order}) TO STDOUT (FORMAT binary)"
-        ),
+        sql: format!("COPY ({with}{select}) TO STDOUT (FORMAT binary)"),
         bounds: set,
         columns: selection.columns,
         hidden: selection.hidden,
@@ -191,6 +193,58 @@ pub(crate) fn query(
         by_cursor: selection.by_cursor,
         check,
     }
+}
+
+/// The `SELECT` of a read by a cursor column: of `list`, the expressions it selects, from
+/// `from_table`, its rows held by `filter`, ordered by `ordered`, the cursor column and then the
+/// key, and with the rank of each row's value at `rank` in place of what `list` holds there.
+///
+/// The rows are read in that order in a subquery, `nurt_sorted`, which selects each expression,
+/// as `nurt_0` and on, and each column it orders by, as `nurt_by_0` and on; the rank is taken
+/// over it, by the cursor column, whose order the subquery's serves as a prefix, and the rows
+/// are ordered by the same columns again, which the subquery's order serves whole. Probed on 15
+/// and 19, Postgres sorts once, and not at all where an index on the cursor column and then the
+/// key reads the rows in order, where a window by the cursor column beside an `ORDER BY` of the
+/// cursor and the key sorted each run of equal values again above the window. The rank is still
+/// the value's alone, as its peers are by the cursor column.
+fn sorted(
+    list: &[String],
+    rank: usize,
+    ordered: &[String],
+    from_table: &str,
+    filter: &str,
+) -> String {
+    let inner: Vec<String> = list
+        .iter()
+        .enumerate()
+        .filter(|&(place, _)| place != rank)
+        .map(|(place, expression)| format!("{expression} AS \"nurt_{place}\""))
+        .chain(
+            ordered
+                .iter()
+                .enumerate()
+                .map(|(place, column)| format!("{column} AS \"nurt_by_{place}\"")),
+        )
+        .collect();
+    let by = |place: usize| format!("\"nurt_sorted\".\"nurt_by_{place}\"");
+    let outer: Vec<String> = (0..list.len())
+        .map(|place| {
+            if place == rank {
+                format!("pg_catalog.dense_rank() OVER (ORDER BY {})", by(0))
+            } else {
+                format!("\"nurt_sorted\".\"nurt_{place}\"")
+            }
+        })
+        .collect();
+    let order: Vec<String> = (0..ordered.len()).map(by).collect();
+    format!(
+        "SELECT {} FROM (SELECT {} FROM {from_table}{filter} ORDER BY {}) AS \"nurt_sorted\" \
+         ORDER BY {}",
+        outer.join(", "),
+        inner.join(", "),
+        ordered.join(", "),
+        order.join(", ")
+    )
 }
 
 /// The statement that answers whether the cursor column of `table` holds a null anywhere in the
@@ -277,7 +331,8 @@ fn selection(table: &Table, cursor: Option<&CursorColumn>, excluded: &Exclusion)
 /// `ORDER BY` for an output of the `SELECT` first, and the read names its outputs after the
 /// columns they read, as `"k"::numeric::text` is named `k`, or after a function, `format` and
 /// `to_json`, so a bare column would order the rows by another output's values, or be ambiguous
-/// with one. The window that ranks each cursor value names its column so too.
+/// with one. A read by a cursor column selects each as its own output of the subquery it sorts
+/// its rows in, and ranks and orders its rows by those, as [`sorted`] says.
 fn ordered_by(table: &Table, cursor: Option<&CursorColumn>) -> Vec<String> {
     let columns: Vec<usize> = match cursor {
         Some(cursor) => [cursor.column]
