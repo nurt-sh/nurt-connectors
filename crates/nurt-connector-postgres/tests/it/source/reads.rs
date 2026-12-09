@@ -78,7 +78,7 @@ async fn a_keyless_table_is_read_whole_in_one_transaction_with_no_checkpoint() {
 
     // A channel of one event: the read waits on its third batch while the first is unread.
     let (sink, mut feed) = partition_channel(NonZeroUsize::MIN);
-    let reading = source.read(whole("public", "log"), sink);
+    let reading = source.read(whole(&*source, "public", "log").await, sink);
     let held = async {
         let first = feed.recv().await.expect("a first batch");
         let locked = database.admin().await;
@@ -125,7 +125,7 @@ async fn rows_land_as_batches_of_at_most_batch_rows() {
     )
     .await;
     let source = connected(&database, json!({"batch_rows": 100})).await;
-    let sent = Sent::of(read(&*source, whole("public", "kept")).await);
+    let sent = Sent::of(read(&*source, whole(&*source, "public", "kept").await).await);
     let batches = &sent.batches;
     assert_eq!(batches.len(), 11);
     assert!(batches.iter().all(|batch| batch.num_rows() <= 100));
@@ -160,7 +160,15 @@ async fn a_peer_s_fewer_rows_a_batch_bound_each_batch() {
     };
     let events = NonZeroUsize::new(16).expect("sixteen is not zero");
     let (sink, feed) = admitted_partition_channel(events, Arc::new(Lowered(lowered)));
-    let sent = Sent::of(drained(&*source, whole("public", "kept"), sink, feed).await);
+    let sent = Sent::of(
+        drained(
+            &*source,
+            whole(&*source, "public", "kept").await,
+            sink,
+            feed,
+        )
+        .await,
+    );
     let rows: Vec<usize> = sent.batches.iter().map(RecordBatch::num_rows).collect();
     assert_eq!(rows, [1024, 1024, 952]);
 }
@@ -212,9 +220,14 @@ async fn a_small_frame_reads_in_batches_the_sdk_takes_whole() {
     let source = connected(&database, json!({})).await;
     let frame = 4 << 20;
     let (sink, feed) = framed(frame);
-    let batches = drained(&*source, whole("public", "counted"), sink, feed)
-        .await
-        .batches();
+    let batches = drained(
+        &*source,
+        whole(&*source, "public", "counted").await,
+        sink,
+        feed,
+    )
+    .await
+    .batches();
     let rows: Vec<usize> = batches.iter().map(RecordBatch::num_rows).collect();
     // Five batches of half a frame each but the last, and none cut: a piece the SDK cut a batch
     // into would hold another count of rows.
@@ -273,12 +286,9 @@ async fn a_row_as_large_as_a_row_may_be_goes_and_a_larger_one_is_refused() {
     )
     .await;
     let source = connected(&database, json!({})).await;
+    let notes = whole(&*source, "public", "notes").await;
     let (sink, feed) = framed(frame);
-    let limit = too_long(
-        &drained(&*source, whole("public", "notes"), sink, feed)
-            .await
-            .refused(),
-    );
+    let limit = too_long(&drained(&*source, notes.clone(), sink, feed).await.refused());
     assert!(limit.limit < frame, "{limit:?}");
 
     // The row's pushed values take its note's bytes and eight more, the key's and the note's
@@ -288,9 +298,7 @@ async fn a_row_as_large_as_a_row_may_be_goes_and_a_larger_one_is_refused() {
         .execute(&format!("UPDATE notes SET note = repeat('x', {most})"))
         .await;
     let (sink, feed) = framed(frame);
-    let batches = drained(&*source, whole("public", "notes"), sink, feed)
-        .await
-        .batches();
+    let batches = drained(&*source, notes.clone(), sink, feed).await.batches();
     let [batch] = &batches[..] else {
         panic!("one batch, not {}", batches.len());
     };
@@ -308,11 +316,7 @@ async fn a_row_as_large_as_a_row_may_be_goes_and_a_larger_one_is_refused() {
         ))
         .await;
     let (sink, feed) = framed(frame);
-    let past = too_long(
-        &drained(&*source, whole("public", "notes"), sink, feed)
-            .await
-            .refused(),
-    );
+    let past = too_long(&drained(&*source, notes.clone(), sink, feed).await.refused());
     assert_eq!((past.limit, past.actual), (limit.limit, limit.limit + 1));
 }
 
@@ -334,7 +338,9 @@ async fn excluded_columns_are_not_read() {
     )
     .await;
     let source = connected(&database, json!({})).await;
-    let error = read(&*source, whole("public", "dated")).await.refused();
+    let error = read(&*source, whole(&*source, "public", "dated").await)
+        .await
+        .refused();
     named_once(&error, "public", "dated");
     assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
     assert_eq!(error.code(), Some(VALUE_UNREPRESENTABLE), "{error}");
@@ -351,14 +357,19 @@ async fn excluded_columns_are_not_read() {
         )
     };
     let (sink, feed) = excluding(&["d"]);
-    let batches = drained(&*source, whole("public", "dated"), sink, feed)
-        .await
-        .batches();
+    let batches = drained(
+        &*source,
+        whole(&*source, "public", "dated").await,
+        sink,
+        feed,
+    )
+    .await
+    .batches();
     assert_eq!(names(&batches[0]), ["k", "note"]);
     assert_eq!(integers(&batches, "k"), [Some(7), Some(8)]);
 
     let (sink, feed) = excluding(&["said"]);
-    let batches = drained(&*source, whole("public", "log"), sink, feed)
+    let batches = drained(&*source, whole(&*source, "public", "log").await, sink, feed)
         .await
         .batches();
     let rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
@@ -383,7 +394,7 @@ async fn an_empty_table_of_a_quoted_name_reads_no_batch() {
     )
     .await;
     let source = connected(&database, json!({})).await;
-    let batches = read(&*source, whole("a.b", "Quoted \"Name\""))
+    let batches = read(&*source, whole(&*source, "a.b", "Quoted \"Name\"").await)
         .await
         .batches();
     assert!(batches.is_empty(), "{batches:?}");
@@ -405,9 +416,13 @@ async fn a_table_is_read_without_the_tables_that_inherit_from_it() {
     )
     .await;
     let source = connected(&database, json!({})).await;
-    let parent = read(&*source, whole("public", "parent")).await.batches();
+    let parent = read(&*source, whole(&*source, "public", "parent").await)
+        .await
+        .batches();
     assert_eq!(integers(&parent, "i"), [Some(1)]);
-    let child = read(&*source, whole("public", "child")).await.batches();
+    let child = read(&*source, whole(&*source, "public", "child").await)
+        .await
+        .batches();
     assert_eq!(integers(&child, "i"), [Some(2), Some(3)]);
 }
 
@@ -436,7 +451,9 @@ async fn a_partitioned_table_a_view_and_a_materialized_view_are_read_whole() {
         ("seen", vec![Some(11)]),
         ("kept", vec![Some(1), Some(11)]),
     ] {
-        let batches = read(&*source, whole("public", name)).await.batches();
+        let batches = read(&*source, whole(&*source, "public", name).await)
+            .await
+            .batches();
         let mut read = integers(&batches, "i");
         read.sort_unstable();
         assert_eq!(read, values, "{name}");
@@ -459,7 +476,9 @@ async fn a_long_read_is_not_cut_by_the_statement_timeout() {
     )
     .await;
     let source = connected(&database, json!({"timeouts": {"statement": "1s"}})).await;
-    let batches = read(&*source, whole("public", "slow")).await.batches();
+    let batches = read(&*source, whole(&*source, "public", "slow").await)
+        .await
+        .batches();
     assert_eq!(
         integers(&batches, "i"),
         [Some(1), Some(2), Some(3), Some(4)]
@@ -493,7 +512,10 @@ async fn a_read_waiting_on_the_engine_outlasts_the_idle_timeout() {
         }
         events
     };
-    let (ended, events) = tokio::join!(source.read(whole("public", "kept"), sink), slow);
+    let (ended, events) = tokio::join!(
+        source.read(whole(&*source, "public", "kept").await, sink),
+        slow
+    );
     let batches = super::Read { ended, events }.batches();
     assert_eq!(integers(&batches, "i"), [Some(1), Some(2), Some(3)]);
 }
@@ -523,7 +545,9 @@ async fn a_long_read_is_not_cut_by_a_transaction_timeout() {
         ))
         .await;
     let source = connected(&database, json!({})).await;
-    let batches = read(&*source, whole("public", "slow")).await.batches();
+    let batches = read(&*source, whole(&*source, "public", "slow").await)
+        .await
+        .batches();
     assert_eq!(
         integers(&batches, "i"),
         [Some(1), Some(2), Some(3), Some(4)]
@@ -549,11 +573,12 @@ async fn a_stopped_read_ends_cleanly_while_it_waits_for_a_connection_and_while_i
     )
     .await;
     let source = connected(&database, json!({"readers": 1, "batch_rows": 1})).await;
+    let kept = whole(&*source, "public", "kept").await;
     let bound = Duration::from_secs(10);
 
     // The slow read takes the pool's only place as it is first polled, and waits for its rows.
     let (slow_sink, slow_feed) = partition_channel(NonZeroUsize::MIN);
-    let mut slow = pin!(source.read(whole("public", "slow"), slow_sink));
+    let mut slow = pin!(source.read(whole(&*source, "public", "slow").await, slow_sink));
     let early = time::timeout(Duration::from_secs(1), &mut slow).await;
     assert!(early.is_err(), "the slow read waits for its rows");
 
@@ -564,7 +589,7 @@ async fn a_stopped_read_ends_cleanly_while_it_waits_for_a_connection_and_while_i
             time::sleep(Duration::from_millis(300)).await;
             waiting_feed.stop();
         };
-        tokio::join!(source.read(whole("public", "kept"), waiting_sink), stopping).0
+        tokio::join!(source.read(kept.clone(), waiting_sink), stopping).0
     };
     let waited = tokio::select! {
         biased;
@@ -590,13 +615,13 @@ async fn a_stopped_read_ends_cleanly_while_it_waits_for_a_connection_and_while_i
         feed
     };
     let (ended, _feed) = time::timeout(bound, async {
-        tokio::join!(source.read(whole("public", "kept"), sink), stopping)
+        tokio::join!(source.read(kept.clone(), sink), stopping)
     })
     .await
     .expect("the stopped read ends");
     ended.expect("a read stopped while it waits to push ends cleanly");
 
-    let batches = time::timeout(bound, read(&*source, whole("public", "kept")))
+    let batches = time::timeout(bound, read(&*source, kept.clone()))
         .await
         .expect("a read after the stops")
         .batches();

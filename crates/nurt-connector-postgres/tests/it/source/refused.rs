@@ -15,8 +15,8 @@ use serde_json::json;
 use tokio::time;
 
 use super::{
-    CHANGED, UNCHANGED, begun, connected, drained, granted, named_once, names, range, read, reader,
-    reader_settings, stream, unreadable, waiting_for_a_lock, whole,
+    CHANGED, UNCHANGED, begun, connected, drained, granted, named_once, names, planned_ids, range,
+    read, reader, reader_settings, stream, unreadable, waiting_for_a_lock, whole,
 };
 
 /// A table changed since the source connected only as [`UNCHANGED`] says is read as `check` lets
@@ -38,7 +38,7 @@ async fn a_table_changed_as_check_lets_through_is_read_as_found() {
             .await
             .unwrap_or_else(|error| panic!("{change}: {error}"));
         for (table, found) in [("kept", &["k", "v", "at"][..]), ("other", &["i"])] {
-            let read_out = read(&*source, begun(table)).await;
+            let read_out = read(&*source, begun(&*source, table).await).await;
             let batches: Vec<RecordBatch> = read_out
                 .events
                 .into_iter()
@@ -69,7 +69,7 @@ async fn a_table_changed_since_connect_is_refused_before_any_row_as_check_refuse
         let database = reader(postgres).await;
         let source = connected(&database, reader_settings()).await;
         database.execute(change).await;
-        let error = read(&*source, begun(table)).await.refused();
+        let error = read(&*source, begun(&*source, table).await).await.refused();
         named_once(&error, "public", table);
         assert_eq!(
             error.kind(),
@@ -125,7 +125,10 @@ async fn a_table_changed_while_a_read_waits_for_its_lock_is_refused() {
                 .await
                 .expect("the change commits");
         };
-        let (read, ()) = tokio::join!(read(&*source, whole("public", "other")), committing);
+        let (read, ()) = tokio::join!(
+            read(&*source, whole(&*source, "public", "other").await),
+            committing
+        );
         let error = read.refused();
         named_once(&error, "public", "other");
         assert_eq!(
@@ -172,7 +175,10 @@ async fn a_materialized_view_made_again_while_a_read_waits_is_refused() {
                 .await
                 .expect("the view commits");
         };
-        let (read, ()) = tokio::join!(read(&*source, whole("public", "shown")), committing);
+        let (read, ()) = tokio::join!(
+            read(&*source, whole(&*source, "public", "shown").await),
+            committing
+        );
         let error = read.refused();
         assert_eq!(error.kind(), ConnectorErrorKind::Config, "{rows}: {error}");
         assert_eq!(error.code(), Some("stream_changed"), "{rows}: {error}");
@@ -197,17 +203,19 @@ async fn a_materialized_view_dropped_while_a_read_waits_is_refused_as_check_refu
         return;
     };
     let cursored = json!({"tables": {"public": {"shown": {"cursor": "i"}}}});
-    let polled = ReadRequest::new(
-        stream("public", "shown"),
-        Partition::new(PartitionId::parse("cursor:i").unwrap()),
-        None,
-    );
-    for (settings, request) in [
-        (reader_settings(), whole("public", "shown")),
-        (cursored, polled),
-    ] {
+    for (settings, by_cursor) in [(reader_settings(), false), (cursored, true)] {
         let database = reader(postgres).await;
         let source = connected(&database, settings).await;
+        let request = if by_cursor {
+            let id = planned_ids(&*source, "public", "shown").await.remove(0);
+            ReadRequest::new(
+                stream("public", "shown"),
+                Partition::new(PartitionId::parse(id).expect("a partition id")),
+                None,
+            )
+        } else {
+            whole(&*source, "public", "shown").await
+        };
         let holder = database.admin().await;
         holder
             .batch_execute("BEGIN; DROP MATERIALIZED VIEW shown")
@@ -254,7 +262,10 @@ async fn a_materialized_view_emptied_while_a_read_waits_is_refused_as_check_refu
             .await
             .expect("the emptying commits");
     };
-    let (read, ()) = tokio::join!(read(&*source, whole("public", "shown")), committing);
+    let (read, ()) = tokio::join!(
+        read(&*source, whole(&*source, "public", "shown").await),
+        committing
+    );
     let error = read.refused();
     assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
     assert_eq!(error.code(), Some("stream_changed"), "{error}");
@@ -299,7 +310,10 @@ async fn a_materialized_view_that_lost_a_column_while_a_read_waits_is_refused() 
                 .await
                 .expect("the change commits");
         };
-        let (read, ()) = tokio::join!(read(&*source, whole("public", "shown")), committing);
+        let (read, ()) = tokio::join!(
+            read(&*source, whole(&*source, "public", "shown").await),
+            committing
+        );
         let error = read.refused();
         assert_eq!(
             error.kind(),
@@ -331,7 +345,9 @@ async fn a_relation_the_role_may_no_longer_read_whole_is_refused_as_check_refuse
     for (schema, name, change, code, said) in unreadable(&owner, &grantee) {
         let source = connected(&grantee, json!({})).await;
         owner.execute(&change).await;
-        let error = read(&*source, whole(schema, name)).await.refused();
+        let error = read(&*source, whole(&*source, schema, name).await)
+            .await
+            .refused();
         named_once(&error, schema, name);
         assert_eq!(
             error.kind(),
@@ -371,7 +387,7 @@ async fn a_cursor_of_another_shape_is_refused_before_any_push() {
         ("other", &no_key),
         ("other", &value),
     ] {
-        let begun = begun(table);
+        let begun = begun(&*source, table).await;
         let request = ReadRequest::new(
             begun.stream,
             begun.partition,
@@ -383,9 +399,10 @@ async fn a_cursor_of_another_shape_is_refused_before_any_push() {
         assert_eq!(error.code(), Some("cursor_invalid"), "{cursor}: {error}");
     }
     for cursor in [json!("start"), value] {
+        let begun = begun(&*source, "kept").await;
         let request = ReadRequest::new(
-            stream("public", "kept"),
-            Partition::new(PartitionId::parse("cursor:at").unwrap()),
+            begun.stream,
+            begun.partition,
             Some(Cursor::encode(1, &cursor).unwrap()),
         );
         assert!(
@@ -418,7 +435,9 @@ async fn an_excluded_key_column_is_refused_before_any_push() {
     let source = connected(&database, reader_settings()).await;
     let (sink, feed) = partition_channel(NonZeroUsize::new(16).expect("sixteen is not zero"));
     let sink = sink.excluding(Exclusion::new(["k"]));
-    let error = drained(&*source, begun("kept"), sink, feed).await.refused();
+    let error = drained(&*source, begun(&*source, "kept").await, sink, feed)
+        .await
+        .refused();
     assert_eq!(error.kind(), ConnectorErrorKind::Internal, "{error}");
     named_once(&error, "public", "kept");
     assert!(error.to_string().contains("column \"k\""), "{error}");
@@ -434,6 +453,9 @@ async fn an_excluded_key_column_is_refused_before_the_read_waits_for_anything() 
     };
     let database = reader(postgres).await;
     let source = connected(&database, json!({"timeouts": {"lock": "200ms"}})).await;
+    // Its partition is named before the lock is held, which a plan of a table read by its key
+    // waits for.
+    let kept = whole(&*source, "public", "kept").await;
     let holder = database.admin().await;
     holder
         .batch_execute("BEGIN; LOCK TABLE public.kept IN ACCESS EXCLUSIVE MODE")
@@ -441,9 +463,7 @@ async fn an_excluded_key_column_is_refused_before_the_read_waits_for_anything() 
         .expect("a lock held");
     let (sink, feed) = partition_channel(NonZeroUsize::new(16).expect("sixteen is not zero"));
     let sink = sink.excluding(Exclusion::new(["k"]));
-    let error = drained(&*source, whole("public", "kept"), sink, feed)
-        .await
-        .refused();
+    let error = drained(&*source, kept, sink, feed).await.refused();
     assert_eq!(error.kind(), ConnectorErrorKind::Internal, "{error}");
     named_once(&error, "public", "kept");
     assert!(error.to_string().contains("column \"k\""), "{error}");
@@ -469,7 +489,9 @@ async fn a_lock_not_had_in_time_is_refused_as_a_retry_mends_it() {
         .batch_execute("BEGIN; LOCK TABLE public.other IN ACCESS EXCLUSIVE MODE")
         .await
         .expect("a lock held");
-    let error = read(&*source, whole("public", "other")).await.refused();
+    let error = read(&*source, whole(&*source, "public", "other").await)
+        .await
+        .refused();
     named_once(&error, "public", "other");
     assert_eq!(error.kind(), ConnectorErrorKind::Transient, "{error}");
     assert_eq!(error.code(), Some("lock_timeout"), "{error}");
@@ -484,7 +506,7 @@ async fn a_lock_not_had_in_time_is_refused_as_a_retry_mends_it() {
         .await
         .expect("the lock let go");
     assert!(
-        read(&*source, whole("public", "other"))
+        read(&*source, whole(&*source, "public", "other").await)
             .await
             .batches()
             .is_empty()
@@ -523,7 +545,10 @@ async fn a_transaction_timeout_met_waiting_for_the_lock_is_refused_as_such() {
             .await
             .expect("the lock let go");
     };
-    let (read, ()) = tokio::join!(read(&*source, whole("public", "other")), letting_go);
+    let (read, ()) = tokio::join!(
+        read(&*source, whole(&*source, "public", "other").await),
+        letting_go
+    );
     let error = read.refused();
     named_once(&error, "public", "other");
     assert_eq!(error.kind(), ConnectorErrorKind::Transient, "{error}");

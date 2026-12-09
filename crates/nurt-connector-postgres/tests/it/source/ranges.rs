@@ -15,15 +15,24 @@ use nurt_connector::{
 use serde_json::{Value, json};
 
 use super::reads::Lowered;
-use super::{ODD, Sent, connected, drained, given, named_once, range, read, stream};
+use super::{ODD, Read, Sent, connected, drained, given, named_once, range, read, stream, tagged};
 
-/// A request to read the partition `id` of `public`.`name` from `cursor`.
-fn request(name: &str, id: &str, cursor: Option<&Value>) -> ReadRequest {
+/// A request to read the partition `id` of `public`.`name` from `cursor`, `id` written bare, as
+/// `whole` or a range's `r:<low>:<high>`, and named as `source` names the table's partitions, with
+/// the tag of its key's ordering.
+async fn request(source: &dyn Source, name: &str, id: &str, cursor: Option<&Value>) -> ReadRequest {
+    let id = tagged(source, "public", name, id).await;
     ReadRequest::new(
         stream("public", name),
         Partition::new(PartitionId::parse(id).expect("a partition id")),
         cursor.map(|cursor| Cursor::encode(1, cursor).expect("a cursor")),
     )
+}
+
+/// What a read by `source` of the partition `id` of `public`.`name` from `cursor` came to, as
+/// [`request`] names the partition.
+async fn reading(source: &dyn Source, name: &str, id: &str, cursor: Option<&Value>) -> Read {
+    read(source, request(source, name, id, cursor).await).await
 }
 
 /// The ids of the partitions a plan of `public`.`name` from `state` names, each one that ends.
@@ -60,7 +69,8 @@ fn done(ids: &[&str]) -> StreamState {
 async fn read_all(source: &dyn Source, name: &str, ids: &[String]) -> Vec<Vec<i64>> {
     let mut read_out = Vec::with_capacity(ids.len());
     for id in ids {
-        read_out.push(Sent::of(read(source, request(name, id, None)).await).numbers());
+        read_out
+            .push(Sent::of(read(source, request(source, name, id, None).await).await).numbers());
     }
     read_out
 }
@@ -219,8 +229,9 @@ async fn a_histogram_its_key_s_type_refuses_leaves_a_table_whole() {
         .execute("ALTER DOMAIN signed ADD CONSTRAINT positive CHECK (VALUE > 0) NOT VALID")
         .await;
     let ids = planned(&*source, "t", &StreamState::default()).await;
-    assert_eq!(ids, ["whole"]);
-    let sent = Sent::of(read(&*source, request("t", "whole", None)).await);
+    assert_eq!(ids, [tagged(&*source, "public", "t", "whole").await]);
+    assert!(ids[0].starts_with("whole:"), "{ids:?}");
+    let sent = Sent::of(reading(&*source, "t", "whole", None).await);
     assert_eq!(sent.numbers(), (1..=300_000).collect::<Vec<i64>>());
 }
 
@@ -242,8 +253,9 @@ async fn an_unanalysed_table_is_one_partition() {
     .await;
     let source = connected(&database, json!({"batch_rows": 100_000})).await;
     let ids = planned(&*source, "t", &StreamState::default()).await;
-    assert_eq!(ids, ["whole"]);
-    let sent = Sent::of(read(&*source, request("t", "whole", None)).await);
+    assert_eq!(ids, [tagged(&*source, "public", "t", "whole").await]);
+    assert!(ids[0].starts_with("whole:"), "{ids:?}");
+    let sent = Sent::of(reading(&*source, "t", "whole", None).await);
     assert_eq!(sent.numbers(), (1..=300_000).collect::<Vec<i64>>());
     let keys: Vec<&[String]> = sent.checkpoints.iter().map(|(_, key)| &key[..]).collect();
     assert_eq!(
@@ -252,17 +264,11 @@ async fn an_unanalysed_table_is_one_partition() {
     );
     let mut state = StreamState::default();
     state.partitions.insert(
-        PartitionId::whole(),
+        PartitionId::parse(ids[0].clone()).unwrap(),
         PartitionState::Cursor(Cursor::encode(1, &json!({"key": ["200000"]})).unwrap()),
     );
-    assert_eq!(planned(&*source, "t", &state).await, ["whole"]);
-    let rest = Sent::of(
-        read(
-            &*source,
-            request("t", "whole", Some(&json!({"key": ["200000"]}))),
-        )
-        .await,
-    );
+    assert_eq!(planned(&*source, "t", &state).await, ids);
+    let rest = Sent::of(reading(&*source, "t", "whole", Some(&json!({"key": ["200000"]}))).await);
     assert_eq!(rest.numbers(), (200_001..=300_000).collect::<Vec<i64>>());
 }
 
@@ -307,7 +313,7 @@ async fn a_plan_from_state_keeps_its_ranges_and_covers_the_rest() {
         .flatten()
         .collect();
     every.sort_unstable();
-    let whole = Sent::of(read(&*source, request("t", "whole", None)).await).numbers();
+    let whole = Sent::of(reading(&*source, "t", "whole", None).await).numbers();
     assert_eq!(every, whole, "the plan's rows are a full read's");
     assert_eq!(whole.len(), 300_000);
 }
@@ -347,7 +353,7 @@ async fn a_read_resumed_from_a_key_reads_the_rest_of_its_range() {
         let database = postgres.database().await;
         given(&database, &made, &["t"]).await;
         let source = connected(&database, json!({"batch_rows": 7})).await;
-        let whole = Sent::of(read(&*source, request("t", "whole", None)).await);
+        let whole = Sent::of(reading(&*source, "t", "whole", None).await);
         // The range from the leading value of the tenth row to that of the fiftieth.
         let key_at = |row: usize| {
             let (_, key) = whole
@@ -359,7 +365,7 @@ async fn a_read_resumed_from_a_key_reads_the_rest_of_its_range() {
         };
         let (low, high) = (key_at(10), key_at(50));
         let range = range(Some(&low), Some(&high));
-        let sent = Sent::of(read(&*source, request("t", &range, None)).await);
+        let sent = Sent::of(reading(&*source, "t", &range, None).await);
         let rows = sent.numbers();
         assert!(rows.len() >= 20, "{kind}: {rows:?}");
         assert!(!sent.checkpoints.is_empty(), "{kind}: no checkpoint");
@@ -380,7 +386,7 @@ async fn resumed(source: &dyn Source, name: &str, id: &str, sent: &Sent) {
     let rows = sent.numbers();
     for (after, key) in &sent.checkpoints {
         let cursor = json!({ "key": key });
-        let rest = Sent::of(read(source, request(name, id, Some(&cursor))).await);
+        let rest = Sent::of(read(source, request(source, name, id, Some(&cursor)).await).await);
         let read_before: usize = sent.batches[..*after]
             .iter()
             .map(RecordBatch::num_rows)
@@ -410,13 +416,13 @@ async fn a_money_key_is_read_and_resumed_in_its_own_order() {
     )
     .await;
     let source = connected(&database, json!({"batch_rows": 3})).await;
-    let whole = Sent::of(read(&*source, request("t", "whole", None)).await);
+    let whole = Sent::of(reading(&*source, "t", "whole", None).await);
     assert_eq!(whole.numbers(), (1..=40).collect::<Vec<i64>>());
     resumed(&*source, "t", "whole", &whole).await;
     // From the key of the sixth row to that of the twenty-seventh.
     let (low, high) = (&whole.checkpoints[1].1[0], &whole.checkpoints[8].1[0]);
     let range = range(Some(low), Some(high));
-    let sent = Sent::of(read(&*source, request("t", &range, None)).await);
+    let sent = Sent::of(reading(&*source, "t", &range, None).await);
     assert_eq!(sent.numbers(), (6..27).collect::<Vec<i64>>());
     resumed(&*source, "t", &range, &sent).await;
 }
@@ -442,13 +448,13 @@ async fn a_key_named_as_an_output_of_the_read_is_read_in_its_order() {
         let database = postgres.database().await;
         given(&database, made, &["t"]).await;
         let source = connected(&database, json!({"batch_rows": 4})).await;
-        let whole = Sent::of(read(&*source, request("t", "whole", None)).await);
+        let whole = Sent::of(reading(&*source, "t", "whole", None).await);
         assert_eq!(whole.numbers(), (1..=30).collect::<Vec<i64>>(), "{made}");
         resumed(&*source, "t", "whole", &whole).await;
         // From the key of the eighth row to that of the twentieth.
         let (low, high) = (&whole.checkpoints[1].1[0], &whole.checkpoints[4].1[0]);
         let range = range(Some(low), Some(high));
-        let sent = Sent::of(read(&*source, request("t", &range, None)).await);
+        let sent = Sent::of(reading(&*source, "t", &range, None).await);
         assert_eq!(sent.numbers(), (8..20).collect::<Vec<i64>>(), "{made}");
         resumed(&*source, "t", &range, &sent).await;
     }
@@ -475,14 +481,10 @@ async fn a_range_with_no_rows_records_nothing_and_a_full_one_ends_on_a_batch() {
     let database = postgres.database().await;
     hundred(&database).await;
     let source = connected(&database, json!({"batch_rows": 10})).await;
-    let empty = read(
-        &*source,
-        request("t", &range(Some("1000"), Some("2000")), None),
-    )
-    .await;
+    let empty = reading(&*source, "t", &range(Some("1000"), Some("2000")), None).await;
     empty.ended.expect("a read of no row");
     assert!(empty.events.is_empty(), "{:?}", empty.events);
-    let sent = Sent::of(read(&*source, request("t", &range(Some("11"), Some("41")), None)).await);
+    let sent = Sent::of(reading(&*source, "t", &range(Some("11"), Some("41")), None).await);
     assert_eq!(sent.numbers(), (11..=40).collect::<Vec<i64>>());
     assert_eq!(sent.batches.len(), 3);
     let keys: Vec<(usize, Vec<String>)> = sent.checkpoints.clone();
@@ -490,7 +492,7 @@ async fn a_range_with_no_rows_records_nothing_and_a_full_one_ends_on_a_batch() {
         keys,
         [(1, vec!["20".to_owned()]), (2, vec!["30".to_owned()])]
     );
-    let open = Sent::of(read(&*source, request("t", &range(None, Some("11")), None)).await);
+    let open = Sent::of(reading(&*source, "t", &range(None, Some("11")), None).await);
     assert_eq!(open.numbers(), (1..=10).collect::<Vec<i64>>());
     assert!(open.checkpoints.is_empty());
 }
@@ -519,9 +521,9 @@ async fn a_domain_since_connect_bounds_a_read_over_the_table_as_it_stands() {
             .check()
             .await
             .unwrap_or_else(|error| panic!("{change}: {error}"));
-        let sent = Sent::of(read(&*source, request("t", &twenty, None)).await);
+        let sent = Sent::of(reading(&*source, "t", &twenty, None).await);
         assert_eq!(sent.numbers(), (20..60).collect::<Vec<i64>>(), "{change}");
-        let rest = Sent::of(read(&*source, request("t", &twenty, Some(&cursor))).await);
+        let rest = Sent::of(reading(&*source, "t", &twenty, Some(&cursor)).await);
         assert_eq!(rest.numbers(), (31..60).collect::<Vec<i64>>(), "{change}");
     }
 }
@@ -540,7 +542,7 @@ async fn a_resume_key_outside_its_range_is_refused() {
     let twenty = range(Some("20"), Some("60"));
     for key in ["70", "10", "60", "abc", "99999999999999999999", "-0x"] {
         let cursor = json!({ "key": [key] });
-        let error = read(&*source, request("t", &twenty, Some(&cursor)))
+        let error = reading(&*source, "t", &twenty, Some(&cursor))
             .await
             .refused();
         assert_eq!(error.kind(), ConnectorErrorKind::Data, "{key}: {error}");
@@ -549,12 +551,12 @@ async fn a_resume_key_outside_its_range_is_refused() {
         assert!(!error.to_string().contains(key), "{key}: {error}");
     }
     let cursor = json!({ "key": ["20"] });
-    let rest = Sent::of(read(&*source, request("t", &twenty, Some(&cursor))).await);
+    let rest = Sent::of(reading(&*source, "t", &twenty, Some(&cursor)).await);
     assert_eq!(rest.numbers(), (21..60).collect::<Vec<i64>>());
     // The whole table past a key its type does not read is refused too, as is a key its domain
     // refuses.
     let cursor = json!({ "key": ["abc"] });
-    let error = read(&*source, request("t", "whole", Some(&cursor)))
+    let error = reading(&*source, "t", "whole", Some(&cursor))
         .await
         .refused();
     assert_eq!(error.code(), Some("cursor_invalid"), "{error}");
@@ -570,12 +572,12 @@ async fn a_resume_key_outside_its_range_is_refused() {
     .await;
     let source = connected(&database, json!({})).await;
     let cursor = json!({ "key": ["0"] });
-    let error = read(&*source, request("d", "whole", Some(&cursor)))
+    let error = reading(&*source, "d", "whole", Some(&cursor))
         .await
         .refused();
     assert_eq!(error.code(), Some("cursor_invalid"), "{error}");
     let cursor = json!({ "key": ["1"] });
-    let rest = Sent::of(read(&*source, request("d", "whole", Some(&cursor))).await);
+    let rest = Sent::of(reading(&*source, "d", "whole", Some(&cursor)).await);
     assert_eq!(rest.numbers(), [2]);
 }
 
@@ -602,7 +604,15 @@ async fn a_key_too_long_for_a_cursor_skips_its_checkpoint() {
     };
     let events = NonZeroUsize::new(16).expect("sixteen is not zero");
     let (sink, feed) = admitted_partition_channel(events, Arc::new(Lowered(lowered)));
-    let sent = Sent::of(drained(&*source, request("t", "whole", None), sink, feed).await);
+    let sent = Sent::of(
+        drained(
+            &*source,
+            request(&*source, "t", "whole", None).await,
+            sink,
+            feed,
+        )
+        .await,
+    );
     assert_eq!(sent.numbers(), [1, 2, 3, 4, 5]);
     let keys: Vec<(usize, Vec<String>)> = sent.checkpoints.clone();
     assert_eq!(
@@ -647,6 +657,11 @@ async fn a_plan_from_state_of_another_plan_is_refused() {
         ("named", vec![&low, &high]),
         ("log", vec![&one]),
     ] {
+        let mut named_ids = Vec::with_capacity(ids.len());
+        for id in ids {
+            named_ids.push(tagged(&*source, "public", name, id).await);
+        }
+        let ids: Vec<&str> = named_ids.iter().map(String::as_str).collect();
         let error = source
             .plan(&stream("public", name), &done(&ids))
             .await
@@ -655,10 +670,17 @@ async fn a_plan_from_state_of_another_plan_is_refused() {
         assert_eq!(error.code(), Some("partition_invalid"), "{ids:?}: {error}");
         named_once(&error, "public", name);
     }
-    // A state of whole alone, of a table with no key or one read by its key, names it again.
+    // A state of whole alone, of a table with no key or one read by its key, names it again; a
+    // table read by its key names its whole with its key's tag, and its whole of no tag is none.
     for name in ["t", "log"] {
-        assert_eq!(planned(&*source, name, &done(&["whole"])).await, ["whole"]);
+        let whole = tagged(&*source, "public", name, "whole").await;
+        assert_eq!(planned(&*source, name, &done(&[&whole])).await, [whole]);
     }
+    let error = source
+        .plan(&stream("public", "t"), &done(&["whole"]))
+        .await
+        .expect_err("a whole of no tag");
+    assert_eq!(error.code(), Some("partition_invalid"), "{error}");
 }
 
 /// A table keyed by an array is read whole, as a table with no key is: one partition, from its
@@ -683,11 +705,11 @@ async fn a_table_keyed_by_an_array_is_read_whole() {
         planned(&*source, "t", &StreamState::default()).await,
         ["whole"]
     );
-    let sent = Sent::of(read(&*source, request("t", "whole", None)).await);
+    let sent = Sent::of(reading(&*source, "t", "whole", None).await);
     assert_eq!(sent.batches.len(), 4);
     assert!(sent.checkpoints.is_empty(), "{:?}", sent.checkpoints);
     let cursor = json!({ "key": ["{1,2}"] });
-    let error = read(&*source, request("t", "whole", Some(&cursor)))
+    let error = reading(&*source, "t", "whole", Some(&cursor))
         .await
         .refused();
     assert_eq!(error.code(), Some("cursor_invalid"), "{error}");
@@ -742,7 +764,7 @@ async fn a_citext_key_is_read_and_resumed_in_its_own_order() {
     .await;
     let source = connected(&database, json!({"batch_rows": 1})).await;
     for name in ["t", "pair"] {
-        let whole = Sent::of(read(&*source, request(name, "whole", None)).await);
+        let whole = Sent::of(reading(&*source, name, "whole", None).await);
         assert_eq!(whole.numbers(), [1, 2, 3, 4, 5], "{name}");
         assert_eq!(whole.checkpoints.len(), 4, "{name}");
         resumed(&*source, name, "whole", &whole).await;
@@ -796,7 +818,7 @@ async fn a_citext_key_splits_into_ranges_that_hold_every_row_once() {
     }
     let resumable = connected(&database, json!({"batch_rows": 3})).await;
     let small = range(Some("10"), Some("20"));
-    let sent = Sent::of(read(&*resumable, request("pair", &small, None)).await);
+    let sent = Sent::of(read(&*resumable, request(&*source, "pair", &small, None).await).await);
     // From the key (10, 'a'), the row 21, to (19, 'B'), the row 38: `a` sorts before `B`.
     let order: Vec<i64> = (10..20).flat_map(|a| [2 * a + 1, 2 * a]).collect();
     assert_eq!(sent.numbers(), order);
@@ -824,14 +846,12 @@ async fn a_key_s_operator_moved_since_connect_is_refused_as_a_change() {
     let source = connected(&database, json!({})).await;
     let id = range(Some("(1)"), Some("(9)"));
     let past = json!({"key": ["(2)"]});
-    let rest = Sent::of(read(&*source, request("marks", &id, Some(&past))).await);
+    let rest = Sent::of(reading(&*source, "marks", &id, Some(&past)).await);
     assert_eq!(rest.numbers(), [3, 4], "past (2) by the operator ~>~");
     database
         .execute("ALTER OPERATOR public.~>=~ (odd, odd) SET SCHEMA other")
         .await;
-    let error = read(&*source, request("marks", &id, Some(&past)))
-        .await
-        .refused();
+    let error = reading(&*source, "marks", &id, Some(&past)).await.refused();
     assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
     assert_eq!(error.code(), Some("stream_changed"), "{error}");
     named_once(&error, "public", "marks");

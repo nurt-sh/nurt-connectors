@@ -200,9 +200,11 @@ fn covered(mut named: Vec<Range>, rank: &impl Fn(&str) -> i64) -> Option<Vec<Ran
 
 /// The partitions a plan of `table` from `state` reads, each one that ends.
 ///
-/// A table with a cursor column is one partition, `cursor:<column>`, from empty state and from
-/// state alike, which the engine reads from where state leaves it. Any other table not read
-/// by its key is one partition, `whole`, and so is one whose state names `whole`. Otherwise a plan
+/// A table with a cursor column is one partition, `cursor:<tag>:<column>`, from empty state and
+/// from state alike, which the engine reads from where state leaves it. Any other table not read
+/// by its key is one partition, `whole`, and one read by its key whose state names its whole,
+/// `whole:<tag>`, is that one. Each id of a table read by an ordering carries its [`part::tag`], so
+/// state written under another ordering names partitions no plan of the table names. Otherwise a plan
 /// from empty state names the ranges [`split`] answers, or `whole` where it answers fewer than
 /// two, and a plan from state the ranges [`replanned`] answers. A partition `state` names that no
 /// plan of the table names, as a range a read left before the configuration named a cursor
@@ -218,22 +220,23 @@ pub(crate) async fn planned(
     state: &StreamState,
 ) -> Result<Vec<Partition>> {
     let ids: Vec<&PartitionId> = state.partitions.keys().collect();
-    if let Some(cursor) = part::cursor(table) {
+    if let Some(cursor) = part::cursor(table)? {
         return match ids.iter().find(|id| ***id != cursor) {
             Some(id) => Err(unplanned(table, id)),
             None => Ok(vec![Partition::new(cursor)]),
         };
     }
-    let whole = PartitionId::whole();
+    let whole = part::whole(table)?;
     if !table.ranged() || ids.contains(&&whole) {
         return match ids.iter().find(|id| ***id != whole) {
             Some(id) => Err(unplanned(table, id)),
             None => Ok(vec![Partition::new(whole)]),
         };
     }
+    let tag = part::tag(table).unwrap_or_default();
     let mut carried = Vec::with_capacity(ids.len());
     for id in &ids {
-        match Range::parse(id) {
+        match Range::parse(id, &tag) {
             Some(range) => carried.push(range),
             None => return Err(unplanned(table, id)),
         }
@@ -263,7 +266,7 @@ pub(crate) async fn planned(
     }
     let mut partitions = Vec::with_capacity(ranges.len());
     for range in &ranges {
-        let Some(id) = range.id() else {
+        let Some(id) = range.id(&tag) else {
             return Err(ConnectorError::data(format!(
                 "the state of the table {} names ranges of its key that leave out a stretch no \
                  id can name: reset the stream, so a new full read plans it again",
@@ -277,9 +280,19 @@ pub(crate) async fn planned(
 }
 
 /// The refusal of `id`, a partition the state of `table`'s stream names that no plan of it names,
-/// as one a read by another cursor column left, which the message says the table is read by now.
+/// as one a read by another cursor column left, which the message says the table is read by now,
+/// or one written under another ordering of the columns its part is bounded or positioned by, as
+/// [`part::reordered`] says.
 fn unplanned(table: &Table, id: &PartitionId) -> ConnectorError {
-    let read = match part::cursor(table) {
+    if let Some(why) = part::reordered(table, id) {
+        return ConnectorError::data(format!(
+            "the state of the table {} names the partition {}: {why}",
+            catalog::named(&table.schema, &table.name),
+            part::named(id),
+        ))
+        .with_code(PARTITION_INVALID);
+    }
+    let read = match part::cursor(table).ok().flatten() {
         Some(cursor) => format!(
             ": it is read by its cursor column, as the partition {}",
             text::quoted(&cursor, QUOTED_BYTES)

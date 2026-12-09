@@ -20,18 +20,21 @@ use super::{
     ODD, Read, connected, drained, given, named_once, names, numbers, range, read, stream,
 };
 
-/// The partition of a table read by its cursor column `column`, which names the column.
-fn by(column: &str) -> String {
-    format!("cursor:{column}")
+/// The partition of `public`.`name`, read by its cursor column, as a plan of it from empty state
+/// names it: `cursor:<tag>:<column>`.
+async fn by(source: &dyn Source, name: &str) -> String {
+    let mut ids = planned(source, name, &StreamState::default()).await;
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    ids.remove(0)
 }
 
-/// A read of `public`.`name` by its cursor column `column`, past the cursor value `past`, or from
-/// its start.
-fn polled(name: &str, column: &str, past: Option<&str>) -> ReadRequest {
+/// A read of `public`.`name` by its cursor column, past the cursor value `past`, or from its
+/// start.
+async fn polled(source: &dyn Source, name: &str, past: Option<&str>) -> ReadRequest {
     let cursor = past.map(|value| Cursor::encode(1, &json!({ "value": value })).expect("a cursor"));
     ReadRequest::new(
         stream("public", name),
-        Partition::new(PartitionId::parse(by(column)).expect("a partition id")),
+        Partition::new(PartitionId::parse(by(source, name).await).expect("a partition id")),
         cursor,
     )
 }
@@ -175,11 +178,9 @@ async fn a_full_read_then_incremental_reads_read_each_row_once() {
         .get(&stream("public", "events"))
         .expect("the events");
     assert_eq!(spec.read_modes(), [ReadMode::Full, ReadMode::Incremental]);
-    assert_eq!(
-        planned(&*source, "events", &StreamState::default()).await,
-        [by("at")]
-    );
-    let full = Polled::of(read(&*source, polled("events", "at", None)).await);
+    let at = by(&*source, "events").await;
+    assert!(at.starts_with("cursor:") && at.ends_with(":at"), "{at}");
+    let full = Polled::of(read(&*source, polled(&*source, "events", None).await).await);
     assert_eq!(full.numbers(), [1, 2, 3, 4, 5]);
     assert_eq!(names(&full.batches[0]), ["n", "at", "note"]);
     // Batches of two rows, [1, 2], [3, 4] and [5]: each pushes up to its last row of a value.
@@ -195,12 +196,24 @@ async fn a_full_read_then_incremental_reads_read_each_row_once() {
                  (8, '2026-12-08 00:00:04+00', 'eight'), (0, '2026-12-08 00:00:02+00', 'late')",
         )
         .await;
-    let left = state(&[(by("at").as_str(), false)]);
-    assert_eq!(planned(&*source, "events", &left).await, [by("at")]);
-    let next = Polled::of(read(&*source, polled("events", "at", Some(full.last()))).await);
+    let left = state(&[(at.as_str(), false)]);
+    assert_eq!(planned(&*source, "events", &left).await, [at]);
+    let next = Polled::of(
+        read(
+            &*source,
+            polled(&*source, "events", Some(full.last())).await,
+        )
+        .await,
+    );
     assert_eq!(next.numbers(), [6, 7, 8], "past {}", full.last());
     assert_eq!(next.last(), second(4));
-    let again = Polled::of(read(&*source, polled("events", "at", Some(next.last()))).await);
+    let again = Polled::of(
+        read(
+            &*source,
+            polled(&*source, "events", Some(next.last())).await,
+        )
+        .await,
+    );
     assert!(again.batches.is_empty() && again.checkpoints.is_empty());
 }
 
@@ -216,14 +229,14 @@ async fn a_read_with_nothing_new_ends_at_its_cursor() {
     let source = connected(&database, cursors(100, &[("events", "at")])).await;
     let read_out = read(
         &*source,
-        polled("events", "at", Some("2026-12-08 00:00:02+00")),
+        polled(&*source, "events", Some("2026-12-08 00:00:02+00")).await,
     )
     .await;
     read_out.ended.expect("a read of nothing new");
     assert!(read_out.events.is_empty(), "{:?}", read_out.events);
     let later = read(
         &*source,
-        polled("events", "at", Some("2027-01-01 00:00:00+00")),
+        polled(&*source, "events", Some("2027-01-01 00:00:00+00")).await,
     )
     .await;
     later.ended.expect("a read past every value");
@@ -309,7 +322,7 @@ async fn rows_sharing_a_value_are_never_split_across_a_resume() {
     }
     let source = connected(&database, cursors(2, &tables)).await;
     for (name, _) in SHARED {
-        let full = Polled::of(read(&*source, polled(name, "c", None)).await);
+        let full = Polled::of(read(&*source, polled(&*source, name, None).await).await);
         let all = full.numbers();
         let mut sorted = all.clone();
         sorted.sort_unstable();
@@ -321,7 +334,8 @@ async fn rows_sharing_a_value_are_never_split_across_a_resume() {
             full.checkpoints
         );
         for (value, tail) in full.tails() {
-            let resumed = Polled::of(read(&*source, polled(name, "c", Some(&value))).await);
+            let resumed =
+                Polled::of(read(&*source, polled(&*source, name, Some(&value)).await).await);
             assert_eq!(resumed.numbers(), tail, "{name}: past {value}");
         }
     }
@@ -351,7 +365,7 @@ async fn a_keyless_table_with_a_cursor_column_reads_incrementally() {
     )
     .await;
     let source = connected(&database, cursors(2, &[("log", "c")])).await;
-    let full = Polled::of(read(&*source, polled("log", "c", None)).await);
+    let full = Polled::of(read(&*source, polled(&*source, "log", None).await).await);
     let runs = [vec![1], vec![2, 3, 4], vec![5, 6], vec![7]];
     let mut at = 0;
     let all = full.numbers();
@@ -369,7 +383,7 @@ async fn a_keyless_table_with_a_cursor_column_reads_incrementally() {
     assert_eq!(values, ["1", "2", "3", "4"]);
     for (value, tail) in full.tails() {
         let mut resumed =
-            Polled::of(read(&*source, polled("log", "c", Some(&value))).await).numbers();
+            Polled::of(read(&*source, polled(&*source, "log", Some(&value)).await).await).numbers();
         let mut tail = tail;
         resumed.sort_unstable();
         tail.sort_unstable();
@@ -393,7 +407,7 @@ async fn a_run_longer_than_a_batch_is_checkpointed_once_it_ends() {
     )
     .await;
     let source = connected(&database, cursors(2, &[("runs", "c")])).await;
-    let full = Polled::of(read(&*source, polled("runs", "c", None)).await);
+    let full = Polled::of(read(&*source, polled(&*source, "runs", None).await).await);
     assert_eq!(full.numbers(), [1, 2, 3, 4, 5, 6, 7]);
     let sizes: Vec<usize> = full.batches.iter().map(RecordBatch::num_rows).collect();
     assert!(sizes.iter().all(|rows| *rows <= 2), "{sizes:?}");
@@ -434,10 +448,10 @@ async fn a_table_emptied_since_its_checkpoint_resumes_with_no_row() {
     )
     .await;
     let source = connected(&database, cursors(10, &[("kept", "c")])).await;
-    let full = Polled::of(read(&*source, polled("kept", "c", None)).await);
+    let full = Polled::of(read(&*source, polled(&*source, "kept", None).await).await);
     assert_eq!(full.numbers(), [1, 2]);
     database.execute("DELETE FROM kept").await;
-    let emptied = read(&*source, polled("kept", "c", Some(full.last()))).await;
+    let emptied = read(&*source, polled(&*source, "kept", Some(full.last())).await).await;
     emptied.ended.expect("a read of an emptied table");
     assert!(emptied.events.is_empty(), "{:?}", emptied.events);
 }
@@ -463,7 +477,7 @@ async fn a_table_of_the_statement_s_own_names_is_read_by_its_cursor() {
     )
     .await;
     let source = connected(&database, cursors(2, &[("nurt_bounds", "format")])).await;
-    let full = Polled::of(read(&*source, polled("nurt_bounds", "format", None)).await);
+    let full = Polled::of(read(&*source, polled(&*source, "nurt_bounds", None).await).await);
     assert_eq!(full.numbers(), [1, 2, 3, 4, 5, 6]);
     let values: Vec<&str> = full
         .checkpoints
@@ -472,8 +486,13 @@ async fn a_table_of_the_statement_s_own_names_is_read_by_its_cursor() {
         .collect();
     assert_eq!(values, ["5", "10", "20"]);
     for (value, tail) in full.tails() {
-        let resumed =
-            Polled::of(read(&*source, polled("nurt_bounds", "format", Some(&value))).await);
+        let resumed = Polled::of(
+            read(
+                &*source,
+                polled(&*source, "nurt_bounds", Some(&value)).await,
+            )
+            .await,
+        );
         assert_eq!(resumed.numbers(), tail, "past {value}");
     }
 }
@@ -490,7 +509,8 @@ async fn an_excluded_cursor_column_is_read_by_and_left_out() {
     let source = connected(&database, cursors(2, &[("events", "at")])).await;
     let (sink, feed) = partition_channel(NonZeroUsize::new(16).expect("sixteen is not zero"));
     let sink = sink.excluding(Exclusion::new(["at"]));
-    let full = Polled::of(drained(&*source, polled("events", "at", None), sink, feed).await);
+    let full =
+        Polled::of(drained(&*source, polled(&*source, "events", None).await, sink, feed).await);
     assert_eq!(full.numbers(), [1, 2, 3, 4, 5]);
     assert_eq!(names(&full.batches[0]), ["n", "note"]);
     assert_eq!(full.checkpoints.len(), 3);
@@ -520,7 +540,7 @@ async fn a_cursor_value_too_long_is_refused_naming_its_column() {
     };
     let events = NonZeroUsize::new(16).expect("sixteen is not zero");
     let (sink, feed) = admitted_partition_channel(events, Arc::new(Lowered(lowered)));
-    let read_out = drained(&*source, polled("notes", "c", None), sink, feed).await;
+    let read_out = drained(&*source, polled(&*source, "notes", None).await, sink, feed).await;
     let error = read_out.ended.as_ref().expect_err("a value too long");
     assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
     assert_eq!(error.code(), Some(LIMIT_EXCEEDED), "{error}");
@@ -568,13 +588,13 @@ async fn a_cursor_of_another_shape_is_refused_before_any_push() {
         cursors(10, &[("events", "at"), ("counted", "c")]),
     )
     .await;
-    for (name, column, value) in [
-        ("events", "at", "secret-7f"),
-        ("events", "at", "2026-13-45 99:00:00+00"),
-        ("counted", "c", "0"),
-        ("counted", "c", "secret-7f"),
+    for (name, value) in [
+        ("events", "secret-7f"),
+        ("events", "2026-13-45 99:00:00+00"),
+        ("counted", "0"),
+        ("counted", "secret-7f"),
     ] {
-        let error = read(&*source, polled(name, column, Some(value)))
+        let error = read(&*source, polled(&*source, name, Some(value)).await)
             .await
             .refused();
         assert_eq!(error.kind(), ConnectorErrorKind::Data, "{value}: {error}");
@@ -584,7 +604,7 @@ async fn a_cursor_of_another_shape_is_refused_before_any_push() {
     }
     let key = ReadRequest::new(
         stream("public", "events"),
-        Partition::new(PartitionId::parse(by("at")).unwrap()),
+        Partition::new(PartitionId::parse(by(&*source, "events").await).unwrap()),
         Some(Cursor::encode(1, &json!({"key": ["1"]})).unwrap()),
     );
     let error = read(&*source, key).await.refused();
@@ -601,13 +621,14 @@ async fn a_cursor_of_another_shape_is_refused_before_any_push() {
     }
 }
 
-/// The state of a table read by its cursor column that names another partition than `cursor`, as
-/// `whole` or a range a run before the configuration named the cursor left, is refused.
+/// The state of a table read by its cursor column that names another partition than its cursor's,
+/// as `whole` or a range a run before the configuration named the cursor left, that of another
+/// column, or one of no tag, is refused.
 ///
 /// It is refused before anything is read, `partition_invalid`: the engine plans an incremental
 /// read, and a full one it resumes, from the state it holds, and reading the table from its start
-/// beside it could land rows twice. State of `cursor` alone, left at a value or done, plans
-/// `cursor`.
+/// beside it could land rows twice. State of the cursor's partition alone, left at a value or
+/// done, plans it.
 #[tokio::test]
 async fn a_state_of_another_shape_is_refused() {
     let Some(postgres) = Postgres::shared().await else {
@@ -617,12 +638,14 @@ async fn a_state_of_another_shape_is_refused() {
     events(&database).await;
     let source = connected(&database, cursors(10, &[("events", "at")])).await;
     let ranged = range(Some("1"), Some("9"));
-    let at = by("at");
+    let at = by(&*source, "events").await;
+    let other = at.replace(":at", ":other");
     for ids in [
         vec![("whole", true)],
         vec![(ranged.as_str(), false)],
         vec![(at.as_str(), false), ("whole", true)],
-        vec![("cursor:other", false)],
+        vec![(other.as_str(), false)],
+        vec![("cursor:at", false)],
     ] {
         let error = source
             .plan(&stream("public", "events"), &state(&ids))
@@ -634,7 +657,9 @@ async fn a_state_of_another_shape_is_refused() {
         let message = error.to_string();
         assert!(message.contains("reset the stream"), "{message}");
         assert!(
-            message.contains("it is read by its cursor column, as the partition \"cursor:at\""),
+            message.contains(&format!(
+                "it is read by its cursor column, as the partition \"{at}\""
+            )),
             "{message}"
         );
     }
@@ -670,14 +695,16 @@ async fn a_null_cursor_value_is_refused_before_any_push() {
         .await;
     let source = connected(&database, cursors(10, &[("loose", "c"), ("seen", "c")])).await;
     for name in ["loose", "seen"] {
-        let full = Polled::of(read(&*source, polled(name, "c", None)).await);
+        let full = Polled::of(read(&*source, polled(&*source, name, None).await).await);
         assert_eq!(full.numbers(), [1, 2, 3], "{name}");
         assert_eq!(full.last(), "3", "{name}");
     }
     database.execute("INSERT INTO loose VALUES (0, NULL)").await;
     for name in ["loose", "seen"] {
         for past in [None, Some("2")] {
-            let error = read(&*source, polled(name, "c", past)).await.refused();
+            let error = read(&*source, polled(&*source, name, past).await)
+                .await
+                .refused();
             assert_eq!(error.kind(), ConnectorErrorKind::Data, "{name}: {error}");
             assert_eq!(error.code(), Some("cursor_null"), "{name}: {error}");
             named_once(&error, "public", name);
@@ -716,7 +743,9 @@ async fn a_cursor_s_nulls_are_judged_as_it_stands() {
     database
         .execute("ALTER TABLE held ALTER COLUMN c DROP NOT NULL; INSERT INTO held VALUES (3, NULL)")
         .await;
-    let error = read(&*source, polled("held", "c", None)).await.refused();
+    let error = read(&*source, polled(&*source, "held", None).await)
+        .await
+        .refused();
     assert_eq!(error.code(), Some("stream_changed"), "{error}");
     assert!(error.to_string().contains("may hold nulls"), "{error}");
     let major: i32 = database
@@ -742,7 +771,9 @@ async fn a_cursor_s_nulls_are_judged_as_it_stands() {
     )
     .await;
     let source = connected(&database, cursors(10, &[("loose", "c")])).await;
-    let error = read(&*source, polled("loose", "c", None)).await.refused();
+    let error = read(&*source, polled(&*source, "loose", None).await)
+        .await
+        .refused();
     assert_eq!(error.code(), Some("cursor_null"), "{error}");
 }
 
@@ -764,14 +795,14 @@ async fn a_cursor_s_operator_moved_since_connect_is_refused_as_a_change() {
     )
     .await;
     let source = connected(&database, cursors(10, &[("marks", "c")])).await;
-    let full = Polled::of(read(&*source, polled("marks", "c", None)).await);
+    let full = Polled::of(read(&*source, polled(&*source, "marks", None).await).await);
     assert_eq!(full.numbers(), [1, 2, 3, 4]);
-    let rest = Polled::of(read(&*source, polled("marks", "c", Some("(1)"))).await);
+    let rest = Polled::of(read(&*source, polled(&*source, "marks", Some("(1)")).await).await);
     assert_eq!(rest.numbers(), [2, 3, 4], "past (1) by the operator ~>~");
     database
         .execute("ALTER OPERATOR public.~>~ (odd, odd) SET SCHEMA other")
         .await;
-    let error = read(&*source, polled("marks", "c", Some("(1)")))
+    let error = read(&*source, polled(&*source, "marks", Some("(1)")).await)
         .await
         .refused();
     assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");

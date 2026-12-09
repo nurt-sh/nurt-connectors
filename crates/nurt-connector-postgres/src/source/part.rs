@@ -1,7 +1,15 @@
 //! What of a table a partition reads, by its id alone: all of it, a range of its key's leading
 //! column, whose bounds the range's id carries, or, by its cursor column, what lies past the value
 //! a read resumes past.
+//!
+//! An id of a part bounded or positioned under an ordering, a range, the whole of a table read by
+//! its key, or the partition of its cursor column, carries the [`tag`] of that ordering after its
+//! kind: `r:<tag>:<low>:<high>`, `whole:<tag>` and `cursor:<tag>:<column>`. So an id written under
+//! another ordering of the columns, retyped or collated otherwise since, is one no plan of the
+//! table names, and is refused before anything is read. A table read whole by no ordering is
+//! `whole` alone.
 
+mod tag;
 #[cfg(test)]
 mod tests;
 
@@ -11,6 +19,8 @@ use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::{ConnectorError, Partition, PartitionId, Result, text};
 
 use super::catalog::{self, Table};
+use crate::types::CatalogColumn;
+pub(crate) use tag::TAG_BYTES;
 
 /// The code of a partition no plan of its stream names.
 pub(crate) const PARTITION_INVALID: &str = "partition_invalid";
@@ -20,18 +30,24 @@ pub(crate) const PARTITION_INVALID: &str = "partition_invalid";
 /// gap D43.
 const ID_BYTES: usize = 256;
 
-/// The most bytes one bound takes in an id, escaped: any two such bounds make an id.
-pub(super) const BOUND_BYTES: usize = (ID_BYTES - "r::".len()) / 2;
+/// The most bytes one bound takes in an id, escaped: any two such bounds make an id beside its
+/// kind, its tag and the `:` between them, `r:<tag>:<low>:<high>`.
+pub(super) const BOUND_BYTES: usize = (ID_BYTES - "r:".len() - TAG_BYTES - "::".len()) / 2;
 
-/// What the id of the partition a table read by its cursor column is read in starts with, before
-/// the column's name: `cursor:at` for a table read by its column `at`.
-pub(crate) const CURSOR: &str = "cursor:";
+/// The kind of the id of the partition a table read by its cursor column is read in.
+pub(crate) const CURSOR: &str = "cursor";
+
+/// The kind of the id of a range of a table's key.
+const RANGE: &str = "r";
+
+/// The kind of the id of the partition a table read whole is read in.
+const WHOLE: &str = "whole";
 
 /// What of a table a partition reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Part {
-    /// All of it, in one partition, `whole`, read in one transaction: a table read by its key in
-    /// its key's order.
+    /// All of it, in one partition, [`whole`], read in one transaction: a table read by its key in
+    /// its key's order, or a table read by no ordering.
     Whole,
     /// A range of the leading column of its key, of a table read by its key.
     Range(Range),
@@ -42,11 +58,11 @@ pub(crate) enum Part {
 
 impl Part {
     /// The part of `table` that `partition`, which a plan of its stream named, reads, by its id
-    /// alone: refused as `Data`, coded `partition_invalid`, where no plan names it.
+    /// alone: refused as `Data`, coded `partition_invalid`, where no plan names it, and as
+    /// `Config` where the table's own partition takes no id, as [`cursor`] says.
     pub(crate) fn of(table: &Table, partition: &Partition) -> Result<Self> {
         let id = partition.id();
-        let whole = PartitionId::whole();
-        let read = if let Some(cursor) = cursor(table) {
+        let read = if let Some(cursor) = cursor(table)? {
             if *id == cursor {
                 return Ok(Self::Cursor);
             }
@@ -55,11 +71,12 @@ impl Part {
                 text::quoted(&cursor, QUOTED_BYTES)
             )
         } else {
+            let whole = whole(table)?;
             if *id == whole {
                 return Ok(Self::Whole);
             }
-            if table.ranged()
-                && let Some(range) = Range::parse(id)
+            if let Some(tag) = tag(table)
+                && let Some(range) = Range::parse(id, &tag)
             {
                 return Ok(Self::Range(range));
             }
@@ -73,23 +90,138 @@ impl Part {
                 text::quoted(&whole, QUOTED_BYTES)
             )
         };
-        Err(ConnectorError::data(format!(
-            "the table {} has no partition {}: it is read {read}",
-            catalog::named(&table.schema, &table.name),
-            text::quoted(id, QUOTED_BYTES),
-        ))
-        .with_code(PARTITION_INVALID))
+        let table_named = catalog::named(&table.schema, &table.name);
+        let message = match reordered(table, id) {
+            Some(why) => format!(
+                "the table {table_named} has no partition {}: {why}",
+                named(id)
+            ),
+            None => format!(
+                "the table {table_named} has no partition {}: it is read {read}",
+                named(id)
+            ),
+        };
+        Err(ConnectorError::data(message).with_code(PARTITION_INVALID))
     }
 }
 
-/// The partition a table read by its cursor column is read in, which names the column, [`CURSOR`]
-/// and the column's name, escaped as a range's bound is: so state left by a read by another
-/// column names a partition no plan of the table names, and is refused; none for a table with no
-/// cursor column.
-pub(crate) fn cursor(table: &Table) -> Option<PartitionId> {
-    let cursor = table.cursor.as_ref()?;
-    let id = format!("{CURSOR}{}", escaped(&table.columns[cursor.column].0.name));
-    Some(PartitionId::parse(id).expect("a column's name of 63 bytes, escaped, makes an id"))
+/// `id` as a refusal names it, quoted.
+pub(crate) fn named(id: &PartitionId) -> String {
+    text::quoted(id, QUOTED_BYTES)
+}
+
+/// The columns each partition of `table` is bounded or positioned by, in order: its cursor
+/// column, or its key's columns where it is read by its key; none for a table read whole by no
+/// ordering.
+fn ordered(table: &Table) -> Option<Vec<&CatalogColumn>> {
+    let columns: Vec<usize> = match &table.cursor {
+        Some(cursor) => vec![cursor.column],
+        None if table.ranged() => table.key.clone(),
+        None => return None,
+    };
+    Some(
+        columns
+            .into_iter()
+            .map(|index| &table.columns[index].0)
+            .collect(),
+    )
+}
+
+/// The tag of the ordering each partition of `table` is bounded or positioned by, as its columns
+/// stand in it, which their ids carry; none for a table read whole by no ordering.
+pub(crate) fn tag(table: &Table) -> Option<String> {
+    ordered(table).map(tag::tag)
+}
+
+/// `text` as an id, or a `Config` refusal of `table`, whose `what` names it.
+fn id(table: &Table, what: &str, text: String) -> Result<PartitionId> {
+    PartitionId::parse(text).map_err(|_| {
+        ConnectorError::config(format!(
+            "the table {} takes no partition id for {what}: it passes the engine's {ID_BYTES} \
+             bytes",
+            catalog::named(&table.schema, &table.name)
+        ))
+    })
+}
+
+/// The partition a table read whole, or by its key in one partition, is read in: `whole` for a
+/// table read by no ordering, and `whole:<tag>` for one read by its key, which carries its key's
+/// [`tag`].
+pub(crate) fn whole(table: &Table) -> Result<PartitionId> {
+    match tag(table).filter(|_| table.ranged()) {
+        Some(tag) => id(table, "the whole of its key", format!("{WHOLE}:{tag}")),
+        None => Ok(PartitionId::whole()),
+    }
+}
+
+/// The partition a table read by its cursor column is read in, `cursor:<tag>:<column>`, which
+/// carries the column's [`tag`] and its name, escaped as a range's bound is: so state left by a
+/// read by another column, or by the column as it stood before it was retyped or collated
+/// otherwise, names a partition no plan of the table names, and is refused. None for a table with
+/// no cursor column; a `Config` refusal where the column's name, escaped, takes the id past 256
+/// bytes, which a name of 63 bytes never does.
+pub(crate) fn cursor(table: &Table) -> Result<Option<PartitionId>> {
+    let (Some(cursor), Some(tag)) = (&table.cursor, tag(table)) else {
+        return Ok(None);
+    };
+    let name = &table.columns[cursor.column].0.name;
+    let text = format!("{CURSOR}:{tag}:{}", escaped(name));
+    id(table, "its cursor column", text).map(Some)
+}
+
+/// The kind of `id` and the tag it carries after it, where it carries one: `r`, `whole` or
+/// `cursor`, and 16 lower-case hex digits, alone or before a `:`.
+fn tagged(id: &str) -> Option<(&str, &str)> {
+    let (kind, rest) = id.split_once(':')?;
+    let tag = rest.get(..TAG_BYTES)?;
+    let hex = tag
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+    let ends = rest.len() == TAG_BYTES || rest.as_bytes()[TAG_BYTES] == b':';
+    (hex && ends).then_some((kind, tag))
+}
+
+/// Why `id`, of a kind `table`'s partitions take, is none of them, where it carries the tag of
+/// another ordering than its columns stand in now: written before a column of the ordering was
+/// retyped or collated otherwise. The clause names the columns, and their types and collations
+/// as they stand, never a value; the tag is a digest, so what they were is not known.
+pub(crate) fn reordered(table: &Table, id: &PartitionId) -> Option<String> {
+    let (kind, carried) = tagged(id.as_str())?;
+    let ours = tag(table)?;
+    let kinds: &[&str] = if table.cursor.is_some() {
+        &[CURSOR]
+    } else {
+        &[WHOLE, RANGE]
+    };
+    if !kinds.contains(&kind) || carried == ours {
+        return None;
+    }
+    let stand: Vec<String> = ordered(table)?
+        .into_iter()
+        .map(|column| {
+            let collation = column
+                .collation
+                .as_deref()
+                .map(|collation| format!(" COLLATE {collation}"))
+                .unwrap_or_default();
+            format!(
+                "{} {}{collation}",
+                text::quoted(&column.name, QUOTED_BYTES),
+                column.declared
+            )
+        })
+        .collect();
+    let (whose, stands) = if table.cursor.is_some() {
+        ("its cursor column", "it stands")
+    } else {
+        ("the columns of its key", "they stand")
+    };
+    Some(format!(
+        "it was written under another ordering of {whose} than {stands} in now, which a type, \
+         typmod or collation changed since: {stands} now as {}; reset the stream, so a new full \
+         read plans it again",
+        stand.join(", ")
+    ))
 }
 
 /// A range of the leading column of a table's key: from `low` (inclusive) to `high` (exclusive),
@@ -103,33 +235,35 @@ pub(crate) struct Range {
 }
 
 impl Range {
-    /// The partition id that names this range, `r:<low>:<high>`, each bound escaped to printable
-    /// ASCII and an open end left empty; none where it would pass 256 bytes, or where a bound is
-    /// empty, which its id could not tell from an open end.
-    pub(crate) fn id(&self) -> Option<PartitionId> {
+    /// The partition id that names this range under the ordering of the key that `tag` is the
+    /// tag of, `r:<tag>:<low>:<high>`, each bound escaped to printable ASCII and an open end left
+    /// empty; none where it would pass 256 bytes, or where a bound is empty, which its id could
+    /// not tell from an open end.
+    pub(crate) fn id(&self, tag: &str) -> Option<PartitionId> {
         let [low, high] = [&self.low, &self.high].map(|bound| match bound.as_deref() {
             Some("") => None,
             Some(bound) => Some(escaped(bound)),
             None => Some(String::new()),
         });
-        let id = format!("r:{}:{}", low?, high?);
+        let id = format!("{RANGE}:{tag}:{}:{}", low?, high?);
         if id.len() > ID_BYTES {
             return None;
         }
         PartitionId::parse(id).ok()
     }
 
-    /// The range `id` names, as [`id`](Self::id) writes it; none for an id of another shape, or
-    /// one no range writes.
-    pub(crate) fn parse(id: &PartitionId) -> Option<Self> {
-        let (low, high) = id.as_str().strip_prefix("r:")?.split_once(':')?;
+    /// The range `id` names under the ordering `tag` is the tag of, as [`id`](Self::id) writes
+    /// it; none for an id of another shape or of another ordering, or one no range writes.
+    pub(crate) fn parse(id: &PartitionId, tag: &str) -> Option<Self> {
+        let rest = id.as_str().strip_prefix(RANGE)?.strip_prefix(':')?;
+        let (low, high) = rest.strip_prefix(tag)?.strip_prefix(':')?.split_once(':')?;
         // An empty bound is an open end.
         let open = |bound: String| (!bound.is_empty()).then_some(bound);
         let range = Self {
             low: open(unescaped(low)?),
             high: open(unescaped(high)?),
         };
-        (range.id().as_ref() == Some(id)).then_some(range)
+        (range.id(tag).as_ref() == Some(id)).then_some(range)
     }
 
     /// Whether an id holds `bound` beside any other bound: it is not empty, and takes at most

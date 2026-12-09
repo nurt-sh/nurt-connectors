@@ -24,7 +24,7 @@ use nurt_connector::{
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
 
-use super::{PostgresSourceConfig, TableConfig};
+use super::{PostgresSourceConfig, TableConfig, part};
 use crate::connect::{self, PERMISSION_DENIED, SCHEMA_MISSING};
 use crate::types::{CatalogColumn, Reading, Tree, reading};
 use ordering::Ordering;
@@ -339,6 +339,8 @@ async fn described(
         };
         table.compared = compared.unwrap_or_default();
         table.cursor = cursor;
+        // A cursor column whose name, escaped, takes no id is refused as the source connects.
+        part::cursor(table)?;
     }
     Ok(tables)
 }

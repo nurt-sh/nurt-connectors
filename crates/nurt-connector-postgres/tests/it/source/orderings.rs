@@ -1,15 +1,17 @@
 //! A checkpoint read under another ordering than it was written under: a key's or a cursor's
-//! column whose collation changed since the source connected is refused before any push, and
-//! never read past by the old ordering's text.
+//! column whose type, typmod or collation changed since, within one connected source and between
+//! two, is refused before any push, and never read past by the old ordering's text.
 //!
 //! Each test takes the ids it reads from a plan, never from a literal, so it reads the same
 //! whatever an id carries beside its part.
 
+use std::collections::BTreeMap;
+
 use connectors_testkit::Postgres;
 use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::{
-    ConnectorError, Cursor, Partition, PartitionId, Push, ReadRequest, Source, SourceEvent,
-    StreamState,
+    ConnectorError, ConnectorErrorKind, Cursor, Partition, PartitionId, PartitionState, Push,
+    ReadRequest, Source, SourceEvent, StreamState,
 };
 use serde_json::{Value, json};
 
@@ -59,6 +61,20 @@ fn request(name: &str, id: &str, position: Option<&Value>) -> ReadRequest {
     )
 }
 
+/// State that names `id`, left at `position`, or done where there is none.
+fn carried(id: &str, position: Option<&Value>) -> StreamState {
+    let state = match position {
+        Some(position) => PartitionState::Cursor(Cursor::encode(1, position).expect("a cursor")),
+        None => PartitionState::Done,
+    };
+    let partitions: BTreeMap<PartitionId, PartitionState> =
+        [(PartitionId::parse(id).expect("an id"), state)].into();
+    StreamState {
+        partitions,
+        ..StreamState::default()
+    }
+}
+
 /// The `n` of the rows `read` pushed, its checkpoints left out.
 fn pushed(read: &Read) -> Vec<i64> {
     let batches: Vec<RecordBatch> = read
@@ -91,6 +107,29 @@ async fn refused(source: &dyn Source, request: ReadRequest, what: &str) -> Conne
         pushed(&read)
     );
     read.refused()
+}
+
+/// Holds `error` to the refusal of a carried state written under another ordering of `columns`
+/// of `public`.`table`, each named, as they now stand, `now`.
+fn written_under_another_ordering(
+    error: &ConnectorError,
+    table: &str,
+    columns: &[&str],
+    now: &str,
+) {
+    assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
+    assert_eq!(error.code(), Some("partition_invalid"), "{error}");
+    named_once(error, "public", table);
+    let message = error.to_string();
+    for column in columns {
+        assert!(
+            message.contains(&format!("\"{column}\"")),
+            "{column} in {message}"
+        );
+    }
+    for said in [now, "reset the stream"] {
+        assert!(message.contains(said), "{said} in {message}");
+    }
 }
 
 /// A `text` cursor column whose collation changed since the source connected, as from a
@@ -171,4 +210,191 @@ async fn a_key_s_collation_changed_since_connect_is_refused() {
         error.to_string().contains("\"k\" changed collation"),
         "{error}"
     );
+}
+
+/// A `timestamp` cursor column retyped to `timestamptz` between two connections, as a common
+/// migration does, is refused at the plan of the state a read by the old type left: past the old
+/// text, now read as UTC, a read would pass over the hour between UTC and the zone the values were
+/// written in.
+#[tokio::test]
+async fn a_cursor_retyped_to_timestamptz_between_connections_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    given(
+        &database,
+        "CREATE TABLE stamps (n bigint PRIMARY KEY, c timestamp NOT NULL); \
+         INSERT INTO stamps VALUES (1, '2024-01-10 11:30'), (2, '2024-01-10 12:00'), \
+             (3, '2024-01-10 12:30'), (4, '2024-01-10 13:30')",
+        &["stamps"],
+    )
+    .await;
+    let settings = json!({"tables": {"public": {"stamps": {"cursor": "c"}}}});
+    let source = connected(&database, settings.clone()).await;
+    let id = only(&*source, "stamps").await;
+    let past = json!({"value": "2024-01-10 12:00:00"});
+    assert_eq!(
+        rows(&*source, request("stamps", &id, Some(&past))).await,
+        [3, 4]
+    );
+    database
+        .execute(
+            "ALTER TABLE stamps ALTER COLUMN c TYPE timestamptz \
+             USING c AT TIME ZONE 'Europe/Warsaw'",
+        )
+        .await;
+    let again = connected(&database, settings).await;
+    match plan(&*again, "stamps", &carried(&id, Some(&past))).await {
+        Ok(ids) => {
+            let read = rows(&*again, request("stamps", &ids[0], Some(&past))).await;
+            panic!("planned {ids:?} from timestamp's state, and read {read:?} past it");
+        }
+        Err(error) => {
+            written_under_another_ordering(&error, "stamps", &["c"], "timestamp with time zone");
+        }
+    }
+}
+
+/// An `integer` cursor column retyped to `text` between two connections is refused at the plan of
+/// the state the old type left: past `9` as text, a read would pass over `10` to `12`.
+#[tokio::test]
+async fn a_cursor_retyped_to_text_between_connections_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    given(
+        &database,
+        "CREATE TABLE counts (n bigint PRIMARY KEY, c integer NOT NULL); \
+         INSERT INTO counts SELECT i, i FROM generate_series(1, 12) AS i",
+        &["counts"],
+    )
+    .await;
+    let settings = json!({"tables": {"public": {"counts": {"cursor": "c"}}}});
+    let source = connected(&database, settings.clone()).await;
+    let id = only(&*source, "counts").await;
+    let past = json!({"value": "9"});
+    assert_eq!(
+        rows(&*source, request("counts", &id, Some(&past))).await,
+        [10, 11, 12]
+    );
+    database
+        .execute("ALTER TABLE counts ALTER COLUMN c TYPE text USING c::text")
+        .await;
+    let again = connected(&database, settings).await;
+    match plan(&*again, "counts", &carried(&id, Some(&past))).await {
+        Ok(ids) => {
+            let read = rows(&*again, request("counts", &ids[0], Some(&past))).await;
+            panic!("planned {ids:?} from integer's state, and read {read:?} past 9");
+        }
+        Err(error) => written_under_another_ordering(&error, "counts", &["c"], "text"),
+    }
+}
+
+/// A cursor column whose collation changed between two connections is refused at the plan of the
+/// state the old collation left: past `a` under `C`, a read would pass over `B`.
+#[tokio::test]
+async fn a_cursor_s_collation_changed_between_connections_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    given(
+        &database,
+        "CREATE TABLE tags (n bigint PRIMARY KEY, c text COLLATE \"en-x-icu\" NOT NULL); \
+         INSERT INTO tags VALUES (1, 'a'), (2, 'B'), (3, 'c')",
+        &["tags"],
+    )
+    .await;
+    let settings = json!({"tables": {"public": {"tags": {"cursor": "c"}}}});
+    let source = connected(&database, settings.clone()).await;
+    let id = only(&*source, "tags").await;
+    let past = json!({"value": "a"});
+    assert_eq!(
+        rows(&*source, request("tags", &id, Some(&past))).await,
+        [2, 3]
+    );
+    database
+        .execute("ALTER TABLE tags ALTER COLUMN c TYPE text COLLATE \"C\"")
+        .await;
+    let again = connected(&database, settings).await;
+    match plan(&*again, "tags", &carried(&id, Some(&past))).await {
+        Ok(ids) => {
+            let read = rows(&*again, request("tags", &ids[0], Some(&past))).await;
+            panic!("planned {ids:?} from en-x-icu's state, and read {read:?} past a");
+        }
+        Err(error) => written_under_another_ordering(&error, "tags", &["c"], "\"C\""),
+    }
+}
+
+/// A range of a key resumed past a key, whose leading column was retyped from `integer` to `text`
+/// between two connections, is refused at the plan of its state: past `9` as text, within the
+/// range from `1`, a read would pass over `10` to `12`.
+#[tokio::test]
+async fn a_range_whose_lead_is_retyped_between_connections_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    given(
+        &database,
+        "CREATE TABLE ranked (k integer PRIMARY KEY, n bigint NOT NULL); \
+         INSERT INTO ranked SELECT i, i FROM generate_series(1, 12) AS i",
+        &["ranked"],
+    )
+    .await;
+    let source = connected(&database, json!({})).await;
+    let id = ranged(&only(&*source, "ranked").await, Some("1"), None);
+    let past = json!({"key": ["9"]});
+    assert_eq!(
+        rows(&*source, request("ranked", &id, Some(&past))).await,
+        [10, 11, 12]
+    );
+    database
+        .execute("ALTER TABLE ranked ALTER COLUMN k TYPE text USING k::text")
+        .await;
+    let again = connected(&database, json!({})).await;
+    match plan(&*again, "ranked", &carried(&id, Some(&past))).await {
+        Ok(ids) => {
+            let read = rows(&*again, request("ranked", &id, Some(&past))).await;
+            panic!("planned {ids:?} from integer's state, and read {read:?} past 9");
+        }
+        Err(error) => written_under_another_ordering(&error, "ranked", &["k"], "text"),
+    }
+}
+
+/// A range a full read finished, whose leading column's collation changed between two
+/// connections, is refused at the plan of its state: the stretch of the key it leaves out under
+/// `C` is not the one it read, and `D`, which it did not read, lies in it.
+#[tokio::test]
+async fn a_done_range_whose_lead_s_collation_changed_between_connections_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    given(
+        &database,
+        "CREATE TABLE words (k text COLLATE \"en-x-icu\" PRIMARY KEY, n bigint NOT NULL); \
+         INSERT INTO words VALUES ('a', 1), ('B', 2), ('c', 3), ('D', 4)",
+        &["words"],
+    )
+    .await;
+    let source = connected(&database, json!({})).await;
+    let done = ranged(&only(&*source, "words").await, None, Some("c"));
+    assert_eq!(rows(&*source, request("words", &done, None)).await, [1, 2]);
+    database
+        .execute("ALTER TABLE words ALTER COLUMN k TYPE text COLLATE \"C\"")
+        .await;
+    let again = connected(&database, json!({})).await;
+    match plan(&*again, "words", &carried(&done, None)).await {
+        Ok(ids) => {
+            let mut read = Vec::new();
+            for id in ids.iter().filter(|id| **id != done) {
+                read.extend(rows(&*again, request("words", id, None)).await);
+            }
+            panic!("planned {ids:?} beside the done {done}, and read {read:?} of the rest");
+        }
+        Err(error) => written_under_another_ordering(&error, "words", &["k"], "\"C\""),
+    }
 }

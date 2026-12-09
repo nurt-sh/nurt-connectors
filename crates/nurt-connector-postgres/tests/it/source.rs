@@ -18,7 +18,7 @@ use nurt_connector::arrow_array::types::Int64Type;
 use nurt_connector::{
     Catalog, Checkpointing, ColumnPath, ConnectContext, ConnectorError, ConnectorErrorKind,
     DecimalType, Field, LogicalType, Partition, PartitionFeed, PartitionId, PartitionSink, Push,
-    ReadMode, ReadRequest, Source, SourceEvent, StreamName, TableSchema, TimeUnit,
+    ReadMode, ReadRequest, Source, SourceEvent, StreamName, StreamState, TableSchema, TimeUnit,
     partition_channel, source_factory,
 };
 use nurt_connector_postgres::PostgresSource;
@@ -53,11 +53,43 @@ const ODD: &str = "CREATE SCHEMA other; \
          OPERATOR 1 ~<~, OPERATOR 2 ~<=~, OPERATOR 3 ~=~, OPERATOR 4 ~>=~, \
          OPERATOR 5 ~>~, FUNCTION 1 odd_cmp(odd, odd)";
 
-/// A read of the whole of `schema`.`name`, from its start.
-fn whole(schema: &str, name: &str) -> ReadRequest {
+/// The ids a plan of `schema`.`name` from empty state names, by `source`.
+async fn planned_ids(source: &dyn Source, schema: &str, name: &str) -> Vec<String> {
+    source
+        .plan(&stream(schema, name), &StreamState::default())
+        .await
+        .unwrap_or_else(|error| panic!("a plan of {name}: {error}"))
+        .partitions
+        .iter()
+        .map(|partition| partition.id().as_str().to_owned())
+        .collect()
+}
+
+/// `id`, written bare, as `whole` or a range's `r:<low>:<high>` is, with the tag of the ordering
+/// the ids of `schema`.`name` carry, as a plan of it from empty state names them, where they
+/// carry one: so a test names a table's partitions as the source writes them now.
+async fn tagged(source: &dyn Source, schema: &str, name: &str, id: &str) -> String {
+    let planned = planned_ids(source, schema, name).await;
+    let tag = planned[0]
+        .split_once(':')
+        .and_then(|(_, rest)| rest.get(..16))
+        .filter(|tag| tag.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let Some(tag) = tag else {
+        return id.to_owned();
+    };
+    match id.strip_prefix("r:") {
+        Some(bounds) if !bounds.starts_with(&format!("{tag}:")) => format!("r:{tag}:{bounds}"),
+        None if id == "whole" => format!("whole:{tag}"),
+        _ => id.to_owned(),
+    }
+}
+
+/// A read of the whole of `schema`.`name`, from its start, as the partition a plan of it names.
+async fn whole(source: &dyn Source, schema: &str, name: &str) -> ReadRequest {
+    let id = tagged(source, schema, name, "whole").await;
     ReadRequest::new(
         stream(schema, name),
-        Partition::new(PartitionId::whole()),
+        Partition::new(PartitionId::parse(id).expect("a partition id")),
         None,
     )
 }
@@ -431,10 +463,14 @@ fn reader_settings() -> Value {
 }
 
 /// A read from its start of `public`.`name`, a relation of [`reader`]'s, of the partition a plan
-/// of it under [`reader_settings`] names: `cursor:at` for `kept`, which they give the cursor
-/// column `at`, and `whole` for any other.
-fn begun(name: &str) -> ReadRequest {
-    let id = if name == "kept" { "cursor:at" } else { "whole" };
+/// of it under [`reader_settings`] names: the partition of the cursor column `at` for `kept`,
+/// which they give it, as a plan names it, and `whole` for any other, which none is keyed.
+async fn begun(source: &dyn Source, name: &str) -> ReadRequest {
+    let id = if name == "kept" {
+        planned_ids(source, "public", name).await.remove(0)
+    } else {
+        "whole".to_owned()
+    };
     ReadRequest::new(
         stream("public", name),
         Partition::new(PartitionId::parse(id).expect("a partition id")),
