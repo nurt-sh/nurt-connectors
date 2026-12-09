@@ -337,8 +337,10 @@ start. So is a retype that keeps the order, as `integer` to `bigint` or `varchar
 a key or a cursor of the default collation, though some order alike: a libc locale spelled
 otherwise, as `en_US.utf8` and `en_US.UTF-8`, and a collation of code-point order named otherwise,
 as libc's `C` and `POSIX`, `ucs_basic` and `pg_c_utf8`; a state of a `ucs_basic` column carried
-across an upgrade that made the collation another provider's, as from Postgres 15 to 19; and a state
-written before ids carried their tag.
+across an upgrade that made the collation another provider's, as from Postgres 15 to 19; a state of
+an ICU collation, or of an ICU database's default, whose locale Postgres 15 stored in another form
+than a language tag, as `en_US`, carried by a dump into 16 or later, which stores the tag, `en-US`;
+and a state written before ids carried their tag.
 A source that stays connected refuses the change at each read and at `check`, `stream_changed`.
 
 A collation's provider may come to order otherwise under the same fields: an upgrade of ICU or of

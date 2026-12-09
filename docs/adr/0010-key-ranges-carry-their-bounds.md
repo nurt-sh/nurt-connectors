@@ -129,10 +129,13 @@ the database sets, `quote_all_identifiers` off, `search_path` to `pg_catalog`, `
 hex, `standard_conforming_strings` on and `client_encoding` to UTF8. A bound's text and a
 cursor's value are a type's output, which the next read's input must read back as the same
 value under the ordering: `TimeZone`, `DateStyle`, `IntervalStyle`, `extra_float_digits` and
-`bytea_output` change that output. A bare operator is found through `search_path`, and a
-literal's backslashes read through `standard_conforming_strings`. The names the catalog renders,
-as `format_type` renders a type for the type mapping, follow `quote_all_identifiers`, which is set
-first, since the server renders a setting's value as it is set, the search path's among them.
+`bytea_output` change that output. `lc_monetary` changes it too, of a `money` key, and the
+source leaves it as the server sets it, on purpose, so a key's text is as the server prints its
+values: the [types guide](../connectors/postgres/types.md#reading-a-table) says how a `money` key
+is read under it. A bare operator is found through `search_path`, and a literal's backslashes
+read through `standard_conforming_strings`. The names the catalog renders, as `format_type`
+renders a type for the type mapping, follow `quote_all_identifiers`, which is set first, since the
+server renders a setting's value as it is set, the search path's among them.
 
 **Statistics decide a plan from empty state, and never one from state.**
 
@@ -283,7 +286,10 @@ it too. Its rows are as of its own snapshot, not one the table's ranges share.
   warning says to rebuild what uses the collation.
 - A column of `ucs_basic` carries one tag where the collation is libc's `C`, as on 15, and
   another where it is the builtin provider's, as on 19: a state carried across an upgrade that
-  changes it is refused, and the stream is reset.
+  changes it is refused, and the stream is reset. So is a state of an ICU collation, or of an ICU
+  database's default, whose locale Postgres 15 stored in another form than a language tag, as
+  `en_US`, carried by a dump into 16 or later, which stores the tag, `en-US`; `pg_upgrade` keeps
+  the locale as stored.
 - A read of a range, or past a key, of a table with a column of a domain reads one row of the
   table more, by its key's index: each of its values stored out of line is fetched, a column the
   stream excludes among them, and the expression holds a record of it for each bound. A table of
