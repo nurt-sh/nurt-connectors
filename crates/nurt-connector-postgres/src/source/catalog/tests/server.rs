@@ -4,6 +4,7 @@
 mod left_out;
 mod probes;
 
+use std::fmt::Write as _;
 use std::fs;
 
 use connectors_testkit::{Database, Postgres};
@@ -572,52 +573,72 @@ async fn an_unordered_cursor_is_refused() {
     }
 }
 
+/// The statements that make a composite type `name` of one `integer`, `v`, with a default btree
+/// ordering by its `v` whose operators, by strategy from 1, are `operators`, each a name a schema
+/// may qualify.
+fn ordered_type(name: &str, operators: [&str; 5]) -> String {
+    let mut made = format!(
+        "CREATE TYPE {name} AS (v integer); \
+         CREATE FUNCTION {name}_cmp({name}, {name}) RETURNS integer IMMUTABLE LANGUAGE sql \
+             AS 'SELECT pg_catalog.btint4cmp(($1).v, ($2).v)'; "
+    );
+    let compared = [
+        ("lt", "<"),
+        ("le", "<="),
+        ("eq", "="),
+        ("ge", ">="),
+        ("gt", ">"),
+    ];
+    for ((function, compares), operator) in compared.into_iter().zip(operators) {
+        write!(
+            made,
+            "CREATE FUNCTION {name}_{function}({name}, {name}) RETURNS boolean IMMUTABLE \
+                 LANGUAGE sql AS 'SELECT ($1).v {compares} ($2).v'; \
+             CREATE OPERATOR {operator} (LEFTARG = {name}, RIGHTARG = {name}, \
+                 FUNCTION = {name}_{function}); "
+        )
+        .expect("writing to a string");
+    }
+    let [lt, le, eq, ge, gt] = operators;
+    write!(
+        made,
+        "CREATE OPERATOR CLASS {name}_ops DEFAULT FOR TYPE {name} USING btree AS \
+             OPERATOR 1 {lt}, OPERATOR 2 {le}, OPERATOR 3 {eq}, OPERATOR 4 {ge}, \
+             OPERATOR 5 {gt}, FUNCTION 1 {name}_cmp({name}, {name}); "
+    )
+    .expect("writing to a string");
+    made
+}
+
 /// A cursor's values are compared by the operators of its type's default btree ordering, of the
 /// schema discovery finds them in.
 ///
 /// They are an extension's for `citext` and a domain over it, and `pg_catalog`'s for a built-in
 /// type, a domain over one, and a type Postgres orders by an operator class of another type, as an
 /// enum, `varchar` and an array. A type whose ordering compares by operators not named `=` and
-/// `>`, which a read would have to name, is refused as unordered.
+/// `>`, which a read would have to name, is refused as unordered: one of no such name, one whose
+/// `=` is but whose `>` is not, and one whose `=` and `>` are of two schemas.
 #[tokio::test]
 async fn a_cursor_s_operators_are_found_with_their_schema() {
     let Some((_, database)) = database().await else {
         return;
     };
+    let odd = ordered_type("odd", ["~<~", "~<=~", "~=~", "~>=~", "~>~"]);
+    let half = ordered_type("half", ["<", "<=", "=", ">=", "~>~"]);
+    let split = ordered_type("split", ["<", "<=", "=", ">=", "other.>"]);
     database
-        .execute(
+        .execute(&format!(
             "CREATE EXTENSION IF NOT EXISTS citext; \
              CREATE DOMAIN folded AS citext; \
              CREATE DOMAIN moment AS timestamptz; \
              CREATE TYPE mood AS ENUM ('sad', 'ok'); \
-             CREATE TYPE odd AS (v integer); \
-             CREATE FUNCTION odd_cmp(odd, odd) RETURNS integer IMMUTABLE LANGUAGE sql \
-                 AS 'SELECT pg_catalog.btint4cmp(($1).v, ($2).v)'; \
-             CREATE FUNCTION odd_lt(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
-                 AS 'SELECT ($1).v < ($2).v'; \
-             CREATE FUNCTION odd_le(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
-                 AS 'SELECT ($1).v <= ($2).v'; \
-             CREATE FUNCTION odd_eq(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
-                 AS 'SELECT ($1).v = ($2).v'; \
-             CREATE FUNCTION odd_ge(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
-                 AS 'SELECT ($1).v >= ($2).v'; \
-             CREATE FUNCTION odd_gt(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
-                 AS 'SELECT ($1).v > ($2).v'; \
-             CREATE OPERATOR ~<~ (LEFTARG = odd, RIGHTARG = odd, FUNCTION = odd_lt); \
-             CREATE OPERATOR ~<=~ (LEFTARG = odd, RIGHTARG = odd, FUNCTION = odd_le); \
-             CREATE OPERATOR ~=~ (LEFTARG = odd, RIGHTARG = odd, FUNCTION = odd_eq); \
-             CREATE OPERATOR ~>=~ (LEFTARG = odd, RIGHTARG = odd, FUNCTION = odd_ge); \
-             CREATE OPERATOR ~>~ (LEFTARG = odd, RIGHTARG = odd, FUNCTION = odd_gt); \
-             CREATE OPERATOR CLASS odd_ops DEFAULT FOR TYPE odd USING btree AS \
-                 OPERATOR 1 ~<~, OPERATOR 2 ~<=~, OPERATOR 3 ~=~, OPERATOR 4 ~>=~, \
-                 OPERATOR 5 ~>~, FUNCTION 1 odd_cmp(odd, odd); \
+             CREATE SCHEMA other; {odd} {half} {split} \
              CREATE TABLE t (k integer PRIMARY KEY, c citext NOT NULL, f folded NOT NULL, \
                  m moment NOT NULL, e mood NOT NULL, v varchar(20) NOT NULL, \
-                 a integer[] NOT NULL, o odd NOT NULL)",
-        )
-        .await;
-    database
-        .execute(&format!("GRANT SELECT ON t TO \"{}\"", database.user))
+                 a integer[] NOT NULL, o odd NOT NULL, h half NOT NULL, s split NOT NULL); \
+             GRANT SELECT ON t TO \"{}\"",
+            database.user
+        ))
         .await;
     let cursor = |column: &str| json!({"tables": {"public": {"t": {"cursor": column}}}});
     for (column, schema) in [
@@ -635,11 +656,17 @@ async fn a_cursor_s_operators_are_found_with_their_schema() {
         let found = tables[0].cursor.as_ref().expect("a cursor");
         assert_eq!(found.schema, schema, "{column}");
     }
-    refused(
-        discovered(&database, cursor("o")).await,
-        "cursor_unordered",
-        &["\"o\"", "\"public\".\"t\"", "other than = and >"],
-    );
+    for column in ["o", "h", "s"] {
+        refused(
+            discovered(&database, cursor(column)).await,
+            "cursor_unordered",
+            &[
+                &format!("\"{column}\""),
+                "\"public\".\"t\"",
+                "other than = and >",
+            ],
+        );
+    }
 }
 
 /// A table `schema`.`name` of one column, `column`, an `integer` that holds no nulls, as discovery

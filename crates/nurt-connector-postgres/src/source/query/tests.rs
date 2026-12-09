@@ -112,6 +112,23 @@ fn a_keyless_table_selects_each_column_from_itself_alone() {
     );
 }
 
+/// A table keyed by an array, which a read reads whole as a table with no key, is read in no
+/// order: its key's text names a refused row, but no `ORDER BY` names its column.
+#[test]
+fn a_table_keyed_by_an_array_is_read_in_no_order() {
+    let mut arrayed = keyed();
+    arrayed.columns[0].0.array = true;
+    let read = query(
+        &arrayed,
+        &Part::Whole,
+        &Position::Start,
+        &nothing(),
+        Base::Null,
+    );
+    assert!(!read.sql.contains("ORDER BY"), "{}", read.sql);
+    assert_eq!((read.hidden, read.key.as_slice()), (1, [0].as_slice()));
+}
+
 /// A key's columns come first, each as its text, which names a refused row and which a read
 /// drops before it pushes; a table read by its key is read in its key's order, each column of
 /// it named with its relation, and from its start, reads no bound.
