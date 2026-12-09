@@ -74,10 +74,12 @@ const STRATEGIES: [i32; 4] = [1, 3, 4, 5];
 /// to the first type that is none: the column, then each operator's strategy, its schema and its
 /// name, of strategies 1, 3, 4 and 5.
 ///
-/// The ordering is the type's own default operator class of `btree`, or, where it has none, the
-/// one Postgres takes for it: of the polymorphic type it is a kind of, an enum's, an array's, a
-/// range's, a multirange's or a composite's, or of a type it is binary-coercible to, the preferred
-/// one first, as `varchar` takes `text`'s. A column whose type takes none gives no row.
+/// The ordering is the default operator class of `btree` that Postgres's `GetDefaultOpClass`
+/// takes for the type: its own, where it has one; otherwise, of the types it is binary-coercible
+/// to, the polymorphic type it is a kind of, an enum's, an array's, a range's, a multirange's or a
+/// composite's, among them, the one class whose type is preferred in the type's own category, as
+/// `varchar` takes `text`'s, or else the one class there is. Where two tie, none: Postgres orders
+/// no such type. A column whose type takes none gives no row.
 const ORDERINGS: &str = "\
     WITH RECURSIVE asked(rel, name, type, depth) AS ( \
         SELECT a.attrelid, a.attname::pg_catalog.text, a.atttypid, 0 \
@@ -98,7 +100,15 @@ const ORDERINGS: &str = "\
     FROM base b \
     JOIN pg_catalog.pg_type t ON t.oid = b.type \
     CROSS JOIN LATERAL ( \
-        SELECT c.opcfamily, c.opcintype, c.opcmethod FROM pg_catalog.pg_opclass c \
+        SELECT pick.opcfamily, pick.opcintype, pick.opcmethod FROM ( \
+        SELECT c.opcfamily, c.opcintype, c.opcmethod, c.opcintype = t.oid AS exact, \
+            c.opcintype <> t.oid AND i.typispreferred AND i.typcategory = t.typcategory \
+                AS preferred, \
+            pg_catalog.count(*) FILTER (WHERE c.opcintype = t.oid) OVER () AS exacts, \
+            pg_catalog.count(*) FILTER (WHERE c.opcintype <> t.oid AND i.typispreferred \
+                AND i.typcategory = t.typcategory) OVER () AS preferreds, \
+            pg_catalog.count(*) OVER () AS candidates \
+        FROM pg_catalog.pg_opclass c \
         JOIN pg_catalog.pg_am m ON m.oid = c.opcmethod AND m.amname = 'btree' \
         JOIN pg_catalog.pg_type i ON i.oid = c.opcintype \
         WHERE c.opcdefault AND (c.opcintype = t.oid \
@@ -112,8 +122,10 @@ const ORDERINGS: &str = "\
                 AND c.opcintype = 'pg_catalog.anyarray'::pg_catalog.regtype) \
             OR EXISTS (SELECT 1 FROM pg_catalog.pg_cast k WHERE k.castsource = t.oid \
                 AND k.casttarget = c.opcintype AND k.castmethod = 'b' AND k.castcontext = 'i')) \
-        ORDER BY c.opcintype = t.oid DESC, i.typispreferred DESC, c.oid \
-        LIMIT 1 \
+        ) AS pick \
+        WHERE (pick.exact AND pick.exacts = 1) \
+            OR (pick.exacts = 0 AND pick.preferred AND pick.preferreds = 1) \
+            OR (pick.exacts = 0 AND pick.preferreds = 0 AND pick.candidates = 1) \
     ) AS c \
     JOIN pg_catalog.pg_amop o ON o.amopfamily = c.opcfamily AND o.amopmethod = c.opcmethod \
         AND o.amoplefttype = c.opcintype AND o.amoprighttype = c.opcintype \

@@ -12,7 +12,7 @@ use nurt_connector::limits::MAX_CATALOG_STREAMS;
 use nurt_connector::{ConnectorError, ConnectorErrorKind, LogicalType, StreamName};
 use serde_json::{Value, json};
 
-use super::super::ordering::Ordering;
+use super::super::ordering::{Ordering, orderings};
 use super::super::{STREAM_CHANGED, Table, TableKind, begin, discover, ordered};
 use crate::PostgresSourceConfig;
 use crate::connect::tests::server::connected;
@@ -687,6 +687,66 @@ async fn a_column_s_operators_are_found_by_strategy() {
         ]
     );
     assert!(keyed.ranged());
+}
+
+/// What makes the type `name`, stored as `text` is and of the category `category`, with no
+/// ordering of its own and binary-coercible to `text` and to `bpchar`, each of a default btree
+/// ordering, as an implicit cast says.
+fn like_text(name: &str, category: char) -> String {
+    format!(
+        "CREATE TYPE {name}; \
+         CREATE FUNCTION {name}_in(cstring) RETURNS {name} LANGUAGE internal IMMUTABLE STRICT \
+             AS 'textin'; \
+         CREATE FUNCTION {name}_out({name}) RETURNS cstring LANGUAGE internal IMMUTABLE STRICT \
+             AS 'textout'; \
+         CREATE TYPE {name} (INPUT = {name}_in, OUTPUT = {name}_out, LIKE = text, \
+             CATEGORY = '{category}'); \
+         CREATE CAST ({name} AS text) WITHOUT FUNCTION AS IMPLICIT; \
+         CREATE CAST ({name} AS bpchar) WITHOUT FUNCTION AS IMPLICIT;"
+    )
+}
+
+/// A type of no ordering of its own takes the one Postgres takes for it: of the one type it is
+/// binary-coercible to that is preferred in the type's own category, as `text` is among strings;
+/// and none where no such type is one and two orderings tie, as for a type of the user's own
+/// category, which Postgres then refuses to order.
+#[tokio::test]
+async fn a_type_takes_the_ordering_its_category_prefers_and_none_on_a_tie() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    database
+        .execute(&format!(
+            "{} {} CREATE TABLE typed (t tied, l leaning)",
+            like_text("tied", 'U'),
+            like_text("leaning", 'S')
+        ))
+        .await;
+    let config = config(&database, json!({}));
+    let mut client = Dialer::new(&config.connection)
+        .expect("a dialer")
+        .dial(&purpose())
+        .await
+        .expect("a session");
+    let tx = begin(&mut client).await.expect("a snapshot");
+    let oid: u32 = tx
+        .query_one(
+            "SELECT 'public.typed'::pg_catalog.regclass::pg_catalog.oid",
+            &[],
+        )
+        .await
+        .expect("the table's oid")
+        .get(0);
+    let [tied, leaning] = ["t", "l"].map(|name| (oid, name.to_owned()));
+    let found = orderings(&tx, &[tied.clone(), leaning.clone()])
+        .await
+        .expect("the orderings");
+    assert_eq!(found.get(&tied), None, "text's and bpchar's tie");
+    assert_eq!(
+        found.get(&leaning).map(operators).as_deref(),
+        Some("pg_catalog.< pg_catalog.= pg_catalog.>= pg_catalog.>"),
+        "text's, which strings prefer"
+    );
 }
 
 /// A table `schema`.`name` of one column, `column`, an `integer` that holds no nulls, as discovery
