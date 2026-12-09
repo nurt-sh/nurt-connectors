@@ -128,7 +128,7 @@ lifted for it.
 - The cursor's text counts toward a batch's bytes, which hold it, and not toward a row's, which the
   engine takes without it.
 - A table whose cursor column has no index is scanned and sorted whole by every read, and one
-  whose cursor column may hold nulls is scanned once more by each read's question, whose cost
-  `docs/perf` measures; with an index on the column, the question reads the index.
+  whose cursor column may hold nulls is scanned once more by each read's question; with an index
+  on the column, the question reads the index.
 - A null that comes into a cursor column stops every read of its table until the null goes: none
   is ever passed over in silence.

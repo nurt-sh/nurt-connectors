@@ -53,11 +53,11 @@ pub struct PostgresSourceConfig {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TableConfig {
-    /// The column the table is to be read incrementally by: a column that holds no nulls, of a
-    /// type Postgres orders.
+    /// The column the table is read incrementally by, in full and past the last value a read
+    /// read: of a type Postgres orders by operators named `=` and `>`.
     ///
-    /// The source checks it as it connects, and reads the table in full alone until a read reads
-    /// by it.
+    /// The source checks its type as it connects, and a read refuses the table while the column
+    /// holds a null, which no read past a value reads.
     pub cursor: Option<String>,
     /// The columns read as their exact text, whatever their type: the way to read a value its
     /// type's row of the type table refuses.
