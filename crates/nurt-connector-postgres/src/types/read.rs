@@ -60,6 +60,10 @@ pub(crate) struct CatalogColumn {
     /// Whether the column's own type is a domain, before it is resolved to the type it is over:
     /// a row populated over a null runs a domain's input with a null, which it may refuse.
     pub domain: bool,
+    /// The column's collation, its schema and its name, each quoted where an identifier needs it,
+    /// as `pg_catalog."C"`: a domain's where the column names none of its own; none for a type
+    /// that takes no collation.
+    pub collation: Option<String>,
 }
 
 /// What a column's type holds, found by walking its tree: a domain's base, an array's element

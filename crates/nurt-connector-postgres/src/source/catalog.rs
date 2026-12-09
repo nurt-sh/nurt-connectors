@@ -283,6 +283,7 @@ where
                 },
                 not_null: row.get(8),
                 domain: row.get(10),
+                collation: row.get(11),
             },
             key: row.get(9),
         });

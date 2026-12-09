@@ -66,7 +66,9 @@ pub(super) const EXISTS: &str =
 /// elements and composites' attributes: whether an array lies below its top, whether any type in
 /// it has a function cast to `json` or `jsonb`, and whether an array whose output is not
 /// `array_out` lies below its top. Then whether the column holds no nulls, and where it stands
-/// in the primary key. Last, whether the column's own type is a domain.
+/// in the primary key. Then whether the column's own type is a domain. Last, its collation, as
+/// `attcollation` holds it, a domain's where the column names none of its own: its schema and its
+/// name, each quoted where an identifier needs it, or none for a type that takes no collation.
 ///
 /// A column holds no nulls where the catalog marks it so and no not-null constraint of it is
 /// unvalidated: on Postgres 18 and later, a constraint added `NOT VALID` marks its column while
@@ -82,6 +84,7 @@ pub(super) const EXISTS: &str =
 pub(super) const COLUMNS: &str = "\
     WITH RECURSIVE attributes AS ( \
         SELECT a.attrelid, a.attnum, a.attname::pg_catalog.text, a.atttypid, a.atttypmod, \
+            a.attcollation, \
             a.attnotnull AND NOT EXISTS ( \
                 SELECT 1 FROM pg_catalog.pg_constraint k \
                 WHERE k.conrelid = a.attrelid AND k.contype = 'n' AND NOT k.convalidated \
@@ -139,7 +142,11 @@ pub(super) const COLUMNS: &str = "\
         t.typtype::pg_catalog.text, t.typelem <> 0 \
             AND t.typsubscript = 'pg_catalog.array_subscript_handler'::pg_catalog.regproc, \
         s.nests_array, s.casts_to_json, s.nests_vector, c.not_null, c.key_place, \
-        o.typtype = 'd' \
+        o.typtype = 'd', \
+        (SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(l.collname) \
+            FROM pg_catalog.pg_collation l \
+            JOIN pg_catalog.pg_namespace n ON n.oid = l.collnamespace \
+            WHERE l.oid = c.attcollation) \
     FROM attributes c \
     JOIN base b ON b.root = c.atttypid AND b.rootmod = c.atttypmod \
     JOIN pg_catalog.pg_type t ON t.oid = b.type \

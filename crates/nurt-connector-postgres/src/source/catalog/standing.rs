@@ -97,7 +97,11 @@ pub(crate) async fn stands(
 }
 
 /// Refuses `table` where `now`, its columns as they stand, no longer holds a column the source
-/// found as it was found, its type resolved through any domain, or its primary key changed.
+/// found as it was found, its type resolved through any domain, and its collation, or its primary
+/// key changed.
+///
+/// A column's collation orders its values as its type does: a key's bound, or a cursor's value,
+/// written under one is no bound under another.
 fn unchanged(table: &Table, now: &[Attribute]) -> Result<()> {
     let named = catalog::named(&table.schema, &table.name);
     for (held, _) in &table.columns {
@@ -117,12 +121,23 @@ fn unchanged(table: &Table, now: &[Attribute]) -> Result<()> {
         let retyped = CatalogColumn {
             not_null: held.not_null,
             domain: held.domain,
+            collation: held.collation.clone(),
             ..standing.clone()
         } != *held;
         if retyped {
             return Err(catalog::changed(
                 &named,
                 &format!("its column {column} changed type"),
+            ));
+        }
+        if standing.collation != held.collation {
+            return Err(catalog::changed(
+                &named,
+                &format!(
+                    "its column {column} changed collation, from {} to {}",
+                    collated(held),
+                    collated(standing)
+                ),
             ));
         }
         if held.not_null && !standing.not_null {
@@ -140,6 +155,11 @@ fn unchanged(table: &Table, now: &[Attribute]) -> Result<()> {
         return Err(catalog::changed(&named, "its primary key changed"));
     }
     Ok(())
+}
+
+/// `column`'s collation as a refusal names it: its schema and name, or `none`.
+fn collated(column: &CatalogColumn) -> &str {
+    column.collation.as_deref().unwrap_or("none")
 }
 
 /// The refusal of `table`, which a read could no longer read whole, as `left_out` says.

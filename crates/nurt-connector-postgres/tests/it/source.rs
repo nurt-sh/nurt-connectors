@@ -2,6 +2,7 @@
 //! reads send, and that a refused login names no part of the connection.
 
 mod incremental;
+mod orderings;
 mod ranges;
 mod reads;
 mod refused;
@@ -446,9 +447,9 @@ fn begun(name: &str) -> ReadRequest {
 /// change changes, the change, and what the refusal says.
 ///
 /// A table dropped or renamed, or its schema renamed, and one renamed whose name a new table took;
-/// a column the source read dropped, renamed, retyped or let hold nulls it did not; a primary key
-/// changed; and a materialized view made again, of another type.
-const CHANGED: [(&str, &str, &str); 12] = [
+/// a column the source read dropped, renamed, retyped, given another collation, or let hold nulls
+/// it did not; a primary key changed; and a materialized view made again, of another type.
+const CHANGED: [(&str, &str, &str); 13] = [
     ("other", "DROP TABLE other", "it is gone"),
     (
         "other",
@@ -474,6 +475,11 @@ const CHANGED: [(&str, &str, &str); 12] = [
         "other",
         "ALTER TABLE other DROP COLUMN i",
         "its column \"i\" is gone",
+    ),
+    (
+        "kept",
+        "ALTER TABLE kept ALTER COLUMN v TYPE text COLLATE \"C\"",
+        "its column \"v\" changed collation, from pg_catalog.\"default\" to pg_catalog.\"C\"",
     ),
     (
         "kept",

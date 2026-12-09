@@ -22,6 +22,7 @@ fn column(name: &str, declared: &str, not_null: bool) -> CatalogColumn {
         tree: Tree::default(),
         not_null,
         domain: false,
+        collation: None,
     }
 }
 

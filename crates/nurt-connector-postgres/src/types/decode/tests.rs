@@ -1419,6 +1419,7 @@ fn uuid_and_json_columns_carry_their_extension_names() {
             tree: Tree::default(),
             not_null: false,
             domain: false,
+            collation: None,
         };
         read.push(reading(&column, false).column());
     }

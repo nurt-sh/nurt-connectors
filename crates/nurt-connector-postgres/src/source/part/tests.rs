@@ -33,6 +33,7 @@ fn table(key: Vec<usize>, cursor: Option<usize>) -> Table {
                 tree: Tree::default(),
                 not_null: true,
                 domain: false,
+                collation: None,
             };
             let read = reading(&column, false);
             (column, read)

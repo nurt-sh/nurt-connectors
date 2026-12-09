@@ -312,6 +312,7 @@ fn relation() -> CatalogColumn {
         tree: Tree::default(),
         not_null: true,
         domain: false,
+        collation: None,
     }
 }
 
@@ -326,6 +327,7 @@ fn rank() -> CatalogColumn {
         tree: Tree::default(),
         not_null: true,
         domain: false,
+        collation: None,
     }
 }
 

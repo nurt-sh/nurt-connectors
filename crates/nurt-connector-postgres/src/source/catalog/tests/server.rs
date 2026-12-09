@@ -700,6 +700,7 @@ fn probed(schema: &str, name: &str, column: &str) -> Table {
         tree: Tree::default(),
         not_null: true,
         domain: false,
+        collation: None,
     };
     let read = reading(&column, false);
     Table {

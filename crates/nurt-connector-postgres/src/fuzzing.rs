@@ -40,6 +40,7 @@ impl Column {
             tree: Tree::default(),
             not_null: false,
             domain: false,
+            collation: None,
         };
         Self(reading(&column, false))
     }
