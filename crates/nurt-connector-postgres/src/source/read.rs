@@ -27,12 +27,13 @@ use nurt_connector::arrow_array::{Array as _, RecordBatch};
 use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::{ConnectorError, Emitter, LimitExceeded, Limits, Result, text};
 use serde::Serialize;
-use tokio_postgres::Transaction;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::ToSql;
+use tokio_postgres::{Client, CopyOutStream, Transaction};
 
 use super::PostgresSource;
 use super::boundary::{Boundaries, Taken};
+use super::catalog::ordering::{self, ColumnKey, Ordering};
 use super::catalog::{self, Table, UNPOPULATED};
 use super::cursor::{self, Position};
 use super::part::Part;
@@ -54,11 +55,6 @@ const GONE: &str = "it is gone";
 /// a column it selects is not one of the found relation's: a materialized view made again without
 /// it, a view made under its name, or the column renamed.
 const COLUMN_GONE: &str = "a column the read selects is gone from the relation its name finds";
-
-/// Why a statement of a read finds no operator or function it names, which the source found as
-/// it connected.
-const MOVED: &str = "an operator or a function a read names is no longer where the source found \
-    it, as an operator of a column's ordering moved to another schema";
 
 /// Which relation a name, bound as SQL names a table, finds as the server stands: its oid, or
 /// none.
@@ -136,23 +132,16 @@ pub(crate) async fn read(
     if nullable && let Some(nulls) = query::nulls(table) {
         stoppable(out, nulled(&tx, table, &nulls, &subject)).await?;
     }
-    if let Some(bounds) = &query.bounds {
-        let check = query.check.as_deref();
-        stoppable(
-            out,
-            bounded(&tx, (table, part, from), bounds, check, &subject),
-        )
-        .await?;
-    }
-    let chunks = stoppable(out, async {
-        tx.copy_out(query.sql.as_str())
-            .await
-            .map_err(|error| match changed(table, error.code()) {
-                Some(why) => catalog::changed(&pushing.named, why),
-                None => failed_on(&subject, "reading the rows")(error),
-            })
-    })
-    .await?;
+    let started = started(&tx, (table, part, from), &query, &subject);
+    let chunks = match stoppable(out, started).await? {
+        Ok(chunks) => chunks,
+        Err(unnamed) => {
+            // The refused statement aborted the transaction, whose snapshot is older than the
+            // catalog the server named by: the orderings are read again in a fresh one.
+            drop(tx.rollback().await);
+            return Err(confirmed(&mut pooled, table, unnamed).await);
+        }
+    };
     let mut decoder = Decoder::new(query.columns, limits, query.key).hiding(query.hidden);
     let read_any = pushing.copied(out, chunks, &mut decoder).await?;
     let last = decoder.finish().map_err(|error| error.context(&subject))?;
@@ -179,13 +168,113 @@ fn nothing(read_any: bool, last: Option<&RecordBatch>) -> bool {
     !read_any && last.is_none()
 }
 
-/// Why `table` is not as the read checked it, where `code`, the server's refusal of a statement
-/// of the read as it starts, says so: as [`lost`] says for a relation no lock holds, and for any
-/// relation where an operator or a function the statement names is gone, as an operator of a
-/// key's or a cursor's ordering moved to another schema, which no lock of the table holds off;
-/// none for any other refusal.
-fn changed(table: &Table, code: Option<&SqlState>) -> Option<&'static str> {
-    lost(table, code).or_else(|| (code? == &SqlState::UNDEFINED_FUNCTION).then_some(MOVED))
+/// What the server's refusal of a statement of a read of `table` as it starts, `code`, may say of
+/// the table: that it is not the relation the read checked, as [`lost`] says; or, of a statement
+/// that names an operator of an ordering of its columns, `named`, that one of them is not where
+/// the statement names it, 42883, which [`confirmed`] asks before the read says so. None for any
+/// other refusal: 42883 of a statement that names no operator of an ordering, as of a function a
+/// view calls, is never a moved operator.
+#[derive(Debug, PartialEq, Eq)]
+enum Changed {
+    /// The table is not the relation the read checked, for the reason given.
+    Lost(&'static str),
+    /// An operator or a function the statement names is not where it names it.
+    Unnamed,
+}
+
+/// What `code`, the server's refusal of a statement of a read of `table`, may say of the table,
+/// as [`Changed`] says, where the statement names an operator of an ordering, `named`, or not.
+fn changed(table: &Table, code: Option<&SqlState>, named: bool) -> Option<Changed> {
+    if let Some(why) = lost(table, code) {
+        return Some(Changed::Lost(why));
+    }
+    (named && code? == &SqlState::UNDEFINED_FUNCTION).then_some(Changed::Unnamed)
+}
+
+/// Sets, in `tx`, the bounds `query`, a read of `part` of `table` from `from`, holds its rows to,
+/// as [`bounded`] does, and starts its `COPY`, as [`copying`] does: the stream of its messages, or
+/// the server's refusal of a statement that names an operator of an ordering as naming one it
+/// finds not, for [`confirmed`] to judge.
+async fn started(
+    tx: &Transaction<'_>,
+    read: (&Table, &Part, &Position),
+    query: &Query,
+    subject: &str,
+) -> Result<std::result::Result<CopyOutStream, ConnectorError>> {
+    if let Some(bounds) = &query.bounds
+        && let Err(unnamed) = bounded(tx, read, bounds, query.check.as_deref(), subject).await?
+    {
+        return Ok(Err(unnamed));
+    }
+    copying(tx, read.0, query, subject).await
+}
+
+/// Starts the `COPY` of `query`, a read of `table`, in `tx`: the stream of its messages; or, where
+/// the query has bounds, whose comparisons name the operators of its columns' orderings, and the
+/// server refuses it as naming one it finds not, the server's refusal, for [`confirmed`] to judge.
+/// A failure is named by `subject`, but where [`changed`] finds the table lost.
+async fn copying(
+    tx: &Transaction<'_>,
+    table: &Table,
+    query: &Query,
+    subject: &str,
+) -> Result<std::result::Result<CopyOutStream, ConnectorError>> {
+    let error = match tx.copy_out(query.sql.as_str()).await {
+        Ok(chunks) => return Ok(Ok(chunks)),
+        Err(error) => error,
+    };
+    let named = catalog::named(&table.schema, &table.name);
+    match changed(table, error.code(), query.bounds.is_some()) {
+        Some(Changed::Lost(why)) => Err(catalog::changed(&named, why)),
+        Some(Changed::Unnamed) => Ok(Err(failed_on(subject, "reading the rows")(error))),
+        None => Err(failed_on(subject, "reading the rows")(error)),
+    }
+}
+
+/// The refusal of a read of `table` whose statement naming an operator of its columns' orderings
+/// the server refused as naming none, `unnamed`: `stream_changed`, naming the column, where the
+/// orderings of the columns the read is bounded or positioned by, read again in a fresh
+/// transaction of `client`, stand otherwise than the source found them, as where an operator
+/// moved to another schema, which no lock of the table holds off; otherwise `unnamed`, the
+/// server's own refusal, which a failure to read them leaves as it is.
+async fn confirmed(client: &mut Client, table: &Table, unnamed: ConnectorError) -> ConnectorError {
+    let held: Vec<(usize, &Ordering)> = table
+        .key
+        .iter()
+        .copied()
+        .zip(&table.compared)
+        .chain(
+            table
+                .cursor
+                .iter()
+                .map(|cursor| (cursor.column, &cursor.ordering)),
+        )
+        .collect();
+    let asked: Vec<ColumnKey> = held
+        .iter()
+        .map(|&(index, _)| (table.oid, table.columns[index].0.name.clone()))
+        .collect();
+    let Ok(tx) = catalog::begin(client).await else {
+        return unnamed;
+    };
+    let found = ordering::orderings(&tx, &asked).await;
+    drop(tx.rollback().await);
+    let Ok(found) = found else {
+        return unnamed;
+    };
+    for (&(index, ordering), column) in held.iter().zip(&asked) {
+        if found.get(column) != Some(ordering) {
+            let name = text::quoted(&table.columns[index].0.name, QUOTED_BYTES);
+            return catalog::changed(
+                &catalog::named(&table.schema, &table.name),
+                &format!(
+                    "an operator of the ordering of its column {name} is no longer where the \
+                     source found it"
+                ),
+            );
+        }
+    }
+    unnamed
 }
 
 /// Why `table`, a relation no lock holds, as none holds a materialized view, is not the relation
@@ -229,11 +318,11 @@ async fn resolved(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<
 /// null in the column anywhere in the table, in `tx`'s snapshot, as `Data` coded `cursor_null`.
 ///
 /// A read past a value never reads a null, so a row of one would be passed over for good, whatever
-/// value the read resumes past. A failure is named by `subject`, but where [`changed`] finds in
-/// it that the table is not as the read checked it.
+/// value the read resumes past. A failure is named by `subject`, but where [`lost`] finds in it
+/// that the relation is not what the read checked.
 async fn nulled(tx: &Transaction<'_>, table: &Table, nulls: &str, subject: &str) -> Result<()> {
     let row = tx.query_one(nulls, &[]).await.map_err(|error| {
-        if let Some(why) = changed(table, error.code()) {
+        if let Some(why) = lost(table, error.code()) {
             return catalog::changed(&catalog::named(&table.schema, &table.name), why);
         }
         failed_on(subject, "asking whether the cursor column holds a null")(error)
@@ -254,14 +343,16 @@ async fn nulled(tx: &Transaction<'_>, table: &Table, nulls: &str, subject: &str)
 /// It refuses, as `Data` coded `cursor_invalid`, a `from` that is a key its columns' types do not
 /// read, or one outside `part`'s range, before it sets the bounds; and a cursor value its
 /// column's type does not read, as `check` finds it. A failure is named by `subject`, but where
-/// [`changed`] finds in it that the table is not as the read checked it.
+/// [`changed`] finds in it that the table is not as the read checked it; where the check of a key
+/// within a range, which names the operators of the range's ordering, is refused as naming one
+/// the server finds not, its refusal is answered, for [`confirmed`] to judge.
 async fn bounded(
     tx: &Transaction<'_>,
     (table, part, from): (&Table, &Part, &Position),
     bounds: &str,
     check: Option<&str>,
     subject: &str,
-) -> Result<()> {
+) -> Result<std::result::Result<(), ConnectorError>> {
     if let Position::Key(key) = from {
         let mut texts: Vec<&String> = key.iter().collect();
         if let Part::Range(range) = part {
@@ -277,16 +368,24 @@ async fn bounded(
             .iter()
             .map(|text| text as &(dyn ToSql + Sync))
             .collect();
-        let checked = tx
-            .query_one(&query::within(table, part), &parameters)
-            .await
-            .map_err(|error| {
-                if let Some(why) = changed(table, error.code()) {
-                    return catalog::changed(&catalog::named(&table.schema, &table.name), why);
-                }
-                let failed = failed_on(subject, "checking where the read resumes")(error);
-                query::refusing_values(failed, || cursor::unread(table))
-            })?;
+        let failed = |error| {
+            let failed = failed_on(subject, "checking where the read resumes")(error);
+            query::refusing_values(failed, || cursor::unread(table))
+        };
+        let checked = match tx.query_one(&query::within(table, part), &parameters).await {
+            Ok(checked) => checked,
+            Err(error) => {
+                let named = matches!(part, Part::Range(_));
+                return match changed(table, error.code(), named) {
+                    Some(Changed::Lost(why)) => Err(catalog::changed(
+                        &catalog::named(&table.schema, &table.name),
+                        why,
+                    )),
+                    Some(Changed::Unnamed) => Ok(Err(failed(error))),
+                    None => Err(failed(error)),
+                };
+            }
+        };
         if !checked.get::<_, bool>(0) {
             return Err(cursor::outside(table));
         }
@@ -296,14 +395,14 @@ async fn bounded(
         .map_err(failed_on(subject, "setting the read's bounds"))?;
     if let Some(check) = check {
         tx.batch_execute(check).await.map_err(|error| {
-            if let Some(why) = changed(table, error.code()) {
+            if let Some(why) = lost(table, error.code()) {
                 return catalog::changed(&catalog::named(&table.schema, &table.name), why);
             }
             let failed = failed_on(subject, "checking where the read resumes")(error);
             query::refusing_values(failed, || cursor::unread(table))
         })?;
     }
-    Ok(())
+    Ok(Ok(()))
 }
 
 /// How a read pushes the batches it decodes, checkpoints where it stands after them, and names

@@ -862,3 +862,107 @@ async fn a_key_s_operator_moved_since_connect_is_refused_as_a_change() {
         "{error}"
     );
 }
+
+/// What makes `posint`, a domain over `integer` whose check calls `positive(integer)`, a
+/// `LANGUAGE sql` function that calls `held(integer)`, and which its `SET` keeps the planner from
+/// inlining, so the server reads its body each time a statement calls it: `held` dropped, which no
+/// dependency holds off, leaves every call of `positive` one the server refuses, 42883.
+const POSITIVE: &str = "CREATE FUNCTION held(integer) RETURNS boolean IMMUTABLE LANGUAGE sql \
+         AS 'SELECT $1 > 0'; \
+     CREATE FUNCTION positive(integer) RETURNS boolean IMMUTABLE LANGUAGE sql \
+         SET search_path = public AS 'SELECT held($1)'; \
+     CREATE DOMAIN posint AS integer CHECK (positive(VALUE))";
+
+/// A function a key's domain calls dropped since the source connected is no moved operator: the
+/// server's refusal of the check of where a read resumes, 42883, stands as the source's failure,
+/// since the operators of the key's ordering are where the source found them.
+///
+/// The check of the whole table past a key names no operator of an ordering, and its refusal is
+/// the server's as it is; that of a range does, and the source reads the key's ordering again
+/// before it lets the server's refusal stand.
+#[tokio::test]
+async fn a_missing_function_a_key_s_domain_calls_is_no_moved_operator() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database.execute(POSITIVE).await;
+    given(
+        &database,
+        "CREATE TABLE checked (k posint PRIMARY KEY, n bigint NOT NULL); \
+         INSERT INTO checked VALUES (1, 1), (2, 2), (3, 3)",
+        &["checked"],
+    )
+    .await;
+    let source = connected(&database, json!({})).await;
+    let past = json!({"key": ["1"]});
+    let ids = [
+        tagged(&*source, "public", "checked", "whole").await,
+        tagged(&*source, "public", "checked", &range(Some("1"), Some("9"))).await,
+    ];
+    for id in &ids {
+        let rest = Sent::of(reading(&*source, "checked", id, Some(&past)).await);
+        assert_eq!(rest.numbers(), [2, 3], "{id}");
+    }
+    database.execute("DROP FUNCTION held(integer)").await;
+    for id in &ids {
+        let error = reading(&*source, "checked", id, Some(&past))
+            .await
+            .refused();
+        assert_eq!(error.kind(), ConnectorErrorKind::Internal, "{id}: {error}");
+        let message = error.to_string();
+        assert!(
+            message.contains("held(integer) does not exist"),
+            "{message}"
+        );
+        assert!(!message.contains("no longer where"), "{message}");
+    }
+}
+
+/// A view whose `LANGUAGE sql` function lost a function it calls is no moved operator: the
+/// server's refusal of the read's `COPY` past a value, 42883, stands as the source's failure,
+/// since the operators of the cursor's ordering are where the source found them.
+///
+/// The function is not inlined, so the view's probe as `check` runs it, for no row, calls it not,
+/// and neither does the question of the cursor's nulls, which reads no column it computes.
+#[tokio::test]
+async fn a_view_whose_function_lost_a_function_is_no_moved_operator() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database.execute(POSITIVE).await;
+    given(
+        &database,
+        "CREATE TABLE seen (n bigint PRIMARY KEY, c integer NOT NULL); \
+         INSERT INTO seen VALUES (1, 1), (2, 2), (3, 3); \
+         CREATE VIEW sighted AS SELECT n, c, positive(c) AS fine FROM seen",
+        &["seen", "sighted"],
+    )
+    .await;
+    let settings = json!({"tables": {"public": {"sighted": {"cursor": "c"}}}});
+    let source = connected(&database, settings).await;
+    let ids = planned(&*source, "sighted", &StreamState::default()).await;
+    let past = json!({"value": "1"});
+    let rest = read(
+        &*source,
+        request(&*source, "sighted", &ids[0], Some(&past)).await,
+    )
+    .await;
+    rest.ended.expect("a read past 1 before the drop");
+    database.execute("DROP FUNCTION held(integer)").await;
+    let error = read(
+        &*source,
+        request(&*source, "sighted", &ids[0], Some(&past)).await,
+    )
+    .await
+    .refused();
+    assert_eq!(error.kind(), ConnectorErrorKind::Internal, "{error}");
+    assert_eq!(error.code(), None, "{error}");
+    let message = error.to_string();
+    assert!(
+        message.contains("held(integer) does not exist"),
+        "{message}"
+    );
+    assert!(!message.contains("no longer where"), "{message}");
+}

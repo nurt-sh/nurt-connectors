@@ -12,7 +12,7 @@ use nurt_connector::arrow_schema::Schema;
 use nurt_connector::{Cursor, Limits, StreamName};
 use tokio_postgres::error::SqlState;
 
-use super::{batch_limits, fits, last_key, lost, nothing};
+use super::{Changed, batch_limits, changed, fits, last_key, lost, nothing};
 use crate::source::catalog::{Table, TableKind};
 use crate::source::cursor::Position;
 use crate::types::BatchLimits;
@@ -172,4 +172,39 @@ fn a_copy_refused_as_it_starts_says_why_of_a_relation_no_lock_holds() {
     }
     assert_eq!(lost(&view, Some(&SqlState::INSUFFICIENT_PRIVILEGE)), None);
     assert_eq!(lost(&view, None), None);
+}
+
+/// A refusal of a read's statement as it starts is a change of the table as [`lost`] says, and
+/// one to confirm, 42883, only of a statement that names an operator of an ordering: of one that
+/// names none, and any other refusal of a table a lock holds, it is none.
+#[test]
+fn a_missing_operator_is_a_change_to_confirm_only_where_a_statement_names_one() {
+    let undefined = SqlState::UNDEFINED_FUNCTION;
+    for kind in [TableKind::Table, TableKind::Partitioned, TableKind::View] {
+        let held = relation(kind);
+        assert_eq!(
+            changed(&held, Some(&undefined), true),
+            Some(Changed::Unnamed)
+        );
+        assert_eq!(changed(&held, Some(&undefined), false), None, "{kind:?}");
+        for code in [
+            SqlState::UNDEFINED_TABLE,
+            SqlState::UNDEFINED_COLUMN,
+            SqlState::INSUFFICIENT_PRIVILEGE,
+            SqlState::DIVISION_BY_ZERO,
+        ] {
+            assert_eq!(changed(&held, Some(&code), true), None, "{kind:?} {code:?}");
+        }
+        assert_eq!(changed(&held, None, true), None);
+    }
+    let view = relation(TableKind::Materialized);
+    assert_eq!(
+        changed(&view, Some(&SqlState::UNDEFINED_TABLE), true),
+        Some(Changed::Lost("it is gone"))
+    );
+    assert_eq!(changed(&view, Some(&undefined), false), None);
+    assert_eq!(
+        changed(&view, Some(&undefined), true),
+        Some(Changed::Unnamed)
+    );
 }
