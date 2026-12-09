@@ -323,17 +323,22 @@ only under the ordering of the columns it was written under: their types as thei
 them, their typmods and their collations. So the id of every partition a table is read in by an
 ordering carries its tag, 16 hex digits after the id's kind: `r:<tag>:…`, the whole of a table read
 by its key, `whole:<tag>`, and `cursor:<tag>:<column>`. The tag is FNV-1a 64 of what the catalog
-holds of each column: its name, its type's schema, name and typmod, and what its collation is,
-its provider, whether it is deterministic, and its locale, read for the database's default
-collation from the database, never the collation's name nor text the server renders, as
-[ADR 0010](../../adr/0010-key-ranges-carry-their-bounds.md) lists the fields. A stream's state
-written before a column was renamed, retyped or given another collation names partitions no plan
-of the table names, and is refused, `partition_invalid`, before any read, naming the columns as
-they stand now: reset the stream, so a new full read reads the table from its start. So is a
-retype that keeps the order, as `integer` to `bigint` or `varchar(10)` to `varchar(20)`; a state
-carried to a database whose default collation orders otherwise, of a key or a cursor of the default
-collation; a state of a `ucs_basic` column carried across an upgrade that made the collation
-another provider's, as from Postgres 15 to 19; and a state written before ids carried their tag.
+holds of each column: its name, its type's schema, name and typmod, and what its collation is, its
+provider, whether it is deterministic, and its locale, `LC_COLLATE` and `LC_CTYPE` for libc's alone,
+read for the database's default collation from the database, never the collation's name nor text the
+server renders, as [ADR 0010](../../adr/0010-key-ranges-carry-their-bounds.md) lists the fields. Two
+databases whose default is defined by the same fields give a column of it one tag: an ICU or builtin
+database's default is the named collation of its locale, whatever libc locale the database has
+beside it. A stream's state written before a column was renamed, retyped or given another collation
+names partitions no plan of the table names, and is refused, `partition_invalid`, before any read,
+naming the columns as they stand now: reset the stream, so a new full read reads the table from its
+start. So is a retype that keeps the order, as `integer` to `bigint` or `varchar(10)` to
+`varchar(20)`; a state carried to a database whose default collation is defined by other fields, of
+a key or a cursor of the default collation, though some order alike: a libc locale spelled
+otherwise, as `en_US.utf8` and `en_US.UTF-8`, and a collation of code-point order named otherwise,
+as libc's `C` and `POSIX`, `ucs_basic` and `pg_c_utf8`; a state of a `ucs_basic` column carried
+across an upgrade that made the collation another provider's, as from Postgres 15 to 19; and a state
+written before ids carried their tag.
 A source that stays connected refuses the change at each read and at `check`, `stream_changed`.
 
 A collation's provider may come to order otherwise under the same fields: an upgrade of ICU or of

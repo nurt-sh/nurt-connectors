@@ -65,32 +65,43 @@ ordering keeps `whole`.
      provider;
   6. whether the collation is deterministic, `true` or `false`;
   7. its `collcollate` and
-  8. its `collctype`, a libc collation's locale;
+  8. its `collctype`, a libc collation's locale, filled for libc's provider, `c`, alone: an ICU
+     or builtin collation orders by its own locale, whatever libc locale a database gives it
+     beside that, and `pg_collation` holds neither for a named one;
   9. its locale, an ICU or builtin collation's;
   10. its ICU rules.
 
-  Fields 5 to 10 are what `pg_collation` says the collation is, never its name, so two names of
-  one collation give one tag and a renamed collation keeps it. The database's default collation,
+  Fields 5 to 10 are what `pg_collation` says the collation is, never its name, so two names of one
+  collation give one tag and a renamed collation keeps it. The database's default collation,
   `default`, is read from `pg_database` for the current database: `datlocprovider`, `true`,
-  `datcollate`, `datctype`, its locale and its rules. So a column of the default collation
-  carries one tag in two databases whose default orders alike, and two where it orders
-  otherwise. A type of no collation leaves all six empty. The locale is `colllocale` and
-  `datlocale` on 17 and later, `colliculocale` and `daticulocale` on 15 and 16; the rules are
-  `collicurules` and `daticurules` on 16 and later, and none on 15. The query reads each by its
-  name from `to_jsonb` of the row, so one statement serves every major, and a field a major
+  `datcollate` and `datctype` where the provider is libc's, its locale and its rules. So a column of
+  the default collation carries one tag in two databases whose default is defined by the same
+  fields, and two where a field differs; an ICU or builtin database's default carries the tag of the
+  named collation of its locale, as an ICU `en` database's does `en-x-icu`'s, whatever its libc
+  locale. Fields that differ where the order does not are refused too, which is loud and safe: a
+  libc locale spelled otherwise, as `en_US.utf8` and `en_US.UTF-8`, and a collation of code-point
+  order named otherwise, as libc's `C` and `POSIX`, `ucs_basic` and the builtin `pg_c_utf8`. Folding
+  them would add rules to the tag. A type of no collation leaves all six empty. The locale is
+  `colllocale` and `datlocale` on 17 and later, `colliculocale` and `daticulocale` on 15 and 16; the
+  rules are `collicurules` and `daticurules` on 16 and later, and none on 15. The query reads each
+  by its name from `to_jsonb` of the row, so one statement serves every major, and a field a major
   lacks, or holds null, is empty, but the provider of a collation a column has: where that reads
-  null, as Postgres 14's catalog holds none of a database's default, the source refuses the
-  column as it reads the catalog, `Internal`, naming the column, its table and the server's
-  major, and never digests it as a column of no collation. No field is text the server renders,
-  as `format_type` and `quote_ident` render it, following the session's `quote_all_identifiers`,
-  which a role or a database may set.
+  null, as Postgres 14's catalog holds none of a database's default, the source refuses the column
+  as it reads the catalog, `Internal`, naming the column, its table and the server's major, and
+  never digests it as a column of no collation. No field is text the server renders, as
+  `format_type` and `quote_ident` render it, following the session's `quote_all_identifiers`, which
+  a role or a database may set.
 
   It is written as 16 lower-case hex digits. A key of one column `k` of `integer` is
   `k\0pg_catalog\0int4\0-1\0\0\0\0\0\0\0`, whose tag is `0b951a851022f304`, and one of `c` of
   `text COLLATE "C"` is `c\0pg_catalog\0text\0-1\0c\0true\0C\0C\0\0\0`, whose tag is
-  `a7c8a4007f40b1b1`. Ids persist between runs and releases, so a unit test holds these and
-  FNV-1a 64's own vectors, and a test on every major reads the tags of a key `k integer`,
-  `0b951a851022f304`, and `k text COLLATE "C"`, `13fefc91a14f0b09`, from the catalog.
+  `a7c8a4007f40b1b1`, and one of `k` of `text COLLATE "en-x-icu"` is
+  `k\0pg_catalog\0text\0-1\0i\0true\0\0\0en\0\0`, whose tag is `8b3683b6d1ff4b58`. Ids persist
+  between runs and releases, so a unit test holds these and FNV-1a 64's own vectors, and a test
+  on every major reads from the catalog the tags of a key `k integer`, `0b951a851022f304`;
+  `k text COLLATE "C"` and the default of a libc `C` database, `13fefc91a14f0b09`; and
+  `k text COLLATE "en-x-icu"` and the default of an ICU `en` database over `LOCALE 'C'`,
+  `8b3683b6d1ff4b58`.
 - A state written under another ordering, a column of it renamed, retyped or given another
   collation since, or a key of other columns, names partitions no plan of the table names, so the
   plan refuses it, `partition_invalid`, before any read, as any foreign state. Where the id is of
