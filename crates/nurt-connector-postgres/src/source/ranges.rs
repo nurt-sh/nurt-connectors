@@ -242,6 +242,8 @@ pub(crate) async fn planned(
     } else {
         replanned(&tx, table, carried, &subject).await?
     };
+    // A ranking `split` saw refused, as `ranked` takes it, leaves the transaction aborted, and
+    // its commit ends it as a rollback: nothing may run in it between the split and the commit.
     let committed = commit(tx, ticket)
         .await
         .map_err(failed_on(&subject, "ending the plan"))?;
@@ -359,7 +361,8 @@ async fn split(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<Vec
 ///
 /// `ANALYZE` reads the values the table holds, which a type can refuse later, as a domain's
 /// constraint added `NOT VALID` refuses the rows that break it, and a split only balances the
-/// ranges.
+/// ranges. The refusal leaves the transaction it ran in aborted, so the transaction runs nothing
+/// more before it ends: its commit ends it as a rollback.
 fn ranked(ranks: Result<Vec<i64>>) -> Result<Option<Vec<i64>>> {
     match ranks {
         Ok(ranks) => Ok(Some(ranks)),
