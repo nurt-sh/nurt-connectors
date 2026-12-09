@@ -303,7 +303,7 @@ fn unplanned(table: &Table, id: &PartitionId) -> ConnectorError {
         "the state of the table {} names the partition {}, which no plan of it names{read}; reset \
          the stream, so a new full read plans it again",
         catalog::named(&table.schema, &table.name),
-        text::quoted(id, QUOTED_BYTES),
+        part::named(id),
     ))
     .with_code(PARTITION_INVALID)
 }

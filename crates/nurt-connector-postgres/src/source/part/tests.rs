@@ -168,10 +168,11 @@ fn a_partition_s_id_alone_decides_its_part() {
         Part::of(&keyed, &ranged).unwrap(),
         Part::Range(range(Some("1"), Some("20")))
     );
-    for other in [
-        format!("r:{K}:1:2:3"),
-        "whole".to_owned(),
-        "r:1:20".to_owned(),
+    // A range's id carries key values, which a refusal never quotes.
+    for (other, named) in [
+        (format!("r:{K}:1:2:3"), "of a range of its key"),
+        ("whole".to_owned(), "\"whole\""),
+        ("r:1:20".to_owned(), "of a range of its key"),
     ] {
         let error = Part::of(&keyed, &Partition::new(id(&other))).unwrap_err();
         assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
@@ -179,8 +180,8 @@ fn a_partition_s_id_alone_decides_its_part() {
         assert_eq!(
             error.to_string(),
             format!(
-                "the table \"public\".\"t\" has no partition \"{other}\": it is read whole, as \
-                 the partition \"whole:{K}\", or by ranges of its key"
+                "the table \"public\".\"t\" has no partition {named}: it is read whole, as the \
+                 partition \"whole:{K}\", or by ranges of its key"
             )
         );
     }
@@ -237,12 +238,18 @@ fn a_table_read_by_a_cursor_column_is_the_partition_of_its_cursor_alone() {
             assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
             assert_eq!(error.code(), Some(PARTITION_INVALID), "{error}");
             let message = error.to_string();
+            let named = if other.as_str().starts_with("r:") {
+                "of a range of its key".to_owned()
+            } else {
+                format!("\"{other}\"")
+            };
             assert!(
                 message.starts_with(&format!(
-                    "the table \"public\".\"t\" has no partition \"{other}\": "
+                    "the table \"public\".\"t\" has no partition {named}: "
                 )),
                 "{message}"
             );
+            assert!(!message.contains("1:20"), "{message}");
         }
     }
 }

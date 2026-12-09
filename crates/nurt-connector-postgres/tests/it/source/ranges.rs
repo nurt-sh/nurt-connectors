@@ -669,6 +669,8 @@ async fn a_plan_from_state_of_another_plan_is_refused() {
         assert_eq!(error.kind(), ConnectorErrorKind::Data, "{ids:?}: {error}");
         assert_eq!(error.code(), Some("partition_invalid"), "{ids:?}: {error}");
         named_once(&error, "public", name);
+        // A range's id carries key values, which a refusal never quotes.
+        assert!(!error.to_string().contains("\"r:"), "{error}");
     }
     // A state of whole alone, of a table with no key or one read by its key, names it again; a
     // table read by its key names its whole with its key's tag, and its whole of no tag is none.

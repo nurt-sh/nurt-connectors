@@ -105,9 +105,14 @@ impl Part {
     }
 }
 
-/// `id` as a refusal names it, quoted.
+/// `id` as a refusal names it: quoted, but a range's, whose bounds are key values, which a refusal
+/// never quotes, as `of a range of its key`.
 pub(crate) fn named(id: &PartitionId) -> String {
-    text::quoted(id, QUOTED_BYTES)
+    if id.as_str().starts_with("r:") {
+        "of a range of its key".to_owned()
+    } else {
+        text::quoted(id, QUOTED_BYTES)
+    }
 }
 
 /// The columns each partition of `table` is bounded or positioned by, in order: its cursor
