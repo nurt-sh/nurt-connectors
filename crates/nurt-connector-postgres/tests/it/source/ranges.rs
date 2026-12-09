@@ -460,6 +460,60 @@ async fn a_key_named_as_an_output_of_the_read_is_read_in_its_order() {
     }
 }
 
+/// A key of a type whose order hangs on a collation inside it, which the tag of an id does not
+/// hold, is read whole, by no ordering, as `whole`, its rows pushed with no checkpoint: a range
+/// over `text`, a composite holding a `text`, a domain over either and a multirange over such a
+/// range.
+///
+/// A key of a range or a composite that holds no collatable type, or of a domain over `text`,
+/// whose collation is its own, is still read by its key.
+#[tokio::test]
+async fn a_key_ordered_by_a_collation_inside_its_type_is_read_whole() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let unordered = ["spans", "pairs", "boxed", "couples", "multis"];
+    let ordered = ["ints", "duos", "labels"];
+    given(
+        &database,
+        "CREATE TYPE textrange AS RANGE (subtype = text); \
+         CREATE TYPE named AS (a integer, b text); \
+         CREATE TYPE duo AS (a integer, b integer); \
+         CREATE DOMAIN span AS textrange; \
+         CREATE DOMAIN couple AS named; \
+         CREATE DOMAIN label AS text; \
+         CREATE TABLE spans (k textrange PRIMARY KEY, n bigint NOT NULL); \
+         CREATE TABLE pairs (k named PRIMARY KEY, n bigint NOT NULL); \
+         CREATE TABLE boxed (k span PRIMARY KEY, n bigint NOT NULL); \
+         CREATE TABLE couples (k couple PRIMARY KEY, n bigint NOT NULL); \
+         CREATE TABLE multis (k textmultirange PRIMARY KEY, n bigint NOT NULL); \
+         CREATE TABLE ints (k int4range PRIMARY KEY, n bigint NOT NULL); \
+         CREATE TABLE duos (k duo PRIMARY KEY, n bigint NOT NULL); \
+         CREATE TABLE labels (k label PRIMARY KEY, n bigint NOT NULL); \
+         INSERT INTO pairs VALUES (ROW(1, 'a'), 1), (ROW(1, 'B'), 2), (ROW(2, 'c'), 3)",
+        &[unordered.as_slice(), ordered.as_slice()].concat(),
+    )
+    .await;
+    let source = connected(&database, json!({"batch_rows": 1})).await;
+    for name in unordered {
+        let ids = planned(&*source, name, &StreamState::default()).await;
+        assert_eq!(ids, ["whole"], "{name}");
+    }
+    for name in ordered {
+        let ids = planned(&*source, name, &StreamState::default()).await;
+        assert!(
+            matches!(ids.as_slice(), [id] if id.starts_with("whole:")),
+            "{name}: {ids:?}"
+        );
+    }
+    let sent = Sent::of(reading(&*source, "pairs", "whole", None).await);
+    let mut numbers = sent.numbers();
+    numbers.sort_unstable();
+    assert_eq!(numbers, [1, 2, 3]);
+    assert!(sent.checkpoints.is_empty(), "{:?}", sent.checkpoints);
+}
+
 /// A small table `t` keyed by `k`, a `bigint`, of rows 1 to 100, each row's `n` its key.
 async fn hundred(database: &Database) {
     given(

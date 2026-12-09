@@ -10,7 +10,7 @@ use super::{
 };
 use crate::source::catalog::ordering::Ordering;
 use crate::source::catalog::{CursorColumn, Table, TableKind};
-use crate::types::{CatalogColumn, Collation, Tree, Typed, reading};
+use crate::types::{CatalogColumn, Collation, Collations, Tree, Typed, reading};
 
 fn range(low: Option<&str>, high: Option<&str>) -> Range {
     Range {
@@ -190,16 +190,19 @@ fn a_partition_s_id_alone_decides_its_part() {
             )
         );
     }
-    // A table with no key, keyed by an array, or keyed by a column whose operators cannot be
-    // named, is read whole by no ordering alone, as `whole`, and has no partition of a cursor.
+    // A table with no key, keyed by an array, keyed by a column whose operators cannot be named,
+    // or keyed by a column ordered by a collation inside its type, is read whole by no ordering
+    // alone, as `whole`, and has no partition of a cursor.
     let keyless = table(Vec::new(), None);
     let mut arrayed = table(vec![0], None);
     arrayed.columns[0].0.array = true;
     let mut unnamed = table(vec![0], None);
     unnamed.compared.clear();
+    let mut collated = table(vec![0, 1], None);
+    collated.columns[1].0.tree.collations = Collations::Inside;
     let plain = Partition::new(PartitionId::whole());
     let cursor = Partition::new(id(&format!("{CURSOR}:{AT}:at")));
-    for table in [keyless, arrayed, unnamed] {
+    for table in [keyless, arrayed, unnamed, collated] {
         assert_eq!(whole_of(&table).unwrap(), PartitionId::whole());
         assert_eq!(Part::of(&table, &plain).unwrap(), Part::Whole);
         for partition in [&ranged, &cursor, &whole] {

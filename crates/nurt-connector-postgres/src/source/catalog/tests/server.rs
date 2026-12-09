@@ -577,6 +577,54 @@ async fn an_unordered_cursor_is_refused() {
     }
 }
 
+/// A cursor of a type whose order hangs on a collation inside it is refused, `cursor_unordered`:
+/// a range over `text`, a composite holding a `text`, a domain over either, an array of either, a
+/// multirange over such a range, and a domain over a composite that holds one, each of which
+/// Postgres orders by its `text`'s collation, which the column's own does not carry.
+///
+/// One whose collation is its own, as a domain's over `text` and an array's of `text`, or whose
+/// type holds no collatable type, as `int4range`, its multirange and a composite of two
+/// `integer`s, is not.
+#[tokio::test]
+async fn a_cursor_ordered_by_a_collation_inside_its_type_is_refused() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    owned(
+        &database,
+        "CREATE TYPE textrange AS RANGE (subtype = text); \
+         CREATE TYPE named AS (a integer, b text); \
+         CREATE TYPE duo AS (a integer, b integer); \
+         CREATE DOMAIN span AS textrange; \
+         CREATE DOMAIN couple AS named; \
+         CREATE DOMAIN label AS text; \
+         CREATE TABLE t (k integer PRIMARY KEY, \
+             r textrange NOT NULL, c named NOT NULL, s span NOT NULL, dc couple NOT NULL, \
+             rs textrange[] NOT NULL, cs named[] NOT NULL, m textmultirange NOT NULL, \
+             i int4range NOT NULL, im int4multirange NOT NULL, d duo NOT NULL, \
+             l label NOT NULL, ts text[] NOT NULL)",
+    )
+    .await;
+    let cursor = |column: &str| json!({"tables": {"public": {"t": {"cursor": column}}}});
+    for column in ["i", "im", "d", "l", "ts"] {
+        let tables = discovered(&database, cursor(column))
+            .await
+            .unwrap_or_else(|error| panic!("{column} orders: {error}"));
+        assert!(tables[0].cursor.is_some(), "{column}");
+    }
+    for column in ["r", "c", "s", "dc", "rs", "cs", "m"] {
+        refused(
+            discovered(&database, cursor(column)).await,
+            "cursor_unordered",
+            &[
+                &format!("\"{column}\""),
+                "\"public\".\"t\"",
+                "a collation inside its type",
+            ],
+        );
+    }
+}
+
 /// The statements that make a composite type `name` of one `integer`, `v`, with a default btree
 /// ordering by its `v` whose operators, by strategy from 1, are `operators`, each a name a schema
 /// may qualify.

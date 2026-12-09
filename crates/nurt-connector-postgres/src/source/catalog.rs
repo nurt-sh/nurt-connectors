@@ -26,7 +26,7 @@ use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
 
 use super::{PostgresSourceConfig, TableConfig, part};
 use crate::connect::{self, PERMISSION_DENIED, SCHEMA_MISSING};
-use crate::types::{CatalogColumn, Reading, Tree, Typed, reading};
+use crate::types::{CatalogColumn, Collations, Reading, Tree, Typed, reading};
 use ordering::Ordering;
 use relations::{LeftOut, Relation};
 pub(crate) use standing::{Stood, holds, stands};
@@ -107,14 +107,20 @@ impl Table {
     /// pushes past, and in ranges of its key's leading column.
     ///
     /// A table with a primary key is, unless the configuration gives it a cursor column, a column
-    /// of its key is an array, or the operators that compare a column of its key cannot be named.
-    /// A key's text is bound as an element of an array of its column's type, and an array of
-    /// arrays is one array of more dimensions, whose elements are not arrays.
+    /// of its key is an array, the operators that compare a column of its key cannot be named, or
+    /// a column of its key is ordered by a collation inside its type, as a range over `text` or a
+    /// composite holding a `text` is. A key's text is bound as an element of an array of its
+    /// column's type, and an array of arrays is one array of more dimensions, whose elements are
+    /// not arrays. A collation inside a type is none the tag of an id holds, so a state carried to
+    /// a database whose collations order otherwise would keep its ids.
     pub(crate) fn ranged(&self) -> bool {
         !self.key.is_empty()
             && self.cursor.is_none()
             && self.compared.len() == self.key.len()
-            && self.key.iter().all(|&index| !self.columns[index].0.array)
+            && self.key.iter().all(|&index| {
+                let column = &self.columns[index].0;
+                !column.array && column.tree.collations == Collations::Own
+            })
     }
 }
 
@@ -282,6 +288,11 @@ where
                     nests_array: row.get(5),
                     casts_to_json: row.get(6),
                     nests_vector: row.get(7),
+                    collations: if row.get(24) {
+                        Collations::Inside
+                    } else {
+                        Collations::Own
+                    },
                 },
                 not_null: row.get(8),
                 domain: row.get(10),
@@ -335,6 +346,9 @@ async fn described(
         let compared: Option<Vec<Ordering>> =
             table.key.iter().map(|&index| of(index).cloned()).collect();
         let cursor = match cursor {
+            Some(column) if table.columns[column].0.tree.collations == Collations::Inside => {
+                return Err(collated_inside(table, column));
+            }
             Some(column) => match of(column) {
                 Some(ordering) => Some(CursorColumn {
                     column,
@@ -471,6 +485,21 @@ fn unordered(table: &Table, cursor: usize) -> ConnectorError {
     ConnectorError::config(format!(
         "the cursor {} of {} is of a type Postgres does not order by operators a read can name: \
          name a column of a type with a default btree ordering",
+        text::quoted(&table.columns[cursor].0.name, QUOTED_BYTES),
+        named(&table.schema, &table.name),
+    ))
+    .with_code(CURSOR_UNORDERED)
+}
+
+/// The refusal of the cursor of `table`, the column at `cursor`, whose type Postgres orders by a
+/// collation inside it, which the tag of its partition's id does not hold: carried to a database
+/// whose collations order otherwise, a stream's state would keep its id and be read past in
+/// another order.
+fn collated_inside(table: &Table, cursor: usize) -> ConnectorError {
+    ConnectorError::config(format!(
+        "the cursor {} of {} is ordered by a collation inside its type, as a range over text or a \
+         composite holding text is, which no stream's state of it holds: name a column of another \
+         type",
         text::quoted(&table.columns[cursor].0.name, QUOTED_BYTES),
         named(&table.schema, &table.name),
     ))

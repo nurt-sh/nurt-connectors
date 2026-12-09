@@ -78,8 +78,12 @@ pub(super) const EXISTS: &str =
 /// Then the resolved type's schema and name, raw, and its typmod. Last, what the collation is:
 /// its provider, whether it is deterministic, and its locale's fields, `LC_COLLATE`, `LC_CTYPE`,
 /// the ICU or builtin locale and the ICU rules; for `default`, OID 100, its database's, from
-/// `pg_database`, which is deterministic; for none, nulls. Last, what a refusal of the column
-/// names: its table's schema and name, and the server's major version.
+/// `pg_database`, which is deterministic; for none, nulls. Then what a refusal of the column
+/// names: its table's schema and name, and the server's major version. Last, whether its type is
+/// ordered by a collation inside it: whether a collatable type lies in its tree below a range's
+/// subtype, a multirange's range or a composite's attribute, through domains and arrays too, as in
+/// a range over `text` or a composite holding a `text`, whose collation `attcollation` does not
+/// carry, as it carries a domain's and an array's.
 ///
 /// The locale's columns differ by major: `daticulocale` and `colliculocale` on 15 and 16 are
 /// `datlocale` and `colllocale` from 17, and the ICU rules come in 16. Each row is read as JSON,
@@ -96,7 +100,9 @@ pub(super) const EXISTS: &str =
 ///
 /// The walk of a type's tree starts once at each type the columns have, and keeps each type
 /// below it once with whether it lies below the top, `UNION` and not `UNION ALL`, so it reads a
-/// type once however many columns, or paths of one type, lead to it.
+/// type once however many columns, or paths of one type, lead to it. The walk of its collations
+/// does so too, through ranges and multiranges besides, apart from the tree's, whose facts tell
+/// how a value is read, which a range's subtype does not change.
 pub(super) const COLUMNS: &str = "\
     WITH RECURSIVE attributes AS ( \
         SELECT a.attrelid, a.attnum, a.attname::pg_catalog.text, a.atttypid, a.atttypmod, \
@@ -153,6 +159,31 @@ pub(super) const COLUMNS: &str = "\
                 AND n.typoutput <> 'pg_catalog.array_out'::pg_catalog.regproc) AS nests_vector \
         FROM tree JOIN pg_catalog.pg_type n ON n.oid = tree.type \
         GROUP BY tree.root \
+    ), \
+    collated(root, type, inside) AS ( \
+        SELECT DISTINCT atttypid, atttypid, false FROM attributes \
+        UNION \
+        SELECT collated.root, below.type, collated.inside OR below.inside FROM collated \
+        JOIN pg_catalog.pg_type t ON t.oid = collated.type \
+        CROSS JOIN LATERAL ( \
+            SELECT t.typbasetype, false WHERE t.typtype = 'd' \
+            UNION ALL \
+            SELECT t.typelem, false WHERE t.typelem <> 0 \
+                AND t.typsubscript = 'pg_catalog.array_subscript_handler'::pg_catalog.regproc \
+            UNION ALL \
+            SELECT g.rngsubtype, true FROM pg_catalog.pg_range g WHERE g.rngtypid = t.oid \
+            UNION ALL \
+            SELECT g.rngtypid, true FROM pg_catalog.pg_range g WHERE g.rngmultitypid = t.oid \
+            UNION ALL \
+            SELECT e.atttypid, true FROM pg_catalog.pg_attribute e WHERE t.typtype = 'c' \
+                AND e.attrelid = t.typrelid AND e.attnum > 0 AND NOT e.attisdropped \
+        ) AS below(type, inside) \
+    ), \
+    nested_collation AS ( \
+        SELECT collated.root, \
+            pg_catalog.bool_or(collated.inside AND n.typcollation <> 0) AS collates \
+        FROM collated JOIN pg_catalog.pg_type n ON n.oid = collated.type \
+        GROUP BY collated.root \
     ) \
     SELECT c.attrelid, c.attname, pg_catalog.format_type(b.type, b.typmod), \
         t.typtype::pg_catalog.text, t.typelem <> 0 \
@@ -166,7 +197,8 @@ pub(super) const COLUMNS: &str = "\
         tn.nspname::pg_catalog.text, t.typname::pg_catalog.text, b.typmod, \
         coll.provider, coll.deterministic, coll.collate, coll.ctype, coll.locale, coll.rules, \
         rn.nspname::pg_catalog.text, r.relname::pg_catalog.text, \
-        pg_catalog.current_setting('server_version_num')::pg_catalog.int4 / 10000 \
+        pg_catalog.current_setting('server_version_num')::pg_catalog.int4 / 10000, \
+        nc.collates \
     FROM attributes c \
     JOIN pg_catalog.pg_class r ON r.oid = c.attrelid \
     JOIN pg_catalog.pg_namespace rn ON rn.oid = r.relnamespace \
@@ -175,6 +207,7 @@ pub(super) const COLUMNS: &str = "\
     JOIN pg_catalog.pg_namespace tn ON tn.oid = t.typnamespace \
     JOIN pg_catalog.pg_type o ON o.oid = c.atttypid \
     JOIN shape s ON s.root = c.atttypid \
+    JOIN nested_collation nc ON nc.root = c.atttypid \
     LEFT JOIN LATERAL ( \
         SELECT j ->> 'collprovider' AS provider, j ->> 'collisdeterministic' AS deterministic, \
             j ->> 'collcollate' AS collate, j ->> 'collctype' AS ctype, \

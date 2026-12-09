@@ -272,7 +272,7 @@ const TYPED: [(&str, &str, &[&str]); 30] = [
     ),
     (
         "k_pair",
-        "CREATE TYPE pair AS (a integer, b text); \
+        "CREATE TYPE pair AS (a integer, b bytea); \
          CREATE TABLE k_pair (k pair PRIMARY KEY); INSERT INTO k_pair VALUES \
          (ROW(1, 'x,\"y')), (ROW(NULL, 'z')), (ROW(1, NULL)), (ROW(2, '(a)'))",
         &["k"],
@@ -603,7 +603,7 @@ async fn a_range_is_read_by_the_key_s_index() {
 const RANKED_TABLES: &str = "\
     CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy'); \
     CREATE DOMAIN posint AS integer CHECK (VALUE > 0); \
-    CREATE TYPE pair AS (a integer, b text); \
+    CREATE TYPE pair AS (a integer, b bytea); \
     CREATE TABLE r_enum (k mood PRIMARY KEY); \
     CREATE TABLE r_text (k text COLLATE \"en-x-icu\" PRIMARY KEY); \
     CREATE TABLE r_domain (k posint PRIMARY KEY); \

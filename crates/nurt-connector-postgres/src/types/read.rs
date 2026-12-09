@@ -141,6 +141,21 @@ pub(crate) struct Tree {
     /// type, as `int2vector` and `oidvector` do: each counts from 0, which `to_json` drops and
     /// its text never shows.
     pub nests_vector: bool,
+    /// Where the collations that order the type are.
+    pub collations: Collations,
+}
+
+/// Where the collations that order a column's type are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Collations {
+    /// In the column's own collation, or nowhere: the type takes none, or it is collatable
+    /// itself, or through a domain or as an array's element, whose collation the column's carries.
+    #[default]
+    Own,
+    /// Inside the type, where the column's own collation does not carry them: a collatable type
+    /// lies below a range's subtype, a multirange's range or a composite's attribute, as in a
+    /// range over `text` or a composite holding a `text`.
+    Inside,
 }
 
 /// How a column is read and what it lands as.
