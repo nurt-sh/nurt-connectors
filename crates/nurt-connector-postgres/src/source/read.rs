@@ -96,8 +96,9 @@ const UNTIMED: &str = "SET LOCAL statement_timeout TO 0; \
 /// A table read otherwise is never checkpointed.
 ///
 /// A cursor no read of `part` sends, and an exclusion of a column of the key, are refused before
-/// anything else, and a key its columns' types do not read, or outside its range, or a cursor
-/// value its column's type does not read, before any row. A table that no longer stands as the
+/// anything else, and a key its columns' types do not read, or outside its range, a cursor value
+/// its column's type does not read, or a cursor column that holds a null, before any row. A
+/// table that no longer stands as the
 /// source found it, or that the role may no longer read whole, is refused before any row, as
 /// `check` refuses it. Every error names the table once, its kind, code and limit kept, a batch
 /// the SDK refuses among them: the refusals of the cursor and of `check` in their own words, and
@@ -127,6 +128,9 @@ pub(crate) async fn read(
             .map_err(failed_on(&subject, "lifting the session's timeouts"))
     })
     .await?;
+    if let Some(nulls) = &query.nulls {
+        stoppable(out, nulled(&tx, table, nulls, &subject)).await?;
+    }
     if let Some(bounds) = &query.bounds {
         let check = query.check.as_deref();
         stoppable(
@@ -205,6 +209,28 @@ async fn resolved(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<
         Some(_) => Err(catalog::changed(&named, MADE_AGAIN)),
         None => Err(catalog::changed(&named, GONE)),
     }
+}
+
+/// Refuses `table`, read by its cursor column, where `nulls`, the statement that asks it, finds a
+/// null in the column anywhere in the table, in `tx`'s snapshot, as `Data` coded `cursor_null`.
+///
+/// A read past a value never reads a null, so a row of one would be passed over for good, whatever
+/// value the read resumes past. A failure is named by `subject`, but where [`lost`] finds in it
+/// that the relation is not what the read checked.
+async fn nulled(tx: &Transaction<'_>, table: &Table, nulls: &str, subject: &str) -> Result<()> {
+    let row = tx.query_one(nulls, &[]).await.map_err(|error| {
+        if let Some(why) = lost(table, error.code()) {
+            return catalog::changed(&catalog::named(&table.schema, &table.name), why);
+        }
+        failed_on(subject, "asking whether the cursor column holds a null")(error)
+    })?;
+    if row
+        .try_get::<_, bool>(0)
+        .map_err(failed_on(subject, "reading the answer"))?
+    {
+        return Err(cursor::null(table));
+    }
+    Ok(())
 }
 
 /// Sets, in `tx`, the bounds a read of `part` of `table` from `from` holds its rows to, `bounds`,

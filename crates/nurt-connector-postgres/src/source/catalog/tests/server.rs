@@ -508,8 +508,11 @@ async fn a_tables_entry_that_finds_nothing_is_refused() {
     }
 }
 
+/// A cursor column may hold nulls, as the catalog states it, and discovery takes it as any other.
+///
+/// A read refuses a null it finds in it. A view's columns may all hold nulls, whatever it selects.
 #[tokio::test]
-async fn a_nullable_cursor_is_refused() {
+async fn a_nullable_cursor_is_a_cursor() {
     let Some((_, database)) = database().await else {
         return;
     };
@@ -521,23 +524,19 @@ async fn a_nullable_cursor_is_refused() {
     .await;
     let cursor =
         |table: &str, column: &str| json!({"tables": {"public": {table: {"cursor": column}}}});
-    discovered(&database, cursor("t", "kept"))
-        .await
-        .expect("a cursor that holds no null");
-    discovered(&database, cursor("t", "k"))
-        .await
-        .expect("a key's column holds no null");
-    refused(
-        discovered(&database, cursor("t", "nullable")).await,
-        "cursor_nullable",
-        &["\"nullable\"", "\"public\".\"t\""],
-    );
-    // A view's columns may hold nulls, as the catalog states them, whatever it selects.
-    refused(
-        discovered(&database, cursor("v", "kept")).await,
-        "cursor_nullable",
-        &["\"kept\"", "\"public\".\"v\""],
-    );
+    for (table, column, place) in [
+        ("t", "kept", 2),
+        ("t", "k", 0),
+        ("t", "nullable", 1),
+        ("v", "kept", 0),
+    ] {
+        let tables = discovered(&database, cursor(table, column))
+            .await
+            .unwrap_or_else(|error| panic!("{table}.{column}: {error}"));
+        let found = found(&tables, table);
+        let cursor = found.cursor.as_ref().expect("a cursor");
+        assert_eq!(cursor.column, place, "{table}.{column}");
+    }
 }
 
 #[tokio::test]
@@ -706,7 +705,8 @@ async fn an_ordering_refused_otherwise_says_why() {
 }
 
 /// On Postgres 18 and later, a not-null constraint added `NOT VALID` marks its column not null
-/// while a null may stand in it: the column lands nullable, and is no cursor.
+/// while a null may stand in it: the column lands nullable, and a cursor of it is a cursor that
+/// may hold nulls.
 #[tokio::test]
 async fn a_not_null_constraint_not_validated_leaves_its_column_nullable() {
     let Some((server, database)) = database().await else {
@@ -749,13 +749,11 @@ async fn a_not_null_constraint_not_validated_leaves_its_column_nullable() {
         ]
     );
     assert!(!t.columns[1].0.not_null);
-    refused(
-        discovered(
-            &database,
-            json!({"tables": {"public": {"t": {"cursor": "c"}}}}),
-        )
-        .await,
-        "cursor_nullable",
-        &["\"c\""],
-    );
+    let tables = discovered(
+        &database,
+        json!({"tables": {"public": {"t": {"cursor": "c"}}}}),
+    )
+    .await
+    .expect("a cursor that may hold nulls");
+    assert!(found(&tables, "t").cursor.is_some());
 }

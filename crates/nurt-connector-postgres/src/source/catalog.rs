@@ -31,8 +31,6 @@ pub(crate) use standing::{holds, stands};
 
 /// The code of a table the configuration's `tables` names that discovery did not find.
 pub(crate) const TABLE_MISSING: &str = "table_missing";
-/// The code of a cursor column that may hold nulls.
-pub(crate) const CURSOR_NULLABLE: &str = "cursor_nullable";
 /// The code of a cursor column of a type Postgres does not order.
 pub(crate) const CURSOR_UNORDERED: &str = "cursor_unordered";
 /// The code of a table whose name no stream can take.
@@ -146,8 +144,8 @@ pub(crate) async fn begin(
 /// The tables `config` has the source read, by schema and then name as their bytes order them,
 /// read in `tx`, or a `Config` error naming what of `config` the catalog refuses: a schema that is
 /// missing or not the role's to use, a `tables` entry that finds no table or one discovery leaves
-/// out, saying why, or a column it names that is missing, or a cursor that may hold nulls or is
-/// of a type Postgres does not order.
+/// out, saying why, or a column it names that is missing, or a cursor of a type Postgres does not
+/// order by operators named `=` and `>`.
 ///
 /// More tables than `most`, the streams a catalog holds, are refused as `limit_exceeded`, with the
 /// limit, named by `schemas`, which narrows them. A relation dropped since `tx`'s snapshot began
@@ -354,16 +352,6 @@ fn table(
         Some(column) => Some(index(&attributes, column, "as the cursor of", &table)?),
         None => None,
     };
-    if let Some(cursor) = cursor
-        && !attributes[cursor].column.not_null
-    {
-        return Err(ConnectorError::config(format!(
-            "the cursor {} of {table} may hold nulls, which a read past a cursor value never \
-             reaches: name a column that holds none",
-            text::quoted(&attributes[cursor].column.name, QUOTED_BYTES),
-        ))
-        .with_code(CURSOR_NULLABLE));
-    }
     let key = key(&attributes);
     let columns = attributes
         .into_iter()

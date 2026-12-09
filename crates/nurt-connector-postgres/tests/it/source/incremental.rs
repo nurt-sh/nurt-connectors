@@ -614,3 +614,49 @@ async fn a_state_of_another_shape_is_refused() {
         assert_eq!(planned(&*source, "events", &ids).await, ["cursor"]);
     }
 }
+
+/// A cursor column that may hold nulls is a cursor, a view's among them, whose columns the catalog
+/// never says hold none, and reads as any other while it holds none.
+///
+/// A read refuses a table whose cursor column holds a null anywhere, past the value it resumes
+/// from or not, before any push, `cursor_null`, naming the table and the column and the ways out:
+/// a read past a value never reads a null, so its row would be passed over for good.
+#[tokio::test]
+async fn a_null_cursor_value_is_refused_before_any_push() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database
+        .execute(&format!(
+            "CREATE TABLE loose (n bigint PRIMARY KEY, c integer); \
+             INSERT INTO loose VALUES (1, 1), (2, 2), (3, 3); \
+             CREATE VIEW seen AS SELECT n, c FROM loose; \
+             GRANT SELECT ON loose, seen TO \"{}\"",
+            database.user
+        ))
+        .await;
+    let source = connected(&database, cursors(10, &[("loose", "c"), ("seen", "c")])).await;
+    for name in ["loose", "seen"] {
+        let full = Polled::of(read(&*source, polled(name, None)).await);
+        assert_eq!(full.numbers(), [1, 2, 3], "{name}");
+        assert_eq!(full.last(), "3", "{name}");
+    }
+    database.execute("INSERT INTO loose VALUES (0, NULL)").await;
+    for name in ["loose", "seen"] {
+        for past in [None, Some("2")] {
+            let error = read(&*source, polled(name, past)).await.refused();
+            assert_eq!(error.kind(), ConnectorErrorKind::Data, "{name}: {error}");
+            assert_eq!(error.code(), Some("cursor_null"), "{name}: {error}");
+            named_once(&error, "public", name);
+            let message = error.to_string();
+            for said in [
+                "the cursor column \"c\"",
+                "NOT NULL",
+                "another cursor column",
+            ] {
+                assert!(message.contains(said), "{said} in {message}");
+            }
+        }
+    }
+}

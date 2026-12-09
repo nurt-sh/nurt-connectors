@@ -4,7 +4,8 @@
 #[cfg(test)]
 mod tests;
 
-use nurt_connector::{ConnectorError, Result};
+use nurt_connector::limits::QUOTED_BYTES;
+use nurt_connector::{ConnectorError, Result, text};
 use serde::{Deserialize, Serialize};
 
 use super::catalog::{self, Table};
@@ -13,6 +14,10 @@ use super::part::Part;
 /// The code of a cursor no read of its partition sends: one of another shape than its partition's,
 /// as a cursor past a key for a table read whole.
 pub(crate) const CURSOR_INVALID: &str = "cursor_invalid";
+
+/// The code of a table read by its cursor column whose column holds a null, which no read past a
+/// cursor value reads.
+pub(crate) const CURSOR_NULL: &str = "cursor_null";
 
 /// Where a partition's read stands: nothing read yet, or past this key, or past this cursor
 /// value.
@@ -95,6 +100,23 @@ pub(crate) fn unread(table: &Table) -> ConnectorError {
          not read"
     };
     invalid(table, says)
+}
+
+/// The refusal of `table`, read by its cursor column, where that column holds a null, as `Data`
+/// coded `cursor_null`, naming the table and the column and the ways out: a read past a cursor
+/// value never reads a null, so its row would be passed over for good.
+pub(crate) fn null(table: &Table) -> ConnectorError {
+    let column = table
+        .cursor
+        .as_ref()
+        .map(|cursor| text::quoted(&table.columns[cursor.column].0.name, QUOTED_BYTES))
+        .unwrap_or_default();
+    ConnectorError::data(format!(
+        "the cursor column {column} of {} holds a null, which a read past a cursor value never \
+         reads: make the column NOT NULL, fill its nulls, or name another cursor column",
+        catalog::named(&table.schema, &table.name)
+    ))
+    .with_code(CURSOR_NULL)
 }
 
 /// The `Data` error, coded `cursor_invalid`, that says of `table` what `says`.

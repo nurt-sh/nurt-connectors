@@ -80,7 +80,7 @@ so `stream_changed` after the source connected is a `Config` error: connect the 
 a new run of its pipeline does, to read the table as it stands. A read of a table refuses what
 `check` refuses of it, in the same words, before it reads a row
 ([refused reads](#refused-reads)). The codes of a `tables` entry,
-as `column_missing` and `cursor_nullable`, are those of a connection alone. A table made since
+as `column_missing` and `cursor_unordered`, are those of a connection alone. A table made since
 the source connected changes nothing `check` says.
 
 ## Configuration
@@ -109,7 +109,7 @@ defaults and refusals. Beside them:
 |---|---|---|
 | `schemas` | every schema but the system's | The schemas whose tables are discovered, each named as the catalog keeps it |
 | `tables` | none | Settings of tables, by schema and then by table, each named as the catalog keeps it |
-| `tables.<schema>.<table>.cursor` | none | The column the table is read incrementally by, [in full and past the last value read](#a-cursor-column): it must hold no nulls, and be of a type Postgres orders by operators named `=` and `>`, which the source checks as it connects |
+| `tables.<schema>.<table>.cursor` | none | The column the table is read incrementally by, [in full and past the last value read](#a-cursor-column): it must be of a type Postgres orders by operators named `=` and `>`, which the source checks as it connects, and may be declared to hold nulls, as a view's column always is, though a read refuses a null it finds in it |
 | `tables.<schema>.<table>.as_text` | none | The columns read as their exact text, whatever their type ([types](types.md#reading-a-table)) |
 | `readers` | `4` | The most connections reading at once: of tables, and of the ranges of a table's key, which the engine reads in parallel |
 | `batch_rows` | `65536` | The most rows a batch holds, from 1 to 1,048,576, the engine's limit |
@@ -151,9 +151,10 @@ read again from any of its cursors, and checkpoints where its read chooses.
 A column lands nullable unless the catalog says it holds no nulls: one declared `NOT NULL`, or a
 primary key's. A not-null constraint added `NOT VALID`, which Postgres 18 and later allow, leaves
 rows with nulls standing, so its column lands nullable until the constraint is validated. A view's
-columns, and a materialized view's, always land nullable, as the catalog states them, so neither
-can have a cursor. A domain's own `NOT NULL` is not counted, since a column of the domain can still
-read null.
+columns, and a materialized view's, always land nullable, as the catalog states them, and either
+may still be a cursor column, whose reads ask for a null in it
+([a cursor column](#a-cursor-column)). A domain's own `NOT NULL` is not counted, since a column of
+the domain can still read null.
 
 ### How large a catalog may be
 
@@ -176,7 +177,6 @@ gives names them as SQL does, to run as it stands:
 | `permission_denied` | `schemas` lists a schema the role may not use, with the `GRANT` that is missing |
 | `table_missing` | An entry of `tables` finds no stream: the table does not exist, is no table, view or materialized view of a schema discovery reads, or is one discovery leaves out, and the message says why |
 | `column_missing` | An entry's `cursor` or `as_text` names a column its table does not have |
-| `cursor_nullable` | An entry's `cursor` may hold nulls, whose rows a read past a cursor value would never reach |
 | `cursor_unordered` | An entry's `cursor` is of a type Postgres does not order, as `json`, `xml` and `point`, or an array or a composite holding one, are not; or of a type whose default btree ordering compares values by operators not named `=` and `>`, or of two schemas, which a read names |
 | `stream_name_invalid` | A table's name, or its schema's, holds a character no stream's name may, one that acts on a terminal, or reorders or hides text: rename the table, or revoke the role's `SELECT` on it |
 | `limit_exceeded` | More tables than a catalog holds, 65,536: list fewer schemas in `schemas` |
@@ -443,9 +443,14 @@ What every read by a cursor column assumes:
 - **Values only grow.** A row committed with a value at or below the last value read, as one whose
   transaction took its value before another committed a greater one, is never read; a row whose
   value changes to a greater one is read again, as its new version.
-- **The column holds no nulls,** which a read past a value never reads: the source refuses a
-  cursor column that may hold nulls as it connects, `cursor_nullable`, and a read refuses a table
-  whose column has come to hold them since, as `check` does.
+- **The column holds no nulls,** which a read past a value never reads. A column declared to
+  hold none is taken at its word, and a read of a table whose column `check` finds made nullable
+  since is refused, as `check` refuses it. A column that may hold nulls, as every column of a view
+  may, is asked, by each read in its own snapshot before its `COPY`, whether it holds a null
+  anywhere in the table, before the value the read resumes past or after it; one that does is
+  refused, `cursor_null`, before any row: make the column `NOT NULL`, fill its nulls, or name
+  another cursor column. Without an index on the column, the question reads the whole table, once
+  for each read.
 - **The column wants an index** ordered as the read orders, on `(c)` or on `(c, k)` for a key `k`:
   without one each read scans the whole table and sorts it.
 
@@ -474,6 +479,7 @@ no plan names.
 | `value_unrepresentable` | `Data` | A value the column's type holds and its logical type does not, as an infinite date, [on the types page](types.md#values-a-read-refuses): list the column in `as_text` |
 | `limit_exceeded` | `Data` | A row whose values take more than a frame less 64 KiB and 768 bytes a column, the key's and the cursor's text left out, which is never cut; or a cursor value whose cursor passes the limit of whoever takes the read, naming the cursor column |
 | `cursor_invalid` | `Data` | A cursor no read of the partition sends: a table read whole starts from its start; one read by its key starts there, or past a key of its key's columns that their types read, within the partition's range; one read by its cursor column starts there, or past a value its column's type reads |
+| `cursor_null` | `Data` | The cursor column of a table read by it holds a null, which a read past a value never reads: make the column `NOT NULL`, fill its nulls, or name another cursor column |
 | `partition_invalid` | `Data` | A partition no plan of the stream names; at a plan, a state that names one, or ranges that overlap, or a partition other than `cursor` of a table read by its cursor column |
 | `schema_missing` | `Config` | The table's schema was renamed after the read's check and before its `COPY` |
 

@@ -94,10 +94,19 @@ cursor column must end at a checkpoint, or its partition is done for good.
 **What a read by a cursor column assumes.** A value only grows: a row committed with a value at or
 below the last checkpoint, as a transaction that took its value before another committed a greater
 one, is never read, and a row whose value changes to a greater one is read again. The column holds
-no null, since `c > v` never reads one: the source refuses a cursor column that may hold nulls as it
-connects, `cursor_nullable`, and a read refuses a table whose cursor column came to hold them since,
-as `check` does. The column wants an index, ordered as the read orders, as on `(c)` or `(c, k)`:
-without one each read scans the table and sorts it.
+no null, since `c > v` never reads one. The column wants an index, ordered as the read orders, as on
+`(c)` or `(c, k)`: without one each read scans the table and sorts it.
+
+**A null is refused where a read finds it, not where the catalog says one may stand.** A view's
+columns never hold `NOT NULL`, as the catalog states them, so a cursor that had to be declared to
+hold no nulls could never be a view's. The source takes a cursor column that may hold nulls as it
+connects, and each read of one asks, in its own snapshot, after its lock and its check of the table
+and before its `COPY`, `EXISTS (SELECT 1 FROM s.t WHERE s.t.c IS NULL)`: over the whole table, not
+past the value it resumes from alone, since a null is past no value, and its row would be passed
+over by every read. One that holds a null is refused, `Data` coded `cursor_null`, naming the table
+and the column, with the ways out: make the column `NOT NULL`, fill its nulls, or name another
+cursor column. A column declared to hold none is not asked: the read's check of the table refuses
+one made nullable since, as `check` does.
 
 **Each read is read as a whole table is read** (ADR 0010): one `REPEATABLE READ` transaction that
 locks the table and refuses it where `check` would, before any row, with the session's timeouts
@@ -118,4 +127,8 @@ lifted for it.
   source connects again.
 - The cursor's text counts toward a batch's bytes, which hold it, and not toward a row's, which the
   engine takes without it.
-- A table whose cursor column has no index is scanned and sorted whole by every read.
+- A table whose cursor column has no index is scanned and sorted whole by every read, and one
+  whose cursor column may hold nulls is scanned once more by each read's question, whose cost
+  `docs/perf` measures; with an index on the column, the question reads the index.
+- A null that comes into a cursor column stops every read of its table until the null goes: none
+  is ever passed over in silence.

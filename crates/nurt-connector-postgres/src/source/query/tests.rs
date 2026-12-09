@@ -284,6 +284,44 @@ fn a_keyless_table_is_read_by_its_cursor_alone_and_based_on_its_first_row_by_it(
     assert_eq!(query.by_cursor, Some(ByCursor { text: 0, last: 1 }));
 }
 
+/// A read by a cursor column the catalog says may hold nulls asks first whether it holds one
+/// anywhere in the table, the column named with its relation; one by a column that holds none,
+/// and any other read, asks nothing.
+#[test]
+fn a_read_by_a_nullable_cursor_asks_for_a_null_in_the_whole_table() {
+    let mut nullable = cursored();
+    nullable.columns[2].0.not_null = false;
+    for from in [Position::Start, Position::Value("x".to_owned())] {
+        let read = query(&nullable, &Part::Cursor, &from, &nothing(), Base::Null);
+        assert_eq!(
+            read.nulls.as_deref(),
+            Some(
+                "SELECT EXISTS (SELECT 1 FROM ONLY \"public\".\"t\" WHERE \"public\".\"t\".\"c\" \
+                 IS NULL)"
+            ),
+            "{from:?}"
+        );
+    }
+    let held = query(
+        &cursored(),
+        &Part::Cursor,
+        &Position::Start,
+        &nothing(),
+        Base::Null,
+    );
+    assert_eq!(held.nulls, None, "a column that holds no nulls");
+    let mut whole = keyed();
+    whole.columns[1].0.not_null = false;
+    let keyed = query(
+        &whole,
+        &Part::Whole,
+        &Position::Start,
+        &nothing(),
+        Base::Null,
+    );
+    assert_eq!(keyed.nulls, None, "a read by no cursor column");
+}
+
 /// A cursor column the stream excludes is still selected as its text, ordered and compared by,
 /// and marked: only its value as a column of the batch is left out.
 #[test]

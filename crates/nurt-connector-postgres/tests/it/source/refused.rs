@@ -189,35 +189,47 @@ async fn a_materialized_view_made_again_while_a_read_waits_is_refused() {
 /// failure no retry mends.
 ///
 /// The `COPY` finds no relation by the view's name as it starts, which aborts the read's
-/// transaction, so nothing more can be asked in it.
+/// transaction, so nothing more can be asked in it; and so does a read by a cursor column of the
+/// view, whose columns may all hold nulls, as it asks for a null in it before its `COPY`.
 #[tokio::test]
 async fn a_materialized_view_dropped_while_a_read_waits_is_refused_as_check_refuses_it() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
-    let database = reader(postgres).await;
-    let source = connected(&database, reader_settings()).await;
-    let holder = database.admin().await;
-    holder
-        .batch_execute("BEGIN; DROP MATERIALIZED VIEW shown")
-        .await
-        .expect("a view dropped, held");
-    let committing = async {
-        waiting_for_a_lock(&database).await;
+    let cursored = json!({"tables": {"public": {"shown": {"cursor": "i"}}}});
+    let polled = ReadRequest::new(
+        stream("public", "shown"),
+        Partition::new(PartitionId::parse("cursor").unwrap()),
+        None,
+    );
+    for (settings, request) in [
+        (reader_settings(), whole("public", "shown")),
+        (cursored, polled),
+    ] {
+        let database = reader(postgres).await;
+        let source = connected(&database, settings).await;
+        let holder = database.admin().await;
         holder
-            .batch_execute("COMMIT")
+            .batch_execute("BEGIN; DROP MATERIALIZED VIEW shown")
             .await
-            .expect("the drop commits");
-    };
-    let (read, ()) = tokio::join!(read(&*source, whole("public", "shown")), committing);
-    let error = read.refused();
-    assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
-    assert_eq!(error.code(), Some("stream_changed"), "{error}");
-    named_once(&error, "public", "shown");
-    let message = error.to_string();
-    assert!(message.contains("it is gone"), "{message}");
-    let checked = source.check().await.expect_err("the view is gone");
-    assert_eq!(checked.to_string(), message, "a read refuses as check does");
+            .expect("a view dropped, held");
+        let committing = async {
+            waiting_for_a_lock(&database).await;
+            holder
+                .batch_execute("COMMIT")
+                .await
+                .expect("the drop commits");
+        };
+        let (read, ()) = tokio::join!(read(&*source, request), committing);
+        let error = read.refused();
+        assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
+        assert_eq!(error.code(), Some("stream_changed"), "{error}");
+        named_once(&error, "public", "shown");
+        let message = error.to_string();
+        assert!(message.contains("it is gone"), "{message}");
+        let checked = source.check().await.expect_err("the view is gone");
+        assert_eq!(checked.to_string(), message, "a read refuses as check does");
+    }
 }
 
 /// A materialized view, which Postgres does not lock, emptied while a read of it waits to run its
