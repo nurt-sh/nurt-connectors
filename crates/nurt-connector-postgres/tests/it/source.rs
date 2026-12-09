@@ -404,10 +404,10 @@ fn reader_settings() -> Value {
 }
 
 /// A read from its start of `public`.`name`, a relation of [`reader`]'s, of the partition a plan
-/// of it under [`reader_settings`] names: `cursor` for `kept`, which they give a cursor column,
-/// and `whole` for any other.
+/// of it under [`reader_settings`] names: `cursor:at` for `kept`, which they give the cursor
+/// column `at`, and `whole` for any other.
 fn begun(name: &str) -> ReadRequest {
-    let id = if name == "kept" { "cursor" } else { "whole" };
+    let id = if name == "kept" { "cursor:at" } else { "whole" };
     ReadRequest::new(
         stream("public", name),
         Partition::new(PartitionId::parse(id).expect("a partition id")),

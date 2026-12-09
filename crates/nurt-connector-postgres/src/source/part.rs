@@ -23,8 +23,9 @@ const ID_BYTES: usize = 256;
 /// The most bytes one bound takes in an id, escaped: any two such bounds make an id.
 pub(super) const BOUND_BYTES: usize = (ID_BYTES - "r::".len()) / 2;
 
-/// The id of the partition a table read by its cursor column is read in, its only one.
-pub(crate) const CURSOR: &str = "cursor";
+/// What the id of the partition a table read by its cursor column is read in starts with, before
+/// the column's name: `cursor:at` for a table read by its column `at`.
+pub(crate) const CURSOR: &str = "cursor:";
 
 /// What of a table a partition reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,7 +35,7 @@ pub(crate) enum Part {
     Whole,
     /// A range of the leading column of its key, of a table read by its key.
     Range(Range),
-    /// All of it, or what lies past a value of its cursor column, in one partition, [`CURSOR`]:
+    /// All of it, or what lies past a value of its cursor column, in one partition, [`cursor`]:
     /// a table the configuration gives a cursor column, read in that column's order.
     Cursor,
 }
@@ -45,13 +46,13 @@ impl Part {
     pub(crate) fn of(table: &Table, partition: &Partition) -> Result<Self> {
         let id = partition.id();
         let whole = PartitionId::whole();
-        let read = if table.cursor.is_some() {
-            if id.as_str() == CURSOR {
+        let read = if let Some(cursor) = cursor(table) {
+            if *id == cursor {
                 return Ok(Self::Cursor);
             }
             format!(
                 "by its cursor column, as the partition {}",
-                text::quoted(CURSOR, QUOTED_BYTES)
+                text::quoted(&cursor, QUOTED_BYTES)
             )
         } else {
             if *id == whole {
@@ -81,9 +82,14 @@ impl Part {
     }
 }
 
-/// The partition [`CURSOR`].
-pub(crate) fn cursor() -> PartitionId {
-    PartitionId::parse(CURSOR).expect("`cursor` is a partition id")
+/// The partition a table read by its cursor column is read in, which names the column, [`CURSOR`]
+/// and the column's name, escaped as a range's bound is: so state left by a read by another
+/// column names a partition no plan of the table names, and is refused; none for a table with no
+/// cursor column.
+pub(crate) fn cursor(table: &Table) -> Option<PartitionId> {
+    let cursor = table.cursor.as_ref()?;
+    let id = format!("{CURSOR}{}", escaped(&table.columns[cursor.column].0.name));
+    Some(PartitionId::parse(id).expect("a column's name of 63 bytes, escaped, makes an id"))
 }
 
 /// A range of the leading column of a table's key: from `low` (inclusive) to `high` (exclusive),

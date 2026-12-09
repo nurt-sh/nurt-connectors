@@ -154,13 +154,13 @@ fn a_partition_s_id_alone_decides_its_part() {
          partition \"whole\", or by ranges of its key"
     );
     // A table with no key, keyed by an array, or keyed by a column whose operators cannot be
-    // named, is read whole alone, and has no `cursor`.
+    // named, is read whole alone, and has no partition of a cursor.
     let keyless = table(Vec::new(), None);
     let mut arrayed = table(vec![0], None);
     arrayed.columns[0].0.array = true;
     let mut unnamed = table(vec![0], None);
     unnamed.compared.clear();
-    let cursor = Partition::new(PartitionId::parse(CURSOR).unwrap());
+    let cursor = Partition::new(PartitionId::parse(format!("{CURSOR}at")).unwrap());
     for table in [keyless, arrayed, unnamed] {
         for partition in [&ranged, &cursor] {
             let error = Part::of(&table, partition).unwrap_err();
@@ -175,15 +175,24 @@ fn a_partition_s_id_alone_decides_its_part() {
     }
 }
 
-/// A table read by a cursor column, keyed or not, is read as one partition, `cursor`, alone:
-/// `whole` and a range are no partitions of it.
+/// A table read by a cursor column, keyed or not, is read as one partition, which names the
+/// column, alone: `whole`, a range and the partition of another column are no partitions of it.
 #[test]
-fn a_table_read_by_a_cursor_column_is_the_partition_cursor_alone() {
-    let cursor = Partition::new(cursor());
-    assert_eq!(cursor.id().as_str(), "cursor");
+fn a_table_read_by_a_cursor_column_is_the_partition_of_its_cursor_alone() {
+    let mut quoted = table(Vec::new(), Some(2));
+    quoted.columns[2].0.name = "a:b c".to_owned();
+    assert_eq!(cursor(&quoted).unwrap().as_str(), "cursor:a%3Ab%20c");
+    assert_eq!(cursor(&table(Vec::new(), None)), None);
     for table in [table(vec![0], Some(2)), table(Vec::new(), Some(2))] {
+        let cursor = Partition::new(cursor(&table).unwrap());
+        assert_eq!(cursor.id().as_str(), "cursor:at");
         assert_eq!(Part::of(&table, &cursor).unwrap(), Part::Cursor);
-        for other in [PartitionId::whole(), PartitionId::parse("r:1:20").unwrap()] {
+        let others = [
+            PartitionId::whole(),
+            PartitionId::parse("r:1:20").unwrap(),
+            PartitionId::parse("cursor:v").unwrap(),
+        ];
+        for other in others {
             let error = Part::of(&table, &Partition::new(other.clone())).unwrap_err();
             assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
             assert_eq!(error.code(), Some(PARTITION_INVALID), "{error}");
@@ -191,7 +200,7 @@ fn a_table_read_by_a_cursor_column_is_the_partition_cursor_alone() {
                 error.to_string(),
                 format!(
                     "the table \"public\".\"t\" has no partition \"{other}\": it is read by its \
-                     cursor column, as the partition \"cursor\""
+                     cursor column, as the partition \"cursor:at\""
                 )
             );
         }

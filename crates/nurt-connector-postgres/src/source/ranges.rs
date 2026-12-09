@@ -200,8 +200,8 @@ fn covered(mut named: Vec<Range>, rank: &impl Fn(&str) -> i64) -> Option<Vec<Ran
 
 /// The partitions a plan of `table` from `state` reads, each one that ends.
 ///
-/// A table with a cursor column is one partition, `cursor`, from empty state and from state
-/// alike, which the engine reads from where state leaves it. Any other table not read
+/// A table with a cursor column is one partition, `cursor:<column>`, from empty state and from
+/// state alike, which the engine reads from where state leaves it. Any other table not read
 /// by its key is one partition, `whole`, and so is one whose state names `whole`. Otherwise a plan
 /// from empty state names the ranges [`split`] answers, or `whole` where it answers fewer than
 /// two, and a plan from state the ranges [`replanned`] answers. A partition `state` names that no
@@ -218,8 +218,7 @@ pub(crate) async fn planned(
     state: &StreamState,
 ) -> Result<Vec<Partition>> {
     let ids: Vec<&PartitionId> = state.partitions.keys().collect();
-    if table.cursor.is_some() {
-        let cursor = part::cursor();
+    if let Some(cursor) = part::cursor(table) {
         return match ids.iter().find(|id| ***id != cursor) {
             Some(id) => Err(unplanned(table, id)),
             None => Ok(vec![Partition::new(cursor)]),
@@ -277,11 +276,19 @@ pub(crate) async fn planned(
     Ok(partitions)
 }
 
-/// The refusal of `id`, a partition the state of `table`'s stream names that no plan of it names.
+/// The refusal of `id`, a partition the state of `table`'s stream names that no plan of it names,
+/// as one a read by another cursor column left, which the message says the table is read by now.
 fn unplanned(table: &Table, id: &PartitionId) -> ConnectorError {
+    let read = match part::cursor(table) {
+        Some(cursor) => format!(
+            ": it is read by its cursor column, as the partition {}",
+            text::quoted(&cursor, QUOTED_BYTES)
+        ),
+        None => String::new(),
+    };
     ConnectorError::data(format!(
-        "the state of the table {} names the partition {}, which no plan of it names: reset the \
-         stream, so a new full read plans it again",
+        "the state of the table {} names the partition {}, which no plan of it names{read}; reset \
+         the stream, so a new full read plans it again",
         catalog::named(&table.schema, &table.name),
         text::quoted(id, QUOTED_BYTES),
     ))

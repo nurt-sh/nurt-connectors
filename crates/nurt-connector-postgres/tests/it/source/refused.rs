@@ -199,7 +199,7 @@ async fn a_materialized_view_dropped_while_a_read_waits_is_refused_as_check_refu
     let cursored = json!({"tables": {"public": {"shown": {"cursor": "i"}}}});
     let polled = ReadRequest::new(
         stream("public", "shown"),
-        Partition::new(PartitionId::parse("cursor").unwrap()),
+        Partition::new(PartitionId::parse("cursor:i").unwrap()),
         None,
     );
     for (settings, request) in [
@@ -385,7 +385,7 @@ async fn a_cursor_of_another_shape_is_refused_before_any_push() {
     for cursor in [json!("start"), value] {
         let request = ReadRequest::new(
             stream("public", "kept"),
-            Partition::new(PartitionId::parse("cursor").unwrap()),
+            Partition::new(PartitionId::parse("cursor:at").unwrap()),
             Some(Cursor::encode(1, &cursor).unwrap()),
         );
         assert!(
