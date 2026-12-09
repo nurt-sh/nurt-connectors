@@ -1,7 +1,7 @@
 //! Key ranges apart from a server: the points a split takes from a histogram, how many ranges a
 //! table's size asks for, and how a plan from state covers what its ranges leave out.
 
-mod server;
+pub(crate) mod server;
 
 use nurt_connector::{ConnectorError, ConnectorErrorKind};
 

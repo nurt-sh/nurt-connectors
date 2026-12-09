@@ -1,5 +1,6 @@
-//! What of a table a partition reads, by its id alone: all of it, or a range of its key's leading
-//! column, whose bounds the range's id carries.
+//! What of a table a partition reads, by its id alone: all of it, a range of its key's leading
+//! column, whose bounds the range's id carries, or, by its cursor column, what lies past the value
+//! a read resumes past.
 
 #[cfg(test)]
 mod tests;
@@ -22,6 +23,9 @@ const ID_BYTES: usize = 256;
 /// The most bytes one bound takes in an id, escaped: any two such bounds make an id.
 pub(super) const BOUND_BYTES: usize = (ID_BYTES - "r::".len()) / 2;
 
+/// The id of the partition a table read by its cursor column is read in, its only one.
+pub(crate) const CURSOR: &str = "cursor";
+
 /// What of a table a partition reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Part {
@@ -30,6 +34,9 @@ pub(crate) enum Part {
     Whole,
     /// A range of the leading column of its key, of a table read by its key.
     Range(Range),
+    /// All of it, or what lies past a value of its cursor column, in one partition, [`CURSOR`]:
+    /// a table the configuration gives a cursor column, read in that column's order.
+    Cursor,
 }
 
 impl Part {
@@ -38,27 +45,45 @@ impl Part {
     pub(crate) fn of(table: &Table, partition: &Partition) -> Result<Self> {
         let id = partition.id();
         let whole = PartitionId::whole();
-        if *id == whole {
-            return Ok(Self::Whole);
-        }
-        if table.ranged()
-            && let Some(range) = Range::parse(id)
-        {
-            return Ok(Self::Range(range));
-        }
-        let read = if table.ranged() {
-            ", or by ranges of its key"
+        let read = if table.cursor.is_some() {
+            if id.as_str() == CURSOR {
+                return Ok(Self::Cursor);
+            }
+            format!(
+                "by its cursor column, as the partition {}",
+                text::quoted(CURSOR, QUOTED_BYTES)
+            )
         } else {
-            ""
+            if *id == whole {
+                return Ok(Self::Whole);
+            }
+            if table.ranged()
+                && let Some(range) = Range::parse(id)
+            {
+                return Ok(Self::Range(range));
+            }
+            let ranges = if table.ranged() {
+                ", or by ranges of its key"
+            } else {
+                ""
+            };
+            format!(
+                "whole, as the partition {}{ranges}",
+                text::quoted(&whole, QUOTED_BYTES)
+            )
         };
         Err(ConnectorError::data(format!(
-            "the table {} has no partition {}: it is read whole, as the partition {}{read}",
+            "the table {} has no partition {}: it is read {read}",
             catalog::named(&table.schema, &table.name),
             text::quoted(id, QUOTED_BYTES),
-            text::quoted(&whole, QUOTED_BYTES),
         ))
         .with_code(PARTITION_INVALID))
     }
+}
+
+/// The partition [`CURSOR`].
+pub(crate) fn cursor() -> PartitionId {
+    PartitionId::parse(CURSOR).expect("`cursor` is a partition id")
 }
 
 /// A range of the leading column of a table's key: from `low` (inclusive) to `high` (exclusive),

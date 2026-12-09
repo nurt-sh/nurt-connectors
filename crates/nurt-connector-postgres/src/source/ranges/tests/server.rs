@@ -25,7 +25,7 @@ use crate::source::query::{Base, SET_BOUNDS, query};
 use crate::types::{BatchLimits, Decoder, reading};
 
 /// A session of the source's own, of `database`.
-async fn session(database: &Database) -> Client {
+pub(crate) async fn session(database: &Database) -> Client {
     let config = config(database, json!({}));
     Dialer::new(&config.connection)
         .expect("a dialer")
@@ -35,7 +35,7 @@ async fn session(database: &Database) -> Client {
 }
 
 /// Each relation of `public` in `database` that discovery finds, as it finds it.
-async fn tables(database: &Database) -> Vec<Table> {
+pub(crate) async fn tables(database: &Database) -> Vec<Table> {
     let config = config(database, json!({"schemas": ["public"]}));
     let mut client = session(database).await;
     let tx = begin(&mut client).await.expect("a snapshot");
@@ -46,7 +46,7 @@ async fn tables(database: &Database) -> Vec<Table> {
 
 /// The relation `name` among `tables`, each of its columns read as its text, so that every value
 /// of every type is read as it prints.
-fn texted(tables: &[Table], name: &str) -> Table {
+pub(crate) fn texted(tables: &[Table], name: &str) -> Table {
     let mut table = tables
         .iter()
         .find(|table| table.name == name)

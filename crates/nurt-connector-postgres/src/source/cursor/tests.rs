@@ -3,7 +3,7 @@
 use nurt_connector::{ConnectorErrorKind, Cursor, StreamName};
 
 use super::{CURSOR_INVALID, Position, outside, unread};
-use crate::source::catalog::{Table, TableKind};
+use crate::source::catalog::{CursorColumn, Table, TableKind};
 use crate::source::part::{Part, Range};
 use crate::types::{CatalogColumn, Tree, reading};
 
@@ -131,18 +131,50 @@ fn a_read_by_the_key_starts_at_the_start_or_past_a_key_of_its_columns() {
             );
         }
     }
-    // Given a cursor column, it is read whole, from its start alone.
-    let cursored = Table {
-        cursor: Some(0),
+}
+
+/// A table read by its cursor column, keyed or not, is read from its start, or past a value of
+/// its cursor column; a key is no cursor a read of it sends, refused naming no value.
+#[test]
+fn a_read_by_the_cursor_starts_at_the_start_or_past_a_value() {
+    let cursor = Some(CursorColumn {
+        column: 0,
+        schema: "pg_catalog".to_owned(),
+    });
+    let keyed = Table {
+        cursor: cursor.clone(),
         ..ranged()
     };
-    let error = Position::Key(vec!["7".to_owned(), "8".to_owned()])
-        .starts(&cursored, &Part::Whole)
-        .expect_err("a table read whole");
-    assert!(
-        error.to_string().contains("is read whole, from its start,"),
-        "{error}"
-    );
+    let keyless = Table {
+        cursor,
+        key: Vec::new(),
+        ..ranged()
+    };
+    for table in [keyed, keyless] {
+        Position::Start
+            .starts(&table, &Part::Cursor)
+            .expect("the start");
+        Position::Value("secret-7f".to_owned())
+            .starts(&table, &Part::Cursor)
+            .expect("past a value");
+        for position in [
+            Position::Key(vec!["7".to_owned(), "8".to_owned()]),
+            Position::Key(vec!["7".to_owned()]),
+        ] {
+            let error = position.starts(&table, &Part::Cursor).expect_err("a key");
+            assert_eq!(error.code(), Some(CURSOR_INVALID), "{error}");
+            assert_eq!(
+                error.to_string(),
+                "the table \"public\".\"t\" is read by its cursor column, and a read of it sends \
+                 no cursor past a key"
+            );
+        }
+        assert_eq!(
+            unread(&table).to_string(),
+            "the table \"public\".\"t\" is read by its cursor column, and a read of it sends no \
+             cursor past a value the column's type does not read"
+        );
+    }
 }
 
 /// A key outside its range, or one its columns' types do not read, is refused naming the table

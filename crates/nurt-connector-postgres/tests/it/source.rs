@@ -1,6 +1,7 @@
 //! The source through its public surface: what it discovers, what `check` says of it, what its
 //! reads send, and that a refused login names no part of the connection.
 
+mod incremental;
 mod ranges;
 mod reads;
 mod refused;
@@ -298,8 +299,8 @@ async fn connect_builds_one_stream_a_table_with_its_spec() {
     );
     assert_eq!(
         orders.read_modes(),
-        [ReadMode::Full],
-        "a cursor is read by no read yet"
+        [ReadMode::Full, ReadMode::Incremental],
+        "a cursor reads incrementally"
     );
     assert_eq!(orders.checkpointing(), Checkpointing::Natural);
     assert!(orders.is_replayable());
@@ -400,6 +401,18 @@ const UNCHANGED: [&str; 8] = [
 /// The settings [`reader`]'s source connects with, which name a column of `kept` in each way.
 fn reader_settings() -> Value {
     json!({"tables": {"public": {"kept": {"cursor": "at", "as_text": ["v"]}}}})
+}
+
+/// A read from its start of `public`.`name`, a relation of [`reader`]'s, of the partition a plan
+/// of it under [`reader_settings`] names: `cursor` for `kept`, which they give a cursor column,
+/// and `whole` for any other.
+fn begun(name: &str) -> ReadRequest {
+    let id = if name == "kept" { "cursor" } else { "whole" };
+    ReadRequest::new(
+        stream("public", name),
+        Partition::new(PartitionId::parse(id).expect("a partition id")),
+        None,
+    )
 }
 
 /// Each change of one of [`reader`]'s relations since the source connected, which `check` and a

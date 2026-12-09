@@ -56,6 +56,36 @@ pub(super) const STANDING: &str = "\
 pub(super) const EXISTS: &str =
     "SELECT pg_catalog.has_table_privilege($1::pg_catalog.oid, 'SELECT') IS NOT NULL";
 
+/// The operators of the default btree ordering of the type of the column `$2` of the relation
+/// `$1`, a domain resolved through its bases to the first type that is none, that compare a value
+/// equal to another and greater than another: each one's strategy, `3` or `5`, its schema and its
+/// name.
+///
+/// A type ordered by an operator class of another type, as an enum, an array, a composite, a range
+/// and `varchar` are, holds none of its own, and gives no row.
+///
+/// A bare operator is found through a session's `search_path`, `pg_catalog` alone for the source,
+/// where Postgres would take a type of an extension, as `citext`, by an operator of another type
+/// it casts to: a read names these.
+pub(super) const ORDERING: &str = "\
+    WITH RECURSIVE resolved(type, depth) AS ( \
+        SELECT a.atttypid, 0 FROM pg_catalog.pg_attribute a \
+        WHERE a.attrelid = $1 AND a.attname = $2 AND a.attnum > 0 AND NOT a.attisdropped \
+        UNION ALL \
+        SELECT d.typbasetype, r.depth + 1 FROM resolved r \
+        JOIN pg_catalog.pg_type d ON d.oid = r.type WHERE d.typtype = 'd' \
+    ) \
+    SELECT o.amopstrategy::pg_catalog.int4, n.nspname::pg_catalog.text, \
+        p.oprname::pg_catalog.text \
+    FROM (SELECT r.type FROM resolved r ORDER BY r.depth DESC LIMIT 1) AS b \
+    JOIN pg_catalog.pg_opclass c ON c.opcintype = b.type AND c.opcdefault \
+    JOIN pg_catalog.pg_am m ON m.oid = c.opcmethod AND m.amname = 'btree' \
+    JOIN pg_catalog.pg_amop o ON o.amopfamily = c.opcfamily AND o.amoplefttype = c.opcintype \
+        AND o.amoprighttype = c.opcintype AND o.amopstrategy IN (3, 5) \
+    JOIN pg_catalog.pg_operator p ON p.oid = o.amopopr \
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.oprnamespace \
+    ORDER BY o.amopstrategy";
+
 /// The columns of the relations `$1` names, by relation and then `attnum`, as the catalog states
 /// each.
 ///

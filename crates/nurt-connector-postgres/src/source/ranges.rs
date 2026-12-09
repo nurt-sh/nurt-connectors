@@ -11,7 +11,7 @@
 //! bound, by the column's own type. A table whose split is one range is one partition, `whole`.
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 
@@ -21,7 +21,7 @@ use tokio_postgres::Transaction;
 
 use super::PostgresSource;
 use super::catalog::{self, Table, TableKind};
-use super::part::{PARTITION_INVALID, Range};
+use super::part::{self, PARTITION_INVALID, Range};
 use super::query::{self, Text};
 use super::snapshot;
 use crate::connect::{VALUE_REFUSED, commit, failed_on};
@@ -200,21 +200,32 @@ fn covered(mut named: Vec<Range>, rank: &impl Fn(&str) -> i64) -> Option<Vec<Ran
 
 /// The partitions a plan of `table` from `state` reads, each one that ends.
 ///
-/// A table not read by its key is one partition, `whole`, and so is one whose state names
-/// `whole`. Otherwise a plan from empty state names the ranges [`split`] answers, or `whole` where
-/// it answers fewer than two, and a plan from state the ranges [`replanned`] answers. A partition
-/// `state` names that no plan of the table names is refused as `Data`, coded
-/// `partition_invalid`, before anything is asked of the server.
+/// A table with a cursor column is one partition, `cursor`, from empty state and from state
+/// alike, which the engine reads from where state leaves it. Any other table not read
+/// by its key is one partition, `whole`, and so is one whose state names `whole`. Otherwise a plan
+/// from empty state names the ranges [`split`] answers, or `whole` where it answers fewer than
+/// two, and a plan from state the ranges [`replanned`] answers. A partition `state` names that no
+/// plan of the table names, as a range a read left before the configuration named a cursor
+/// column, is refused as `Data`, coded `partition_invalid`, before anything is asked of the
+/// server: the engine plans every read but a new full one from the state it holds, and reading
+/// around such a state could land rows twice.
 ///
-/// The plan reads the server in a transaction of one snapshot that locks the table and refuses
-/// it where `check` would, as a read does.
+/// The plan of a table read by its key reads the server in a transaction of one snapshot that
+/// locks the table and refuses it where `check` would, as a read does.
 pub(crate) async fn planned(
     source: &PostgresSource,
     table: &Table,
     state: &StreamState,
 ) -> Result<Vec<Partition>> {
-    let whole = PartitionId::whole();
     let ids: Vec<&PartitionId> = state.partitions.keys().collect();
+    if table.cursor.is_some() {
+        let cursor = part::cursor();
+        return match ids.iter().find(|id| ***id != cursor) {
+            Some(id) => Err(unplanned(table, id)),
+            None => Ok(vec![Partition::new(cursor)]),
+        };
+    }
+    let whole = PartitionId::whole();
     if !table.ranged() || ids.contains(&&whole) {
         return match ids.iter().find(|id| ***id != whole) {
             Some(id) => Err(unplanned(table, id)),

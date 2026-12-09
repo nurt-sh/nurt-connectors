@@ -4,9 +4,9 @@
 use nurt_connector::arrow_schema::DataType;
 use nurt_connector::{ConnectorError, ConnectorErrorKind, Exclusion, StreamName};
 
-use super::{Base, array, key_kept, lock, query, refusing_values, typed, within};
+use super::{Base, ByCursor, array, key_kept, lock, query, refusing_values, typed, within};
 use crate::connect::VALUE_REFUSED;
-use crate::source::catalog::{Table, TableKind};
+use crate::source::catalog::{CursorColumn, Table, TableKind};
 use crate::source::cursor::Position;
 use crate::source::part::{Part, Range};
 use crate::types::{CatalogColumn, Tree, reading};
@@ -142,9 +142,17 @@ fn a_keyed_table_selects_its_key_as_text_first_in_its_order() {
     assert_eq!(query.columns.len(), 4);
 }
 
-/// A key of two columns, in the key's own order, and the cursor's text after them, each hidden.
-#[test]
-fn a_key_of_two_columns_and_a_cursor_are_each_hidden_in_order() {
+/// The cursor column `index` of a table, its type ordered by operators of `schema`.
+fn cursor(index: usize, schema: &str) -> CursorColumn {
+    CursorColumn {
+        column: index,
+        schema: schema.to_owned(),
+    }
+}
+
+/// A table `t` of `public` keyed by `b` and then `a`, with the cursor column `c`, a `citext`, whose
+/// type's operators are of the schema `ext`.
+fn cursored() -> Table {
     let mut table = table(
         "public",
         "t",
@@ -152,15 +160,29 @@ fn a_key_of_two_columns_and_a_cursor_are_each_hidden_in_order() {
         vec![
             column("a", "text", true),
             column("b", "integer", true),
-            column("c", "timestamp with time zone", true),
+            column("c", "citext", true),
         ],
         &[],
     );
     table.key = vec![1, 0];
-    table.cursor = Some(2);
+    table.cursor = Some(cursor(2, "ext"));
+    table
+}
+
+/// The whether-last of a read of [`cursored`]: whether each row's value differs from the next's,
+/// by the operator `=` of its type, named with its schema, in the read's own order.
+const LAST: &str = "(\"public\".\"t\".\"c\" OPERATOR(\"ext\".=) \
+    pg_catalog.lead(\"public\".\"t\".\"c\") OVER (ORDER BY \"public\".\"t\".\"c\", \
+    \"public\".\"t\".\"b\", \"public\".\"t\".\"a\")) IS NOT TRUE";
+
+/// A read by a cursor column selects the key's columns, in the key's own order, the cursor's text
+/// and whether each row is the last of its value, each hidden, and reads in the cursor's order and
+/// then the key's, each column named with its relation; from its start, it reads no bound.
+#[test]
+fn a_read_by_a_cursor_reads_in_its_order_and_marks_the_last_row_of_each_value() {
     let query = query(
-        &table,
-        &Part::Whole,
+        &cursored(),
+        &Part::Cursor,
         &Position::Start,
         &nothing(),
         Base::Null,
@@ -168,13 +190,120 @@ fn a_key_of_two_columns_and_a_cursor_are_each_hidden_in_order() {
     assert_eq!(
         query.sql,
         format!(
-            "COPY (SELECT {}, \"a\", {}, \"a\", \"b\", \"c\" FROM ONLY \"public\".\"t\") TO \
-             STDOUT (FORMAT binary)",
+            "COPY (SELECT {}, \"a\", {}, {LAST}, \"a\", \"b\", {} FROM ONLY \"public\".\"t\" \
+             ORDER BY \"public\".\"t\".\"c\", \"public\".\"t\".\"b\", \"public\".\"t\".\"a\") \
+             TO STDOUT (FORMAT binary)",
             text_of("b"),
+            text_of("c"),
             text_of("c"),
         )
     );
-    assert_eq!((query.hidden, query.key.as_slice()), (3, [0, 1].as_slice()));
+    assert_eq!((query.hidden, query.key.as_slice()), (4, [0, 1].as_slice()));
+    assert_eq!(query.by_cursor, Some(ByCursor { text: 2, last: 3 }));
+    assert_eq!(query.columns[3].field.data_type(), &DataType::Boolean);
+    assert_eq!((query.bounds, query.check), (None, None));
+}
+
+/// A read past a cursor value reads the rows whose value is greater, by the operator `>` of the
+/// column's type named with its schema.
+///
+/// It compares the column, named with its relation, with the value the `COPY` reads from the
+/// bounds by the column's type; and the check a read runs first reads that value alone. The
+/// statement holds no value.
+#[test]
+fn a_read_past_a_cursor_value_reads_the_values_after_it_by_its_type() {
+    let from = Position::Value("A\"b".to_owned());
+    let past = query(&cursored(), &Part::Cursor, &from, &nothing(), Base::Null);
+    let with = with(&["from"], "\"public\".\"t\"");
+    assert!(
+        past.sql.starts_with(&format!("COPY ({with}SELECT ")),
+        "{}",
+        past.sql
+    );
+    assert!(
+        past.sql.contains(
+            " FROM ONLY \"public\".\"t\" WHERE (\"public\".\"t\".\"c\") OPERATOR(\"ext\".>) \
+             (SELECT (\"nurt_bounds\".\"from\").\"c\" FROM \"nurt_bounds\") ORDER BY "
+        ),
+        "{}",
+        past.sql
+    );
+    assert!(past.sql.contains(LAST), "{}", past.sql);
+    assert!(!past.sql.contains("A\"b"), "{}", past.sql);
+    assert_eq!(
+        past.bounds.as_deref(),
+        Some(r#"{"from":{"row":{"c":"A\"b"},"texts":["A\"b"]}}"#)
+    );
+    assert_eq!(
+        past.check,
+        Some(format!(
+            "{with}SELECT (\"nurt_bounds\".\"from\").\"c\" FROM \"nurt_bounds\""
+        ))
+    );
+    // Only a read by the cursor column reads past a value, and checks it.
+    let keyed = query(&keyed(), &Part::Whole, &from, &nothing(), Base::Null);
+    assert_eq!((keyed.bounds, keyed.check), (None, None));
+}
+
+/// A table with no key is read by its cursor column alone, and its bounds populated over a row of
+/// it, as where a column of it is of a domain, take its first by its cursor column, whose index
+/// finds it, each named with the row's alias; a column named as the statement's own outputs or
+/// functions, `format`, is named with its relation wherever the statement orders or compares by
+/// it.
+#[test]
+fn a_keyless_table_is_read_by_its_cursor_alone_and_based_on_its_first_row_by_it() {
+    let mut table = table(
+        "public",
+        "log",
+        TableKind::Table,
+        vec![
+            column("format", "bigint", true),
+            column("note", "text", false),
+        ],
+        &[],
+    );
+    table.cursor = Some(cursor(0, "pg_catalog"));
+    let from = Position::Value("7".to_owned());
+    let query = query(&table, &Part::Cursor, &from, &nothing(), Base::Row);
+    assert!(
+        query.sql.starts_with(&format!(
+            "COPY (WITH \"nurt_bounds\" AS MATERIALIZED (SELECT {} FROM ONLY \"public\".\"log\" AS \
+             \"nurt_row\" ORDER BY \"nurt_row\".\"format\" LIMIT 1) SELECT {}, (\"public\".\"log\".\
+             \"format\" OPERATOR(\"pg_catalog\".=) pg_catalog.lead(\"public\".\"log\".\"format\") \
+             OVER (ORDER BY \"public\".\"log\".\"format\")) IS NOT TRUE, \"format\", \"note\" \
+             FROM ONLY \"public\".\"log\" WHERE (\"public\".\"log\".\"format\") \
+             OPERATOR(\"pg_catalog\".>) (SELECT (\"nurt_bounds\".\"from\").\"format\" FROM \
+             \"nurt_bounds\") ORDER BY \"public\".\"log\".\"format\") TO STDOUT (FORMAT binary)",
+            populated(&["from"], "\"nurt_row\".*"),
+            text_of("format"),
+        )),
+        "{}",
+        query.sql
+    );
+    assert_eq!((query.hidden, query.key.as_slice()), (2, [].as_slice()));
+    assert_eq!(query.by_cursor, Some(ByCursor { text: 0, last: 1 }));
+}
+
+/// A cursor column the stream excludes is still selected as its text, ordered and compared by,
+/// and marked: only its value as a column of the batch is left out.
+#[test]
+fn an_excluded_cursor_column_is_read_by_and_not_pushed() {
+    let query = query(
+        &cursored(),
+        &Part::Cursor,
+        &Position::Value("x".to_owned()),
+        &Exclusion::new(["c"]),
+        Base::Null,
+    );
+    assert!(query.sql.contains(LAST), "{}", query.sql);
+    assert!(
+        query
+            .sql
+            .contains(", \"a\", \"b\" FROM ONLY \"public\".\"t\" WHERE"),
+        "{}",
+        query.sql
+    );
+    assert_eq!((query.hidden, query.columns.len()), (4, 6));
 }
 
 /// The engine excludes no key column, and an exclusion comes from a host that may be another's
@@ -404,8 +533,9 @@ fn a_range_reads_its_rows_between_its_bounds_by_the_key_s_type() {
     assert_eq!(
         ranged.sql,
         format!(
-            "COPY ({}SELECT {}, \"k\", \"v\", \"at\" FROM ONLY \"public\".\"t\" WHERE (\"k\") >= \
-             (SELECT (\"nurt_bounds\".\"low\").\"k\" FROM \"nurt_bounds\") AND (\"k\") < (SELECT \
+            "COPY ({}SELECT {}, \"k\", \"v\", \"at\" FROM ONLY \"public\".\"t\" WHERE \
+             (\"public\".\"t\".\"k\") >= (SELECT (\"nurt_bounds\".\"low\").\"k\" FROM \
+             \"nurt_bounds\") AND (\"public\".\"t\".\"k\") < (SELECT \
              (\"nurt_bounds\".\"high\").\"k\" FROM \"nurt_bounds\") ORDER BY \
              \"public\".\"t\".\"k\") TO STDOUT (FORMAT binary)",
             with(&["low", "high"], "\"public\".\"t\""),
@@ -449,8 +579,9 @@ fn a_read_past_a_key_reads_the_rows_after_it_as_a_row() {
     assert_eq!(
         ranged.sql,
         format!(
-            "COPY ({}SELECT {}, \"a\", \"a\", \"b\", \"v\" FROM \"s\".\"t\" WHERE (\"b\") >= \
-             (SELECT (\"nurt_bounds\".\"low\").\"b\" FROM \"nurt_bounds\") AND (\"b\", \"a\") > \
+            "COPY ({}SELECT {}, \"a\", \"a\", \"b\", \"v\" FROM \"s\".\"t\" WHERE \
+             (\"s\".\"t\".\"b\") >= (SELECT (\"nurt_bounds\".\"low\").\"b\" FROM \
+             \"nurt_bounds\") AND (\"s\".\"t\".\"b\", \"s\".\"t\".\"a\") > \
              (SELECT (\"nurt_bounds\".\"from\").\"b\", (\"nurt_bounds\".\"from\").\"a\" FROM \
              \"nurt_bounds\") ORDER BY \"s\".\"t\".\"b\", \"s\".\"t\".\"a\") TO STDOUT (FORMAT \
              binary)",
@@ -467,7 +598,11 @@ fn a_read_past_a_key_reads_the_rows_after_it_as_a_row() {
     assert!(!ranged.sql.contains("x\\\"y"), "{}", ranged.sql);
     // The whole table past a key reads every row after it.
     let whole = query(&table, &Part::Whole, &from, &nothing(), Base::Null);
-    assert!(whole.sql.contains(" WHERE (\"b\", \"a\") > (SELECT "));
+    assert!(
+        whole
+            .sql
+            .contains(" WHERE (\"s\".\"t\".\"b\", \"s\".\"t\".\"a\") > (SELECT ")
+    );
     assert!(!whole.sql.contains("'low'"), "{}", whole.sql);
 }
 
@@ -519,7 +654,8 @@ fn a_jsonb_key_is_read_by_a_cast_of_its_text() {
     let query = query(&table, &Part::Whole, &from, &nothing(), Base::Null);
     assert!(
         query.sql.contains(
-            "(\"k\", \"n\") > (SELECT (pg_catalog.current_setting('nurt.bounds')::\
+            "(\"public\".\"j\".\"k\", \"public\".\"j\".\"n\") > (SELECT \
+             (pg_catalog.current_setting('nurt.bounds')::\
              pg_catalog.json -> 'from' -> 'texts' ->> 0)::pg_catalog.jsonb, \
              (\"nurt_bounds\".\"from\").\"n\" FROM \"nurt_bounds\")"
         ),

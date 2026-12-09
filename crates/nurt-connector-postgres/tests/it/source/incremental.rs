@@ -1,0 +1,616 @@
+//! A table read by its cursor column: one partition, `cursor`, read in the column's order and
+//! then its key's, checkpointed only between rows of different values, by the type's own
+//! equality, and read again from its last checkpoint, which every read that reads a row ends at.
+
+use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+
+use connectors_testkit::{Database, Postgres};
+use nurt_connector::arrow_array::RecordBatch;
+use nurt_connector::{
+    ConnectorErrorKind, Cursor, Exclusion, LIMIT_EXCEEDED, Limits, Partition, PartitionId,
+    PartitionState, Push, ReadMode, ReadRequest, Source, SourceEvent, StreamState,
+    admitted_partition_channel, partition_channel,
+};
+use serde_json::{Value, json};
+
+use super::reads::Lowered;
+use super::{Read, connected, drained, given, named_once, names, numbers, range, read, stream};
+
+/// A read of the partition `cursor` of `public`.`name`, past the cursor value `past`, or from its
+/// start.
+fn polled(name: &str, past: Option<&str>) -> ReadRequest {
+    let cursor = past.map(|value| Cursor::encode(1, &json!({ "value": value })).expect("a cursor"));
+    ReadRequest::new(
+        stream("public", name),
+        Partition::new(PartitionId::parse("cursor").expect("a partition id")),
+        cursor,
+    )
+}
+
+/// What a read by a cursor column sent, which ended well: its batches, in order, and each
+/// checkpoint, after how many of them it came and the value it names.
+///
+/// A read that pushed a batch ends at a checkpoint.
+struct Polled {
+    batches: Vec<RecordBatch>,
+    checkpoints: Vec<(usize, String)>,
+}
+
+impl Polled {
+    fn of(read: Read) -> Self {
+        if let Err(error) = read.ended {
+            panic!("the read failed: {error}");
+        }
+        let ended_at_a_checkpoint = matches!(
+            read.events.last(),
+            None | Some(SourceEvent::Checkpoint { .. })
+        );
+        let mut batches = Vec::new();
+        let mut checkpoints = Vec::new();
+        for event in read.events {
+            match event {
+                SourceEvent::Push(Push::Arrow(batch)) => batches.push(batch),
+                SourceEvent::Checkpoint { cursor, .. } => {
+                    let position: Value = cursor.decode(1).expect("a position");
+                    let value = position["value"]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("a checkpoint past a value: {position}"))
+                        .to_owned();
+                    checkpoints.push((batches.len(), value));
+                }
+                other => panic!("a read sends batches and checkpoints alone: {other:?}"),
+            }
+        }
+        assert!(ended_at_a_checkpoint, "a read ends at a checkpoint");
+        Self {
+            batches,
+            checkpoints,
+        }
+    }
+
+    /// The `bigint` column `n` of the rows sent, in order.
+    fn numbers(&self) -> Vec<i64> {
+        numbers(&self.batches)
+    }
+
+    /// The `n` of the rows sent after each checkpoint, and the checkpoint's value.
+    fn tails(&self) -> Vec<(String, Vec<i64>)> {
+        self.checkpoints
+            .iter()
+            .map(|(after, value)| (value.clone(), numbers(&self.batches[*after..])))
+            .collect()
+    }
+
+    /// The value of the read's last checkpoint.
+    fn last(&self) -> &str {
+        &self.checkpoints.last().expect("a checkpoint").1
+    }
+}
+
+/// The settings of a source of `batch_rows` rows a batch whose `tables` give each of `cursors`,
+/// a table of `public` and its column, as its cursor.
+fn cursors(batch_rows: u32, cursors: &[(&str, &str)]) -> Value {
+    let tables: serde_json::Map<String, Value> = cursors
+        .iter()
+        .map(|(table, column)| ((*table).to_owned(), json!({ "cursor": column })))
+        .collect();
+    json!({"batch_rows": batch_rows, "tables": {"public": tables}})
+}
+
+/// The ids of the partitions a plan of `public`.`name` from `state` names, each one that ends.
+async fn planned(source: &dyn Source, name: &str, state: &StreamState) -> Vec<String> {
+    let plan = source
+        .plan(&stream("public", name), state)
+        .await
+        .unwrap_or_else(|error| panic!("a plan of {name}: {error}"));
+    assert!(
+        plan.partitions
+            .iter()
+            .all(|partition| !partition.is_unbounded())
+    );
+    plan.partitions
+        .iter()
+        .map(|partition| partition.id().as_str().to_owned())
+        .collect()
+}
+
+/// State that names each of `ids`, each left at the cursor value `"x"`, or done where it says.
+fn state(ids: &[(&str, bool)]) -> StreamState {
+    let partitions: BTreeMap<PartitionId, PartitionState> = ids
+        .iter()
+        .map(|(id, done)| {
+            let state = if *done {
+                PartitionState::Done
+            } else {
+                PartitionState::Cursor(Cursor::encode(1, &json!({"value": "x"})).expect("a cursor"))
+            };
+            (PartitionId::parse(id).expect("an id"), state)
+        })
+        .collect();
+    StreamState {
+        partitions,
+        ..StreamState::default()
+    }
+}
+
+/// A table `events` of the role's, of `n` keys whose cursor column `at` takes one value for each
+/// two keys: `n` 1 at the first second, 2 and 3 at the next, 4 and 5 at the third.
+async fn events(database: &Database) {
+    given(
+        database,
+        "CREATE TABLE events (n bigint PRIMARY KEY, at timestamptz NOT NULL, note text); \
+         INSERT INTO events SELECT i, '2026-12-08 00:00:00+00'::timestamptz \
+             + (i / 2) * interval '1 second', 'event ' || i FROM generate_series(1, 5) AS i",
+        &["events"],
+    )
+    .await;
+}
+
+/// A table given a cursor column is one partition, `cursor`, which every plan names, from empty
+/// state and from its own, and which its stream reads in full and incrementally.
+///
+/// A read from its start reads every row once, in the cursor's order and then the key's, and checkpoints only
+/// after the last row of a value, and after its last row; a read from its last checkpoint reads
+/// each row inserted since with a greater value once, and none it read before. A row committed
+/// later with a value already read past is not read: values must only grow.
+#[tokio::test]
+async fn a_full_read_then_incremental_reads_read_each_row_once() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    events(&database).await;
+    let source = connected(&database, cursors(2, &[("events", "at")])).await;
+    let catalog = source.discover().await.expect("a catalog");
+    let spec = catalog
+        .get(&stream("public", "events"))
+        .expect("the events");
+    assert_eq!(spec.read_modes(), [ReadMode::Full, ReadMode::Incremental]);
+    assert_eq!(
+        planned(&*source, "events", &StreamState::default()).await,
+        ["cursor"]
+    );
+    let full = Polled::of(read(&*source, polled("events", None)).await);
+    assert_eq!(full.numbers(), [1, 2, 3, 4, 5]);
+    assert_eq!(names(&full.batches[0]), ["n", "at", "note"]);
+    // Batches of two rows, [1, 2], [3, 4] and [5]: each pushes up to its last row of a value.
+    let second = |at: u32| format!("2026-12-08 00:00:0{at}+00");
+    assert_eq!(
+        full.checkpoints,
+        [(1, second(0)), (3, second(1)), (5, second(2))]
+    );
+    database
+        .execute(
+            "INSERT INTO events VALUES \
+                 (6, '2026-12-08 00:00:03+00', 'six'), (7, '2026-12-08 00:00:03+00', 'seven'), \
+                 (8, '2026-12-08 00:00:04+00', 'eight'), (0, '2026-12-08 00:00:02+00', 'late')",
+        )
+        .await;
+    let left = state(&[("cursor", false)]);
+    assert_eq!(planned(&*source, "events", &left).await, ["cursor"]);
+    let next = Polled::of(read(&*source, polled("events", Some(full.last()))).await);
+    assert_eq!(next.numbers(), [6, 7, 8], "past {}", full.last());
+    assert_eq!(next.last(), second(4));
+    let again = Polled::of(read(&*source, polled("events", Some(next.last()))).await);
+    assert!(again.batches.is_empty() && again.checkpoints.is_empty());
+}
+
+/// A read with nothing past its cursor value sends nothing at all, no batch and no checkpoint:
+/// the engine records the partition at the cursor it read from again.
+#[tokio::test]
+async fn a_read_with_nothing_new_ends_at_its_cursor() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    events(&database).await;
+    let source = connected(&database, cursors(100, &[("events", "at")])).await;
+    let read_out = read(&*source, polled("events", Some("2026-12-08 00:00:02+00"))).await;
+    read_out.ended.expect("a read of nothing new");
+    assert!(read_out.events.is_empty(), "{:?}", read_out.events);
+    let later = read(&*source, polled("events", Some("2027-01-01 00:00:00+00"))).await;
+    later.ended.expect("a read past every value");
+    assert!(later.events.is_empty(), "{:?}", later.events);
+}
+
+/// Each cursor type whose equal values print apart, or which its type takes as equal where their
+/// texts differ, and a table of each: its statements, made as the superuser, and its cursor
+/// column `c`, of rows `n` in an order whose runs of equal values straddle batches of two.
+const SHARED: [(&str, &str); 8] = [
+    (
+        "t_numeric",
+        "CREATE TABLE t_numeric (n bigint PRIMARY KEY, c numeric NOT NULL); \
+         INSERT INTO t_numeric VALUES (1, 0.5), (2, 1.0), (3, 1.00), (4, 1.000), (5, 1.0000), \
+             (6, 2), (7, 2.0), (8, 'NaN')",
+    ),
+    (
+        "t_citext",
+        "CREATE EXTENSION IF NOT EXISTS citext; \
+         CREATE TABLE t_citext (n bigint PRIMARY KEY, c citext NOT NULL); \
+         INSERT INTO t_citext VALUES (1, 'a'), (2, 'B'), (3, 'b'), (4, 'b'), (5, 'C'), \
+             (6, 'c'), (7, 'd')",
+    ),
+    (
+        "t_loose",
+        "CREATE COLLATION loose (provider = icu, locale = 'und-u-kn-ks-level2', \
+             deterministic = false); \
+         CREATE TABLE t_loose (n bigint PRIMARY KEY, c text COLLATE loose NOT NULL); \
+         INSERT INTO t_loose VALUES (1, 'a9'), (2, 'A9'), (3, 'a10'), (4, 'A10'), (5, 'a10'), \
+             (6, 'B2'), (7, 'b2')",
+    ),
+    (
+        "t_tstz",
+        "CREATE TABLE t_tstz (n bigint PRIMARY KEY, c timestamptz NOT NULL); \
+         INSERT INTO t_tstz VALUES (1, '2026-12-07 00:00:00+00'), (2, '2026-12-08 10:00:00+00'), \
+             (3, '2026-12-08 11:00:00+01'), (4, '2026-12-08 05:00:00-05'), \
+             (5, '2026-12-08 10:00:00.000001+00'), (6, '2026-12-09 00:00:00+00')",
+    ),
+    (
+        "t_date",
+        "CREATE TABLE t_date (n bigint PRIMARY KEY, c date NOT NULL); \
+         INSERT INTO t_date VALUES (1, '2026-12-01'), (2, '2026-12-08'), (3, '2026-12-08'), \
+             (4, '2026-12-08'), (5, '2026-12-09'), (6, '2026-12-31')",
+    ),
+    (
+        "t_enum",
+        "CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy'); \
+         CREATE TABLE t_enum (n bigint PRIMARY KEY, c mood NOT NULL); \
+         INSERT INTO t_enum VALUES (1, 'sad'), (2, 'ok'), (3, 'ok'), (4, 'ok'), (5, 'happy')",
+    ),
+    (
+        "t_domain",
+        "CREATE DOMAIN posint AS integer CHECK (VALUE > 0); \
+         CREATE TABLE t_domain (n bigint PRIMARY KEY, c posint NOT NULL); \
+         INSERT INTO t_domain VALUES (1, 1), (2, 5), (3, 5), (4, 5), (5, 9)",
+    ),
+    (
+        "t_folded",
+        "CREATE DOMAIN folded AS citext; \
+         CREATE TABLE t_folded (n bigint PRIMARY KEY, c folded NOT NULL); \
+         INSERT INTO t_folded VALUES (1, 'a'), (2, 'X'), (3, 'x'), (4, 'X'), (5, 'y')",
+    ),
+];
+
+/// Rows that share a value, by the type's own equality, are never split across a resume: for
+/// `numeric`'s `1.0` and `1.00`, `citext`'s `B` and `b`, a nondeterministic collation's `a10` and
+/// `A10`, one instant in three zones, a date, an enum's label and a domain's value, each a run that
+/// straddles batches of two, a read resumed from each checkpoint a full read sent reads exactly
+/// the rows the full read sent after it, none read twice and none passed over.
+#[tokio::test]
+async fn rows_sharing_a_value_are_never_split_across_a_resume() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let mut tables = Vec::new();
+    for (name, made) in SHARED {
+        database.execute(made).await;
+        database
+            .execute(&format!("GRANT SELECT ON {name} TO \"{}\"", database.user))
+            .await;
+        tables.push((name, "c"));
+    }
+    let source = connected(&database, cursors(2, &tables)).await;
+    for (name, _) in SHARED {
+        let full = Polled::of(read(&*source, polled(name, None)).await);
+        let all = full.numbers();
+        let mut sorted = all.clone();
+        sorted.sort_unstable();
+        let every: Vec<i64> = (1..=i64::try_from(sorted.len()).unwrap()).collect();
+        assert_eq!(sorted, every, "{name}: each row once");
+        assert!(
+            full.checkpoints.len() >= 2,
+            "{name}: {:?}",
+            full.checkpoints
+        );
+        for (value, tail) in full.tails() {
+            let resumed = Polled::of(read(&*source, polled(name, Some(&value))).await);
+            assert_eq!(resumed.numbers(), tail, "{name}: past {value}");
+        }
+    }
+}
+
+/// A table with no key is read by its cursor column alone, checkpointed after the last row of
+/// each value as a keyed one is, and read again from each checkpoint.
+///
+/// The rows of a run come in any order, but a run is never split. Its column of a domain, which refuses no null here, takes
+/// a row of the table as its bounds' base, its first by the cursor column.
+#[tokio::test]
+async fn a_keyless_table_with_a_cursor_column_reads_incrementally() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database
+        .execute("CREATE DOMAIN tag AS text CHECK (VALUE <> '')")
+        .await;
+    given(
+        &database,
+        "CREATE TABLE log (n bigint NOT NULL, c integer NOT NULL, label tag); \
+         INSERT INTO log VALUES (1, 1, 'a'), (2, 2, NULL), (3, 2, 'c'), (4, 2, 'd'), \
+             (5, 3, 'e'), (6, 3, 'f'), (7, 4, 'g')",
+        &["log"],
+    )
+    .await;
+    let source = connected(&database, cursors(2, &[("log", "c")])).await;
+    let full = Polled::of(read(&*source, polled("log", None)).await);
+    let runs = [vec![1], vec![2, 3, 4], vec![5, 6], vec![7]];
+    let mut at = 0;
+    let all = full.numbers();
+    for run in &runs {
+        let mut read_out = all[at..at + run.len()].to_vec();
+        read_out.sort_unstable();
+        assert_eq!(&read_out, run, "{all:?}");
+        at += run.len();
+    }
+    let values: Vec<&str> = full
+        .checkpoints
+        .iter()
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(values, ["1", "2", "3", "4"]);
+    for (value, tail) in full.tails() {
+        let mut resumed = Polled::of(read(&*source, polled("log", Some(&value))).await).numbers();
+        let mut tail = tail;
+        resumed.sort_unstable();
+        tail.sort_unstable();
+        assert_eq!(resumed, tail, "past {value}");
+    }
+}
+
+/// A run of equal values longer than a batch is pushed a batch at a time with no checkpoint
+/// between its pieces, and checkpointed once it ends.
+#[tokio::test]
+async fn a_run_longer_than_a_batch_is_checkpointed_once_it_ends() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    given(
+        &database,
+        "CREATE TABLE runs (n bigint PRIMARY KEY, c integer NOT NULL); \
+         INSERT INTO runs VALUES (1, 1), (2, 5), (3, 5), (4, 5), (5, 5), (6, 5), (7, 9)",
+        &["runs"],
+    )
+    .await;
+    let source = connected(&database, cursors(2, &[("runs", "c")])).await;
+    let full = Polled::of(read(&*source, polled("runs", None)).await);
+    assert_eq!(full.numbers(), [1, 2, 3, 4, 5, 6, 7]);
+    let sizes: Vec<usize> = full.batches.iter().map(RecordBatch::num_rows).collect();
+    assert!(sizes.iter().all(|rows| *rows <= 2), "{sizes:?}");
+    let pushed_before = |value: &str| {
+        let (after, _) = full
+            .checkpoints
+            .iter()
+            .find(|(_, at)| at == value)
+            .expect("a checkpoint");
+        numbers(&full.batches[..*after]).len()
+    };
+    let values: Vec<&str> = full
+        .checkpoints
+        .iter()
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(values, ["1", "5", "9"]);
+    assert_eq!((pushed_before("1"), pushed_before("5")), (1, 6));
+}
+
+/// A table whose rows a `DELETE` emptied since its last checkpoint, of a column of a domain that
+/// holds no nulls, which takes a row of the table as its bounds' base, resumes with no row to
+/// base them on: it reads none, and fails nothing.
+#[tokio::test]
+async fn a_table_emptied_since_its_checkpoint_resumes_with_no_row() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database
+        .execute("CREATE DOMAIN strict_text AS text NOT NULL")
+        .await;
+    given(
+        &database,
+        "CREATE TABLE kept (n bigint PRIMARY KEY, c integer NOT NULL, note strict_text); \
+         INSERT INTO kept VALUES (1, 1, 'a'), (2, 2, 'b')",
+        &["kept"],
+    )
+    .await;
+    let source = connected(&database, cursors(10, &[("kept", "c")])).await;
+    let full = Polled::of(read(&*source, polled("kept", None)).await);
+    assert_eq!(full.numbers(), [1, 2]);
+    database.execute("DELETE FROM kept").await;
+    let emptied = read(&*source, polled("kept", Some(full.last()))).await;
+    emptied.ended.expect("a read of an emptied table");
+    assert!(emptied.events.is_empty(), "{:?}", emptied.events);
+}
+
+/// A table whose columns bear the names a read's statement gives its own expressions and
+/// functions is read in its cursor's order, and resumed from each checkpoint: a cursor named
+/// `format`, whose values' texts order apart from the values, a key named `to_json`, and columns
+/// named as the read's bounds, its marks and the window it marks rows by.
+#[tokio::test]
+async fn a_table_of_the_statement_s_own_names_is_read_by_its_cursor() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    given(
+        &database,
+        "CREATE TABLE nurt_bounds (nurt_row integer, low text, \"from\" text, \"row\" text, \
+             texts text, nurt_last text, lead text, format bigint NOT NULL, \
+             to_json bigint PRIMARY KEY, n bigint NOT NULL); \
+         INSERT INTO nurt_bounds (format, to_json, n) VALUES (10, 1, 3), (5, 2, 1), (10, 3, 4), \
+             (20, 4, 6), (5, 9, 2), (10, 10, 5)",
+        &["nurt_bounds"],
+    )
+    .await;
+    let source = connected(&database, cursors(2, &[("nurt_bounds", "format")])).await;
+    let full = Polled::of(read(&*source, polled("nurt_bounds", None)).await);
+    assert_eq!(full.numbers(), [1, 2, 3, 4, 5, 6]);
+    let values: Vec<&str> = full
+        .checkpoints
+        .iter()
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(values, ["5", "20"]);
+    for (value, tail) in full.tails() {
+        let resumed = Polled::of(read(&*source, polled("nurt_bounds", Some(&value))).await);
+        assert_eq!(resumed.numbers(), tail, "past {value}");
+    }
+}
+
+/// A cursor column the stream excludes is still read by: its rows come in its order, and the
+/// read checkpoints at its values, while the batches leave it out.
+#[tokio::test]
+async fn an_excluded_cursor_column_is_read_by_and_left_out() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    events(&database).await;
+    let source = connected(&database, cursors(2, &[("events", "at")])).await;
+    let (sink, feed) = partition_channel(NonZeroUsize::new(16).expect("sixteen is not zero"));
+    let sink = sink.excluding(Exclusion::new(["at"]));
+    let full = Polled::of(drained(&*source, polled("events", None), sink, feed).await);
+    assert_eq!(full.numbers(), [1, 2, 3, 4, 5]);
+    assert_eq!(names(&full.batches[0]), ["n", "note"]);
+    assert_eq!(full.checkpoints.len(), 3);
+}
+
+/// A cursor value whose cursor is too long for the cursors whoever takes the read takes is
+/// refused, `limit_exceeded`, naming the table and the column and no value, before the rows it
+/// would checkpoint after are pushed: a read by a cursor column checkpoints only between values,
+/// so one passed over would leave the rest to a read from before them.
+#[tokio::test]
+async fn a_cursor_value_too_long_is_refused_naming_its_column() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    given(
+        &database,
+        "CREATE TABLE notes (n bigint PRIMARY KEY, c text NOT NULL); \
+         INSERT INTO notes VALUES (1, 'a'), (2, 'b'), (3, 'c' || repeat('x', 5120)), (4, 'd')",
+        &["notes"],
+    )
+    .await;
+    let source = connected(&database, cursors(1, &[("notes", "c")])).await;
+    let lowered = Limits {
+        cursor_bytes: 4 << 10,
+        ..Limits::default()
+    };
+    let events = NonZeroUsize::new(16).expect("sixteen is not zero");
+    let (sink, feed) = admitted_partition_channel(events, Arc::new(Lowered(lowered)));
+    let read_out = drained(&*source, polled("notes", None), sink, feed).await;
+    let error = read_out.ended.as_ref().expect_err("a value too long");
+    assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
+    assert_eq!(error.code(), Some(LIMIT_EXCEEDED), "{error}");
+    let limit = error.limit().expect("the limit");
+    assert_eq!((limit.name, limit.limit), ("cursor bytes", 4 << 10));
+    named_once(error, "public", "notes");
+    let message = error.to_string();
+    assert!(message.contains("the cursor column \"c\""), "{message}");
+    assert!(!message.contains("xxxx"), "{message}");
+    let sent = Polled::of(Read {
+        ended: Ok(()),
+        events: read_out.events,
+    });
+    assert_eq!(
+        sent.numbers(),
+        [1, 2],
+        "nothing pushed past the last checkpoint"
+    );
+}
+
+/// A value a read resumes past that its column's type does not read, as a value no timestamp is
+/// or one a domain refuses, is no cursor a read sends.
+///
+/// It is refused before any row, `cursor_invalid`, naming the table and no value. So is a key, and so are `whole` and a range of the table.
+#[tokio::test]
+async fn a_cursor_of_another_shape_is_refused_before_any_push() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database
+        .execute("CREATE DOMAIN posint AS integer CHECK (VALUE > 0)")
+        .await;
+    given(
+        &database,
+        "CREATE TABLE events (n bigint PRIMARY KEY, at timestamptz NOT NULL); \
+         CREATE TABLE counted (n bigint PRIMARY KEY, c posint NOT NULL); \
+         INSERT INTO events VALUES (1, now()); INSERT INTO counted VALUES (1, 1)",
+        &["events", "counted"],
+    )
+    .await;
+    let source = connected(
+        &database,
+        cursors(10, &[("events", "at"), ("counted", "c")]),
+    )
+    .await;
+    for (name, value) in [
+        ("events", "secret-7f"),
+        ("events", "2026-13-45 99:00:00+00"),
+        ("counted", "0"),
+        ("counted", "secret-7f"),
+    ] {
+        let error = read(&*source, polled(name, Some(value))).await.refused();
+        assert_eq!(error.kind(), ConnectorErrorKind::Data, "{value}: {error}");
+        assert_eq!(error.code(), Some("cursor_invalid"), "{value}: {error}");
+        named_once(&error, "public", name);
+        assert!(!error.to_string().contains(value), "{value}: {error}");
+    }
+    let key = ReadRequest::new(
+        stream("public", "events"),
+        Partition::new(PartitionId::parse("cursor").unwrap()),
+        Some(Cursor::encode(1, &json!({"key": ["1"]})).unwrap()),
+    );
+    let error = read(&*source, key).await.refused();
+    assert_eq!(error.code(), Some("cursor_invalid"), "{error}");
+    for id in ["whole".to_owned(), range(Some("1"), Some("9"))] {
+        let other = ReadRequest::new(
+            stream("public", "events"),
+            Partition::new(PartitionId::parse(&id).unwrap()),
+            None,
+        );
+        let error = read(&*source, other).await.refused();
+        assert_eq!(error.code(), Some("partition_invalid"), "{id}: {error}");
+        named_once(&error, "public", "events");
+    }
+}
+
+/// The state of a table read by its cursor column that names another partition than `cursor`, as
+/// `whole` or a range a run before the configuration named the cursor left, is refused.
+///
+/// It is refused before anything is read, `partition_invalid`: the engine plans an incremental read, and a full one it
+/// resumes, from the state it holds, and reading the table from its start beside it could land
+/// rows twice. State of `cursor` alone, left at a value or done, plans `cursor`.
+#[tokio::test]
+async fn a_state_of_another_shape_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    events(&database).await;
+    let source = connected(&database, cursors(10, &[("events", "at")])).await;
+    let ranged = range(Some("1"), Some("9"));
+    for ids in [
+        vec![("whole", true)],
+        vec![(ranged.as_str(), false)],
+        vec![("cursor", false), ("whole", true)],
+    ] {
+        let error = source
+            .plan(&stream("public", "events"), &state(&ids))
+            .await
+            .expect_err("a state of another plan");
+        assert_eq!(error.kind(), ConnectorErrorKind::Data, "{ids:?}: {error}");
+        assert_eq!(error.code(), Some("partition_invalid"), "{ids:?}: {error}");
+        named_once(&error, "public", "events");
+        assert!(error.to_string().contains("reset the stream"), "{error}");
+    }
+    for done in [false, true] {
+        let ids = state(&[("cursor", done)]);
+        assert_eq!(planned(&*source, "events", &ids).await, ["cursor"]);
+    }
+}

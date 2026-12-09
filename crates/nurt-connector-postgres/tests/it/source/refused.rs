@@ -6,14 +6,16 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use connectors_testkit::Postgres;
+use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::{
-    ConnectorErrorKind, Cursor, Exclusion, Partition, PartitionId, ReadRequest, partition_channel,
+    ConnectorErrorKind, Cursor, Exclusion, Partition, PartitionId, Push, ReadRequest, SourceEvent,
+    partition_channel,
 };
 use serde_json::json;
 use tokio::time;
 
 use super::{
-    CHANGED, UNCHANGED, connected, drained, granted, named_once, names, range, read, reader,
+    CHANGED, UNCHANGED, begun, connected, drained, granted, named_once, names, range, read, reader,
     reader_settings, stream, unreadable, waiting_for_a_lock, whole,
 };
 
@@ -36,7 +38,16 @@ async fn a_table_changed_as_check_lets_through_is_read_as_found() {
             .await
             .unwrap_or_else(|error| panic!("{change}: {error}"));
         for (table, found) in [("kept", &["k", "v", "at"][..]), ("other", &["i"])] {
-            let batches = read(&*source, whole("public", table)).await.batches();
+            let read_out = read(&*source, begun(table)).await;
+            let batches: Vec<RecordBatch> = read_out
+                .events
+                .into_iter()
+                .filter_map(|event| match event {
+                    SourceEvent::Push(Push::Arrow(batch)) => Some(batch),
+                    _ => None,
+                })
+                .collect();
+            read_out.ended.expect("a read of what check lets through");
             let [batch] = &batches[..] else {
                 panic!("{change}: one batch of {table}, not {}", batches.len());
             };
@@ -58,7 +69,7 @@ async fn a_table_changed_since_connect_is_refused_before_any_row_as_check_refuse
         let database = reader(postgres).await;
         let source = connected(&database, reader_settings()).await;
         database.execute(change).await;
-        let error = read(&*source, whole("public", table)).await.refused();
+        let error = read(&*source, begun(table)).await.refused();
         named_once(&error, "public", table);
         assert_eq!(
             error.kind(),
@@ -326,7 +337,11 @@ async fn a_relation_the_role_may_no_longer_read_whole_is_refused_as_check_refuse
 
 /// A whole read starts at its start: a cursor past a key or a value, which no read of it sends, is
 /// refused before anything is pushed, as the reference generator refuses a cursor of another
-/// partition, and so is a partition no plan of the stream names.
+/// partition.
+///
+/// A read by a cursor column starts there or past a value, and a key is refused so too. A
+/// partition no plan of the stream names is refused, as `whole` and a range of a table read by its
+/// cursor column are.
 #[tokio::test]
 async fn a_cursor_of_another_shape_is_refused_before_any_push() {
     let Some(postgres) = Postgres::shared().await else {
@@ -334,46 +349,46 @@ async fn a_cursor_of_another_shape_is_refused_before_any_push() {
     };
     let database = reader(postgres).await;
     let source = connected(&database, reader_settings()).await;
-    for cursor in [
-        json!({"key": ["7"]}),
-        json!({"key": []}),
-        json!({"value": "2026-12-08 10:00:00+00"}),
+    let key = json!({"key": ["7"]});
+    let no_key = json!({"key": []});
+    let value = json!({"value": "2026-12-08 10:00:00+00"});
+    for (table, cursor) in [
+        ("kept", &key),
+        ("kept", &no_key),
+        ("other", &key),
+        ("other", &no_key),
+        ("other", &value),
     ] {
-        for table in ["kept", "other"] {
-            let request = ReadRequest::new(
-                stream("public", table),
-                Partition::new(PartitionId::whole()),
-                Some(Cursor::encode(1, &cursor).unwrap()),
-            );
-            let error = read(&*source, request).await.refused();
-            named_once(&error, "public", table);
-            assert_eq!(error.kind(), ConnectorErrorKind::Data, "{cursor}: {error}");
-            assert_eq!(error.code(), Some("cursor_invalid"), "{cursor}: {error}");
-            assert!(
-                error
-                    .to_string()
-                    .contains(&format!("\"public\".\"{table}\"")),
-                "{error}"
-            );
-        }
+        let begun = begun(table);
+        let request = ReadRequest::new(
+            begun.stream,
+            begun.partition,
+            Some(Cursor::encode(1, cursor).unwrap()),
+        );
+        let error = read(&*source, request).await.refused();
+        named_once(&error, "public", table);
+        assert_eq!(error.kind(), ConnectorErrorKind::Data, "{cursor}: {error}");
+        assert_eq!(error.code(), Some("cursor_invalid"), "{cursor}: {error}");
     }
-    let start = Cursor::encode(1, &json!("start")).unwrap();
-    let from_start = ReadRequest::new(
-        stream("public", "kept"),
-        Partition::new(PartitionId::whole()),
-        Some(start),
-    );
-    assert!(read(&*source, from_start).await.batches().is_empty());
-
-    let ranged = ReadRequest::new(
-        stream("public", "kept"),
-        Partition::new(PartitionId::parse(range(Some("1"), Some("9"))).unwrap()),
-        None,
-    );
-    let error = read(&*source, ranged).await.refused();
-    named_once(&error, "public", "kept");
-    assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
-    assert_eq!(error.code(), Some("partition_invalid"), "{error}");
+    for cursor in [json!("start"), value] {
+        let request = ReadRequest::new(
+            stream("public", "kept"),
+            Partition::new(PartitionId::parse("cursor").unwrap()),
+            Some(Cursor::encode(1, &cursor).unwrap()),
+        );
+        assert!(
+            read(&*source, request).await.batches().is_empty(),
+            "{cursor}"
+        );
+    }
+    let ranged = PartitionId::parse(range(Some("1"), Some("9"))).unwrap();
+    for id in [ranged, PartitionId::whole()] {
+        let request = ReadRequest::new(stream("public", "kept"), Partition::new(id), None);
+        let error = read(&*source, request).await.refused();
+        named_once(&error, "public", "kept");
+        assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
+        assert_eq!(error.code(), Some("partition_invalid"), "{error}");
+    }
 }
 
 /// A host that excludes a column of a stream's key, which the engine never does, has its read
@@ -391,9 +406,7 @@ async fn an_excluded_key_column_is_refused_before_any_push() {
     let source = connected(&database, reader_settings()).await;
     let (sink, feed) = partition_channel(NonZeroUsize::new(16).expect("sixteen is not zero"));
     let sink = sink.excluding(Exclusion::new(["k"]));
-    let error = drained(&*source, whole("public", "kept"), sink, feed)
-        .await
-        .refused();
+    let error = drained(&*source, begun("kept"), sink, feed).await.refused();
     assert_eq!(error.kind(), ConnectorErrorKind::Internal, "{error}");
     named_once(&error, "public", "kept");
     assert!(error.to_string().contains("column \"k\""), "{error}");

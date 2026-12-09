@@ -3,8 +3,8 @@
 
 use nurt_connector::{ConnectorErrorKind, Partition, PartitionId, StreamName};
 
-use super::{BOUND_BYTES, ID_BYTES, PARTITION_INVALID, Part, Range};
-use crate::source::catalog::{Table, TableKind};
+use super::{BOUND_BYTES, CURSOR, ID_BYTES, PARTITION_INVALID, Part, Range, cursor};
+use crate::source::catalog::{CursorColumn, Table, TableKind};
 use crate::types::{CatalogColumn, Tree, reading};
 
 fn range(low: Option<&str>, high: Option<&str>) -> Range {
@@ -45,7 +45,10 @@ fn table(key: Vec<usize>, cursor: Option<usize>) -> Table {
         kind: TableKind::Table,
         columns,
         key,
-        cursor,
+        cursor: cursor.map(|column| CursorColumn {
+            column,
+            schema: "pg_catalog".to_owned(),
+        }),
     }
 }
 
@@ -148,19 +151,44 @@ fn a_partition_s_id_alone_decides_its_part() {
         "the table \"public\".\"t\" has no partition \"r:1:2:3\": it is read whole, as the \
          partition \"whole\", or by ranges of its key"
     );
-    // A table with no key, read by a cursor column, or keyed by an array, is read whole alone.
-    let cursored = table(vec![0], Some(2));
+    // A table with no key, or keyed by an array, is read whole alone, and has no `cursor`.
     let keyless = table(Vec::new(), None);
     let mut arrayed = table(vec![0], None);
     arrayed.columns[0].0.array = true;
-    for table in [cursored, keyless, arrayed] {
-        let error = Part::of(&table, &ranged).unwrap_err();
-        assert_eq!(error.code(), Some(PARTITION_INVALID), "{error}");
-        assert!(
-            error
-                .to_string()
-                .ends_with("it is read whole, as the partition \"whole\""),
-            "{error}"
-        );
+    let cursor = Partition::new(PartitionId::parse(CURSOR).unwrap());
+    for table in [keyless, arrayed] {
+        for partition in [&ranged, &cursor] {
+            let error = Part::of(&table, partition).unwrap_err();
+            assert_eq!(error.code(), Some(PARTITION_INVALID), "{error}");
+            assert!(
+                error
+                    .to_string()
+                    .ends_with("it is read whole, as the partition \"whole\""),
+                "{error}"
+            );
+        }
+    }
+}
+
+/// A table read by a cursor column, keyed or not, is read as one partition, `cursor`, alone:
+/// `whole` and a range are no partitions of it.
+#[test]
+fn a_table_read_by_a_cursor_column_is_the_partition_cursor_alone() {
+    let cursor = Partition::new(cursor());
+    assert_eq!(cursor.id().as_str(), "cursor");
+    for table in [table(vec![0], Some(2)), table(Vec::new(), Some(2))] {
+        assert_eq!(Part::of(&table, &cursor).unwrap(), Part::Cursor);
+        for other in [PartitionId::whole(), PartitionId::parse("r:1:20").unwrap()] {
+            let error = Part::of(&table, &Partition::new(other.clone())).unwrap_err();
+            assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
+            assert_eq!(error.code(), Some(PARTITION_INVALID), "{error}");
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "the table \"public\".\"t\" has no partition \"{other}\": it is read by its \
+                     cursor column, as the partition \"cursor\""
+                )
+            );
+        }
     }
 }

@@ -7,7 +7,10 @@
 //!
 //! A table read by its key is read in its key's order, and checkpointed, at the key of the last
 //! row of each batch, as the next batch is pushed: the last batch goes with no checkpoint after
-//! it, so the engine records the partition done.
+//! it, so the engine records the partition done. A table read by its cursor column is read in
+//! that column's order, and checkpointed only after the last row of a value, as [`Boundaries`]
+//! says, so every read of it that reads a row ends at a checkpoint, and the engine reads it again
+//! from there.
 
 #[cfg(test)]
 mod tests;
@@ -21,17 +24,19 @@ use futures_util::{Stream, StreamExt as _};
 use nurt_connector::arrow_array::cast::AsArray as _;
 use nurt_connector::arrow_array::types::Int64Type;
 use nurt_connector::arrow_array::{Array as _, RecordBatch};
-use nurt_connector::{ConnectorError, Emitter, Limits, Result};
+use nurt_connector::limits::QUOTED_BYTES;
+use nurt_connector::{ConnectorError, Emitter, LimitExceeded, Limits, Result, text};
 use serde::Serialize;
 use tokio_postgres::Transaction;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::ToSql;
 
 use super::PostgresSource;
+use super::boundary::{Boundaries, Taken};
 use super::catalog::{self, Table, UNPOPULATED};
 use super::cursor::{self, Position};
 use super::part::Part;
-use super::query::{self, SET_BOUNDS, Text};
+use super::query::{self, Query, SET_BOUNDS, Text};
 use super::snapshot;
 use crate::connect::{commit, failed_on};
 use crate::types::{BatchLimits, Decoder};
@@ -80,18 +85,23 @@ const UNTIMED: &str = "SET LOCAL statement_timeout TO 0; \
         WHERE pg_catalog.current_setting('transaction_timeout', true) IS NOT NULL";
 
 /// Reads `part` of `table` from `from`, pushing its rows to `out` in batches of at most the
-/// source's `batch_rows` rows and about half a frame's bytes: a read that pushes rows finishes its
-/// partition, and one that pushes none records nothing.
+/// source's `batch_rows` rows and about half a frame's bytes: a read that pushes rows and no
+/// checkpoint after them finishes its partition, and one that pushes none records nothing.
 ///
 /// A table read by its key is checkpointed after each batch but the last, at the key of its last
-/// row, where that key's cursor fits the limit of whoever takes it; a table read otherwise, never.
+/// row, where that key's cursor fits the limit of whoever takes it. A table read by its cursor
+/// column is checkpointed after the last row of a value, at that value, and so after its last
+/// row, which ends its read: a value whose cursor passes the limit of whoever takes it is refused
+/// as `limit_exceeded` before the rows it would checkpoint after are pushed, never passed over.
+/// A table read otherwise is never checkpointed.
 ///
 /// A cursor no read of `part` sends, and an exclusion of a column of the key, are refused before
-/// anything else, and a key its columns' types do not read, or outside its range, before any row. A table that no longer stands as the source
-/// found it, or that the role may no longer read whole, is refused before any row, as `check`
-/// refuses it. Every error names the table once, its kind, code and limit kept, a batch the SDK
-/// refuses among them: the refusals of the cursor and of `check` in their own words, and every
-/// other where it arises.
+/// anything else, and a key its columns' types do not read, or outside its range, or a cursor
+/// value its column's type does not read, before any row. A table that no longer stands as the
+/// source found it, or that the role may no longer read whole, is refused before any row, as
+/// `check` refuses it. Every error names the table once, its kind, code and limit kept, a batch
+/// the SDK refuses among them: the refusals of the cursor and of `check` in their own words, and
+/// every other where it arises.
 pub(crate) async fn read(
     source: &PostgresSource,
     table: &Table,
@@ -109,14 +119,7 @@ pub(crate) async fn read(
     let snapshot::Taken { tx, base } =
         stoppable(out, snapshot::taken(&mut pooled, table, &subject)).await?;
     let query = query::query(table, part, from, out.excluded(), base);
-    let mut pushing = Pushing {
-        visible: (query.hidden..query.columns.len()).collect(),
-        relation: query.relation.map(|index| (index, i64::from(table.oid))),
-        key: table.ranged().then(|| query.key.clone()),
-        reached: None,
-        named: catalog::named(&table.schema, &table.name),
-        subject: &subject,
-    };
+    let mut pushing = Pushing::new(table, &query, &subject);
     let limits = batch_limits(source.batch_rows, &out.limits(), pushing.visible.len());
     stoppable(out, async {
         tx.batch_execute(UNTIMED)
@@ -125,7 +128,12 @@ pub(crate) async fn read(
     })
     .await?;
     if let Some(bounds) = &query.bounds {
-        stoppable(out, bounded(&tx, table, part, from, bounds, &subject)).await?;
+        let check = query.check.as_deref();
+        stoppable(
+            out,
+            bounded(&tx, (table, part, from), bounds, check, &subject),
+        )
+        .await?;
     }
     let chunks = stoppable(out, async {
         tx.copy_out(query.sql.as_str())
@@ -137,9 +145,9 @@ pub(crate) async fn read(
     })
     .await?;
     let mut decoder = Decoder::new(query.columns, limits, query.key).hiding(query.hidden);
-    let pushed = pushing.copied(out, chunks, &mut decoder).await?;
+    let read_any = pushing.copied(out, chunks, &mut decoder).await?;
     let last = decoder.finish().map_err(|error| error.context(&subject))?;
-    if nothing(pushed, last.as_ref()) {
+    if nothing(read_any, last.as_ref()) {
         stoppable(out, resolved(&tx, table, &subject)).await?;
     }
     // The transaction ends as its rows do, before the last batch waits to be taken.
@@ -151,21 +159,23 @@ pub(crate) async fn read(
     .await?;
     pooled.release(committed);
     if let Some(last) = last {
-        pushing.push(out, last).await?;
+        pushing.taken(out, last).await?;
     }
-    Ok(())
+    pushing.finished()
 }
 
-/// Whether a read read no row: it pushed no batch, as `pushed` says, and holds none, `last`.
-fn nothing(pushed: bool, last: Option<&RecordBatch>) -> bool {
-    !pushed && last.is_none()
+/// Whether a read read no row: it decoded no batch before its last, as `read_any` says, and holds
+/// none, `last`.
+fn nothing(read_any: bool, last: Option<&RecordBatch>) -> bool {
+    !read_any && last.is_none()
 }
 
 /// Why `table`, a relation no lock holds, as none holds a materialized view, is not the relation
-/// the read checked, where `code`, the server's refusal of the read's `COPY` as it starts, says
-/// so, in words true of every change that refuses it with that code: its name finds none, a
-/// column it selects is not one of the relation's its name finds, or it holds no data, in
-/// `check`'s words; none for a relation a lock holds, or another refusal.
+/// the read checked, where `code`, the server's refusal of a statement of the read that reads it,
+/// its `COPY` as it starts or one before it, says so, in words true of every change that refuses
+/// it with that code: its name finds none, a column it selects is not one of the relation's its
+/// name finds, or it holds no data, in `check`'s words; none for a relation a lock holds, or
+/// another refusal.
 fn lost(table: &Table, code: Option<&SqlState>) -> Option<&'static str> {
     if query::lock(table).is_some() {
         return None;
@@ -198,16 +208,17 @@ async fn resolved(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<
 }
 
 /// Sets, in `tx`, the bounds a read of `part` of `table` from `from` holds its rows to, `bounds`,
-/// for its `COPY` to read.
+/// for its `COPY` to read, and runs `check`, the statement that reads them alone, where there is
+/// one.
 ///
-/// It refuses first, as `Data` coded `cursor_invalid`, a `from` that is a key its columns' types
-/// do not read, or one outside `part`'s range. A failure is named by `subject`.
+/// It refuses, as `Data` coded `cursor_invalid`, a `from` that is a key its columns' types do not
+/// read, or one outside `part`'s range, before it sets the bounds; and a cursor value its
+/// column's type does not read, as `check` finds it. A failure is named by `subject`.
 async fn bounded(
     tx: &Transaction<'_>,
-    table: &Table,
-    part: &Part,
-    from: &Position,
+    (table, part, from): (&Table, &Part, &Position),
     bounds: &str,
+    check: Option<&str>,
     subject: &str,
 ) -> Result<()> {
     if let Position::Key(key) = from {
@@ -239,6 +250,15 @@ async fn bounded(
     tx.execute(SET_BOUNDS, &[&bounds])
         .await
         .map_err(failed_on(subject, "setting the read's bounds"))?;
+    if let Some(check) = check {
+        tx.batch_execute(check).await.map_err(|error| {
+            if let Some(why) = lost(table, error.code()) {
+                return catalog::changed(&catalog::named(&table.schema, &table.name), why);
+            }
+            let failed = failed_on(subject, "checking where the read resumes")(error);
+            query::refusing_values(failed, || cursor::unread(table))
+        })?;
+    }
     Ok(())
 }
 
@@ -256,15 +276,38 @@ struct Pushing<'a> {
     /// Where the read stands after the batches it pushed, which it checkpoints at as it pushes
     /// the next: none before the first, or where it never checkpoints.
     reached: Option<Position>,
+    /// What a read by a cursor column pushes of each batch, and where it checkpoints after: none
+    /// for any other read.
+    boundaries: Option<Boundaries>,
+    /// The cursor column, as a message names it: none for a table with none.
+    cursor: Option<String>,
     /// The table, as a message names it.
     named: String,
     /// What the read's errors are named by: its table.
     subject: &'a str,
 }
 
-impl Pushing<'_> {
+impl<'a> Pushing<'a> {
+    /// How a read of `table` by `query` pushes its batches, its errors named by `subject`.
+    fn new(table: &Table, query: &Query, subject: &'a str) -> Self {
+        Self {
+            visible: (query.hidden..query.columns.len()).collect(),
+            relation: query.relation.map(|index| (index, i64::from(table.oid))),
+            key: table.ranged().then(|| query.key.clone()),
+            reached: None,
+            boundaries: query.by_cursor.map(Boundaries::new),
+            cursor: table
+                .cursor
+                .as_ref()
+                .map(|cursor| text::quoted(&table.columns[cursor.column].0.name, QUOTED_BYTES)),
+            named: catalog::named(&table.schema, &table.name),
+            subject,
+        }
+    }
+
     /// Decodes `chunks`, the messages of the read's `COPY`, through `decoder`, pushing each batch
-    /// to `out` as it fills, until the data ends: whether it pushed any.
+    /// to `out` as it fills, as [`taken`](Self::taken) pushes it, until the data ends: whether it
+    /// decoded any.
     ///
     /// The last batch is left in `decoder`.
     async fn copied(
@@ -274,7 +317,7 @@ impl Pushing<'_> {
         decoder: &mut Decoder,
     ) -> Result<bool> {
         let mut chunks = pin!(chunks);
-        let mut pushed = false;
+        let mut read_any = false;
         loop {
             let chunk = tokio::select! {
                 biased;
@@ -282,15 +325,69 @@ impl Pushing<'_> {
                 chunk = chunks.next() => chunk,
             };
             let Some(chunk) = chunk else {
-                return Ok(pushed);
+                return Ok(read_any);
             };
             let chunk = chunk.map_err(failed_on(self.subject, "reading the rows"))?;
             let mut answered = self.decoded(decoder.push(chunk))?;
             while let Some(batch) = answered {
-                self.push(out, batch).await?;
-                pushed = true;
+                self.taken(out, batch).await?;
+                read_any = true;
                 answered = self.decoded(decoder.push(Bytes::new()))?;
             }
+        }
+    }
+
+    /// Pushes what of `batch` the read pushes, and checkpoints where it stands after: for a read
+    /// by a cursor column, as its [`Boundaries`] say, a value too long for a cursor refused before
+    /// the rows go; for any other read, `batch` whole, as [`push`](Self::push) pushes it.
+    async fn taken(&mut self, out: &mut Emitter<Position>, batch: RecordBatch) -> Result<()> {
+        let taken = match self.boundaries.as_mut() {
+            Some(boundaries) => boundaries.take(batch),
+            None => return self.push(out, batch).await,
+        };
+        let Taken { pushed, reached } = taken.map_err(|error| error.context(self.subject))?;
+        if let Some(position) = &reached {
+            self.held_to(position, out.limits().cursor_bytes)?;
+        }
+        for batch in pushed {
+            self.push(out, batch).await?;
+        }
+        if let Some(position) = reached {
+            out.checkpoint(&position)
+                .await
+                .map_err(|error| error.context(self.subject))?;
+        }
+        Ok(())
+    }
+
+    /// Refuses `position`, a cursor value a read by a cursor column would checkpoint at, where its
+    /// cursor passes `limit` bytes, as the SDK encodes it, as `Data` coded `limit_exceeded`,
+    /// naming the table and the column and no value: a read checkpoints only between values, so
+    /// passing one over would leave every row after it to a read from before them.
+    fn held_to(&self, position: &Position, limit: u64) -> Result<()> {
+        let actual = encoded(position);
+        if actual <= limit {
+            return Ok(());
+        }
+        let exceeded = LimitExceeded {
+            name: "cursor bytes",
+            limit,
+            actual,
+        };
+        let column = self.cursor.as_deref().unwrap_or_default();
+        Err(ConnectorError::exceeds(exceeded)
+            .context(format_args!("the cursor column {column}"))
+            .context(self.subject))
+    }
+
+    /// Refuses as `Internal` the end of a read by a cursor column that holds rows still, as
+    /// [`Boundaries::finished`] does.
+    fn finished(&self) -> Result<()> {
+        match &self.boundaries {
+            Some(boundaries) => boundaries
+                .finished()
+                .map_err(|error| error.context(self.subject)),
+            None => Ok(()),
         }
     }
 
@@ -363,8 +460,15 @@ fn last_key(batch: &RecordBatch, key: &[usize]) -> Result<Position> {
 /// whether a cursor fits, as `Emitter::checkpoint` only refuses one that does not: the engine's
 /// gap D42.
 fn fits(position: &Position, limit: u64) -> bool {
-    serde_json::to_vec(position)
-        .is_ok_and(|cursor| u64::try_from(cursor.len()).is_ok_and(|bytes| bytes <= limit))
+    encoded(position) <= limit
+}
+
+/// The bytes of the cursor at `position`, as the SDK encodes it, as [`fits`] measures it: past
+/// any limit where it does not encode.
+fn encoded(position: &Position) -> u64 {
+    serde_json::to_vec(position).map_or(u64::MAX, |cursor| {
+        u64::try_from(cursor.len()).unwrap_or(u64::MAX)
+    })
 }
 
 /// What a batch of `columns` columns, as a read pushes it, holds, which `peer`, the limits of

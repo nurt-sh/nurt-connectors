@@ -463,7 +463,8 @@ async fn a_tables_entry_finds_its_table() {
     assert_eq!(dotted.columns[1].1.field.logical_type(), &LogicalType::Utf8);
     assert_eq!(dotted.cursor, None);
     let t = found(&tables, "t");
-    assert_eq!(t.cursor, Some(1));
+    let cursor = t.cursor.as_ref().expect("a cursor");
+    assert_eq!((cursor.column, cursor.schema.as_str()), (1, "pg_catalog"));
     assert_eq!(t.columns[1].1.field.logical_type(), &LogicalType::Int32);
     assert_eq!(t.columns[2].1.field.logical_type(), &LogicalType::Utf8);
     assert_eq!(found(&tables, "T").cursor, None);
@@ -572,8 +573,78 @@ async fn an_unordered_cursor_is_refused() {
     }
 }
 
-/// A table `schema`.`name` whose cursor is its one column, `column`, an `integer` that holds no
-/// nulls, as discovery could have found it.
+/// A cursor's values are compared by the operators of its type's default btree ordering, of the
+/// schema discovery finds them in.
+///
+/// They are an extension's for `citext` and a domain over it, and `pg_catalog`'s for a built-in
+/// type, a domain over one, and a type Postgres orders by an operator class of another type, as an
+/// enum, `varchar` and an array. A type whose ordering compares by operators not named `=` and
+/// `>`, which a read would have to name, is refused as unordered.
+#[tokio::test]
+async fn a_cursor_s_operators_are_found_with_their_schema() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    database
+        .execute(
+            "CREATE EXTENSION IF NOT EXISTS citext; \
+             CREATE DOMAIN folded AS citext; \
+             CREATE DOMAIN moment AS timestamptz; \
+             CREATE TYPE mood AS ENUM ('sad', 'ok'); \
+             CREATE TYPE odd AS (v integer); \
+             CREATE FUNCTION odd_cmp(odd, odd) RETURNS integer IMMUTABLE LANGUAGE sql \
+                 AS 'SELECT pg_catalog.btint4cmp(($1).v, ($2).v)'; \
+             CREATE FUNCTION odd_lt(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
+                 AS 'SELECT ($1).v < ($2).v'; \
+             CREATE FUNCTION odd_le(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
+                 AS 'SELECT ($1).v <= ($2).v'; \
+             CREATE FUNCTION odd_eq(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
+                 AS 'SELECT ($1).v = ($2).v'; \
+             CREATE FUNCTION odd_ge(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
+                 AS 'SELECT ($1).v >= ($2).v'; \
+             CREATE FUNCTION odd_gt(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
+                 AS 'SELECT ($1).v > ($2).v'; \
+             CREATE OPERATOR ~<~ (LEFTARG = odd, RIGHTARG = odd, FUNCTION = odd_lt); \
+             CREATE OPERATOR ~<=~ (LEFTARG = odd, RIGHTARG = odd, FUNCTION = odd_le); \
+             CREATE OPERATOR ~=~ (LEFTARG = odd, RIGHTARG = odd, FUNCTION = odd_eq); \
+             CREATE OPERATOR ~>=~ (LEFTARG = odd, RIGHTARG = odd, FUNCTION = odd_ge); \
+             CREATE OPERATOR ~>~ (LEFTARG = odd, RIGHTARG = odd, FUNCTION = odd_gt); \
+             CREATE OPERATOR CLASS odd_ops DEFAULT FOR TYPE odd USING btree AS \
+                 OPERATOR 1 ~<~, OPERATOR 2 ~<=~, OPERATOR 3 ~=~, OPERATOR 4 ~>=~, \
+                 OPERATOR 5 ~>~, FUNCTION 1 odd_cmp(odd, odd); \
+             CREATE TABLE t (k integer PRIMARY KEY, c citext NOT NULL, f folded NOT NULL, \
+                 m moment NOT NULL, e mood NOT NULL, v varchar(20) NOT NULL, \
+                 a integer[] NOT NULL, o odd NOT NULL)",
+        )
+        .await;
+    database
+        .execute(&format!("GRANT SELECT ON t TO \"{}\"", database.user))
+        .await;
+    let cursor = |column: &str| json!({"tables": {"public": {"t": {"cursor": column}}}});
+    for (column, schema) in [
+        ("c", "public"),
+        ("f", "public"),
+        ("k", "pg_catalog"),
+        ("m", "pg_catalog"),
+        ("e", "pg_catalog"),
+        ("v", "pg_catalog"),
+        ("a", "pg_catalog"),
+    ] {
+        let tables = discovered(&database, cursor(column))
+            .await
+            .unwrap_or_else(|error| panic!("{column} orders: {error}"));
+        let found = tables[0].cursor.as_ref().expect("a cursor");
+        assert_eq!(found.schema, schema, "{column}");
+    }
+    refused(
+        discovered(&database, cursor("o")).await,
+        "cursor_unordered",
+        &["\"o\"", "\"public\".\"t\"", "other than = and >"],
+    );
+}
+
+/// A table `schema`.`name` of one column, `column`, an `integer` that holds no nulls, as discovery
+/// could have found it before it orders the column as its cursor.
 fn probed(schema: &str, name: &str, column: &str) -> Table {
     let column = CatalogColumn {
         name: column.to_owned(),
@@ -593,7 +664,7 @@ fn probed(schema: &str, name: &str, column: &str) -> Table {
         kind: TableKind::Table,
         columns: vec![(column, read)],
         key: Vec::new(),
-        cursor: Some(0),
+        cursor: None,
     }
 }
 

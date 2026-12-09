@@ -35,18 +35,20 @@ impl Position {
     /// Refuses `self` as where a read of `part` of `table` starts, where no read of that part
     /// sends it, as `Data` coded `cursor_invalid`, naming the table and no value.
     ///
-    /// A table not read by its key is read whole, from its start alone; one read by its key is
-    /// read from its start, or past a key of its key's columns, which the read then holds to its
-    /// part, as [`outside`] and [`unread`] refuse.
+    /// A table read by its cursor column is read from its start, or past a value of the column,
+    /// which the read then holds to the column's type, as [`unread`] refuses. Any other table not
+    /// read by its key is read whole, from its start alone; one read by its key is read from its
+    /// start, or past a key of its key's columns, which the read then holds to its part, as
+    /// [`outside`] and [`unread`] refuse.
     pub(crate) fn starts(&self, table: &Table, part: &Part) -> Result<()> {
         let kind = match (part, self) {
-            (_, Self::Start) => return Ok(()),
+            (_, Self::Start) | (Part::Cursor, Self::Value(_)) => return Ok(()),
             (Part::Whole | Part::Range(_), Self::Key(key))
                 if table.ranged() && key.len() == table.key.len() =>
             {
                 return Ok(());
             }
-            (_, Self::Key(key)) if table.ranged() => {
+            (Part::Whole | Part::Range(_), Self::Key(key)) if table.ranged() => {
                 return Err(invalid(
                     table,
                     &format!(
@@ -60,7 +62,9 @@ impl Position {
             (_, Self::Key(_)) => "a key",
             (_, Self::Value(_)) => "a cursor value",
         };
-        let read = if table.ranged() {
+        let read = if table.cursor.is_some() {
+            "by its cursor column,"
+        } else if table.ranged() {
             "by its key,"
         } else {
             "whole, from its start,"
@@ -80,13 +84,17 @@ pub(crate) fn outside(table: &Table) -> ConnectorError {
     )
 }
 
-/// The refusal of a key a read of `table` resumes past whose texts its columns' types do not read.
+/// The refusal of a key a read of `table` resumes past whose texts its columns' types do not read,
+/// or of a value of its cursor column whose text the column's type does not read.
 pub(crate) fn unread(table: &Table) -> ConnectorError {
-    invalid(
-        table,
+    let says = if table.cursor.is_some() {
+        "is read by its cursor column, and a read of it sends no cursor past a value the column's \
+         type does not read"
+    } else {
         "is read by its key, and a read of it sends no cursor past a key its columns' types do \
-         not read",
-    )
+         not read"
+    };
+    invalid(table, says)
 }
 
 /// The `Data` error, coded `cursor_invalid`, that says of `table` what `says`.

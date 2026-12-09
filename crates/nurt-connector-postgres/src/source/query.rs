@@ -3,17 +3,25 @@
 //!
 //! A read selects the text of the table's key first, then of its cursor column where it has one,
 //! each its type's own output, which its input function reads back; a read names a refused row by
-//! the key's, and drops both before it pushes. A materialized view, which Postgres does not
+//! the key's, and drops both before it pushes. A read by the cursor column selects next whether
+//! each row is the last of its value, hidden too. A materialized view, which Postgres does not
 //! lock, is read with the relation each row comes from, hidden too. Then it selects each column
 //! its stream does not exclude, as the type table reads it.
 //!
-//! A table read by its key is read in its key's order, and a read of a range of it, or one that
-//! resumes past a key, holds its rows to bounds a `COPY` cannot take as parameters. The read sets
-//! them, as one JSON object of the columns' texts, as the transaction's `nurt.bounds`, and the
-//! `COPY` reads each back as its column's own type: through the table's row type, populated over
-//! a null of it, or over the table's first row by its key where a column of the table is of a
-//! domain as the read finds it, by each type's input function, and a `jsonb`'s by a cast of its
-//! text.
+//! A table read by its key is read in its key's order, and one read by its cursor column in that
+//! column's order and then its key's. A read of a range, or one that resumes past a key or a
+//! cursor value, holds its rows to bounds a `COPY` cannot take as parameters. The read sets them,
+//! as one JSON object of the columns' texts, as the transaction's `nurt.bounds`, and the `COPY`
+//! reads each back as its column's own type: through the table's row type, populated over a null
+//! of it, or over the table's first row by its key, or by its cursor column where it has no key,
+//! where a column of the table is of a domain as the read finds it, by each type's input
+//! function, and a `jsonb`'s by a cast of its text.
+//!
+//! A cursor column's values are compared by the operators of its type's default btree ordering,
+//! named with their schema, `OPERATOR("s".>)`: a bare operator is found through the session's
+//! `search_path`, `pg_catalog` alone, where Postgres takes a type of an extension, as `citext`,
+//! by an operator of the type it casts to, which tells apart values the type holds equal. Every
+//! column a statement orders or compares by is named with its relation.
 
 #[cfg(test)]
 mod tests;
@@ -26,7 +34,7 @@ use nurt_connector::{ConnectorError, Exclusion, Result, text};
 use serde_json::{Map, Value};
 use tokio_postgres::types::{Format, IsNull, ToSql, Type, to_sql_checked};
 
-use super::catalog::{self, Table, TableKind};
+use super::catalog::{self, CursorColumn, Table, TableKind};
 use super::cursor::Position;
 use super::part::Part;
 use crate::connect::{self, VALUE_REFUSED};
@@ -45,8 +53,9 @@ pub(crate) enum Base {
     /// A null of the table's row type, which reads no row of the table: where no column of it is
     /// of a domain.
     Null,
-    /// The table's first row by its key, which the key's index finds: where a column of it is of
-    /// a domain, whose input may refuse the null a column is read as over a null.
+    /// The table's first row by its key, which the key's index finds, or by its cursor column
+    /// where it has no key: where a column of it is of a domain, whose input may refuse the null a
+    /// column is read as over a null.
     Row,
 }
 
@@ -67,8 +76,8 @@ pub(crate) struct Query {
     pub bounds: Option<String>,
     /// Each column the statement selects, in its order, as the decoder reads it.
     pub columns: Vec<Column>,
-    /// How many of the first columns are hidden, the key's and the cursor's text and the
-    /// relation's oid, which a read drops before it pushes.
+    /// How many of the first columns are hidden, the key's and the cursor's text, whether a row is
+    /// the last of its cursor value, and the relation's oid, which a read drops before it pushes.
     pub hidden: usize,
     /// The column that holds the oid of the relation each row comes from, as a `bigint`: a
     /// materialized view's, which a read holds to the view the source found, since Postgres
@@ -77,20 +86,37 @@ pub(crate) struct Query {
     /// The columns that hold the key's text, which name a refused row, and where a read of a
     /// table by its key stands after it.
     pub key: Vec<usize>,
+    /// Where a read by a cursor column finds what it checkpoints by; none for any other read.
+    pub by_cursor: Option<ByCursor>,
+    /// The statement that reads the bounds alone, which a read resumed past a cursor value runs
+    /// before its `COPY`, so that a value the column's type does not read is refused before any
+    /// row; none for any other read.
+    pub check: Option<String>,
 }
 
-/// A bound a read holds its rows to: of some of the key's columns, by their texts.
+/// The columns of a read by a cursor column that say where it may checkpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ByCursor {
+    /// The column that holds each row's cursor value as its text.
+    pub text: usize,
+    /// The column that holds whether each row is the last of its cursor value: whether the next
+    /// row's value differs from it by the type's own equality, or no row follows.
+    pub last: usize,
+}
+
+/// A bound a read holds its rows to: of some of the key's columns, or of the cursor column, by
+/// their texts.
 struct Bound<'a> {
     /// Its name in the bounds' JSON object.
     name: &'static str,
-    /// What the key's columns are to it, in the row comparison it is.
-    operator: &'static str,
-    /// Each column of the key it bounds, an index of the table's columns, and its text.
+    /// What the columns are to it, in the row comparison it is.
+    operator: String,
+    /// Each column it bounds, an index of the table's columns, and its text.
     columns: Vec<(usize, &'a str)>,
 }
 
 /// The bounds a read of `part` of `table` from `from` holds its rows to: from its range's low
-/// bound, before its high one, and past the key it resumes from.
+/// bound, before its high one, and past the key, or the cursor value, it resumes from.
 fn bounds<'a>(table: &Table, part: &'a Part, from: &'a Position) -> Vec<Bound<'a>> {
     let mut bounds = Vec::new();
     if let (Part::Range(range), Some(&lead)) = (part, table.key.first()) {
@@ -99,25 +125,54 @@ fn bounds<'a>(table: &Table, part: &'a Part, from: &'a Position) -> Vec<Bound<'a
             if let Some(end) = end {
                 bounds.push(Bound {
                     name,
-                    operator,
+                    operator: operator.to_owned(),
                     columns: vec![(lead, end.as_str())],
                 });
             }
         }
     }
-    if let Position::Key(key) = from {
-        let columns = table
-            .key
-            .iter()
-            .copied()
-            .zip(key.iter().map(String::as_str));
-        bounds.push(Bound {
+    match (from, by_cursor(table, part)) {
+        (Position::Key(key), _) => {
+            let columns = table
+                .key
+                .iter()
+                .copied()
+                .zip(key.iter().map(String::as_str));
+            bounds.push(Bound {
+                name: "from",
+                operator: ">".to_owned(),
+                columns: columns.collect(),
+            });
+        }
+        (Position::Value(value), Some(cursor)) => bounds.push(Bound {
             name: "from",
-            operator: ">",
-            columns: columns.collect(),
-        });
+            operator: compared(cursor, ">"),
+            columns: vec![(cursor.column, value.as_str())],
+        }),
+        (Position::Start | Position::Value(_), _) => {}
     }
     bounds
+}
+
+/// The cursor column a read of `part` of `table` reads by: the table's, where `part` is the
+/// partition such a table is read in, its only one.
+fn by_cursor<'a>(table: &'a Table, part: &Part) -> Option<&'a CursorColumn> {
+    table.cursor.as_ref().filter(|_| *part == Part::Cursor)
+}
+
+/// The operator `symbol`, `=` or `>`, of the default btree ordering of `cursor`'s type, named with
+/// its schema, which the catalog gave `cursor`.
+fn compared(cursor: &CursorColumn, symbol: &str) -> String {
+    format!("OPERATOR({}.{symbol})", connect::quoted(&cursor.schema))
+}
+
+/// The column `index` of `table`, named with its relation, `"s"."t"."c"`.
+fn qualified(table: &Table, index: usize) -> String {
+    format!(
+        "{}.{}",
+        catalog::in_sql(&table.schema, &table.name),
+        connect::quoted(&table.columns[index].0.name)
+    )
 }
 
 /// Refuses `excluded` as `Internal`, naming the column, where it names a column of `table`'s key,
@@ -140,9 +195,10 @@ pub(crate) fn key_kept(table: &Table, excluded: &Exclusion) -> Result<()> {
 /// The `COPY` that reads `part` of `table` from `from`, without the columns `excluded` names,
 /// which keeps the key, as [`key_kept`] holds it, and with its bounds populated over `base`.
 ///
-/// A table read by its key is read in its key's order. Each bound is the row comparison of the
-/// key's columns it bounds with their values, which the `COPY` reads from the bounds once, each by
-/// its column's type.
+/// A table read by its key is read in its key's order, and one read by its cursor column in that
+/// column's order and then its key's, each row with whether it is the last of its value. Each
+/// bound is the row comparison of the columns it bounds with their values, which the `COPY` reads
+/// from the bounds once, each by its column's type.
 pub(crate) fn query(
     table: &Table,
     part: &Part,
@@ -150,14 +206,99 @@ pub(crate) fn query(
     excluded: &Exclusion,
     base: Base,
 ) -> Query {
+    let cursor = by_cursor(table, part);
+    let ordered = ordered_by(table, cursor);
+    let selection = selection(table, cursor, &ordered, excluded);
+    // Rows of no column still count, as a keyless table with every column excluded has.
+    let list = if selection.list.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", selection.list.join(", "))
+    };
+    let from_table = format!(
+        "{}{}",
+        only(table),
+        catalog::in_sql(&table.schema, &table.name)
+    );
+    let bounds = bounds(table, part, from);
+    let (with, filter, set, check) = if bounds.is_empty() {
+        (String::new(), String::new(), None, None)
+    } else {
+        let held = bounded(table, &bounds, &from_table, base);
+        let check = match from {
+            Position::Value(_) => held
+                .past
+                .map(|fields| format!("{}SELECT {fields} FROM \"nurt_bounds\"", held.with)),
+            Position::Start | Position::Key(_) => None,
+        };
+        (held.with, held.filter, Some(held.object), check)
+    };
+    let order = if ordered.is_empty() {
+        String::new()
+    } else {
+        format!(" ORDER BY {}", ordered.join(", "))
+    };
+    Query {
+        sql: format!(
+            "COPY ({with}SELECT{list} FROM {from_table}{filter}{order}) TO STDOUT (FORMAT binary)"
+        ),
+        bounds: set,
+        columns: selection.columns,
+        hidden: selection.hidden,
+        relation: selection.relation,
+        key: (0..table.key.len()).collect(),
+        by_cursor: selection.by_cursor,
+        check,
+    }
+}
+
+/// What a read's `SELECT` selects, and how its rows are read.
+struct Selection {
+    /// Each expression it selects, in its order.
+    list: Vec<String>,
+    /// Each column it selects, as the decoder reads it.
+    columns: Vec<Column>,
+    /// How many of the first columns are hidden.
+    hidden: usize,
+    /// The column that holds the oid of the relation each row comes from, where one does.
+    relation: Option<usize>,
+    /// Where a read by a cursor column finds what it checkpoints by.
+    by_cursor: Option<ByCursor>,
+}
+
+/// What a read of `table` selects, without the columns `excluded` names: the text of the key's
+/// columns and of the cursor's, then, where it reads by `cursor`, ordered by `ordered`, whether
+/// each row is the last of its value, by the `=` of the column's type in that order, then a
+/// materialized view's relation, each hidden, then each column `excluded` does not name.
+fn selection(
+    table: &Table,
+    cursor: Option<&CursorColumn>,
+    ordered: &[String],
+    excluded: &Exclusion,
+) -> Selection {
     let mut list = Vec::with_capacity(table.columns.len());
     let mut columns = Vec::with_capacity(table.columns.len());
-    for index in table.key.iter().copied().chain(table.cursor) {
+    let texts = table.cursor.as_ref().map(|cursor| cursor.column);
+    for index in table.key.iter().copied().chain(texts) {
         let (column, _) = &table.columns[index];
         let as_text = reading(column, true);
         list.push(selected(&connect::quoted(&column.name), &as_text));
         columns.push(as_text.column());
     }
+    let by_cursor = cursor.map(|cursor| {
+        let marked = reading(&last(), false);
+        list.push(format!(
+            "({column} {equal} pg_catalog.lead({column}) OVER (ORDER BY {ordered})) IS NOT TRUE",
+            column = qualified(table, cursor.column),
+            equal = compared(cursor, "="),
+            ordered = ordered.join(", "),
+        ));
+        columns.push(marked.column());
+        ByCursor {
+            text: table.key.len(),
+            last: columns.len() - 1,
+        }
+    });
     let relation = (table.kind == TableKind::Materialized).then(|| {
         let oid = reading(&relation(), false);
         list.push(selected(&connect::quoted(RELATION), &oid));
@@ -172,80 +313,66 @@ pub(crate) fn query(
         list.push(selected(&connect::quoted(&column.name), read));
         columns.push(read.column());
     }
-    // Rows of no column still count, as a keyless table with every column excluded has.
-    let list = if list.is_empty() {
-        String::new()
-    } else {
-        format!(" {}", list.join(", "))
-    };
-    let from_table = format!(
-        "{}{}",
-        only(table),
-        catalog::in_sql(&table.schema, &table.name)
-    );
-    let bounds = bounds(table, part, from);
-    let (with, filter, set) = if bounds.is_empty() {
-        (String::new(), String::new(), None)
-    } else {
-        bounded(table, &bounds, &from_table, base)
-    };
-    let order = order(table);
-    Query {
-        sql: format!(
-            "COPY ({with}SELECT{list} FROM {from_table}{filter}{order}) TO STDOUT (FORMAT binary)"
-        ),
-        bounds: set,
+    Selection {
+        list,
         columns,
         hidden,
         relation,
-        key: (0..table.key.len()).collect(),
+        by_cursor,
     }
 }
 
-/// The order a read of `table` reads its rows in, as a statement's clause: its key's, where it
-/// reads by its key, and none otherwise.
+/// The columns a read of `table` orders its rows by, each named with its relation: `cursor`, the
+/// cursor column it reads by, and then the key, or the key alone where it reads by its key; none
+/// otherwise.
 ///
 /// Each column is named with its relation, `"s"."t"."k"`: Postgres takes a bare name in an
 /// `ORDER BY` for an output of the `SELECT` first, and the read names its outputs after the
 /// columns they read, as `"k"::numeric::text` is named `k`, or after a function, `format` and
-/// `to_json`, so a bare key column would order the rows by another output's values, or be
-/// ambiguous with one. An order by a cursor column, and by the key after it, names them so too.
-fn order(table: &Table) -> String {
-    if !table.ranged() {
-        return String::new();
-    }
-    let relation = catalog::in_sql(&table.schema, &table.name);
-    let key: Vec<String> = table
-        .key
-        .iter()
-        .map(|&index| {
-            format!(
-                "{relation}.{}",
-                connect::quoted(&table.columns[index].0.name)
-            )
-        })
-        .collect();
-    format!(" ORDER BY {}", key.join(", "))
+/// `to_json`, so a bare column would order the rows by another output's values, or be ambiguous
+/// with one. The window that finds the last row of each cursor value orders by the same.
+fn ordered_by(table: &Table, cursor: Option<&CursorColumn>) -> Vec<String> {
+    let columns: Vec<usize> = match cursor {
+        Some(cursor) => [cursor.column]
+            .into_iter()
+            .chain(table.key.iter().copied())
+            .collect(),
+        None if table.ranged() => table.key.clone(),
+        None => Vec::new(),
+    };
+    columns
+        .into_iter()
+        .map(|index| qualified(table, index))
+        .collect()
 }
 
-/// What a `COPY` of `from_table`, `table` named as it is read, holds its rows to `bounds` by: the
-/// common table expression that reads them, its `WHERE`, and the JSON object it reads them from.
+/// What a `COPY` of a table holds its rows to its bounds by.
+struct Held {
+    /// The common table expression that reads the bounds, `nurt_bounds`.
+    with: String,
+    /// The `WHERE` that compares each row with each bound.
+    filter: String,
+    /// The JSON object the expression reads the bounds from.
+    object: String,
+    /// The values of the bound `from`, as the `WHERE` reads them from the expression, a list a
+    /// `SELECT` selects; none where no bound is past a key or a cursor value.
+    past: Option<String>,
+}
+
+/// What a `COPY` of `from_table`, `table` named as it is read, holds its rows to `bounds` by.
 ///
 /// The expression `nurt_bounds` populates the table's row type from each bound's object over
 /// `base`. Over a null, each column the bound does not name is read by its type's input as a
-/// null, which a domain may refuse; over a row of the table, its first by its key, which the key's
-/// index finds, its columns named with the row's alias, as [`order`] names them with the
-/// relation's, and none of a table that holds none, which then reads no bound, and no row.
-fn bounded(
-    table: &Table,
-    bounds: &[Bound<'_>],
-    from_table: &str,
-    base: Base,
-) -> (String, String, Option<String>) {
+/// null, which a domain may refuse; over a row of the table, its first by its key, or by its
+/// cursor column where it has no key, which that column's index finds, its columns named with the
+/// row's alias, as [`ordered_by`] names them with the relation's, and none of a table that holds
+/// none, which then reads no bound, and no row.
+fn bounded(table: &Table, bounds: &[Bound<'_>], from_table: &str, base: Base) -> Held {
     let (over, from) = over(table, from_table, base);
     let mut populated = Vec::with_capacity(bounds.len());
     let mut conditions = Vec::with_capacity(bounds.len());
     let mut object = Map::new();
+    let mut past = None;
     for bound in bounds {
         let name = bound.name;
         populated.push(format!(
@@ -257,33 +384,39 @@ fn bounded(
         let mut texts = Vec::with_capacity(bound.columns.len());
         for (place, &(index, value)) in bound.columns.iter().enumerate() {
             let column = &table.columns[index].0;
-            keys.push(connect::quoted(&column.name));
+            keys.push(qualified(table, index));
             fields.push(field(column, name, place));
             if !cast(column) {
                 row.insert(column.name.clone(), Value::from(value));
             }
             texts.push(Value::from(value));
         }
+        let fields = fields.join(", ");
         conditions.push(format!(
-            "({}) {} (SELECT {} FROM \"nurt_bounds\")",
+            "({}) {} (SELECT {fields} FROM \"nurt_bounds\")",
             keys.join(", "),
             bound.operator,
-            fields.join(", ")
         ));
+        if name == "from" {
+            past = Some(fields);
+        }
         let mut entry = Map::new();
         entry.insert("row".to_owned(), Value::Object(row));
         entry.insert("texts".to_owned(), Value::Array(texts));
         object.insert(name.to_owned(), Value::Object(entry));
     }
     let populated = populated.join(", ");
-    let with = format!("WITH \"nurt_bounds\" AS MATERIALIZED (SELECT {populated}{from}) ");
-    let filter = format!(" WHERE {}", conditions.join(" AND "));
-    (with, filter, Some(Value::Object(object).to_string()))
+    Held {
+        with: format!("WITH \"nurt_bounds\" AS MATERIALIZED (SELECT {populated}{from}) "),
+        filter: format!(" WHERE {}", conditions.join(" AND ")),
+        object: Value::Object(object).to_string(),
+        past,
+    }
 }
 
 /// What the expression `nurt_bounds` populates `table`'s row type over, `base`, and the `FROM` it
-/// reads that from: none for a null; `from_table` for a row of it, its first by its key, each
-/// column of the key named with the row's alias.
+/// reads that from: none for a null; `from_table` for a row of it, its first by its key, or by its
+/// cursor column where it has no key, each column named with the row's alias.
 fn over(table: &Table, from_table: &str, base: Base) -> (String, String) {
     match base {
         Base::Null => (
@@ -291,22 +424,29 @@ fn over(table: &Table, from_table: &str, base: Base) -> (String, String) {
             String::new(),
         ),
         Base::Row => {
-            let first: Vec<String> = table
-                .key
-                .iter()
-                .map(|&index| {
+            let cursor = table.cursor.as_ref().map(|cursor| cursor.column);
+            let by: Vec<usize> = if table.key.is_empty() {
+                cursor.into_iter().collect()
+            } else {
+                table.key.clone()
+            };
+            let first: Vec<String> = by
+                .into_iter()
+                .map(|index| {
                     format!(
                         "\"nurt_row\".{}",
                         connect::quoted(&table.columns[index].0.name)
                     )
                 })
                 .collect();
+            let order = if first.is_empty() {
+                String::new()
+            } else {
+                format!(" ORDER BY {}", first.join(", "))
+            };
             (
                 "\"nurt_row\".*".to_owned(),
-                format!(
-                    " FROM {from_table} AS \"nurt_row\" ORDER BY {} LIMIT 1",
-                    first.join(", ")
-                ),
+                format!(" FROM {from_table} AS \"nurt_row\"{order} LIMIT 1"),
             )
         }
     }
@@ -447,6 +587,20 @@ fn relation() -> CatalogColumn {
     CatalogColumn {
         name: RELATION.to_owned(),
         declared: "oid".to_owned(),
+        typtype: b'b',
+        array: false,
+        tree: Tree::default(),
+        not_null: true,
+        domain: false,
+    }
+}
+
+/// The hidden column of a read by a cursor column that says whether a row is the last of its
+/// value, as the catalog would state a column of it: a `boolean` that holds no nulls.
+fn last() -> CatalogColumn {
+    CatalogColumn {
+        name: "nurt_last".to_owned(),
+        declared: "boolean".to_owned(),
         typtype: b'b',
         array: false,
         tree: Tree::default(),

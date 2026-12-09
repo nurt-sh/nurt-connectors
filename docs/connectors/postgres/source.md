@@ -6,9 +6,10 @@ discovers them as it connects, in one snapshot of the database's catalog, and of
 found then.
 
 The source discovers, checks, and [reads each table](#reading-a-table): whole, or, a table with a
-primary key, in ranges of its key read in parallel, each in a transaction of its own. The
-connector's binary serves the destination alone, so the source is reached as a library, through
-`nurt_connector_postgres::PostgresSource`.
+primary key, in ranges of its key read in parallel, each in a transaction of its own; and a table
+its configuration gives a cursor column incrementally, each read past the last value the one
+before it read. The connector's binary serves the destination alone, so the source is reached as a
+library, through `nurt_connector_postgres::PostgresSource`.
 
 It supports Postgres 15 to 19, as the PostgreSQL project builds them, on Linux and macOS.
 
@@ -108,7 +109,7 @@ defaults and refusals. Beside them:
 |---|---|---|
 | `schemas` | every schema but the system's | The schemas whose tables are discovered, each named as the catalog keeps it |
 | `tables` | none | Settings of tables, by schema and then by table, each named as the catalog keeps it |
-| `tables.<schema>.<table>.cursor` | none | The column the table is to be read incrementally by: it must hold no nulls, and be of a type Postgres orders. The source checks it as it connects; no read reads by it yet, so the table is read in full alone |
+| `tables.<schema>.<table>.cursor` | none | The column the table is read incrementally by, [in full and past the last value read](#a-cursor-column): it must hold no nulls, and be of a type Postgres orders by operators named `=` and `>`, which the source checks as it connects |
 | `tables.<schema>.<table>.as_text` | none | The columns read as their exact text, whatever their type ([types](types.md#reading-a-table)) |
 | `readers` | `4` | The most connections reading at once: of tables, and of the ranges of a table's key, which the engine reads in parallel |
 | `batch_rows` | `65536` | The most rows a batch holds, from 1 to 1,048,576, the engine's limit |
@@ -142,10 +143,10 @@ tables that inherit from it, so its rows are its own and its primary key holds o
 table that inherits from it is a stream of its own.
 
 Each is a stream named by its schema and its name, the schema its namespace, ordered by schema
-and then name as their bytes order them. Every stream is read in full, and in full alone, a table
-`tables` gives a cursor among them: no read yet reads past a cursor value, and a run that asks to
-read a stream incrementally is refused as it starts, as the engine's `read_mode_unsupported`. A
-stream can be read again from any of its cursors, and checkpoints where its read chooses.
+and then name as their bytes order them. Every stream is read in full, and one whose table
+`tables` gives a cursor column is read incrementally too: a run that asks to read any other stream
+incrementally is refused as it starts, as the engine's `read_mode_unsupported`. A stream can be
+read again from any of its cursors, and checkpoints where its read chooses.
 
 A column lands nullable unless the catalog says it holds no nulls: one declared `NOT NULL`, or a
 primary key's. A not-null constraint added `NOT VALID`, which Postgres 18 and later allow, leaves
@@ -176,7 +177,7 @@ gives names them as SQL does, to run as it stands:
 | `table_missing` | An entry of `tables` finds no stream: the table does not exist, is no table, view or materialized view of a schema discovery reads, or is one discovery leaves out, and the message says why |
 | `column_missing` | An entry's `cursor` or `as_text` names a column its table does not have |
 | `cursor_nullable` | An entry's `cursor` may hold nulls, whose rows a read past a cursor value would never reach |
-| `cursor_unordered` | An entry's `cursor` is of a type Postgres does not order, as `json`, `xml` and `point`, or an array or a composite holding one, are not |
+| `cursor_unordered` | An entry's `cursor` is of a type Postgres does not order, as `json`, `xml` and `point`, or an array or a composite holding one, are not; or of a type whose default btree ordering compares values by operators not named `=` and `>`, or of two schemas, which a read names |
 | `stream_name_invalid` | A table's name, or its schema's, holds a character no stream's name may, one that acts on a terminal, or reorders or hides text: rename the table, or revoke the role's `SELECT` on it |
 | `limit_exceeded` | More tables than a catalog holds, 65,536: list fewer schemas in `schemas` |
 
@@ -220,14 +221,17 @@ setting that narrows them.
 A plan of a stream names partitions that each end, which the engine reads in parallel, at most
 `readers` of them at once, and a read of no row pushes nothing and records nothing.
 
-- **A table read whole:** a table with no primary key, a view, a materialized view, a table that
-  `tables` gives a cursor, and a table a column of whose key is an array, is one partition,
-  `whole`. Its read reads the relation from its start and pushes the rows with no checkpoint, so
-  the engine records the partition done as the read ends. A read cut short, by a stop or a fault,
-  leaves no position behind: the next read of the partition reads the relation from its start
-  again. A table that `tables` gives a cursor is read so for now: no read yet starts past a cursor
-  value, so its stream offers a full read alone. A key's array would be bound as an element of an
-  array of its type, which Postgres reads as one array of more dimensions.
+- **A table read by its cursor column:** a table, a view or a materialized view that `tables`
+  gives a cursor column, keyed or not, is one partition, `cursor`, read in that column's order and
+  then its key's, and checkpointed only between rows of different values, after the last row it
+  reads among them, so the next read reads past the last value this one read
+  ([a cursor column](#a-cursor-column)).
+- **A table read whole:** any other table with no primary key, a view, a materialized view, and a
+  table a column of whose key is an array, is one partition, `whole`. Its read reads the relation
+  from its start and pushes the rows with no checkpoint, so the engine records the partition done
+  as the read ends. A read cut short, by a stop or a fault, leaves no position behind: the next
+  read of the partition reads the relation from its start again. A key's array would be bound as
+  an element of an array of its type, which Postgres reads as one array of more dimensions.
 - **A table read by its key:** any other table with a primary key is read in
   [ranges of its key](#ranges-of-a-key), or as one partition, `whole`, where it is not split.
   Each partition's read reads its rows in the key's order, and checkpoints at the key of the last
@@ -250,18 +254,22 @@ which at most `readers` are open at once. In turn, it:
    end it at: `timeouts.statement`, of its `COPY`; `timeouts.idle_in_transaction`, of a
    transaction left idle while the engine takes rows the server has sent them all of; and, on
    Postgres 17 and later, `transaction_timeout`, of a whole transaction, which a role or a
-   database may set and earlier majors do not have. A read of a range, or one resumed past a key,
-   then sets its bounds ([below](#ranges-of-a-key)). Then it runs
-   `COPY (SELECT …) TO STDOUT (FORMAT binary)`: the text of the key's columns and of the
-   cursor's, each its type's own output, a materialized view's `tableoid`, then each column the
-   stream does not exclude, as [the type table](types.md#reading-a-table) reads it, in the key's
-   order where it reads by the key. A table is read without the tables that inherit from it, and
-   an excluded column is never read, but in the one row a bounded read of a table with a column
-   of a domain reads for its bounds ([below](#ranges-of-a-key));
+   database may set and earlier majors do not have. A read of a range, or one resumed past a key
+   or a cursor value, then sets its bounds ([below](#ranges-of-a-key)), and one resumed past a
+   cursor value reads its bound alone. Then it runs `COPY (SELECT …) TO STDOUT (FORMAT binary)`:
+   the text of the key's columns and of the cursor's, each its type's own output, whether each row
+   is the last of its cursor value, where it reads by the cursor column, a materialized view's
+   `tableoid`, then each column the stream does not exclude, as
+   [the type table](types.md#reading-a-table) reads it, in the key's order where it reads by the
+   key, and in the cursor's and then the key's where it reads by the cursor. A table is read
+   without the tables that inherit from it, and an excluded column is never read, but in the one
+   row a bounded read of a table with a column of a domain reads for its bounds
+   ([below](#ranges-of-a-key)), and the cursor column, by which a read reads whether or not the
+   stream excludes it;
 4. decodes the rows into batches as they come, pushing each as it fills without the key's and
-   the cursor's text, which name a refused row, and the `tableoid`. A read that read no row then
-   asks which relation the table's name finds now, and the transaction ends as the rows do,
-   before the last batch is pushed.
+   the cursor's text, which name a refused row, whether a row is the last of its value, and the
+   `tableoid`. A read that read no row then asks which relation the table's name finds now, and
+   the transaction ends as the rows do, before the last batch is pushed.
 
 A materialized view dropped or changed after the read's check, which no lock holds off, is
 refused, `stream_changed`, before any row is pushed. Not made again, its `COPY` finds no relation
@@ -396,6 +404,63 @@ table's ranges share. A row that stands, its key unchanged, while the ranges are
 once; one whose key changes meanwhile may be read in both its ranges, or in neither, and one
 written meanwhile is read as its range is read after it or not.
 
+### A cursor column
+
+A table that `tables` gives a cursor column, a table, a view or a materialized view, keyed or not,
+is one partition, `cursor`, which every plan of it names, never split
+([ADR 0011](../../adr/0011-cursor-reads-checkpoint-between-values.md)). Its stream offers `full`
+and `incremental`, and reads the same way in both: a read from no cursor reads the table from its
+start, and a read from a cursor reads the rows whose value is past it. The engine starts a new full
+read of the stream from no cursor, and an incremental run from where the last read left the
+partition.
+
+A read reads its rows in the cursor column's order, by the column's type, and then the key's, and
+checkpoints only between rows of different values: after the last row of a value in each batch,
+at that value, the text its type prints. Rows of one value, which Postgres's own equality of the
+type finds, as `numeric`'s `1.0` and `1.00`, `citext`'s `A` and `a`, the strings a nondeterministic
+collation holds equal, or one instant written in two zones, are never split by a checkpoint, so a
+read resumed past a value never reads one of them again, and never passes one over. The rows after
+the last row of a value are held, and pushed with the next batch's; a run of one value longer than
+a batch is pushed a batch at a time with no checkpoint between, and checkpointed once it ends, so
+a read cut short in it reads all of it again. The last row a read reads is the last of its value,
+so every read that reads a row ends at a checkpoint at the last value it read, and the next read
+reads past it. A read that finds no row past its value sends nothing, and the partition stays
+where it was.
+
+The read compares values by the operators of the default btree ordering of the column's type, its
+domains resolved, which also orders them: `OPERATOR("public".>)` for a `citext` of the schema
+`public`, as the source finds the schema of each cursor's operators as it connects. A bare `>` in
+the source's sessions, whose `search_path` is `pg_catalog` alone, would compare `citext` as `text`.
+A read resumed past a value sets it as its bounds, as a read of a range does
+([above](#ranges-of-a-key)), and reads it alone before its `COPY`: a value the column's type does
+not read is refused, `cursor_invalid`, before any row. A table with a column of a domain takes its
+first row by its key as the bounds' base, or, with no key, its first by the cursor column, which
+that column's index finds; without such an index, that row costs a scan of the whole table and a
+sort, once for each read resumed past a value.
+
+What every read by a cursor column assumes:
+
+- **Values only grow.** A row committed with a value at or below the last value read, as one whose
+  transaction took its value before another committed a greater one, is never read; a row whose
+  value changes to a greater one is read again, as its new version.
+- **The column holds no nulls,** which a read past a value never reads: the source refuses a
+  cursor column that may hold nulls as it connects, `cursor_nullable`, and a read refuses a table
+  whose column has come to hold them since, as `check` does.
+- **The column wants an index** ordered as the read orders, on `(c)` or on `(c, k)` for a key `k`:
+  without one each read scans the whole table and sorts it.
+
+The stream's state holds the last value read, as do the engine's events and reports and the logs
+that name the cursor. A value whose cursor passes what whoever takes the read takes, 4 KiB at the
+least, is refused, `limit_exceeded`, naming the table and the column, before the rows it would
+follow are pushed: a read by a cursor column must end at a checkpoint, so none is passed over, as a
+key's is. A state that names another partition than `cursor`, as `whole` or a range a read left
+before `tables` gave the table its cursor, is refused, `partition_invalid`, before any read: reset
+the stream, so it is read again from its start. The state holds a value and not the column it is
+of: a table given another cursor column resumes past the last value of the column before, read as
+a value of the new one, so reset its stream as you change its cursor. A cursor column of an
+extension's type whose extension moves to another schema after the source connected fails each
+read until the source connects again.
+
 ### Refused reads
 
 Each refusal of a read, or of a plan, names its table, quoted as the SDK quotes a name, as
@@ -407,9 +472,9 @@ no plan names.
 | `stream_changed` | `Config` | The table no longer stands as the source found it, or a read could no longer read it whole, as [`check`](#what-check-verifies) says; or a materialized view was dropped as the read ran, whether or not another was made under its name, emptied, or lost a column the read selects |
 | `permission_denied` | `Config` | The role may no longer use the table's schema, or select from it, with the `GRANT` that mends it; or row-level security binds the role on it since the source connected, which would have the read hold only the rows a policy lets the role see |
 | `value_unrepresentable` | `Data` | A value the column's type holds and its logical type does not, as an infinite date, [on the types page](types.md#values-a-read-refuses): list the column in `as_text` |
-| `limit_exceeded` | `Data` | A row whose values take more than a frame less 64 KiB and 768 bytes a column, the key's and the cursor's text left out, which is never cut |
-| `cursor_invalid` | `Data` | A cursor no read of the partition sends: a table read whole starts from its start; one read by its key starts there, or past a key of its key's columns that their types read, within the partition's range |
-| `partition_invalid` | `Data` | A partition no plan of the stream names; at a plan, a state that names one, or ranges that overlap |
+| `limit_exceeded` | `Data` | A row whose values take more than a frame less 64 KiB and 768 bytes a column, the key's and the cursor's text left out, which is never cut; or a cursor value whose cursor passes the limit of whoever takes the read, naming the cursor column |
+| `cursor_invalid` | `Data` | A cursor no read of the partition sends: a table read whole starts from its start; one read by its key starts there, or past a key of its key's columns that their types read, within the partition's range; one read by its cursor column starts there, or past a value its column's type reads |
+| `partition_invalid` | `Data` | A partition no plan of the stream names; at a plan, a state that names one, or ranges that overlap, or a partition other than `cursor` of a table read by its cursor column |
 | `schema_missing` | `Config` | The table's schema was renamed after the read's check and before its `COPY` |
 
 A refusal a retry mends is `Transient`, with [the destination's codes](destination.md#errors): a

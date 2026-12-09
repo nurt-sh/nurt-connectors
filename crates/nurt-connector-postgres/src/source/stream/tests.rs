@@ -4,7 +4,7 @@ use nurt_connector::{ColumnPath, ConnectorErrorKind, ReadMode, ReadStream, Strea
 
 use super::QueriedTable;
 use crate::source::PostgresSource;
-use crate::source::catalog::{Table, TableKind};
+use crate::source::catalog::{CursorColumn, Table, TableKind};
 use crate::types::{CatalogColumn, Tree, reading};
 
 /// A table `t` of `public` whose columns are each of `names`, `integer`s that hold no nulls.
@@ -33,27 +33,35 @@ fn table(names: &[&str], key: Vec<usize>, cursor: Option<usize>) -> Table {
         kind: TableKind::Table,
         columns,
         key,
-        cursor,
+        cursor: cursor.map(|column| CursorColumn {
+            column,
+            schema: "pg_catalog".to_owned(),
+        }),
     }
 }
 
-/// A stream declares its key in the key's own order, and a full read alone, a cursor or none:
-/// no read yet reads past a cursor value, so an incremental run, which would read a table whole
-/// once and record its one partition done, never reading it again, is refused as its run starts.
+/// A stream declares its key in the key's own order, a full read, and an incremental one where
+/// the configuration gives the table a cursor column, keyed or not.
 #[test]
-fn a_key_is_declared_in_its_own_order_and_every_table_is_read_in_full_alone() {
+fn a_key_is_declared_in_its_own_order_and_a_cursor_reads_incrementally() {
     let stream = QueriedTable::new(table(&["a", "b", "c"], vec![2, 0], Some(1))).unwrap();
     let spec = <QueriedTable as ReadStream<PostgresSource>>::spec(&stream);
     assert_eq!(
         spec.primary_key(),
         Some([ColumnPath::from("c"), ColumnPath::from("a")].as_slice())
     );
-    assert_eq!(spec.read_modes(), [ReadMode::Full]);
+    assert_eq!(spec.read_modes(), [ReadMode::Full, ReadMode::Incremental]);
     assert_eq!(stream.table().columns.len(), 3);
+    let keyed = QueriedTable::new(table(&["a", "b"], vec![0], None)).unwrap();
+    let spec = <QueriedTable as ReadStream<PostgresSource>>::spec(&keyed);
+    assert_eq!(spec.read_modes(), [ReadMode::Full]);
     let keyless = QueriedTable::new(table(&["a"], Vec::new(), None)).unwrap();
     let spec = <QueriedTable as ReadStream<PostgresSource>>::spec(&keyless);
     assert_eq!(spec.primary_key(), None);
     assert_eq!(spec.read_modes(), [ReadMode::Full]);
+    let cursored = QueriedTable::new(table(&["a"], Vec::new(), Some(0))).unwrap();
+    let spec = <QueriedTable as ReadStream<PostgresSource>>::spec(&cursored);
+    assert_eq!(spec.read_modes(), [ReadMode::Full, ReadMode::Incremental]);
 }
 
 /// Postgres keeps a table's column names distinct; a catalog that repeats one makes no stream.
