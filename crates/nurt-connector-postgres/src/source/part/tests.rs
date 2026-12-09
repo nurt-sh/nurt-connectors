@@ -261,6 +261,13 @@ fn a_table_read_by_a_cursor_column_is_the_partition_of_its_cursor_alone() {
     }
 }
 
+/// Why a range of [`table`] keyed by `k` and `v` written under another ordering is none of its.
+const KEY_REORDERED: &str = "it was written under another ordering of the columns of its key \
+    than they stand in now: a column of it was renamed, or its type or collation is not what it \
+    was, as where it was retyped or given another collation since, or the key is of other \
+    columns, or of its columns in another order; they stand now as \"k\" integer, \"v\" \
+    integer; reset the stream, so a new full read plans it again";
+
 /// An id of a kind the table's partitions take, carrying the tag of another ordering than its
 /// columns stand in, is refused as written under another ordering, naming the columns as they
 /// stand, their types and collations, and how to start over; one of no tag, or of another kind,
@@ -295,10 +302,7 @@ fn an_id_of_another_ordering_is_refused_naming_its_columns() {
     }
     assert_eq!(
         reordered(&keyed, &id(&format!("r:{stale}:1:"))).unwrap(),
-        "it was written under another ordering of the columns of its key than they stand in \
-         now: a column of it was renamed, or its type or collation is not what it was, as where it \
-         was retyped or given another collation since, or the key is of other columns; they stand \
-         now as \"k\" integer, \"v\" integer; reset the stream, so a new full read plans it again"
+        KEY_REORDERED
     );
     assert_eq!(
         reordered(&collated, &id(&format!("cursor:{stale}:v"))).unwrap(),
@@ -330,6 +334,62 @@ fn an_id_of_another_ordering_is_refused_naming_its_columns() {
         reordered(&table(Vec::new(), None), &id(&format!("r:{stale}::"))),
         None
     );
+}
+
+/// A refusal of a state written under another ordering names a column's collation by its name,
+/// and the database's `default`, whose name tells nothing of what orders it, by its provider and
+/// its locale beside it: of libc its `LC_COLLATE`, and its `LC_CTYPE` where that differs, and of
+/// ICU and the builtin provider their locale.
+#[test]
+fn a_refusal_names_the_default_collation_by_its_provider_and_locale() {
+    let default = "pg_catalog.\"default\"";
+    for (name, [provider, collate, ctype, locale], named) in [
+        (
+            default,
+            ["c", "en_US.utf8", "en_US.utf8", ""],
+            "pg_catalog.\"default\" (libc \"en_US.utf8\")",
+        ),
+        (
+            default,
+            ["c", "en_US.utf8", "C", ""],
+            "pg_catalog.\"default\" (libc \"en_US.utf8\", LC_CTYPE \"C\")",
+        ),
+        (
+            default,
+            ["i", "", "", "en"],
+            "pg_catalog.\"default\" (icu \"en\")",
+        ),
+        (
+            default,
+            ["b", "", "", "C.UTF-8"],
+            "pg_catalog.\"default\" (builtin \"C.UTF-8\")",
+        ),
+        (
+            default,
+            ["x", "", "", "y"],
+            "pg_catalog.\"default\" (x \"y\")",
+        ),
+        (
+            "pg_catalog.\"C\"",
+            ["c", "C", "en_US.utf8", ""],
+            "pg_catalog.\"C\"",
+        ),
+    ] {
+        let mut moved = table(Vec::new(), Some(1));
+        moved.columns[1].0.declared = "text".to_owned();
+        moved.columns[1].0.collation = Some(Collation {
+            name: name.to_owned(),
+            provider: provider.to_owned(),
+            deterministic: true,
+            collate: collate.to_owned(),
+            ctype: ctype.to_owned(),
+            locale: locale.to_owned(),
+            rules: String::new(),
+        });
+        let why = reordered(&moved, &id("cursor:0123456789abcdef:v")).expect("another ordering");
+        let stands = format!("it stands now as \"v\" text COLLATE {named}; reset");
+        assert!(why.contains(&stands), "{stands} in {why}");
+    }
 }
 
 /// A cursor column whose name, escaped, takes its id past 256 bytes is refused as `Config`, coded

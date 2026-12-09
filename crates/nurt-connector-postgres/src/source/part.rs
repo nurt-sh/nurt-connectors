@@ -19,7 +19,7 @@ use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::{ConnectorError, LimitExceeded, Partition, PartitionId, Result, text};
 
 use super::catalog::{self, Table};
-use crate::types::CatalogColumn;
+use crate::types::{CatalogColumn, Collation};
 pub(crate) use tag::TAG_BYTES;
 
 /// The code of a partition no plan of its stream names.
@@ -202,10 +202,10 @@ fn tagged(id: &str) -> Option<(&str, &str)> {
 /// Such an id was written while a column of the ordering was of another type or collation than
 /// now, as before it was retyped or given another collation, or in a database whose default
 /// collation is another, or, of a key, before a column was renamed or the key was of other
-/// columns. The partition of another cursor column is none of these: its refusal names the
-/// partition the table is read in, as any other's. The clause names the columns, and their types
-/// and collations as they stand, never a value; the tag is a digest, so what they were is not
-/// known.
+/// columns, or of its columns in another order. The partition of another cursor column is none of
+/// these: its refusal names the partition the table is read in, as any other's. The clause names
+/// the columns, and their types and collations as they stand, the database's default by its
+/// provider and locale, never a value; the tag is a digest, so what they were is not known.
 pub(crate) fn reordered(table: &Table, id: &PartitionId) -> Option<String> {
     let (kind, carried) = tagged(id.as_str())?;
     let ours = tag(table)?;
@@ -230,7 +230,7 @@ pub(crate) fn reordered(table: &Table, id: &PartitionId) -> Option<String> {
             let collation = column
                 .collation
                 .as_ref()
-                .map(|collation| format!(" COLLATE {}", collation.name))
+                .map(|collation| format!(" COLLATE {}", collated(collation)))
                 .unwrap_or_default();
             format!(
                 "{} {}{collation}",
@@ -250,7 +250,8 @@ pub(crate) fn reordered(table: &Table, id: &PartitionId) -> Option<String> {
         (
             "the columns of its key",
             "a column of it was renamed, or its type or collation is not what it was, as where it \
-             was retyped or given another collation since, or the key is of other columns",
+             was retyped or given another collation since, or the key is of other columns, or of \
+             its columns in another order",
             "they stand",
         )
     };
@@ -259,6 +260,34 @@ pub(crate) fn reordered(table: &Table, id: &PartitionId) -> Option<String> {
          {stands} now as {}; reset the stream, so a new full read plans it again",
         stand.join(", ")
     ))
+}
+
+/// The name of the database's default collation, as the catalog's columns render it.
+const DEFAULT: &str = "pg_catalog.\"default\"";
+
+/// `collation` as a refusal names it: its name, and beside the database's `default`, whose name
+/// tells nothing of what orders it, its provider and its locale, as `pg_catalog."default" (libc
+/// "en_US.utf8")`, and of libc's its `LC_CTYPE` too where that is not its `LC_COLLATE`.
+fn collated(collation: &Collation) -> String {
+    if collation.name != DEFAULT {
+        return collation.name.clone();
+    }
+    let (provider, locale) = match collation.provider.as_str() {
+        "c" => ("libc", &collation.collate),
+        "i" => ("icu", &collation.locale),
+        "b" => ("builtin", &collation.locale),
+        other => (other, &collation.locale),
+    };
+    let mut named = format!(
+        "{DEFAULT} ({provider} {}",
+        text::quoted(locale, QUOTED_BYTES)
+    );
+    if provider == "libc" && collation.ctype != collation.collate {
+        let ctype = text::quoted(&collation.ctype, QUOTED_BYTES);
+        write!(named, ", LC_CTYPE {ctype}").expect("writing to a string");
+    }
+    named.push(')');
+    named
 }
 
 /// A range of the leading column of a table's key: from `low` (inclusive) to `high` (exclusive),
