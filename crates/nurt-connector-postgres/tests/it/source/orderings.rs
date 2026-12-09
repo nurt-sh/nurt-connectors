@@ -31,7 +31,7 @@ async fn plan(
         .collect())
 }
 
-/// The one partition a plan of `public`.`name` from empty state names.
+/// The partition a plan of `public`.`name` from empty state names, its only one.
 async fn only(source: &dyn Source, name: &str) -> String {
     let ids = plan(source, name, &StreamState::default())
         .await
@@ -366,7 +366,7 @@ async fn a_range_whose_lead_is_retyped_between_connections_is_refused() {
 
 /// A range a full read finished, whose leading column's collation changed between two
 /// connections, is refused at the plan of its state: the stretch of the key it leaves out under
-/// `C` is not the one it read, and `D`, which it did not read, lies in it.
+/// `C` is not the stretch it read, and `D`, which it did not read, lies in it.
 #[tokio::test]
 async fn a_done_range_whose_lead_s_collation_changed_between_connections_is_refused() {
     let Some(postgres) = Postgres::shared().await else {

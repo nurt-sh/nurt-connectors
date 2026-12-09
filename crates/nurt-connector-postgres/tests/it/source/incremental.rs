@@ -517,11 +517,12 @@ async fn an_excluded_cursor_column_is_read_by_and_left_out() {
 }
 
 /// A cursor value whose cursor is too long for the cursors whoever takes the read takes has its
-/// checkpoint passed over where a later value's follows, as a key's is: the later checkpoint
-/// stands for the rows before it. The read's last value must fit, since a read by a cursor column
-/// ends at a checkpoint or leaves its partition done; one too long is refused, `limit_exceeded`,
-/// naming the table and the column and no value, before the rows it would checkpoint after are
-/// pushed.
+/// checkpoint passed over where a later value's follows, as a key's is.
+///
+/// The later checkpoint stands for the rows before it. The read's last value must fit, since a
+/// read by a cursor column ends at a checkpoint or leaves its partition done; one too long is
+/// refused, `limit_exceeded`, naming the table and the column and no value, before the rows it
+/// would checkpoint after are pushed.
 #[tokio::test]
 async fn a_cursor_value_too_long_is_passed_over_but_at_the_read_s_end() {
     let Some(postgres) = Postgres::shared().await else {

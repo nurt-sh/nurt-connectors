@@ -77,9 +77,9 @@ const STRATEGIES: [i32; 4] = [1, 3, 4, 5];
 /// The ordering is the default operator class of `btree` that Postgres's `GetDefaultOpClass`
 /// takes for the type: its own, where it has one; otherwise, of the types it is binary-coercible
 /// to, the polymorphic type it is a kind of, an enum's, an array's, a range's, a multirange's or a
-/// composite's, among them, the one class whose type is preferred in the type's own category, as
-/// `varchar` takes `text`'s, or else the one class there is. Where two tie, none: Postgres orders
-/// no such type. A column whose type takes none gives no row.
+/// composite's, among them, the single class whose type is preferred in the type's own category,
+/// as `varchar` takes `text`'s, or else the only class there is. Where two tie, none: Postgres
+/// orders no such type. A column whose type takes none gives no row.
 const ORDERINGS: &str = "\
     WITH RECURSIVE asked(rel, name, type, depth) AS ( \
         SELECT a.attrelid, a.attname::pg_catalog.text, a.atttypid, 0 \

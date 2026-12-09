@@ -12,6 +12,7 @@
 //! says, so every read of it that reads a row ends at a checkpoint, and the engine reads it again
 //! from there.
 
+mod changed;
 #[cfg(test)]
 mod tests;
 
@@ -27,38 +28,19 @@ use nurt_connector::arrow_array::{Array as _, RecordBatch};
 use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::{ConnectorError, Emitter, LimitExceeded, Limits, Result, text};
 use serde::Serialize;
-use tokio_postgres::error::SqlState;
 use tokio_postgres::types::ToSql;
-use tokio_postgres::{Client, CopyOutStream, Transaction};
+use tokio_postgres::{CopyOutStream, Transaction};
 
 use super::PostgresSource;
 use super::boundary::{Boundaries, Taken};
-use super::catalog::ordering::{self, ColumnKey, Ordering};
-use super::catalog::{self, Table, UNPOPULATED};
+use super::catalog::{self, Table};
 use super::cursor::{self, Position};
 use super::part::Part;
 use super::query::{self, Query, SET_BOUNDS, Text};
 use super::snapshot;
 use crate::connect::{commit, failed_on};
 use crate::types::{BatchLimits, Decoder};
-
-/// Why the relation a read's `COPY` read is not the relation it checked: a materialized view,
-/// which Postgres does not lock, dropped and made again under its name.
-const MADE_AGAIN: &str =
-    "it was dropped since the read checked it, and another stands under its name";
-
-/// Why the relation a read reads is not the relation it checked: none bears its name, as `check`
-/// says of a table it no longer finds.
-const GONE: &str = "it is gone";
-
-/// Why the relation a read's `COPY` found by its name is not the relation the read checked, where
-/// a column it selects is not one of the found relation's: a materialized view made again without
-/// it, a view made under its name, or the column renamed.
-const COLUMN_GONE: &str = "a column the read selects is gone from the relation its name finds";
-
-/// Which relation a name, bound as SQL names a table, finds as the server stands: its oid, or
-/// none.
-const RESOLVED: &str = "SELECT pg_catalog.to_regclass($1)::pg_catalog.oid";
+use changed::{Changed, MADE_AGAIN, changed, confirmed, lost, resolved};
 
 /// What a frame keeps beside the values of one row, as the decoder counts them, at most: its
 /// schema, its buffers' padding and bitmaps, and the spare capacity of the batch it came from;
@@ -168,29 +150,6 @@ fn nothing(read_any: bool, last: Option<&RecordBatch>) -> bool {
     !read_any && last.is_none()
 }
 
-/// What the server's refusal of a statement of a read of `table` as it starts, `code`, may say of
-/// the table: that it is not the relation the read checked, as [`lost`] says; or, of a statement
-/// that names an operator of an ordering of its columns, `named`, that one of them is not where
-/// the statement names it, 42883, which [`confirmed`] asks before the read says so. None for any
-/// other refusal: 42883 of a statement that names no operator of an ordering, as of a function a
-/// view calls, is never a moved operator.
-#[derive(Debug, PartialEq, Eq)]
-enum Changed {
-    /// The table is not the relation the read checked, for the reason given.
-    Lost(&'static str),
-    /// An operator or a function the statement names is not where it names it.
-    Unnamed,
-}
-
-/// What `code`, the server's refusal of a statement of a read of `table`, may say of the table,
-/// as [`Changed`] says, where the statement names an operator of an ordering, `named`, or not.
-fn changed(table: &Table, code: Option<&SqlState>, named: bool) -> Option<Changed> {
-    if let Some(why) = lost(table, code) {
-        return Some(Changed::Lost(why));
-    }
-    (named && code? == &SqlState::UNDEFINED_FUNCTION).then_some(Changed::Unnamed)
-}
-
 /// Sets, in `tx`, the bounds `query`, a read of `part` of `table` from `from`, holds its rows to,
 /// as [`bounded`] does, and starts its `COPY`, as [`copying`] does: the stream of its messages, or
 /// the server's refusal of a statement that names an operator of an ordering as naming one it
@@ -209,10 +168,12 @@ async fn started(
     copying(tx, read.0, query, subject).await
 }
 
-/// Starts the `COPY` of `query`, a read of `table`, in `tx`: the stream of its messages; or, where
-/// the query has bounds, whose comparisons name the operators of its columns' orderings, and the
-/// server refuses it as naming one it finds not, the server's refusal, for [`confirmed`] to judge.
-/// A failure is named by `subject`, but where [`changed`] finds the table lost.
+/// Starts the `COPY` of `query`, a read of `table`, in `tx`: the stream of its messages.
+///
+/// Where the query has bounds, whose comparisons name the operators of its columns' orderings, and
+/// the server refuses it as naming one it finds not, it answers the server's refusal, for
+/// [`confirmed`] to judge. A failure is named by `subject`, but where [`changed`] finds the table
+/// lost.
 async fn copying(
     tx: &Transaction<'_>,
     table: &Table,
@@ -228,89 +189,6 @@ async fn copying(
         Some(Changed::Lost(why)) => Err(catalog::changed(&named, why)),
         Some(Changed::Unnamed) => Ok(Err(failed_on(subject, "reading the rows")(error))),
         None => Err(failed_on(subject, "reading the rows")(error)),
-    }
-}
-
-/// The refusal of a read of `table` whose statement naming an operator of its columns' orderings
-/// the server refused as naming none, `unnamed`: `stream_changed`, naming the column, where the
-/// orderings of the columns the read is bounded or positioned by, read again in a fresh
-/// transaction of `client`, stand otherwise than the source found them, as where an operator
-/// moved to another schema, which no lock of the table holds off; otherwise `unnamed`, the
-/// server's own refusal, which a failure to read them leaves as it is.
-async fn confirmed(client: &mut Client, table: &Table, unnamed: ConnectorError) -> ConnectorError {
-    let held: Vec<(usize, &Ordering)> = table
-        .key
-        .iter()
-        .copied()
-        .zip(&table.compared)
-        .chain(
-            table
-                .cursor
-                .iter()
-                .map(|cursor| (cursor.column, &cursor.ordering)),
-        )
-        .collect();
-    let asked: Vec<ColumnKey> = held
-        .iter()
-        .map(|&(index, _)| (table.oid, table.columns[index].0.name.clone()))
-        .collect();
-    let Ok(tx) = catalog::begin(client).await else {
-        return unnamed;
-    };
-    let found = ordering::orderings(&tx, &asked).await;
-    drop(tx.rollback().await);
-    let Ok(found) = found else {
-        return unnamed;
-    };
-    for (&(index, ordering), column) in held.iter().zip(&asked) {
-        if found.get(column) != Some(ordering) {
-            let name = text::quoted(&table.columns[index].0.name, QUOTED_BYTES);
-            return catalog::changed(
-                &catalog::named(&table.schema, &table.name),
-                &format!(
-                    "an operator of the ordering of its column {name} is no longer where the \
-                     source found it"
-                ),
-            );
-        }
-    }
-    unnamed
-}
-
-/// Why `table`, a relation no lock holds, as none holds a materialized view, is not the relation
-/// the read checked, where `code`, the server's refusal of a statement of the read that reads it,
-/// its `COPY` as it starts or one before it, says so, in words true of every change that refuses
-/// it with that code: its name finds none, a column it selects is not one of the relation's its
-/// name finds, or it holds no data, in `check`'s words; none for a relation a lock holds, or
-/// another refusal.
-fn lost(table: &Table, code: Option<&SqlState>) -> Option<&'static str> {
-    if query::lock(table).is_some() {
-        return None;
-    }
-    match code? {
-        code if *code == SqlState::UNDEFINED_TABLE => Some(GONE),
-        code if *code == SqlState::UNDEFINED_COLUMN => Some(COLUMN_GONE),
-        code if *code == SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE => Some(UNPOPULATED),
-        _ => None,
-    }
-}
-
-/// Refuses `table` where its name, by which the read's `COPY` found it, finds another relation
-/// now than the source found, or none, as `stream_changed`, never a table reported empty.
-///
-/// So is a materialized view made again since the read's check, whose rows the read's snapshot
-/// does not hold, or which holds none. A failure to ask is named by `subject`. The name is bound,
-/// as SQL names the table, and the server looks it up as it stands.
-async fn resolved(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()> {
-    let row = tx
-        .query_one(RESOLVED, &[&catalog::in_sql(&table.schema, &table.name)])
-        .await
-        .map_err(failed_on(subject, "finding the table by its name"))?;
-    let named = catalog::named(&table.schema, &table.name);
-    match row.get::<_, Option<u32>>(0) {
-        Some(oid) if oid == table.oid => Ok(()),
-        Some(_) => Err(catalog::changed(&named, MADE_AGAIN)),
-        None => Err(catalog::changed(&named, GONE)),
     }
 }
 

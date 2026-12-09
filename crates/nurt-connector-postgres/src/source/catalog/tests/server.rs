@@ -706,10 +706,11 @@ fn like_text(name: &str, category: char) -> String {
     )
 }
 
-/// A type of no ordering of its own takes the one Postgres takes for it: of the one type it is
-/// binary-coercible to that is preferred in the type's own category, as `text` is among strings;
-/// and none where no such type is one and two orderings tie, as for a type of the user's own
-/// category, which Postgres then refuses to order.
+/// A type of no ordering of its own takes the ordering Postgres takes for it.
+///
+/// That is the ordering of the single type it is binary-coercible to that is preferred in the
+/// type's own category, as `text` is among strings; and none where no such type is and two
+/// orderings tie, as for a type of the user's own category, which Postgres then refuses to order.
 #[tokio::test]
 async fn a_type_takes_the_ordering_its_category_prefers_and_none_on_a_tie() {
     let Some((_, database)) = database().await else {

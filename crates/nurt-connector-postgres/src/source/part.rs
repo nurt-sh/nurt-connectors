@@ -159,8 +159,9 @@ pub(crate) fn whole(table: &Table) -> Result<PartitionId> {
     }
 }
 
-/// The partition a table read by its cursor column is read in, `cursor:<tag>:<column>`, which
-/// carries the column's [`tag`] and its name, escaped as a range's bound is: so state left by a
+/// The partition a table read by its cursor column is read in, `cursor:<tag>:<column>`.
+///
+/// It carries the column's [`tag`] and its name, escaped as a range's bound is: so state left by a
 /// read by another column, or by the column as it stood before it was retyped or collated
 /// otherwise, names a partition no plan of the table names, and is refused. None for a table with
 /// no cursor column; a `Config` refusal where the column's name, escaped, takes the id past 256
@@ -187,9 +188,11 @@ fn tagged(id: &str) -> Option<(&str, &str)> {
 }
 
 /// Why `id`, of a kind `table`'s partitions take, is none of them, where it carries the tag of
-/// another ordering than its columns stand in now: written before a column of the ordering was
-/// retyped or collated otherwise. The clause names the columns, and their types and collations
-/// as they stand, never a value; the tag is a digest, so what they were is not known.
+/// another ordering than its columns stand in now.
+///
+/// Such an id was written before a column of the ordering was retyped or collated otherwise. The
+/// clause names the columns, and their types and collations as they stand, never a value; the
+/// tag is a digest, so what they were is not known.
 pub(crate) fn reordered(table: &Table, id: &PartitionId) -> Option<String> {
     let (kind, carried) = tagged(id.as_str())?;
     let ours = tag(table)?;
