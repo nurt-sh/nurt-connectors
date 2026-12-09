@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::time::Duration;
 
 use connectors_testkit::{Database, Postgres};
 use nurt_connector::arrow_array::RecordBatch;
@@ -15,6 +16,7 @@ use nurt_connector::{
     admitted_partition_channel, partition_channel,
 };
 use serde_json::{Value, json};
+use tokio::time;
 
 use super::reads::Lowered;
 use super::{
@@ -834,4 +836,59 @@ async fn a_cursor_s_operator_moved_since_connect_is_refused_as_a_change() {
             .contains("no longer where the source found it"),
         "{error}"
     );
+}
+
+/// A read stopped while it reads its orderings again, after the server refused an operator of
+/// one as naming none, ends cleanly, as it does wherever else it waits on the server: here a lock
+/// on the catalog of operator classes holds the second read, on the connection an earlier read
+/// opened, since a new one waits on it as it starts.
+#[tokio::test]
+async fn a_read_stopped_while_it_reads_its_orderings_again_ends_cleanly() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database.execute(ODD).await;
+    given(
+        &database,
+        "CREATE TABLE marks (n bigint PRIMARY KEY, c odd NOT NULL); \
+         INSERT INTO marks VALUES (1, ROW(1)), (2, ROW(2))",
+        &["marks"],
+    )
+    .await;
+    let mut config = cursors(10, &[("marks", "c")]);
+    config["readers"] = json!(1);
+    let source = connected(&database, config).await;
+    let full = Polled::of(read(&*source, polled(&*source, "marks", None).await).await);
+    assert_eq!(full.numbers(), [1, 2]);
+    let past = polled(&*source, "marks", Some("(1)")).await;
+    database
+        .execute("ALTER OPERATOR public.~>~ (odd, odd) SET SCHEMA other")
+        .await;
+    let admin = database.admin().await;
+    admin
+        .batch_execute(
+            "START TRANSACTION; LOCK TABLE pg_catalog.pg_opclass IN ACCESS EXCLUSIVE MODE",
+        )
+        .await
+        .expect("a lock on the catalog of operator classes");
+    let (sink, feed) = partition_channel(NonZeroUsize::MIN);
+    let stopping = async {
+        time::sleep(Duration::from_secs(1)).await;
+        feed.stop();
+    };
+    let ended = time::timeout(Duration::from_secs(10), async {
+        tokio::join!(source.read(past, sink), stopping).0
+    })
+    .await
+    .expect("a read stopped while it reads its orderings again ends");
+    ended.expect("a read stopped while it reads its orderings again ends cleanly");
+    admin
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("the lock let go");
+    let error = read(&*source, polled(&*source, "marks", Some("(1)")).await)
+        .await
+        .refused();
+    assert_eq!(error.code(), Some("stream_changed"), "{error}");
 }

@@ -119,9 +119,15 @@ pub(crate) async fn read(
         Ok(chunks) => chunks,
         Err(unnamed) => {
             // The refused statement aborted the transaction, whose snapshot is older than the
-            // catalog the server named by: the orderings are read again in a fresh one.
-            drop(tx.rollback().await);
-            return Err(confirmed(&mut pooled, table, unnamed).await);
+            // catalog the server named by: the orderings are read again in a fresh one. Each
+            // waits on the read's stop, as the read's other waits on the server do.
+            stoppable(out, async {
+                drop(tx.rollback().await);
+                Ok(())
+            })
+            .await?;
+            let confirming = async { Ok(confirmed(&mut pooled, table, unnamed).await) };
+            return Err(stoppable(out, confirming).await?);
         }
     };
     let mut decoder = Decoder::new(query.columns, limits, query.key).hiding(query.hidden);
