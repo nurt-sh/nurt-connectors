@@ -434,9 +434,9 @@ the source's sessions, whose `search_path` is `pg_catalog` alone, would compare 
 A read resumed past a value sets it as its bounds, as a read of a range does
 ([above](#ranges-of-a-key)), and reads it alone before its `COPY`: a value the column's type does
 not read is refused, `cursor_invalid`, before any row. A table with a column of a domain takes its
-first row by its key as the bounds' base, or, with no key, its first by the cursor column, which
-that column's index finds; without such an index, that row costs a scan of the whole table and a
-sort, once for each read resumed past a value.
+first row by its key as the bounds' base, which the key's index finds, or, with no key, its first
+by the cursor column: without an index on that column, that row costs a scan of the whole table
+and a sort, once for each read resumed past a value.
 
 What every read by a cursor column assumes:
 
@@ -457,14 +457,14 @@ What every read by a cursor column assumes:
 The stream's state holds the last value read, as do the engine's events and reports and the logs
 that name the cursor. A value whose cursor passes what whoever takes the read takes, 4 KiB at the
 least, is refused, `limit_exceeded`, naming the table and the column, before the rows it would
-follow are pushed: a read by a cursor column must end at a checkpoint, so none is passed over, as a
-key's is. A state that names another partition than `cursor`, as `whole` or a range a read left
-before `tables` gave the table its cursor, is refused, `partition_invalid`, before any read: reset
-the stream, so it is read again from its start. The state holds a value and not the column it is
-of: a table given another cursor column resumes past the last value of the column before, read as
-a value of the new one, so reset its stream as you change its cursor. A cursor column of an
-extension's type whose extension moves to another schema after the source connected fails each
-read until the source connects again.
+follow are pushed: a read by a cursor column must end at a checkpoint, so it passes none over,
+where a read by a key passes over a key's. A state that names another partition than `cursor`, as
+`whole` or a range a read left before `tables` gave the table its cursor, is refused,
+`partition_invalid`, before any read: reset the stream, so it is read again from its start. The
+state holds a value and not the column it is of: a table given another cursor column resumes past
+the last value of the column before, read as a value of the new one, so reset its stream as you
+change its cursor. A cursor column of an extension's type whose extension moves to another schema
+after the source connected fails each read until the source connects again.
 
 ### Refused reads
 
