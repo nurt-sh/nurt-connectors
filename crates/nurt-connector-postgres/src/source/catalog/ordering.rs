@@ -183,10 +183,14 @@ fn assembled(operators: Vec<(u32, String, i32, String, String)>) -> BTreeMap<Col
 }
 
 /// Whether `name` is an operator's name a statement may hold as it stands: of 1 to 63 bytes, each
-/// a character Postgres lets an operator's name hold.
+/// a character Postgres lets an operator's name hold, and none of them `--` or `/*`, which start a
+/// comment in a statement, as `CREATE OPERATOR` refuses them; only a catalog written by hand holds
+/// such a name.
 fn nameable(name: &str) -> bool {
     (1..=63).contains(&name.len())
         && name
             .bytes()
             .all(|byte| b"+-*/<>=~!@#%^&|`?".contains(&byte))
+        && !name.contains("--")
+        && !name.contains("/*")
 }

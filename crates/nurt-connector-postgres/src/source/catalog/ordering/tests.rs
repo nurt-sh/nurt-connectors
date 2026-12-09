@@ -65,7 +65,8 @@ fn a_column_without_every_strategy_or_a_nameable_operator_has_none() {
 }
 
 /// An operator's name a statement holds as it stands is of 1 to 63 of the characters Postgres
-/// lets an operator's name hold.
+/// lets an operator's name hold, and holds no `--` or `/*`, which would start a comment there, as
+/// `CREATE OPERATOR` refuses them.
 #[test]
 fn an_operator_s_name_holds_only_operator_characters() {
     for name in [
@@ -78,11 +79,32 @@ fn an_operator_s_name_holds_only_operator_characters() {
         "|/",
         "?|",
         "!~*",
+        "*/",
+        "-/",
+        "/-",
+        "-*",
         &"<".repeat(63),
     ] {
         assert!(nameable(name), "{name}");
     }
-    for name in ["", " >", "a", ">'", "\"", "-- ", ")", ";", &"<".repeat(64)] {
+    for name in [
+        "",
+        " >",
+        "a",
+        ">'",
+        "\"",
+        "-- ",
+        ")",
+        ";",
+        &"<".repeat(64),
+        "--",
+        "<--",
+        "--<",
+        "/*",
+        "</*",
+        "/*<",
+        "+/*-",
+    ] {
         assert!(!nameable(name), "{name}");
     }
 }
