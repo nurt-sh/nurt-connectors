@@ -293,15 +293,16 @@ fn an_id_of_another_ordering_is_refused_naming_its_columns() {
     assert_eq!(
         reordered(&keyed, &id(&format!("r:{stale}:1:"))).unwrap(),
         "it was written under another ordering of the columns of its key than they stand in \
-         now: a column of it was renamed, retyped or given another collation since, or the key is \
-         of other columns; they stand now as \"k\" integer, \"v\" integer; reset the stream, so \
-         a new full read plans it again"
+         now: a column of it was renamed, or its type or collation is not what it was, as where it \
+         was retyped or given another collation since, or the key is of other columns; they stand \
+         now as \"k\" integer, \"v\" integer; reset the stream, so a new full read plans it again"
     );
     assert_eq!(
         reordered(&collated, &id(&format!("cursor:{stale}:v"))).unwrap(),
         "it was written under another ordering of its cursor column than it stands in now: the \
-         column was retyped or given another collation since; it stands now as \"v\" text \
-         COLLATE pg_catalog.\"C\"; reset the stream, so a new full read plans it again"
+         column's type or collation is not what it was, as where it was retyped or given another \
+         collation since; it stands now as \"v\" text COLLATE pg_catalog.\"C\"; reset the \
+         stream, so a new full read plans it again"
     );
     // Another cursor column's partition, of whatever tag, is none of the cursor's own, whose
     // refusal names the partition the table is read in.

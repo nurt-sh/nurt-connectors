@@ -199,11 +199,13 @@ fn tagged(id: &str) -> Option<(&str, &str)> {
 /// Why `id`, of a kind `table`'s partitions take, is none of them, where it carries the tag of
 /// another ordering than its columns stand in now.
 ///
-/// Such an id was written before a column of the ordering was retyped or collated otherwise, or,
-/// of a key, renamed, or before the key was of other columns. The partition of another cursor
-/// column is none of these: its refusal names the partition the table is read in, as any
-/// other's. The clause names the columns, and their types and collations as they stand, never a
-/// value; the tag is a digest, so what they were is not known.
+/// Such an id was written while a column of the ordering was of another type or collation than
+/// now, as before it was retyped or given another collation, or in a database whose default
+/// collation is another, or, of a key, before a column was renamed or the key was of other
+/// columns. The partition of another cursor column is none of these: its refusal names the
+/// partition the table is read in, as any other's. The clause names the columns, and their types
+/// and collations as they stand, never a value; the tag is a digest, so what they were is not
+/// known.
 pub(crate) fn reordered(table: &Table, id: &PartitionId) -> Option<String> {
     let (kind, carried) = tagged(id.as_str())?;
     let ours = tag(table)?;
@@ -240,14 +242,15 @@ pub(crate) fn reordered(table: &Table, id: &PartitionId) -> Option<String> {
     let (whose, changed, stands) = if table.cursor.is_some() {
         (
             "its cursor column",
-            "the column was retyped or given another collation since",
+            "the column's type or collation is not what it was, as where it was retyped or given \
+             another collation since",
             "it stands",
         )
     } else {
         (
             "the columns of its key",
-            "a column of it was renamed, retyped or given another collation since, or the key is of \
-             other columns",
+            "a column of it was renamed, or its type or collation is not what it was, as where it \
+             was retyped or given another collation since, or the key is of other columns",
             "they stand",
         )
     };
