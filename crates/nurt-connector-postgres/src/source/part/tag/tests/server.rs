@@ -118,6 +118,10 @@ async fn tags_in(database: &Database, suffix: &str, locale: &str, keys: &[&str])
 /// A `text` column of no collation of its own takes its database's, `default`, and the tag tells
 /// what that is: databases of one server made with the same locale give one tag, and ones made
 /// with another locale, or another provider, give others.
+///
+/// The tags of a libc `C` database's default and an ICU `en` database's are held to their
+/// literals, on every major: the named collations' they equal, `COLLATE "C"`'s and
+/// `COLLATE "en-x-icu"`'s, each major's columns of the locale read alike.
 #[tokio::test]
 async fn a_tag_tells_the_order_of_a_database_s_default_collation() {
     let Some(postgres) = Postgres::shared().await else {
@@ -138,6 +142,8 @@ async fn a_tag_tells_the_order_of_a_database_s_default_collation() {
     assert_ne!(tags[0], tags[2], "C and en_US.utf8");
     assert_ne!(tags[0], tags[3], "libc C and ICU en");
     assert_ne!(tags[2], tags[3], "libc en_US.utf8 and ICU en");
+    assert_eq!(tags[0], "13fefc91a14f0b09", "libc C");
+    assert_eq!(tags[3], "8b3683b6d1ff4b58", "ICU en over C");
 }
 
 /// The default collation of an ICU database orders by its ICU locale alone, never by the libc
@@ -196,9 +202,10 @@ async fn a_tag_of_a_builtin_default_holds_no_libc_locale() {
     );
 }
 
-/// The tag of a key is the same on every major the source reads: `k integer`, and
+/// The tag of a key is the same on every major the source reads: `k integer`;
 /// `k text COLLATE "C"`, whose collation every major from 15 to 19 holds as libc's `C`,
-/// deterministic.
+/// deterministic; and `k text COLLATE "en-x-icu"`, whose ICU locale `en` 15 and 16 hold in
+/// `colliculocale` and 17 and later in `colllocale`.
 #[tokio::test]
 async fn a_tag_is_the_same_on_every_major() {
     let Some(postgres) = Postgres::shared().await else {
@@ -209,11 +216,13 @@ async fn a_tag_is_the_same_on_every_major() {
         .execute(&format!(
             "CREATE TABLE counted (k integer PRIMARY KEY); \
              CREATE TABLE collated (k text COLLATE \"C\" PRIMARY KEY); \
-             GRANT SELECT ON counted, collated TO \"{}\"",
+             CREATE TABLE english (k text COLLATE \"en-x-icu\" PRIMARY KEY); \
+             GRANT SELECT ON counted, collated, english TO \"{}\"",
             database.user
         ))
         .await;
     let client = session(&database, None).await;
     assert_eq!(tag_of(&client, "public.counted").await, "0b951a851022f304");
     assert_eq!(tag_of(&client, "public.collated").await, "13fefc91a14f0b09");
+    assert_eq!(tag_of(&client, "public.english").await, "8b3683b6d1ff4b58");
 }
