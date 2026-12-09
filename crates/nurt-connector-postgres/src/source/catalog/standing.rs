@@ -2,7 +2,8 @@
 //! it was found, and whether a read can still read it whole.
 //!
 //! A table stands as it was found where it bears its name, each column the source found bears its
-//! name and type and holds no nulls where it held none, and its primary key is the same. A column
+//! name, type and collation, the collation by what it is, and holds no nulls where it held none,
+//! and its primary key is the same. A column
 //! added since changes nothing a read of the columns found reads, and one made `NOT NULL` holds
 //! what its field holds. A column's type is the type its domains resolve to: whether a column is of
 //! a domain is read as it stands, where a read takes the base of its bounds from it.

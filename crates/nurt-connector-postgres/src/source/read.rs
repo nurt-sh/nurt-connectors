@@ -74,8 +74,9 @@ const UNTIMED: &str = "SET LOCAL statement_timeout TO 0; \
 /// A table read by its key is checkpointed after each batch but the last, at the key of its last
 /// row, where that key's cursor fits the limit of whoever takes it. A table read by its cursor
 /// column is checkpointed after the last row of a value, at that value, and so after its last
-/// row, which ends its read: a value whose cursor passes the limit of whoever takes it is refused
-/// as `limit_exceeded` before the rows it would checkpoint after are pushed, never passed over.
+/// row, which ends its read: a value whose cursor passes the limit of whoever takes it has its
+/// checkpoint passed over where the read goes on, as a key's is, and only the value the read ends
+/// at is refused, as `limit_exceeded`, before the rows it would checkpoint after are pushed.
 /// A table read otherwise is never checkpointed.
 ///
 /// A cursor no read of `part` sends, and an exclusion of a column of the key, are refused before
