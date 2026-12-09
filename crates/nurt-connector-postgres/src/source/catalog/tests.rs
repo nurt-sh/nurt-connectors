@@ -67,3 +67,27 @@ fn a_collation_of_no_provider_is_refused_never_taken_as_none() {
         ("c", "C")
     );
 }
+
+/// `LC_COLLATE` and `LC_CTYPE` are held of libc's collations alone: an ICU or a builtin
+/// collation's, as a database of either gives its `default` beside its own locale, are empty, so
+/// the `default` is its named twin.
+#[test]
+fn a_collation_holds_lc_collate_and_lc_ctype_of_libc_alone() {
+    for (provider, libc) in [("c", "C"), ("i", ""), ("b", "")] {
+        let mut collated = of_default(18, Some(provider));
+        collated.fields[4] = Some("en".to_owned());
+        let collation = collated
+            .collation()
+            .expect("a collation")
+            .expect("of a provider");
+        assert_eq!(
+            (
+                collation.collate.as_str(),
+                collation.ctype.as_str(),
+                collation.locale.as_str()
+            ),
+            (libc, libc, "en"),
+            "{provider}"
+        );
+    }
+}

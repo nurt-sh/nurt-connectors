@@ -226,6 +226,11 @@ impl Collated {
     /// The collation the column has, by name and by what it is; none for a type that takes no
     /// collation, which names none.
     ///
+    /// `LC_COLLATE` and `LC_CTYPE` are held for libc's provider alone, and empty for ICU's and the
+    /// builtin one's, which order by their locale whatever libc locale a database gives them beside
+    /// it, and for whose named collations `pg_collation` holds none: so a database's `default` of
+    /// one of them is the named collation of its locale.
+    ///
     /// A collation whose provider the row holds no value of, as Postgres 14's catalog holds none of
     /// the database's default, or a later major's that names its column otherwise, is refused as
     /// `Internal`, naming the column, its table and the server's major: never taken as none, which
@@ -245,14 +250,15 @@ impl Collated {
                 self.major
             )));
         };
+        let libc = |field: Option<String>| field.filter(|_| provider == "c").unwrap_or_default();
         Ok(Some(Collation {
-            name,
-            provider,
             deterministic: deterministic.as_deref() == Some("true"),
-            collate: collate.unwrap_or_default(),
-            ctype: ctype.unwrap_or_default(),
+            collate: libc(collate),
+            ctype: libc(ctype),
             locale: locale.unwrap_or_default(),
             rules: rules.unwrap_or_default(),
+            name,
+            provider,
         }))
     }
 }

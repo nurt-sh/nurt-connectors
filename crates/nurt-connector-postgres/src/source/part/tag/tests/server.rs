@@ -84,6 +84,37 @@ async fn a_tag_moves_with_no_setting_of_the_session() {
     assert_eq!(quoting, plain, "a role that quotes every identifier");
 }
 
+/// The tags of keys of each of `keys`, a column's type and collation, in a database of
+/// `database`'s server made `UTF8` from `template0` with `locale`, its locale's clauses, and
+/// dropped once they are read; the database is named after `database`'s, with `suffix`.
+async fn tags_in(database: &Database, suffix: &str, locale: &str, keys: &[&str]) -> Vec<String> {
+    let name = format!("{}_{suffix}", database.name);
+    database
+        .execute(&format!(
+            "CREATE DATABASE \"{name}\" TEMPLATE template0 ENCODING 'UTF8' {locale}"
+        ))
+        .await;
+    let client = session(database, Some(&name)).await;
+    let mut tags = Vec::with_capacity(keys.len());
+    for (place, key) in keys.iter().enumerate() {
+        client
+            .batch_execute(&format!(
+                "START TRANSACTION READ WRITE; \
+                 CREATE TEMPORARY TABLE ordered_{place} (k {key} PRIMARY KEY) \
+                     ON COMMIT PRESERVE ROWS; \
+                 COMMIT"
+            ))
+            .await
+            .expect("a table of the session's own");
+        tags.push(tag_of(&client, &format!("pg_temp.ordered_{place}")).await);
+    }
+    drop(client);
+    database
+        .execute(&format!("DROP DATABASE \"{name}\" WITH (FORCE)"))
+        .await;
+    tags
+}
+
 /// A `text` column of no collation of its own takes its database's, `default`, and the tag tells
 /// what that is: databases of one server made with the same locale give one tag, and ones made
 /// with another locale, or another provider, give others.
@@ -101,31 +132,68 @@ async fn a_tag_tells_the_order_of_a_database_s_default_collation() {
     ];
     let mut tags = Vec::with_capacity(made.len());
     for (suffix, locale) in made {
-        let name = format!("{}_{suffix}", database.name);
-        database
-            .execute(&format!(
-                "CREATE DATABASE \"{name}\" TEMPLATE template0 ENCODING 'UTF8' {locale}"
-            ))
-            .await;
-        let client = session(&database, Some(&name)).await;
-        client
-            .batch_execute(
-                "START TRANSACTION READ WRITE; \
-                 CREATE TEMPORARY TABLE ordered (k text PRIMARY KEY) ON COMMIT PRESERVE ROWS; \
-                 COMMIT",
-            )
-            .await
-            .expect("a table of the session's own");
-        tags.push(tag_of(&client, "pg_temp.ordered").await);
-        drop(client);
-        database
-            .execute(&format!("DROP DATABASE \"{name}\" WITH (FORCE)"))
-            .await;
+        tags.extend(tags_in(&database, suffix, locale, &["text"]).await);
     }
     assert_eq!(tags[0], tags[1], "two databases made alike");
     assert_ne!(tags[0], tags[2], "C and en_US.utf8");
     assert_ne!(tags[0], tags[3], "libc C and ICU en");
     assert_ne!(tags[2], tags[3], "libc en_US.utf8 and ICU en");
+}
+
+/// The default collation of an ICU database orders by its ICU locale alone, never by the libc
+/// locale `LOCALE` gives the database beside it: two databases of one ICU locale over other libc
+/// locales give one tag, and so does the named ICU collation of that locale.
+#[tokio::test]
+async fn a_tag_of_an_icu_default_holds_no_libc_locale() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let keys = ["text", "text COLLATE \"en-x-icu\""];
+    let icu = "LOCALE_PROVIDER icu ICU_LOCALE 'en'";
+    let under_c = tags_in(&database, "icu_c", &format!("{icu} LOCALE 'C'"), &keys).await;
+    let under_english = tags_in(
+        &database,
+        "icu_english",
+        &format!("{icu} LOCALE 'en_US.utf8'"),
+        &keys,
+    )
+    .await;
+    assert_eq!(under_c[0], under_english[0], "ICU en over C and en_US.utf8");
+    assert_eq!(under_c[0], under_c[1], "ICU en's default and en-x-icu");
+}
+
+/// The default collation of a database of the builtin provider, which Postgres has from 17,
+/// orders by its builtin locale alone, never by the libc locale `LOCALE` gives the database beside
+/// it: two databases of its `C.UTF-8` over other libc locales give one tag.
+#[tokio::test]
+async fn a_tag_of_a_builtin_default_holds_no_libc_locale() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    if postgres.major() < 17 {
+        return;
+    }
+    let database = postgres.database().await;
+    let builtin = "LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C.UTF-8'";
+    let under_c = tags_in(
+        &database,
+        "builtin_c",
+        &format!("{builtin} LOCALE 'C'"),
+        &["text"],
+    )
+    .await;
+    let under_english = tags_in(
+        &database,
+        "builtin_english",
+        &format!("{builtin} LOCALE 'en_US.utf8'"),
+        &["text"],
+    )
+    .await;
+    assert_eq!(
+        under_c, under_english,
+        "builtin C.UTF-8 over C and en_US.utf8"
+    );
 }
 
 /// The tag of a key is the same on every major the source reads: `k integer`, and

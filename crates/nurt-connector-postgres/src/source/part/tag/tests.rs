@@ -89,6 +89,20 @@ fn a_tag_is_its_columns_fields_digested() {
     ];
     assert_eq!(tag(&pair), "bebd969d12d760b2");
     assert_eq!(tag(&pair).len(), TAG_BYTES);
+    // An ICU collation's and a builtin one's, the database's `default` among them, hold no libc
+    // locale.
+    let icu_en = column("k", ("pg_catalog", "text", -1), Some(icu("en", true)));
+    assert_eq!(
+        bytes([&icu_en]),
+        b"k\0pg_catalog\0text\0-1\0i\0true\0\0\0en\0\0"
+    );
+    assert_eq!(tag([&icu_en]), "8b3683b6d1ff4b58");
+    let builtin = Collation {
+        provider: "b".to_owned(),
+        ..icu("C.UTF-8", true)
+    };
+    let builtin = column("k", ("pg_catalog", "text", -1), Some(builtin));
+    assert_eq!(tag([&builtin]), "a09f976a1fe94781");
 }
 
 /// Each field of a column, and the columns' order, moves the tag; a collation's name does not,
