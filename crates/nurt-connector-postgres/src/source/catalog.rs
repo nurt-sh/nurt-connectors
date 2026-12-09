@@ -26,7 +26,7 @@ use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
 
 use super::{PostgresSourceConfig, TableConfig, part};
 use crate::connect::{self, PERMISSION_DENIED, SCHEMA_MISSING};
-use crate::types::{CatalogColumn, Reading, Tree, reading};
+use crate::types::{CatalogColumn, Reading, Tree, Typed, reading};
 use ordering::Ordering;
 use relations::{LeftOut, Relation};
 pub(crate) use standing::{Stood, holds, stands};
@@ -283,7 +283,12 @@ where
                 },
                 not_null: row.get(8),
                 domain: row.get(10),
-                collation: row.get(11),
+                collation: queries::collation(&row),
+                typed: Typed {
+                    schema: row.get(12),
+                    name: row.get(13),
+                    typmod: row.get(14),
+                },
             },
             key: row.get(9),
         });

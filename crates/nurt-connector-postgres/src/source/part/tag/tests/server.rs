@@ -83,3 +83,69 @@ async fn a_tag_moves_with_no_setting_of_the_session() {
     let quoting = tag_of(&session(&database, None).await, "public.quoted").await;
     assert_eq!(quoting, plain, "a role that quotes every identifier");
 }
+
+/// A `text` column of no collation of its own takes its database's, `default`, and the tag tells
+/// what that is: databases of one server made with the same locale give one tag, and ones made
+/// with another locale, or another provider, give others.
+#[tokio::test]
+async fn a_tag_tells_the_order_of_a_database_s_default_collation() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let made = [
+        ("c", "LOCALE 'C'"),
+        ("again", "LOCALE 'C'"),
+        ("english", "LOCALE 'en_US.utf8'"),
+        ("icu", "LOCALE_PROVIDER icu ICU_LOCALE 'en' LOCALE 'C'"),
+    ];
+    let mut tags = Vec::with_capacity(made.len());
+    for (suffix, locale) in made {
+        let name = format!("{}_{suffix}", database.name);
+        database
+            .execute(&format!(
+                "CREATE DATABASE \"{name}\" TEMPLATE template0 ENCODING 'UTF8' {locale}"
+            ))
+            .await;
+        let client = session(&database, Some(&name)).await;
+        client
+            .batch_execute(
+                "START TRANSACTION READ WRITE; \
+                 CREATE TEMPORARY TABLE ordered (k text PRIMARY KEY) ON COMMIT PRESERVE ROWS; \
+                 COMMIT",
+            )
+            .await
+            .expect("a table of the session's own");
+        tags.push(tag_of(&client, "pg_temp.ordered").await);
+        drop(client);
+        database
+            .execute(&format!("DROP DATABASE \"{name}\" WITH (FORCE)"))
+            .await;
+    }
+    assert_eq!(tags[0], tags[1], "two databases made alike");
+    assert_ne!(tags[0], tags[2], "C and en_US.utf8");
+    assert_ne!(tags[0], tags[3], "libc C and ICU en");
+    assert_ne!(tags[2], tags[3], "libc en_US.utf8 and ICU en");
+}
+
+/// The tag of a key is the same on every major the source reads: `k integer`, and
+/// `k text COLLATE "C"`, whose collation every major from 15 to 19 holds as libc's `C`,
+/// deterministic.
+#[tokio::test]
+async fn a_tag_is_the_same_on_every_major() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database
+        .execute(&format!(
+            "CREATE TABLE counted (k integer PRIMARY KEY); \
+             CREATE TABLE collated (k text COLLATE \"C\" PRIMARY KEY); \
+             GRANT SELECT ON counted, collated TO \"{}\"",
+            database.user
+        ))
+        .await;
+    let client = session(&database, None).await;
+    assert_eq!(tag_of(&client, "public.counted").await, "0b951a851022f304");
+    assert_eq!(tag_of(&client, "public.collated").await, "13fefc91a14f0b09");
+}

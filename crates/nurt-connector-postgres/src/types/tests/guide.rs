@@ -11,7 +11,9 @@ use nurt_connector::{
 };
 
 use crate::destination::capabilities;
-use crate::types::{self, CatalogColumn, JsonColumn, Native, Selected, Special, Tree, reading};
+use crate::types::{
+    self, CatalogColumn, JsonColumn, Native, Selected, Special, Tree, Typed, reading,
+};
 
 /// The guide's page of types, from the crate's directory.
 const GUIDE: &str = "../../docs/connectors/postgres/types.md";
@@ -234,6 +236,7 @@ fn stated(declared: &str, typtype: u8) -> CatalogColumn {
         not_null: false,
         domain: false,
         collation: None,
+        typed: Typed::default(),
     }
 }
 

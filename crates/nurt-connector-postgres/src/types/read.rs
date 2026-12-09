@@ -60,10 +60,71 @@ pub(crate) struct CatalogColumn {
     /// Whether the column's own type is a domain, before it is resolved to the type it is over:
     /// a row populated over a null runs a domain's input with a null, which it may refuse.
     pub domain: bool,
-    /// The column's collation, its schema and its name, each quoted where an identifier needs it,
-    /// as `pg_catalog."C"`: a domain's where the column names none of its own; none for a type
+    /// The column's collation: a domain's where the column names none of its own; none for a type
     /// that takes no collation.
-    pub collation: Option<String>,
+    pub collation: Option<Collation>,
+    /// The column's type, its domains resolved, as the catalog holds it, not as it renders it.
+    pub typed: Typed,
+}
+
+/// A column's type, its domains resolved, as the catalog holds it: by what no setting of a
+/// session, and no keyword a release adds, renders otherwise.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Typed {
+    /// The schema the type is in, its `nspname`.
+    pub schema: String,
+    /// The type's own name, its `typname`.
+    pub name: String,
+    /// The typmod its innermost domain, or the column, gives it, as `atttypmod` holds it: `-1`
+    /// for none.
+    pub typmod: i32,
+}
+
+/// A column's collation: its name, as a message names it, and what orders by it, as the catalog
+/// holds that, which its name does not tell.
+///
+/// The collation `default` orders as its database's locale says, which `pg_database` holds; any
+/// other as `pg_collation` holds it. Each field is as the server's columns of this major hold it,
+/// the locale of an ICU or a builtin provider in one field however the major names its column, and
+/// a field a major lacks, or leaves null, empty.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Collation {
+    /// Its schema and its name, each quoted where an identifier needs it, as `pg_catalog."C"`.
+    pub name: String,
+    /// Its provider: `c` for libc, `i` for ICU, `b` for builtin.
+    pub provider: String,
+    /// Whether it holds values equal only where they are the same bytes.
+    pub deterministic: bool,
+    /// Its `LC_COLLATE`, of libc.
+    pub collate: String,
+    /// Its `LC_CTYPE`, of libc.
+    pub ctype: String,
+    /// Its locale, of ICU or of the builtin provider.
+    pub locale: String,
+    /// Its ICU rules, from Postgres 16.
+    pub rules: String,
+}
+
+impl Collation {
+    /// Whether `self` orders values as `other` does, whatever either is named: every field but the
+    /// name is the same.
+    pub(crate) fn orders_as(&self, other: &Self) -> bool {
+        (
+            &self.provider,
+            self.deterministic,
+            &self.collate,
+            &self.ctype,
+            &self.locale,
+            &self.rules,
+        ) == (
+            &other.provider,
+            other.deterministic,
+            &other.collate,
+            &other.ctype,
+            &other.locale,
+            &other.rules,
+        )
+    }
 }
 
 /// What a column's type holds, found by walking its tree: a domain's base, an array's element

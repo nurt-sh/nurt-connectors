@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use nurt_connector::{DecimalType, Field, LogicalType, TimeUnit};
 
-use crate::types::{CatalogColumn, Native, Reading, Selected, Special, Tree, reading, selected};
+use crate::types::{
+    CatalogColumn, Native, Reading, Selected, Special, Tree, Typed, reading, selected,
+};
 
 /// A nullable column `c` of `declared`, whose resolved type's `typtype` is `typtype`, neither an
 /// array nor holding anything below it.
@@ -18,6 +20,7 @@ fn column(declared: &str, typtype: u8) -> CatalogColumn {
         not_null: false,
         domain: false,
         collation: None,
+        typed: Typed::default(),
     }
 }
 

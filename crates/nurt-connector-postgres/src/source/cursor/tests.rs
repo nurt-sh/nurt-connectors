@@ -6,7 +6,7 @@ use super::{CURSOR_INVALID, Position, outside, unread};
 use crate::source::catalog::ordering::Ordering;
 use crate::source::catalog::{CursorColumn, Table, TableKind};
 use crate::source::part::{Part, Range};
-use crate::types::{CatalogColumn, Tree, reading};
+use crate::types::{CatalogColumn, Tree, Typed, reading};
 
 /// A table `t` of `public` with no column, which the cursor's checks read only the name of.
 fn table() -> Table {
@@ -88,6 +88,7 @@ fn ranged() -> Table {
             not_null: true,
             domain: false,
             collation: None,
+            typed: Typed::default(),
         };
         let read = reading(&column, false);
         (column, read)

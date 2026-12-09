@@ -209,8 +209,8 @@ pub(crate) fn reordered(table: &Table, id: &PartitionId) -> Option<String> {
         .map(|column| {
             let collation = column
                 .collation
-                .as_deref()
-                .map(|collation| format!(" COLLATE {collation}"))
+                .as_ref()
+                .map(|collation| format!(" COLLATE {}", collation.name))
                 .unwrap_or_default();
             format!(
                 "{} {}{collation}",

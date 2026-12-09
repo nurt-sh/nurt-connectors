@@ -35,7 +35,7 @@ use super::catalog::{self, CursorColumn, Table, TableKind};
 use super::cursor::Position;
 use super::part::Part;
 use crate::connect;
-use crate::types::{CatalogColumn, Column, Tree, reading, selected};
+use crate::types::{CatalogColumn, Column, Tree, Typed, reading, selected};
 use bounded::{bounded, bounds};
 pub(crate) use parameters::{Text, array, refusing_values, typed, within};
 
@@ -368,6 +368,7 @@ fn relation() -> CatalogColumn {
         not_null: true,
         domain: false,
         collation: None,
+        typed: Typed::default(),
     }
 }
 
@@ -383,6 +384,7 @@ fn rank() -> CatalogColumn {
         not_null: true,
         domain: false,
         collation: None,
+        typed: Typed::default(),
     }
 }
 

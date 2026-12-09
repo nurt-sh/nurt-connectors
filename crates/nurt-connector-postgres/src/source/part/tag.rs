@@ -3,10 +3,12 @@
 //! ordering is one no plan of the table names.
 //!
 //! An id persists in a stream's state between runs, and between releases of the source, so the
-//! tag is fixed here, and ADR 0010 spells it out: FNV-1a 64 of the columns' bytes, in their
-//! order, each column's name, its type as `format_type` prints it, its domains resolved and its
-//! typmod given, and its collation, schema-qualified, or nothing for a type of none, each followed
-//! by a zero byte, which none of them holds; written as 16 lower-case hex digits.
+//! tag is fixed here, and ADR 0010 spells it out: FNV-1a 64 of the columns' fields, in their
+//! order, as the catalog holds them, never as a session renders them, each followed by a zero
+//! byte, which none of them holds; written as 16 lower-case hex digits. A column's fields are its
+//! name; its type's schema, name and typmod, its domains resolved; and its collation's provider,
+//! whether it is deterministic, `LC_COLLATE`, `LC_CTYPE`, locale and rules, by what it is, or six
+//! empty fields for a type that takes none.
 
 #[cfg(test)]
 mod tests;
@@ -29,16 +31,42 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     })
 }
 
-/// The bytes the tag of `columns` digests: each column's name, its type and its collation, or
-/// nothing for none, each followed by a zero byte, in the columns' order.
+/// The ten fields of `column` a tag digests, in their order: its name; its type's schema, name
+/// and typmod; and its collation's provider, deterministic flag (`true` or `false`), `LC_COLLATE`,
+/// `LC_CTYPE`, locale and rules, each empty for a type that takes no collation.
+fn fields(column: &CatalogColumn) -> [String; 10] {
+    let typed = &column.typed;
+    let [provider, deterministic, collate, ctype, locale, rules] = match &column.collation {
+        Some(collation) => [
+            collation.provider.clone(),
+            collation.deterministic.to_string(),
+            collation.collate.clone(),
+            collation.ctype.clone(),
+            collation.locale.clone(),
+            collation.rules.clone(),
+        ],
+        None => Default::default(),
+    };
+    [
+        column.name.clone(),
+        typed.schema.clone(),
+        typed.name.clone(),
+        typed.typmod.to_string(),
+        provider,
+        deterministic,
+        collate,
+        ctype,
+        locale,
+        rules,
+    ]
+}
+
+/// The bytes the tag of `columns` digests: each column's [`fields`], each followed by a zero byte,
+/// in the columns' order.
 fn bytes<'a>(columns: impl IntoIterator<Item = &'a CatalogColumn>) -> Vec<u8> {
     let mut bytes = Vec::new();
     for column in columns {
-        for field in [
-            column.name.as_str(),
-            column.declared.as_str(),
-            column.collation.as_deref().unwrap_or_default(),
-        ] {
+        for field in fields(column) {
             bytes.extend_from_slice(field.as_bytes());
             bytes.push(0);
         }

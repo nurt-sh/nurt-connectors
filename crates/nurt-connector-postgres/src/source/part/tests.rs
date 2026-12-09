@@ -10,7 +10,7 @@ use super::{
 };
 use crate::source::catalog::ordering::Ordering;
 use crate::source::catalog::{CursorColumn, Table, TableKind};
-use crate::types::{CatalogColumn, Tree, reading};
+use crate::types::{CatalogColumn, Collation, Tree, Typed, reading};
 
 fn range(low: Option<&str>, high: Option<&str>) -> Range {
     Range {
@@ -38,6 +38,11 @@ fn table(key: Vec<usize>, cursor: Option<usize>) -> Table {
                 not_null: true,
                 domain: false,
                 collation: None,
+                typed: Typed {
+                    schema: "pg_catalog".to_owned(),
+                    name: "int4".to_owned(),
+                    typmod: -1,
+                },
             };
             let read = reading(&column, false);
             (column, read)
@@ -60,10 +65,10 @@ fn table(key: Vec<usize>, cursor: Option<usize>) -> Table {
 }
 
 /// The tag of the key `k`, an `integer`, of [`table`] keyed by its first column.
-const K: &str = "803699c6be8592b8";
+const K: &str = "0b951a851022f304";
 
 /// The tag of the cursor column `at`, an `integer`, of [`table`] read by its third column.
-const AT: &str = "cc1fc8b508a8dab2";
+const AT: &str = "6fc2ce9d34b2c0b2";
 
 /// The id of a range names its tag and its bounds, each escaped to printable ASCII but for `%`
 /// and `:`, an open end as nothing, and parses back to the range under that tag alone.
@@ -219,7 +224,7 @@ fn a_table_read_by_a_cursor_column_is_the_partition_of_its_cursor_alone() {
     quoted.columns[2].0.name = "a:b c".to_owned();
     assert_eq!(
         cursor(&quoted).unwrap().unwrap().as_str(),
-        "cursor:d1c06104b96b8f33:a%3Ab%20c"
+        "cursor:bb4fabe13f2ed1bb:a%3Ab%20c"
     );
     assert_eq!(cursor(&table(Vec::new(), None)).unwrap(), None);
     for table in [table(vec![0], Some(2)), table(Vec::new(), Some(2))] {
@@ -263,7 +268,16 @@ fn an_id_of_another_ordering_is_refused_naming_its_columns() {
     let keyed = table(vec![0, 1], None);
     let mut collated = table(Vec::new(), Some(1));
     collated.columns[1].0.declared = "text".to_owned();
-    collated.columns[1].0.collation = Some("pg_catalog.\"C\"".to_owned());
+    collated.columns[1].0.typed.name = "text".to_owned();
+    collated.columns[1].0.collation = Some(Collation {
+        name: "pg_catalog.\"C\"".to_owned(),
+        provider: "c".to_owned(),
+        deterministic: true,
+        collate: "C".to_owned(),
+        ctype: "C".to_owned(),
+        locale: String::new(),
+        rules: String::new(),
+    });
     let stale = "0123456789abcdef";
     for (table, other, said) in [
         (&keyed, format!("r:{stale}:1:"), "the columns of its key"),

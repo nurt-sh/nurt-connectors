@@ -3,6 +3,10 @@
 //! Each names the catalog's relations, functions and types in `pg_catalog`, as the destination's
 //! reads of its own catalog do, so no schema a session's `search_path` reaches stands in for one.
 
+use tokio_postgres::Row;
+
+use crate::types::Collation;
+
 /// Each schema of `$1`, in its order: its name, and whether the role may use it, null where it
 /// does not exist.
 ///
@@ -66,9 +70,18 @@ pub(super) const EXISTS: &str =
 /// elements and composites' attributes: whether an array lies below its top, whether any type in
 /// it has a function cast to `json` or `jsonb`, and whether an array whose output is not
 /// `array_out` lies below its top. Then whether the column holds no nulls, and where it stands
-/// in the primary key. Then whether the column's own type is a domain. Last, its collation, as
+/// in the primary key. Then whether the column's own type is a domain. Then its collation, as
 /// `attcollation` holds it, a domain's where the column names none of its own: its schema and its
 /// name, each quoted where an identifier needs it, or none for a type that takes no collation.
+/// Then the resolved type's schema and name, raw, and its typmod. Last, what the collation is:
+/// its provider, whether it is deterministic, and its locale's fields, `LC_COLLATE`, `LC_CTYPE`,
+/// the ICU or builtin locale and the ICU rules; for `default`, OID 100, its database's, from
+/// `pg_database`, which is deterministic; for none, nulls.
+///
+/// The locale's columns differ by major: `daticulocale` and `colliculocale` on 15 and 16 are
+/// `datlocale` and `colllocale` from 17, and the ICU rules come in 16. Each row is read as JSON,
+/// `to_jsonb`, so one statement reads whichever columns the server has, and a field it lacks is
+/// null.
 ///
 /// A column holds no nulls where the catalog marks it so and no not-null constraint of it is
 /// unvalidated: on Postgres 18 and later, a constraint added `NOT VALID` marks its column while
@@ -146,10 +159,41 @@ pub(super) const COLUMNS: &str = "\
         (SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(l.collname) \
             FROM pg_catalog.pg_collation l \
             JOIN pg_catalog.pg_namespace n ON n.oid = l.collnamespace \
-            WHERE l.oid = c.attcollation) \
+            WHERE l.oid = c.attcollation), \
+        tn.nspname::pg_catalog.text, t.typname::pg_catalog.text, b.typmod, \
+        coll.provider, coll.deterministic, coll.collate, coll.ctype, coll.locale, coll.rules \
     FROM attributes c \
     JOIN base b ON b.root = c.atttypid AND b.rootmod = c.atttypmod \
     JOIN pg_catalog.pg_type t ON t.oid = b.type \
+    JOIN pg_catalog.pg_namespace tn ON tn.oid = t.typnamespace \
     JOIN pg_catalog.pg_type o ON o.oid = c.atttypid \
     JOIN shape s ON s.root = c.atttypid \
+    LEFT JOIN LATERAL ( \
+        SELECT j ->> 'collprovider' AS provider, j ->> 'collisdeterministic' AS deterministic, \
+            j ->> 'collcollate' AS collate, j ->> 'collctype' AS ctype, \
+            COALESCE(j ->> 'colllocale', j ->> 'colliculocale') AS locale, \
+            j ->> 'collicurules' AS rules \
+        FROM pg_catalog.pg_collation l CROSS JOIN LATERAL pg_catalog.to_jsonb(l) AS j \
+        WHERE l.oid = c.attcollation AND l.oid <> 100 \
+        UNION ALL \
+        SELECT j ->> 'datlocprovider', 'true', j ->> 'datcollate', j ->> 'datctype', \
+            COALESCE(j ->> 'datlocale', j ->> 'daticulocale'), j ->> 'daticurules' \
+        FROM pg_catalog.pg_database d CROSS JOIN LATERAL pg_catalog.to_jsonb(d) AS j \
+        WHERE c.attcollation = 100 AND d.datname = pg_catalog.current_database() \
+    ) AS coll ON true \
     ORDER BY c.attrelid, c.attnum";
+
+/// The collation of the column `row` of [`COLUMNS`] holds, by name and by what it is;
+/// none for a type that takes no collation.
+pub(super) fn collation(row: &Row) -> Option<Collation> {
+    let field = |index: usize| row.get::<_, Option<String>>(index).unwrap_or_default();
+    Some(Collation {
+        name: row.get::<_, Option<String>>(11)?,
+        provider: row.get::<_, Option<String>>(15)?,
+        deterministic: field(16) == "true",
+        collate: field(17),
+        ctype: field(18),
+        locale: field(19),
+        rules: field(20),
+    })
+}

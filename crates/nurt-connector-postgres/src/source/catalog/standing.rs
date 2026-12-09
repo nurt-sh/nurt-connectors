@@ -101,7 +101,9 @@ pub(crate) async fn stands(
 /// key changed.
 ///
 /// A column's collation orders its values as its type does: a key's bound, or a cursor's value,
-/// written under one is no bound under another.
+/// written under one is no bound under another. It is compared by what it is, not by its name, as
+/// the tag of an ordering digests it: a collation renamed is the same, one made again with another
+/// locale is not.
 fn unchanged(table: &Table, now: &[Attribute]) -> Result<()> {
     let named = catalog::named(&table.schema, &table.name);
     for (held, _) in &table.columns {
@@ -130,7 +132,12 @@ fn unchanged(table: &Table, now: &[Attribute]) -> Result<()> {
                 &format!("its column {column} changed type"),
             ));
         }
-        if standing.collation != held.collation {
+        let alike = match (&standing.collation, &held.collation) {
+            (Some(standing), Some(held)) => standing.orders_as(held),
+            (None, None) => true,
+            _ => false,
+        };
+        if !alike {
             return Err(catalog::changed(
                 &named,
                 &format!(
@@ -159,7 +166,10 @@ fn unchanged(table: &Table, now: &[Attribute]) -> Result<()> {
 
 /// `column`'s collation as a refusal names it: its schema and name, or `none`.
 fn collated(column: &CatalogColumn) -> &str {
-    column.collation.as_deref().unwrap_or("none")
+    column
+        .collation
+        .as_ref()
+        .map_or("none", |collation| collation.name.as_str())
 }
 
 /// The refusal of `table`, which a read could no longer read whole, as `left_out` says.

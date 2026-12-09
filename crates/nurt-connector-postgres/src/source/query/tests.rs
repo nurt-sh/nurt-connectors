@@ -10,7 +10,7 @@ use crate::source::catalog::ordering::Ordering;
 use crate::source::catalog::{CursorColumn, Table, TableKind};
 use crate::source::cursor::Position;
 use crate::source::part::{Part, Range};
-use crate::types::{CatalogColumn, Tree, reading};
+use crate::types::{CatalogColumn, Tree, Typed, reading};
 
 /// A column `name` of `declared`, a base type, that holds no nulls where `not_null` says.
 fn column(name: &str, declared: &str, not_null: bool) -> CatalogColumn {
@@ -23,6 +23,7 @@ fn column(name: &str, declared: &str, not_null: bool) -> CatalogColumn {
         not_null,
         domain: false,
         collation: None,
+        typed: Typed::default(),
     }
 }
 

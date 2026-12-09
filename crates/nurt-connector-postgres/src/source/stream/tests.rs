@@ -6,7 +6,7 @@ use super::QueriedTable;
 use crate::source::PostgresSource;
 use crate::source::catalog::ordering::Ordering;
 use crate::source::catalog::{CursorColumn, Table, TableKind};
-use crate::types::{CatalogColumn, Tree, reading};
+use crate::types::{CatalogColumn, Tree, Typed, reading};
 
 /// A table `t` of `public` whose columns are each of `names`, `integer`s that hold no nulls.
 fn table(names: &[&str], key: Vec<usize>, cursor: Option<usize>) -> Table {
@@ -22,6 +22,7 @@ fn table(names: &[&str], key: Vec<usize>, cursor: Option<usize>) -> Table {
                 not_null: true,
                 domain: false,
                 collation: None,
+                typed: Typed::default(),
             };
             let read = reading(&column, false);
             (column, read)
