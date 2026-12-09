@@ -391,14 +391,13 @@ impl<'a> Pushing<'a> {
     /// naming the table and the column and no value: a read checkpoints only between values, so
     /// passing one over would leave every row after it to a read from before them.
     fn held_to(&self, position: &Position, limit: u64) -> Result<()> {
-        let actual = encoded(position);
-        if actual <= limit {
+        if fits(position, limit) {
             return Ok(());
         }
         let exceeded = LimitExceeded {
             name: "cursor bytes",
             limit,
-            actual,
+            actual: encoded(position),
         };
         let column = self.cursor.as_deref().unwrap_or_default();
         Err(ConnectorError::exceeds(exceeded)
