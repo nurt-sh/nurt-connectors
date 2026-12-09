@@ -3,9 +3,9 @@
 //!
 //! A read selects the text of the table's key first, then of its cursor column where it has one,
 //! each its type's own output, which its input function reads back; a read names a refused row by
-//! the key's, and drops both before it pushes. A read by the cursor column selects next whether
-//! each row is the last of its value, hidden too. A materialized view, which Postgres does not
-//! lock, is read with the relation each row comes from, hidden too. Then it selects each column
+//! the key's, and drops both before it pushes. A read by the cursor column selects next the rank of
+//! each row's value among the values it reads, hidden too. A materialized view, which Postgres does
+//! not lock, is read with the relation each row comes from, hidden too. Then it selects each column
 //! its stream does not exclude, as the type table reads it.
 //!
 //! A table read by its key is read in its key's order, and one read by its cursor column in that
@@ -74,8 +74,8 @@ pub(crate) struct Query {
     pub bounds: Option<String>,
     /// Each column the statement selects, in its order, as the decoder reads it.
     pub columns: Vec<Column>,
-    /// How many of the first columns are hidden, the key's and the cursor's text, whether a row is
-    /// the last of its cursor value, and the relation's oid, which a read drops before it pushes.
+    /// How many of the first columns are hidden, the key's and the cursor's text, the rank of a
+    /// row's cursor value, and the relation's oid, which a read drops before it pushes.
     pub hidden: usize,
     /// The column that holds the oid of the relation each row comes from, as a `bigint`: a
     /// materialized view's, which a read holds to the view the source found, since Postgres
@@ -101,9 +101,10 @@ pub(crate) struct Query {
 pub(crate) struct ByCursor {
     /// The column that holds each row's cursor value as its text.
     pub text: usize,
-    /// The column that holds whether each row is the last of its cursor value: whether the next
-    /// row's value differs from it by the type's own equality, or no row follows.
-    pub last: usize,
+    /// The column that holds the rank of each row's cursor value among the values the read reads,
+    /// `dense_rank`, which rows of one value by the type's own equality share, in whatever order
+    /// they come.
+    pub rank: usize,
 }
 
 /// A bound a read holds its rows to: of some of the key's columns, or of the cursor column, by
@@ -162,8 +163,8 @@ fn by_cursor<'a>(table: &'a Table, part: &Part) -> Option<&'a CursorColumn> {
     table.cursor.as_ref().filter(|_| *part == Part::Cursor)
 }
 
-/// The operator `symbol`, `=` or `>`, of the default btree ordering of `cursor`'s type, named with
-/// its schema, which the catalog gave `cursor`.
+/// The operator `symbol`, `>`, of the default btree ordering of `cursor`'s type, named with its
+/// schema, which the catalog gave `cursor`.
 fn compared(cursor: &CursorColumn, symbol: &str) -> String {
     format!("OPERATOR({}.{symbol})", connect::quoted(&cursor.schema))
 }
@@ -198,7 +199,7 @@ pub(crate) fn key_kept(table: &Table, excluded: &Exclusion) -> Result<()> {
 /// which keeps the key, as [`key_kept`] holds it, and with its bounds populated over `base`.
 ///
 /// A table read by its key is read in its key's order, and one read by its cursor column in that
-/// column's order and then its key's, each row with whether it is the last of its value. Each
+/// column's order and then its key's, each row with the rank of its value. Each
 /// bound is the row comparison of the columns it bounds with their values, which the `COPY` reads
 /// from the bounds once, each by its column's type.
 pub(crate) fn query(
@@ -210,7 +211,7 @@ pub(crate) fn query(
 ) -> Query {
     let cursor = by_cursor(table, part);
     let ordered = ordered_by(table, cursor);
-    let selection = selection(table, cursor, &ordered, excluded);
+    let selection = selection(table, cursor, excluded);
     // Rows of no column still count, as a keyless table with every column excluded has.
     let list = if selection.list.is_empty() {
         String::new()
@@ -278,15 +279,10 @@ struct Selection {
 }
 
 /// What a read of `table` selects, without the columns `excluded` names: the text of the key's
-/// columns and of the cursor's, then, where it reads by `cursor`, ordered by `ordered`, whether
-/// each row is the last of its value, by the `=` of the column's type in that order, then a
-/// materialized view's relation, each hidden, then each column `excluded` does not name.
-fn selection(
-    table: &Table,
-    cursor: Option<&CursorColumn>,
-    ordered: &[String],
-    excluded: &Exclusion,
-) -> Selection {
+/// columns and of the cursor's, then, where it reads by `cursor`, the rank of each row's value by
+/// the column's ordering, then a materialized view's relation, each hidden, then each column
+/// `excluded` does not name.
+fn selection(table: &Table, cursor: Option<&CursorColumn>, excluded: &Exclusion) -> Selection {
     let mut list = Vec::with_capacity(table.columns.len());
     let mut columns = Vec::with_capacity(table.columns.len());
     let texts = table.cursor.as_ref().map(|cursor| cursor.column);
@@ -297,17 +293,15 @@ fn selection(
         columns.push(as_text.column());
     }
     let by_cursor = cursor.map(|cursor| {
-        let marked = reading(&last(), false);
+        let ranked = reading(&rank(), false);
         list.push(format!(
-            "({column} {equal} pg_catalog.lead({column}) OVER (ORDER BY {ordered})) IS NOT TRUE",
-            column = qualified(table, cursor.column),
-            equal = compared(cursor, "="),
-            ordered = ordered.join(", "),
+            "pg_catalog.dense_rank() OVER (ORDER BY {})",
+            qualified(table, cursor.column)
         ));
-        columns.push(marked.column());
+        columns.push(ranked.column());
         ByCursor {
             text: table.key.len(),
-            last: columns.len() - 1,
+            rank: columns.len() - 1,
         }
     });
     let relation = (table.kind == TableKind::Materialized).then(|| {
@@ -341,7 +335,7 @@ fn selection(
 /// `ORDER BY` for an output of the `SELECT` first, and the read names its outputs after the
 /// columns they read, as `"k"::numeric::text` is named `k`, or after a function, `format` and
 /// `to_json`, so a bare column would order the rows by another output's values, or be ambiguous
-/// with one. The window that finds the last row of each cursor value orders by the same.
+/// with one. The window that ranks each cursor value names its column so too.
 fn ordered_by(table: &Table, cursor: Option<&CursorColumn>) -> Vec<String> {
     let columns: Vec<usize> = match cursor {
         Some(cursor) => [cursor.column]
@@ -507,12 +501,12 @@ fn relation() -> CatalogColumn {
     }
 }
 
-/// The hidden column of a read by a cursor column that says whether a row is the last of its
-/// value, as the catalog would state a column of it: a `boolean` that holds no nulls.
-fn last() -> CatalogColumn {
+/// The hidden column of a read by a cursor column that holds the rank of a row's value, as the
+/// catalog would state a column of it: a `bigint` that holds no nulls.
+fn rank() -> CatalogColumn {
     CatalogColumn {
-        name: "nurt_last".to_owned(),
-        declared: "boolean".to_owned(),
+        name: "nurt_rank".to_owned(),
+        declared: "bigint".to_owned(),
         typtype: b'b',
         array: false,
         tree: Tree::default(),

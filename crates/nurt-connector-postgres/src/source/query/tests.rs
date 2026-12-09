@@ -186,15 +186,13 @@ fn cursored() -> Table {
     table
 }
 
-/// The whether-last of a read of [`cursored`]: whether each row's value differs from the next's,
-/// by the operator `=` of its type, named with its schema, in the read's own order.
-const LAST: &str = "(\"public\".\"t\".\"c\" OPERATOR(\"ext\".=) \
-    pg_catalog.lead(\"public\".\"t\".\"c\") OVER (ORDER BY \"public\".\"t\".\"c\", \
-    \"public\".\"t\".\"b\", \"public\".\"t\".\"a\")) IS NOT TRUE";
+/// The rank of each row's value in a read of [`cursored`], by its column's ordering, which rows of
+/// one value share in whatever order they come.
+const RANK: &str = "pg_catalog.dense_rank() OVER (ORDER BY \"public\".\"t\".\"c\")";
 
 /// A read by a cursor column selects the key's columns, in the key's own order, the cursor's text
-/// and whether each row is the last of its value, each hidden, and reads in the cursor's order and
-/// then the key's, each column named with its relation; from its start, it reads no bound.
+/// and the rank of each row's value, each hidden, and reads in the cursor's order and then the
+/// key's, each column named with its relation; from its start, it reads no bound.
 #[test]
 fn a_read_by_a_cursor_reads_in_its_order_and_marks_the_last_row_of_each_value() {
     let query = query(
@@ -207,7 +205,7 @@ fn a_read_by_a_cursor_reads_in_its_order_and_marks_the_last_row_of_each_value() 
     assert_eq!(
         query.sql,
         format!(
-            "COPY (SELECT {}, \"a\", {}, {LAST}, \"a\", \"b\", {} FROM ONLY \"public\".\"t\" \
+            "COPY (SELECT {}, \"a\", {}, {RANK}, \"a\", \"b\", {} FROM ONLY \"public\".\"t\" \
              ORDER BY \"public\".\"t\".\"c\", \"public\".\"t\".\"b\", \"public\".\"t\".\"a\") \
              TO STDOUT (FORMAT binary)",
             text_of("b"),
@@ -216,8 +214,8 @@ fn a_read_by_a_cursor_reads_in_its_order_and_marks_the_last_row_of_each_value() 
         )
     );
     assert_eq!((query.hidden, query.key.as_slice()), (4, [0, 1].as_slice()));
-    assert_eq!(query.by_cursor, Some(ByCursor { text: 2, last: 3 }));
-    assert_eq!(query.columns[3].field.data_type(), &DataType::Boolean);
+    assert_eq!(query.by_cursor, Some(ByCursor { text: 2, rank: 3 }));
+    assert_eq!(query.columns[3].field.data_type(), &DataType::Int64);
     assert_eq!((query.bounds, query.check), (None, None));
 }
 
@@ -245,7 +243,7 @@ fn a_read_past_a_cursor_value_reads_the_values_after_it_by_its_type() {
         "{}",
         past.sql
     );
-    assert!(past.sql.contains(LAST), "{}", past.sql);
+    assert!(past.sql.contains(RANK), "{}", past.sql);
     assert!(!past.sql.contains("A\"b"), "{}", past.sql);
     assert_eq!(
         past.bounds.as_deref(),
@@ -285,10 +283,9 @@ fn a_keyless_table_is_read_by_its_cursor_alone_and_based_on_its_first_row_by_it(
     assert!(
         query.sql.starts_with(&format!(
             "COPY (WITH \"nurt_bounds\" AS MATERIALIZED (SELECT {} FROM ONLY \"public\".\"log\" AS \
-             \"nurt_row\" ORDER BY \"nurt_row\".\"format\" LIMIT 1) SELECT {}, (\"public\".\"log\".\
-             \"format\" OPERATOR(\"pg_catalog\".=) pg_catalog.lead(\"public\".\"log\".\"format\") \
-             OVER (ORDER BY \"public\".\"log\".\"format\")) IS NOT TRUE, \"format\", \"note\" \
-             FROM ONLY \"public\".\"log\" WHERE (\"public\".\"log\".\"format\") \
+             \"nurt_row\" ORDER BY \"nurt_row\".\"format\" LIMIT 1) SELECT {}, \
+             pg_catalog.dense_rank() OVER (ORDER BY \"public\".\"log\".\"format\"), \"format\", \
+             \"note\" FROM ONLY \"public\".\"log\" WHERE (\"public\".\"log\".\"format\") \
              OPERATOR(\"pg_catalog\".>) (SELECT (\"nurt_bounds\".\"from\").\"format\" FROM \
              \"nurt_bounds\") ORDER BY \"public\".\"log\".\"format\") TO STDOUT (FORMAT binary)",
             populated(&["from"], "\"nurt_row\".*"),
@@ -298,7 +295,7 @@ fn a_keyless_table_is_read_by_its_cursor_alone_and_based_on_its_first_row_by_it(
         query.sql
     );
     assert_eq!((query.hidden, query.key.as_slice()), (2, [].as_slice()));
-    assert_eq!(query.by_cursor, Some(ByCursor { text: 0, last: 1 }));
+    assert_eq!(query.by_cursor, Some(ByCursor { text: 0, rank: 1 }));
 }
 
 /// A read by a cursor column the catalog says may hold nulls asks first whether it holds one
@@ -350,7 +347,7 @@ fn an_excluded_cursor_column_is_read_by_and_not_pushed() {
         &Exclusion::new(["c"]),
         Base::Null,
     );
-    assert!(query.sql.contains(LAST), "{}", query.sql);
+    assert!(query.sql.contains(RANK), "{}", query.sql);
     assert!(
         query
             .sql

@@ -9,6 +9,7 @@ use connectors_testkit::{Database, Postgres};
 use futures_util::StreamExt as _;
 use nurt_connector::Exclusion;
 use nurt_connector::arrow_array::cast::AsArray as _;
+use nurt_connector::arrow_array::types::Int64Type;
 use nurt_connector::arrow_array::{Array as _, RecordBatch};
 use nurt_connector::limits::MAX_CATALOG_STREAMS;
 use serde_json::{Value, json};
@@ -23,7 +24,7 @@ use crate::source::ranges::tests::server::{session, texted};
 use crate::types::{BatchLimits, Decoder};
 
 /// A row a read by a cursor column read: the text of its `n`, its cursor value's text, and
-/// whether the read marked it the last of its value.
+/// whether it is the last of its value, as the rank of the row after it, or no row, says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Row {
     n: String,
@@ -59,21 +60,25 @@ async fn rows(client: &mut Client, (table, base): (&Table, Base), from: &Positio
     let n = (query.hidden..names.len())
         .find(|&index| names[index] == "n")
         .expect("a column n");
-    let mut rows = Vec::new();
+    let mut read: Vec<(String, String, i64)> = Vec::new();
     for batch in &copied(client, query).await {
-        let lasts = batch.column(by.last).as_boolean();
-        assert_eq!(lasts.null_count(), 0, "every row marked");
+        let ranks = batch.column(by.rank).as_primitive::<Int64Type>();
+        assert_eq!(ranks.null_count(), 0, "every row ranked");
         for row in 0..batch.num_rows() {
-            rows.push(Row {
-                n: batch.column(n).as_string::<i32>().value(row).to_owned(),
-                value: batch
-                    .column(by.text)
-                    .as_string::<i32>()
-                    .value(row)
-                    .to_owned(),
-                last: lasts.value(row),
-            });
+            let n = batch.column(n).as_string::<i32>().value(row).to_owned();
+            let value = batch.column(by.text).as_string::<i32>().value(row);
+            read.push((n, value.to_owned(), ranks.value(row)));
         }
+    }
+    // A row is the last of its value where the next row's rank differs, or no row follows.
+    let mut rows = Vec::with_capacity(read.len());
+    for (place, (n, value, rank)) in read.iter().enumerate() {
+        let last = read.get(place + 1).is_none_or(|(_, _, next)| next != rank);
+        rows.push(Row {
+            n: n.clone(),
+            value: value.clone(),
+            last,
+        });
     }
     rows
 }
@@ -198,10 +203,10 @@ const EXTENDED: [&str; 2] = ["c_citext", "c_folded"];
 /// key's, and marks the last row of each value, by the type's own equality.
 ///
 /// `numeric`'s `1.0` and `1.00`, `citext`'s `A` and `a`, a nondeterministic collation's `a9` and
-/// `A9`, one instant in two zones, and equal dates, labels and domains' values, are each one
-/// value. A read past any row's value reads exactly the rows after its value's last row, never one of its own value, over a
-/// row of the table, and over a null where no column refuses one; and the check it runs first
-/// reads the value as its type does.
+/// `A9`, one instant in two zones, and equal dates, labels and domains' values, are each one value.
+/// A read past any row's value reads exactly the rows after its value's last row, never one of its
+/// own value, over a row of the table, and over a null where no column refuses one; and the check
+/// it runs first reads the value as its type does.
 ///
 /// A cursor of an extension's type is compared by its operators, of its schema, and so is a
 /// domain over it; a table with no key is read by its cursor alone, its bounds over its first row

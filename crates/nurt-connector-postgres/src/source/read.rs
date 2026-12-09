@@ -165,7 +165,7 @@ pub(crate) async fn read(
     if let Some(last) = last {
         pushing.taken(out, last).await?;
     }
-    pushing.finished()
+    pushing.ended(out).await
 }
 
 /// Whether a read read no row: it decoded no batch before its last, as `read_any` says, and holds
@@ -371,7 +371,14 @@ impl<'a> Pushing<'a> {
             Some(boundaries) => boundaries.take(batch),
             None => return self.push(out, batch).await,
         };
-        let Taken { pushed, reached } = taken.map_err(|error| error.context(self.subject))?;
+        let taken = taken.map_err(|error| error.context(self.subject))?;
+        self.pushed(out, taken).await
+    }
+
+    /// Pushes `taken`'s batches, then checkpoints where it says the read stands after them, a
+    /// value too long for a cursor refused before they go.
+    async fn pushed(&mut self, out: &mut Emitter<Position>, taken: Taken) -> Result<()> {
+        let Taken { pushed, reached } = taken;
         if let Some(position) = &reached {
             self.held_to(position, out.limits().cursor_bytes)?;
         }
@@ -405,15 +412,16 @@ impl<'a> Pushing<'a> {
             .context(self.subject))
     }
 
-    /// Refuses as `Internal` the end of a read by a cursor column that holds rows still, as
-    /// [`Boundaries::finished`] does.
-    fn finished(&self) -> Result<()> {
-        match &self.boundaries {
-            Some(boundaries) => boundaries
-                .finished()
-                .map_err(|error| error.context(self.subject)),
-            None => Ok(()),
-        }
+    /// Pushes what a read by a cursor column holds as the read ends, the rows of its last run,
+    /// and checkpoints at their value, as [`Boundaries::end`] says, a value too long for a cursor
+    /// refused before they go; nothing for any other read.
+    async fn ended(&mut self, out: &mut Emitter<Position>) -> Result<()> {
+        let taken = match self.boundaries.as_mut() {
+            Some(boundaries) => boundaries.end(),
+            None => return Ok(()),
+        };
+        let taken = taken.map_err(|error| error.context(self.subject))?;
+        self.pushed(out, taken).await
     }
 
     /// What a push of a chunk to the decoder came to, its error named.

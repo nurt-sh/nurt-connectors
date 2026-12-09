@@ -438,7 +438,7 @@ async fn a_table_of_the_statement_s_own_names_is_read_by_its_cursor() {
     given(
         &database,
         "CREATE TABLE nurt_bounds (nurt_row integer, low text, \"from\" text, \"row\" text, \
-             texts text, nurt_last text, lead text, format bigint NOT NULL, \
+             texts text, nurt_rank text, dense_rank text, format bigint NOT NULL, \
              to_json bigint PRIMARY KEY, n bigint NOT NULL); \
          INSERT INTO nurt_bounds (format, to_json, n) VALUES (10, 1, 3), (5, 2, 1), (10, 3, 4), \
              (20, 4, 6), (5, 9, 2), (10, 10, 5)",
@@ -453,7 +453,7 @@ async fn a_table_of_the_statement_s_own_names_is_read_by_its_cursor() {
         .iter()
         .map(|(_, value)| value.as_str())
         .collect();
-    assert_eq!(values, ["5", "20"]);
+    assert_eq!(values, ["5", "10", "20"]);
     for (value, tail) in full.tails() {
         let resumed = Polled::of(read(&*source, polled("nurt_bounds", Some(&value))).await);
         assert_eq!(resumed.numbers(), tail, "past {value}");
