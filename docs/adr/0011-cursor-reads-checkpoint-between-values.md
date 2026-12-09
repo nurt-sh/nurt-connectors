@@ -28,51 +28,72 @@ And four of Postgres's:
   extension is in, is `text`'s `>` through `citext`'s implicit cast to `text`, which tells `A`
   from `a`, while `ORDER BY c` orders by `citext`'s own default btree ordering, which does not:
   probed on 18, `EXPLAIN` shows `((ct.c)::text > 'a'::text)`, and `c IS DISTINCT FROM lead(c)`
-  marks `A` and `a` apart;
+  marks `A` and `a` apart. A window's peers, and a sort, are judged by the type's own default
+  btree ordering, whatever the `search_path`;
 - `COPY` takes no parameters ([ADR 0010](0010-key-ranges-carry-their-bounds.md));
 - `c > v` never holds of a null `c`.
 
 ## Decision
 
-**A table with a cursor column is one partition, `cursor`,** keyed or not, which every plan of it
-names, from empty state and from state, and which is never split by ranges: a resumed read starts
-past one value, and the ranges of a key are no order of the cursor's. A state that names another
-partition, as `whole` or a range a run before the configuration named the cursor left, is
-`partition_invalid` before anything is read: the engine plans the next read from that state, and
-reading the table from its start beside it could land rows twice. Resetting the stream starts it
-over. The stream offers `full` and `incremental`, and both read the same way: a read from no
-cursor reads the table from its start.
+**A table with a cursor column is one partition, `cursor:<column>`,** keyed or not, which names
+the column, escaped as a range's bound is, and which every plan of it names, from empty state and
+from state, and which is never split by ranges: a resumed read starts past one value, and the
+ranges of a key are no order of the cursor's. A state that names another partition, as `whole` or
+a range a run before the configuration named the cursor left, or the partition of another cursor
+column, whose last value would be read as one of the new column's, is `partition_invalid` before
+anything is read, naming the partition the table is read in: the engine plans the next read from
+that state, and reading the table from its start beside it, or past a value of another column,
+could land rows twice or pass them over. Resetting the stream starts it over. The stream offers
+`full` and `incremental`, and both read the same way: a read from no cursor reads the table from
+its start.
 
 **It is read in the cursor's order and then the key's,** `ORDER BY "s"."t"."c", "s"."t"."k"`, each
 column named with its relation, as ADR 0010's reads name a key's: a bare name in an `ORDER BY` is
 taken for an output of the `SELECT` first.
 
 **It checkpoints only between values, by the type's own equality.** The read selects, hidden,
-whether each row is the last of its value,
+the rank of each row's value among the values it reads,
 
 ```sql
-("s"."t"."c" OPERATOR("x".=) pg_catalog.lead("s"."t"."c")
-    OVER (ORDER BY "s"."t"."c", "s"."t"."k")) IS NOT TRUE
+pg_catalog.dense_rank() OVER (ORDER BY "s"."t"."c")
 ```
 
-true where the next row's value differs from the row's, or no row follows. Of each batch it
-decodes, the read pushes the rows up to the last row so marked, then checkpoints at that row's
-value; it holds the rows after it, and pushes them before the next batch's. A batch that holds no
-marked row has the rows held before it pushed, with no checkpoint after them, and is held in turn:
-rows are held a batch at most, and a run of equal values longer than a batch is pushed in pieces,
-checkpointed once it ends. The last row a read reads is marked, so a read that reads a row ends at
-a checkpoint at the last value it read, and the partition stays there for the next read. A read
-past the last value reads nothing and sends nothing, and the engine keeps the partition where it
-was. A full read of the stream ends at a checkpoint too, as a stream read both ways must.
+which rows of one value share, by the ordering's own equality, in whatever order they come: the
+mark is a function of the value alone, so no order of the rows of a run, as a sort above the
+window could give them, moves a checkpoint into a run, and it names no operator. A run ends where
+the next row's rank differs from the row's, or the read ends. Of each batch it decodes, the read
+pushes the rows up to the last row the next row shows ends its run, then checkpoints at that row's
+value; it holds the rows after it, whose run the next batch, or the read's end, shows ended, and
+pushes them before the next batch's. A batch in which no run ends has the rows held before it
+pushed, with no checkpoint after them where its first rank is theirs, and is held in turn: rows are
+held a batch at most, and a run of equal values longer than a batch is pushed in pieces,
+checkpointed once it ends. The read's end ends the run of the rows it holds, which it pushes with
+a checkpoint at their value after them, so a read that reads a row ends at a checkpoint at the last
+value it read, and the partition stays there for the next read. A read past the last value reads
+nothing and sends nothing, and the engine keeps the partition where it was. A full read of the
+stream ends at a checkpoint too, as a stream read both ways must.
 
-**Its operators are named with their schema.** The read compares and marks values by the `=` and
-`>` of the default btree ordering of the column's type, resolved through its domains, which also
-orders them, each named `OPERATOR("x".>)` with the schema discovery reads from the catalog as the
-source connects. A type that holds no ordering of its own, as an enum, an array, a composite, a
-range and `varchar`, which Postgres orders by an operator class of another type, takes
-`pg_catalog`'s. A type whose ordering compares by operators not named `=` and `>`, or of two
-schemas, is refused as the source connects, `cursor_unordered`: the source never splices an
-operator's name it did not write.
+Probed on 15 and 19, a keyed table's `ORDER BY c, k` beside the window's `ORDER BY c` sorts by `c`
+for the window and then sorts each run of equal values by `k`, an incremental sort above it; with
+an index on `(c, k)`, 19 reads it in order with no sort, and 15 keeps the incremental sort. The
+rank holds whatever order the runs' rows come in.
+
+**Its operators are the ordering's, by strategy, named with their schema.** Discovery reads, for
+the column's type resolved through its domains, the default btree operator class Postgres takes for
+it: the type's own, or, where it holds none, as an enum, an array, a composite, a range and
+`varchar` do not, the class of the polymorphic type it is a kind of, or of a type it is
+binary-coercible to, the preferred one first. Of that class's family it reads the operators of
+strategies 1 (`<`), 3 (`=`), 4 (`>=`) and 5 (`>`), each one's schema and name from `pg_operator`,
+never "the operator named `>` in the schema the class is in". A read past a value compares by the
+strategy 5 operator, `OPERATOR("x".>)`. A cursor whose type takes no class whose operators a
+statement can name, as one of no default btree ordering, is refused as the source connects,
+`cursor_unordered`.
+
+**What a statement splices, and what it never does.** A read's statements hold the catalog's
+identifiers, each quoted: the schema, the table and the columns, and an operator's schema. They
+hold an operator's name as the catalog holds it, in `OPERATOR("x".>)`, where no quoting is: one
+that holds a character an operator's name may not, or more than 63 bytes, is no operator a read
+names. They never hold a value, a type's name or text a host chose.
 
 **A resumed read binds its value as ADR 0010's reads bind a key:** the value's text is set as the
 transaction's `nurt.bounds`, and the `COPY` reads it back through the table's row type,
@@ -105,8 +126,10 @@ and before its `COPY`, `EXISTS (SELECT 1 FROM s.t WHERE s.t.c IS NULL)`: over th
 past the value it resumes from alone, since a null is past no value, and its row would be passed
 over by every read. One that holds a null is refused, `Data` coded `cursor_null`, naming the table
 and the column, with the ways out: make the column `NOT NULL`, fill its nulls, or name another
-cursor column. A column declared to hold none is not asked: the read's check of the table refuses
-one made nullable since, as `check` does.
+cursor column. Whether a read asks is decided from the column as the read's check finds it under
+the lock, in its own snapshot, as the base of its bounds is: a column that holds no nulls there,
+as its catalog says and with no unvalidated constraint, is not asked, and one made nullable since
+the source connected is refused by that check, as `check` refuses it, before any row.
 
 **Each read is read as a whole table is read** (ADR 0010): one `REPEATABLE READ` transaction that
 locks the table and refuses it where `check` would, before any row, with the session's timeouts
@@ -122,9 +145,13 @@ lifted for it.
   reads all of it again, and the read holds up to a batch of its rows meanwhile.
 - The stream's state holds the last value read, and so do the engine's events and reports and the
   logs that name the cursor: a table whose cursor values are secret shows the last of them.
-- A cursor column of an extension's type whose extension moves to another schema after the source
-  connected fails each read, as its operators are no longer where the source found them, until the
-  source connects again.
+- An operator of a cursor's ordering moved to another schema after the source connected, alone or
+  with its extension, refuses each read past a value as `stream_changed`, before any row, until
+  the source connects again: the server finds no operator where the read names it, or the read's
+  check finds the column's type moved with its extension. No lock of the table holds the move off:
+  probed on 15 and 19, `ALTER EXTENSION citext SET SCHEMA` ends at once while a transaction holds
+  the table's `ACCESS SHARE` lock, whose next statement naming `OPERATOR(public.>)` is refused,
+  `operator does not exist`.
 - The cursor's text counts toward a batch's bytes, which hold it, and not toward a row's, which the
   engine takes without it.
 - A table whose cursor column has no index is scanned and sorted whole by every read, and one
