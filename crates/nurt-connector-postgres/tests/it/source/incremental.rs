@@ -516,12 +516,14 @@ async fn an_excluded_cursor_column_is_read_by_and_left_out() {
     assert_eq!(full.checkpoints.len(), 3);
 }
 
-/// A cursor value whose cursor is too long for the cursors whoever takes the read takes is
-/// refused, `limit_exceeded`, naming the table and the column and no value, before the rows it
-/// would checkpoint after are pushed: a read by a cursor column checkpoints only between values,
-/// so one passed over would leave the rest to a read from before them.
+/// A cursor value whose cursor is too long for the cursors whoever takes the read takes has its
+/// checkpoint passed over where a later value's follows, as a key's is: the later checkpoint
+/// stands for the rows before it. The read's last value must fit, since a read by a cursor column
+/// ends at a checkpoint or leaves its partition done; one too long is refused, `limit_exceeded`,
+/// naming the table and the column and no value, before the rows it would checkpoint after are
+/// pushed.
 #[tokio::test]
-async fn a_cursor_value_too_long_is_refused_naming_its_column() {
+async fn a_cursor_value_too_long_is_passed_over_but_at_the_read_s_end() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
@@ -529,24 +531,36 @@ async fn a_cursor_value_too_long_is_refused_naming_its_column() {
     given(
         &database,
         "CREATE TABLE notes (n bigint PRIMARY KEY, c text NOT NULL); \
-         INSERT INTO notes VALUES (1, 'a'), (2, 'b'), (3, 'c' || repeat('x', 5120)), (4, 'd')",
-        &["notes"],
+         INSERT INTO notes VALUES (1, 'a'), (2, 'b'), (3, 'c' || repeat('x', 5120)), (4, 'd'); \
+         CREATE TABLE ends (n bigint PRIMARY KEY, c text NOT NULL); \
+         INSERT INTO ends VALUES (1, 'a'), (2, 'b'), (3, 'c' || repeat('x', 5120))",
+        &["notes", "ends"],
     )
     .await;
-    let source = connected(&database, cursors(1, &[("notes", "c")])).await;
+    let source = connected(&database, cursors(1, &[("notes", "c"), ("ends", "c")])).await;
     let lowered = Limits {
         cursor_bytes: 4 << 10,
         ..Limits::default()
     };
     let events = NonZeroUsize::new(16).expect("sixteen is not zero");
     let (sink, feed) = admitted_partition_channel(events, Arc::new(Lowered(lowered)));
-    let read_out = drained(&*source, polled(&*source, "notes", None).await, sink, feed).await;
-    let error = read_out.ended.as_ref().expect_err("a value too long");
+    let passed =
+        Polled::of(drained(&*source, polled(&*source, "notes", None).await, sink, feed).await);
+    assert_eq!(passed.numbers(), [1, 2, 3, 4]);
+    let values: Vec<&str> = passed
+        .checkpoints
+        .iter()
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(values, ["a", "b", "d"], "c's checkpoint passed over");
+    let (sink, feed) = admitted_partition_channel(events, Arc::new(Lowered(lowered)));
+    let read_out = drained(&*source, polled(&*source, "ends", None).await, sink, feed).await;
+    let error = read_out.ended.as_ref().expect_err("a last value too long");
     assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
     assert_eq!(error.code(), Some(LIMIT_EXCEEDED), "{error}");
     let limit = error.limit().expect("the limit");
     assert_eq!((limit.name, limit.limit), ("cursor bytes", 4 << 10));
-    named_once(error, "public", "notes");
+    named_once(error, "public", "ends");
     let message = error.to_string();
     assert!(message.contains("the cursor column \"c\""), "{message}");
     assert!(!message.contains("xxxx"), "{message}");

@@ -481,23 +481,40 @@ impl<'a> Pushing<'a> {
     }
 
     /// Pushes what of `batch` the read pushes, and checkpoints where it stands after: for a read
-    /// by a cursor column, as its [`Boundaries`] say, a value too long for a cursor refused before
-    /// the rows go; for any other read, `batch` whole, as [`push`](Self::push) pushes it.
+    /// by a cursor column, as its [`Boundaries`] say, a value too long for a cursor passed over;
+    /// for any other read, `batch` whole, as [`push`](Self::push) pushes it.
     async fn taken(&mut self, out: &mut Emitter<Position>, batch: RecordBatch) -> Result<()> {
         let taken = match self.boundaries.as_mut() {
             Some(boundaries) => boundaries.take(batch),
             None => return self.push(out, batch).await,
         };
         let taken = taken.map_err(|error| error.context(self.subject))?;
-        self.pushed(out, taken).await
+        self.pushed(out, taken, false).await
     }
 
-    /// Pushes `taken`'s batches, then checkpoints where it says the read stands after them, a
-    /// value too long for a cursor refused before they go.
-    async fn pushed(&mut self, out: &mut Emitter<Position>, taken: Taken) -> Result<()> {
-        let Taken { pushed, reached } = taken;
+    /// Pushes `taken`'s batches, then checkpoints where it says the read stands after them.
+    ///
+    /// A value too long for a cursor has its checkpoint passed over, as a key's is, where the
+    /// read goes on, since the checkpoint of a later run stands for the rows before it; at the
+    /// read's end, `last`, which no checkpoint follows, it is refused before the rows go, as
+    /// [`held_to`](Self::held_to) says.
+    async fn pushed(
+        &mut self,
+        out: &mut Emitter<Position>,
+        taken: Taken,
+        last: bool,
+    ) -> Result<()> {
+        let Taken {
+            pushed,
+            mut reached,
+        } = taken;
+        let limit = out.limits().cursor_bytes;
         if let Some(position) = &reached {
-            self.held_to(position, out.limits().cursor_bytes)?;
+            if last {
+                self.held_to(position, limit)?;
+            } else if !fits(position, limit) {
+                reached = None;
+            }
         }
         for batch in pushed {
             self.push(out, batch).await?;
@@ -510,10 +527,10 @@ impl<'a> Pushing<'a> {
         Ok(())
     }
 
-    /// Refuses `position`, a cursor value a read by a cursor column would checkpoint at, where its
+    /// Refuses `position`, the cursor value a read by a cursor column would end at, where its
     /// cursor passes `limit` bytes, as the SDK encodes it, as `Data` coded `limit_exceeded`,
-    /// naming the table and the column and no value: a read checkpoints only between values, so
-    /// passing one over would leave every row after it to a read from before them.
+    /// naming the table and the column and no value: a read by a cursor column must end at a
+    /// checkpoint, or the engine records its partition done, and no read reads it again.
     fn held_to(&self, position: &Position, limit: u64) -> Result<()> {
         if fits(position, limit) {
             return Ok(());
@@ -538,7 +555,7 @@ impl<'a> Pushing<'a> {
             None => return Ok(()),
         };
         let taken = taken.map_err(|error| error.context(self.subject))?;
-        self.pushed(out, taken).await
+        self.pushed(out, taken, true).await
     }
 
     /// What a push of a chunk to the decoder came to, its error named.
