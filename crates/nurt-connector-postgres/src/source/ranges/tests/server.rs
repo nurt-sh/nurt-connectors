@@ -67,7 +67,7 @@ async fn keys(
     part: &Part,
     from: &Position,
 ) -> Vec<Vec<String>> {
-    let query = query(table, part, from, &Exclusion::default(), base).expect("a query");
+    let query = query(table, part, from, &Exclusion::default(), base);
     let tx = client
         .build_transaction()
         .isolation_level(IsolationLevel::RepeatableRead)
@@ -471,7 +471,7 @@ async fn explained(client: &mut Client, table: &Table, base: Base) -> String {
         high: Some("50000".to_owned()),
     });
     let resumed = Position::Key(vec!["2000".to_owned(), "x1".to_owned()]);
-    let query = query(table, &ranged, &resumed, &Exclusion::default(), base).expect("a query");
+    let query = query(table, &ranged, &resumed, &Exclusion::default(), base);
     let select = query
         .sql
         .strip_prefix("COPY (")

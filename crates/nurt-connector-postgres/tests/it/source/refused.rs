@@ -399,6 +399,35 @@ async fn an_excluded_key_column_is_refused_before_any_push() {
     assert!(error.to_string().contains("column \"k\""), "{error}");
 }
 
+/// An excluded column of the key is refused before the read takes a connection, its lock or the
+/// catalog: a change that holds the table's lock delays nothing, and no retry is asked for, as a
+/// lock not had in time would ask.
+#[tokio::test]
+async fn an_excluded_key_column_is_refused_before_the_read_waits_for_anything() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = reader(postgres).await;
+    let source = connected(&database, json!({"timeouts": {"lock": "200ms"}})).await;
+    let holder = database.admin().await;
+    holder
+        .batch_execute("BEGIN; LOCK TABLE public.kept IN ACCESS EXCLUSIVE MODE")
+        .await
+        .expect("a lock held");
+    let (sink, feed) = partition_channel(NonZeroUsize::new(16).expect("sixteen is not zero"));
+    let sink = sink.excluding(Exclusion::new(["k"]));
+    let error = drained(&*source, whole("public", "kept"), sink, feed)
+        .await
+        .refused();
+    assert_eq!(error.kind(), ConnectorErrorKind::Internal, "{error}");
+    named_once(&error, "public", "kept");
+    assert!(error.to_string().contains("column \"k\""), "{error}");
+    holder
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("the lock let go");
+}
+
 /// A lock a read waits for past the session's lock timeout, as one a change of the table holds,
 /// is refused as a retry mends it, `lock_timeout`, naming the table: the catalog, read as `check`
 /// reads it, finds nothing the matter with the table.

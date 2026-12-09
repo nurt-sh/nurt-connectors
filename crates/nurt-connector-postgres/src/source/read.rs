@@ -86,8 +86,8 @@ const UNTIMED: &str = "SET LOCAL statement_timeout TO 0; \
 /// A table read by its key is checkpointed after each batch but the last, at the key of its last
 /// row, where that key's cursor fits the limit of whoever takes it; a table read otherwise, never.
 ///
-/// A cursor no read of `part` sends is refused before anything else, and a key its columns' types
-/// do not read, or outside its range, before any row. A table that no longer stands as the source
+/// A cursor no read of `part` sends, and an exclusion of a column of the key, are refused before
+/// anything else, and a key its columns' types do not read, or outside its range, before any row. A table that no longer stands as the source
 /// found it, or that the role may no longer read whole, is refused before any row, as `check`
 /// refuses it. Every error names the table once, its kind, code and limit kept, a batch the SDK
 /// refuses among them: the refusals of the cursor and of `check` in their own words, and every
@@ -100,6 +100,7 @@ pub(crate) async fn read(
     out: &mut Emitter<Position>,
 ) -> Result<()> {
     from.starts(table, part)?;
+    query::key_kept(table, out.excluded())?;
     let subject = format!("table {}", catalog::named(&table.schema, &table.name));
     let mut pooled = stoppable(out, source.readers.get())
         .await
@@ -107,7 +108,7 @@ pub(crate) async fn read(
     let ticket = pooled.ticket();
     let snapshot::Taken { tx, base } =
         stoppable(out, snapshot::taken(&mut pooled, table, &subject)).await?;
-    let query = query::query(table, part, from, out.excluded(), base)?;
+    let query = query::query(table, part, from, out.excluded(), base);
     let mut pushing = Pushing {
         visible: (query.hidden..query.columns.len()).collect(),
         relation: query.relation.map(|index| (index, i64::from(table.oid))),

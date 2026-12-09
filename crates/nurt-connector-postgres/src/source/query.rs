@@ -120,21 +120,10 @@ fn bounds<'a>(table: &Table, part: &'a Part, from: &'a Position) -> Vec<Bound<'a
     bounds
 }
 
-/// The `COPY` that reads `part` of `table` from `from`, without the columns `excluded` names, its
-/// bounds populated over `base`;
-/// refused as `Internal`, naming the column, where `excluded` names a column of the key, which the
-/// engine never excludes: an exclusion comes from a host, which may be another's over the wire.
-///
-/// A table read by its key is read in its key's order. Each bound is the row comparison of the
-/// key's columns it bounds with their values, which the `COPY` reads from the bounds once, each by
-/// its column's type.
-pub(crate) fn query(
-    table: &Table,
-    part: &Part,
-    from: &Position,
-    excluded: &Exclusion,
-    base: Base,
-) -> Result<Query> {
+/// Refuses `excluded` as `Internal`, naming the column, where it names a column of `table`'s key,
+/// which the engine never excludes: an exclusion comes from a host, which may be another's over
+/// the wire.
+pub(crate) fn key_kept(table: &Table, excluded: &Exclusion) -> Result<()> {
     for &index in &table.key {
         let column = &table.columns[index].0.name;
         if excluded.contains(column) {
@@ -145,6 +134,22 @@ pub(crate) fn query(
             )));
         }
     }
+    Ok(())
+}
+
+/// The `COPY` that reads `part` of `table` from `from`, without the columns `excluded` names, its
+/// bounds populated over `base`; `excluded` keeps the key, as [`key_kept`] holds it.
+///
+/// A table read by its key is read in its key's order. Each bound is the row comparison of the
+/// key's columns it bounds with their values, which the `COPY` reads from the bounds once, each by
+/// its column's type.
+pub(crate) fn query(
+    table: &Table,
+    part: &Part,
+    from: &Position,
+    excluded: &Exclusion,
+    base: Base,
+) -> Query {
     let mut list = Vec::with_capacity(table.columns.len());
     let mut columns = Vec::with_capacity(table.columns.len());
     for index in table.key.iter().copied().chain(table.cursor) {
@@ -185,7 +190,7 @@ pub(crate) fn query(
         bounded(table, &bounds, &from_table, base)
     };
     let order = order(table);
-    Ok(Query {
+    Query {
         sql: format!(
             "COPY ({with}SELECT{list} FROM {from_table}{filter}{order}) TO STDOUT (FORMAT binary)"
         ),
@@ -194,7 +199,7 @@ pub(crate) fn query(
         hidden,
         relation,
         key: (0..table.key.len()).collect(),
-    })
+    }
 }
 
 /// The order a read of `table` reads its rows in, as a statement's clause: its key's, where it
