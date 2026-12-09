@@ -5,7 +5,7 @@ use std::sync::Arc;
 use nurt_connector::{DecimalType, Field, LogicalType, TimeUnit};
 
 use crate::types::{
-    CatalogColumn, Native, Reading, Selected, Special, Tree, Typed, reading, selected,
+    CatalogColumn, Collation, Native, Reading, Selected, Special, Tree, Typed, reading, selected,
 };
 
 /// A nullable column `c` of `declared`, whose resolved type's `typtype` is `typtype`, neither an
@@ -490,5 +490,55 @@ fn a_reading_is_decoded_into_its_field() {
         assert_eq!(named, extension, "{}", column.declared);
         assert_eq!(decoded.native, read.selected.native());
         assert_eq!(decoded.special, read.special);
+    }
+}
+
+/// A collation orders as another where every field but their names is the same, and never where
+/// any one of them differs.
+#[test]
+fn a_collation_orders_as_another_by_what_it_is_never_by_its_name() {
+    let icu = Collation {
+        name: "public.english".to_owned(),
+        provider: "i".to_owned(),
+        deterministic: true,
+        collate: String::new(),
+        ctype: String::new(),
+        locale: "en".to_owned(),
+        rules: String::new(),
+    };
+    let renamed = Collation {
+        name: "public.\"en-x-icu\"".to_owned(),
+        ..icu.clone()
+    };
+    assert!(icu.orders_as(&renamed));
+    let others = [
+        Collation {
+            provider: "b".to_owned(),
+            ..icu.clone()
+        },
+        Collation {
+            deterministic: false,
+            ..icu.clone()
+        },
+        Collation {
+            collate: "en_US.utf8".to_owned(),
+            ..icu.clone()
+        },
+        Collation {
+            ctype: "en_US.utf8".to_owned(),
+            ..icu.clone()
+        },
+        Collation {
+            locale: "de".to_owned(),
+            ..icu.clone()
+        },
+        Collation {
+            rules: "&a < b".to_owned(),
+            ..icu.clone()
+        },
+    ];
+    for other in others {
+        assert!(!icu.orders_as(&other), "{other:?}");
+        assert!(!other.orders_as(&icu), "{other:?}");
     }
 }
