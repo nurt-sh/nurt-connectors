@@ -17,6 +17,7 @@ use nurt_connector::{
 };
 use serde_json::{Value, json};
 use tokio::time;
+use tokio_postgres::Client;
 
 use super::reads::Lowered;
 use super::{
@@ -838,10 +839,39 @@ async fn a_cursor_s_operator_moved_since_connect_is_refused_as_a_change() {
     );
 }
 
+/// Waits until a session's read of the orderings, the statement that starts
+/// `WITH RECURSIVE asked`, waits for a lock on `pg_opclass`, as the lock `holder` holds makes it;
+/// at most 30 seconds.
+///
+/// `holder` asks within the transaction that holds the lock, where the activity of every session
+/// is read once and kept: so it lets that go before each look, and sees each statement as it
+/// runs. A statement's text shows its start alone, as `track_activity_query_size` cuts it.
+async fn reading_orderings_waits(holder: &Client) {
+    let waiting = "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks l \
+        JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid \
+        WHERE l.relation = 'pg_catalog.pg_opclass'::pg_catalog.regclass AND NOT l.granted \
+            AND a.query LIKE 'WITH RECURSIVE asked%')";
+    for _ in 0..600 {
+        holder
+            .batch_execute("SELECT pg_catalog.pg_stat_clear_snapshot()")
+            .await
+            .expect("the activity let go");
+        let row = holder.query_one(waiting, &[]).await.expect("the locks");
+        if row.get::<_, bool>(0) {
+            return;
+        }
+        time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no read of the orderings waited for the lock on pg_opclass in 30 seconds");
+}
+
 /// A read stopped while it reads its orderings again, after the server refused an operator of
 /// one as naming none, ends cleanly, as it does wherever else it waits on the server: here a lock
 /// on the catalog of operator classes holds the second read, on the connection an earlier read
 /// opened, since a new one waits on it as it starts.
+///
+/// The stop comes once the read of the orderings waits for that lock, so it reaches the read
+/// there, never at an earlier wait.
 #[tokio::test]
 async fn a_read_stopped_while_it_reads_its_orderings_again_ends_cleanly() {
     let Some(postgres) = Postgres::shared().await else {
@@ -874,7 +904,7 @@ async fn a_read_stopped_while_it_reads_its_orderings_again_ends_cleanly() {
         .expect("a lock on the catalog of operator classes");
     let (sink, feed) = partition_channel(NonZeroUsize::MIN);
     let stopping = async {
-        time::sleep(Duration::from_secs(1)).await;
+        reading_orderings_waits(&admin).await;
         feed.stop();
     };
     let ended = time::timeout(Duration::from_secs(10), async {
