@@ -250,10 +250,9 @@ it too. Its rows are as of its own snapshot, not one the table's ranges share.
   the new order, and a bound or a position may then cut its rows elsewhere: rows may be read twice
   or passed over. This is an accepted risk: reset the stream after an upgrade that changes a
   collation of a key, as Postgres's warning says to rebuild what uses the collation.
-- A column of `ucs_basic` carries one tag on 15 and 16, where the collation is libc's `C`, and
-  another on 17 and later, where it is the builtin provider's: a state carried across such an
-  upgrade is refused, and the stream is reset. A column of the database's default collation keeps
-  its tag across an upgrade, which keeps the database's locale.
+- A column of `ucs_basic` carries one tag where the collation is libc's `C`, as on 15, and
+  another where it is the builtin provider's, as on 19: a state carried across an upgrade that
+  changes it is refused, and the stream is reset.
 - A read of a range, or past a key, of a table with a column of a domain reads one row of the
   table more, by its key's index: each of its values stored out of line is fetched, a column the
   stream excludes among them, and the expression holds a record of it for each bound. A table of

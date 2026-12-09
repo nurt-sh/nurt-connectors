@@ -331,9 +331,9 @@ of the table names, and is refused, `partition_invalid`, before any read, naming
 they stand now: reset the stream, so a new full read reads the table from its start. So is a
 retype that keeps the order, as `integer` to `bigint` or `varchar(10)` to `varchar(20)`; a state
 carried to a database whose default collation orders otherwise, of a key or a cursor of the default
-collation; a state of a `ucs_basic` column carried from Postgres 15 or 16 to 17 or later, where
-the collation is another provider's; and a state written before ids carried their tag. A source
-that stays connected refuses the change at each read and at `check`, `stream_changed`.
+collation; a state of a `ucs_basic` column carried across an upgrade that made the collation
+another provider's, as from Postgres 15 to 19; and a state written before ids carried their tag.
+A source that stays connected refuses the change at each read and at `check`, `stream_changed`.
 
 A collation's provider may come to order otherwise under the same fields: an upgrade of ICU or of
 the C library, which Postgres warns of as a mismatch of the collation's version, or
