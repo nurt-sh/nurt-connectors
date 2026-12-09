@@ -42,8 +42,8 @@ pub(crate) struct Stood {
 /// `permission_denied`, naming the grant, and one that is gone or changed, or a view the server no
 /// longer runs, as `stream_changed`, or the server's refusal to run the view.
 ///
-/// An error is a failure to read the catalog, which names no table: its caller names what it was
-/// reading.
+/// An error is a failure to read the catalog, which names no table, as its caller names what it
+/// was reading; or a column's collation the catalog holds no provider of, which names its table.
 pub(crate) async fn stands(
     tx: &Transaction<'_>,
     held: &[&Table],

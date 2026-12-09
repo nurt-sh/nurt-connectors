@@ -257,7 +257,8 @@ async fn usable(tx: &Transaction<'_>, schemas: &[String]) -> Result<()> {
 }
 
 /// The columns of the relations `tables` names, by relation and then in each relation's order,
-/// as the catalog states them.
+/// as the catalog states them; refused as `Internal` where it holds no provider of a column's
+/// collation, as [`queries::Collated::collation`] says.
 pub(crate) async fn columns<C>(client: &C, tables: &[u32]) -> Result<Vec<Attribute>>
 where
     C: GenericClient + Sync,
@@ -268,6 +269,7 @@ where
         .map_err(connect::failed("reading the columns"))?;
     let mut attributes = Vec::with_capacity(rows.len());
     for row in rows {
+        let collation = queries::Collated::of(&row).collation()?;
         let typtype: String = row.get(3);
         attributes.push(Attribute {
             table: row.get(0),
@@ -283,7 +285,7 @@ where
                 },
                 not_null: row.get(8),
                 domain: row.get(10),
-                collation: queries::collation(&row),
+                collation,
                 typed: Typed {
                     schema: row.get(12),
                     name: row.get(13),
