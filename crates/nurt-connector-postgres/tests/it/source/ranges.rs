@@ -736,12 +736,13 @@ async fn a_plan_of_a_table_changed_since_connect_is_refused() {
 }
 
 /// A key of an extension's type, `citext`, under a collation that orders its text apart from its
-/// values, `C`, is read in its own order and resumed from each checkpoint, alone and as the second
-/// column of a key.
+/// values, `C`, is read in its own order and resumed from each checkpoint, alone, as the second
+/// column of a key, and as the first of `(citext, integer)`.
 ///
 /// Its bounds compare by its own operators, which order its rows: a bare `>` in the source's
 /// sessions, whose `search_path` is `pg_catalog` alone, would compare it as `text`, by bytes, and
-/// pass over `B` past `a`.
+/// pass over `B` past `a`; and a bare `=` past `(a, 1)` would tell `A` from `a`, and pass over
+/// `(A, 2)`, which the key's own order puts after it.
 #[tokio::test]
 async fn a_citext_key_is_read_and_resumed_in_its_own_order() {
     let Some(postgres) = Postgres::shared().await else {
@@ -758,15 +759,22 @@ async fn a_citext_key_is_read_and_resumed_in_its_own_order() {
          CREATE TABLE pair (a integer, b citext COLLATE \"C\", n bigint NOT NULL, \
              PRIMARY KEY (a, b)); \
          INSERT INTO pair VALUES (1, 'a', 1), (1, 'B', 2), (1, 'c', 3), (2, 'a', 4), \
-             (2, 'B', 5)",
-        &["t", "pair"],
+             (2, 'B', 5); \
+         CREATE TABLE ci (b citext COLLATE \"C\", k integer, n bigint NOT NULL, \
+             PRIMARY KEY (b, k)); \
+         INSERT INTO ci VALUES ('a', 1, 1), ('A', 2, 2), ('B', 1, 3), ('c', 1, 4)",
+        &["t", "pair", "ci"],
     )
     .await;
     let source = connected(&database, json!({"batch_rows": 1})).await;
-    for name in ["t", "pair"] {
+    for (name, rows) in [("t", 5), ("pair", 5), ("ci", 4)] {
         let whole = Sent::of(reading(&*source, name, "whole", None).await);
-        assert_eq!(whole.numbers(), [1, 2, 3, 4, 5], "{name}");
-        assert_eq!(whole.checkpoints.len(), 4, "{name}");
+        assert_eq!(whole.numbers(), (1..=rows).collect::<Vec<i64>>(), "{name}");
+        assert_eq!(
+            whole.checkpoints.len(),
+            usize::try_from(rows - 1).unwrap(),
+            "{name}"
+        );
         resumed(&*source, name, "whole", &whole).await;
     }
 }

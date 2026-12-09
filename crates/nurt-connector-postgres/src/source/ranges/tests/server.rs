@@ -119,13 +119,19 @@ async fn keys(
 /// Each relation of the round trip, the statements that make it as the superuser, and the
 /// columns of the key it is read by: its primary key, or for a view and a materialized view,
 /// which have none, a column a test reads it by.
-const TYPED: [(&str, &str, &[&str]); 29] = [
+const TYPED: [(&str, &str, &[&str]); 30] = [
     (
         "k_citext",
         "CREATE EXTENSION IF NOT EXISTS citext; \
          CREATE TABLE k_citext (k citext COLLATE \"C\" PRIMARY KEY); \
          INSERT INTO k_citext VALUES ('a'), ('B'), ('c'), ('D')",
         &["k"],
+    ),
+    (
+        "k_lead",
+        "CREATE TABLE k_lead (a citext COLLATE \"C\", b bigint, PRIMARY KEY (a, b)); \
+         INSERT INTO k_lead VALUES ('a', 1), ('B', 1), ('B', 2), ('c', 1)",
+        &["a", "b"],
     ),
     (
         "k_mixed",
