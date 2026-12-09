@@ -78,9 +78,12 @@ ordering keeps `whole`.
   `datlocale` on 17 and later, `colliculocale` and `daticulocale` on 15 and 16; the rules are
   `collicurules` and `daticurules` on 16 and later, and none on 15. The query reads each by its
   name from `to_jsonb` of the row, so one statement serves every major, and a field a major
-  lacks, or holds null, is empty. No field is text the server renders, as `format_type` and
-  `quote_ident` render it, following the session's `quote_all_identifiers`, which a role or a
-  database may set.
+  lacks, or holds null, is empty, but the provider of a collation a column has: where that reads
+  null, as Postgres 14's catalog holds none of a database's default, the source refuses the
+  column as it reads the catalog, `Internal`, naming the column, its table and the server's
+  major, and never digests it as a column of no collation. No field is text the server renders,
+  as `format_type` and `quote_ident` render it, following the session's `quote_all_identifiers`,
+  which a role or a database may set.
 
   It is written as 16 lower-case hex digits. A key of one column `k` of `integer` is
   `k\0pg_catalog\0int4\0-1\0\0\0\0\0\0\0`, whose tag is `0b951a851022f304`, and one of `c` of
