@@ -1,0 +1,85 @@
+//! The tag of an ordering as the catalog gives a server's columns, against a server, the
+//! testkit's, which these skip where none can run: it digests what orders a column, as the
+//! server's catalog holds it, and no setting of the session that reads it moves it.
+
+use connectors_testkit::{Database, Postgres};
+use nurt_connector::StreamName;
+use serde_json::json;
+use tokio_postgres::Client;
+
+use crate::connect::Dialer;
+use crate::source::catalog::ordering::Ordering;
+use crate::source::catalog::tests::server::config;
+use crate::source::catalog::{Table, TableKind, columns};
+use crate::source::part;
+use crate::source::purpose;
+use crate::types::reading;
+
+/// A session of the source's, as its role, of `database`, or of the database `name` on its
+/// server where one is given.
+async fn session(database: &Database, name: Option<&str>) -> Client {
+    let settings = match name {
+        Some(name) => json!({ "database": name }),
+        None => json!({}),
+    };
+    let config = config(database, settings);
+    Dialer::new(&config.connection)
+        .expect("a dialer")
+        .dial(&purpose())
+        .await
+        .expect("a session")
+}
+
+/// The tag of the key of `relation`, a table of one column, as `client`'s session reads its
+/// column from the catalog.
+async fn tag_of(client: &Client, relation: &str) -> String {
+    let oid: u32 = client
+        .query_one(
+            "SELECT pg_catalog.to_regclass($1)::pg_catalog.oid",
+            &[&relation],
+        )
+        .await
+        .expect("the table's oid")
+        .get(0);
+    let mut attributes = columns(client, &[oid]).await.expect("the columns");
+    let column = attributes.remove(0).column;
+    let read = reading(&column, false);
+    let table = Table {
+        schema: "public".to_owned(),
+        name: "t".to_owned(),
+        oid,
+        stream: StreamName::with_namespace("public", "t").unwrap(),
+        kind: TableKind::Table,
+        columns: vec![(column, read)],
+        key: vec![0],
+        compared: vec![Ordering::of("pg_catalog")],
+        cursor: None,
+    };
+    part::tag(&table).expect("a table read by its key has a tag")
+}
+
+/// No setting of the session moves a tag: a role whose sessions quote every identifier, as
+/// `quote_all_identifiers` does, which a role or a database may set, reads the same tags as one
+/// whose sessions do not.
+#[tokio::test]
+async fn a_tag_moves_with_no_setting_of_the_session() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database
+        .execute(&format!(
+            "CREATE TABLE quoted (k text PRIMARY KEY); GRANT SELECT ON quoted TO \"{}\"",
+            database.user
+        ))
+        .await;
+    let plain = tag_of(&session(&database, None).await, "public.quoted").await;
+    database
+        .execute(&format!(
+            "ALTER ROLE \"{}\" SET quote_all_identifiers = on",
+            database.user
+        ))
+        .await;
+    let quoting = tag_of(&session(&database, None).await, "public.quoted").await;
+    assert_eq!(quoting, plain, "a role that quotes every identifier");
+}

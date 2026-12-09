@@ -1,6 +1,8 @@
 //! The tag of an ordering, held to its known vectors: ids that carry it persist between runs and
 //! releases, so the bytes it digests, and the digest, never change.
 
+mod server;
+
 use super::{TAG_BYTES, bytes, fnv1a, tag};
 use crate::types::{CatalogColumn, Tree};
 
