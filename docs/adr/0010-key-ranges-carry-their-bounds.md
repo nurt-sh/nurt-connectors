@@ -273,11 +273,14 @@ it too. Its rows are as of its own snapshot, not one the table's ranges share.
   source, a key changed between attempts: its columns are named in the tag.
 - A collation's provider may come to order otherwise under the same fields: an upgrade of ICU or
   of the C library, which Postgres warns of as a mismatch of the collation's version, or
-  `ALTER COLLATION … REFRESH VERSION` after one. The tag digests no version, which a refresh moves
-  for a change of no order too, so a state written before such a change is read after it under
-  the new order, and a bound or a position may then cut its rows elsewhere: rows may be read twice
-  or passed over. This is an accepted risk: reset the stream after an upgrade that changes a
-  collation of a key, as Postgres's warning says to rebuild what uses the collation.
+  `ALTER COLLATION … REFRESH VERSION` after one; or a move to a server whose C library or ICU
+  orders otherwise, as from glibc to musl, or to another version of glibc, which Postgres never
+  warns of, since a database restored there records that server's version. The tag digests no
+  version, which a refresh moves for a change of no order too, so a state written before such a
+  change is read after it under the new order, and a bound or a position may then cut its rows
+  elsewhere: rows may be read twice or passed over. This is an accepted risk: reset the stream
+  after an upgrade, or a move, that changes how a collation of a key orders, as Postgres's
+  warning says to rebuild what uses the collation.
 - A column of `ucs_basic` carries one tag where the collation is libc's `C`, as on 15, and
   another where it is the builtin provider's, as on 19: a state carried across an upgrade that
   changes it is refused, and the stream is reset.

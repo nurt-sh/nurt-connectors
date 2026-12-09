@@ -186,10 +186,11 @@ lifted for it.
   order, as `integer` to `bigint`, is refused at the plan of the state the old one left: reset the
   stream after such a change, so a new full read reads the table from its start.
 - A cursor's collation whose provider comes to order otherwise under the same fields, as after an
-  upgrade of ICU or of the C library, or `ALTER COLLATION … REFRESH VERSION`, keeps its tag, which
-  digests no version (ADR 0010): a read resumed past a value written before reads past it in the
-  new order, and may pass rows over or read them twice. This is an accepted risk: reset the stream
-  after such an upgrade.
+  upgrade of ICU or of the C library, or `ALTER COLLATION … REFRESH VERSION`, or after a move to a
+  server whose C library or ICU orders otherwise, as from glibc to musl, or to another version of
+  glibc, which Postgres never warns of, keeps its tag, which digests no version (ADR 0010): a read
+  resumed past a value written before reads past it in the new order, and may pass rows over or
+  read them twice. This is an accepted risk: reset the stream after such an upgrade or move.
 - The cursor's text counts toward a batch's bytes, which hold it, and not toward a row's, which the
   engine takes without it.
 - A table whose cursor column has no index is scanned and sorted whole by every read, and one

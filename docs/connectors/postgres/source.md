@@ -343,10 +343,12 @@ A source that stays connected refuses the change at each read and at `check`, `s
 
 A collation's provider may come to order otherwise under the same fields: an upgrade of ICU or of
 the C library, which Postgres warns of as a mismatch of the collation's version, or
-`ALTER COLLATION … REFRESH VERSION` after one. The tag holds no version, so the source cannot
-tell: a state written before such a change is read after it under the new order, and rows of a
-key or a cursor of that collation may be read twice or passed over. Reset the stream after such
-an upgrade.
+`ALTER COLLATION … REFRESH VERSION` after one; or a move to a server whose C library or ICU orders
+otherwise, as from an image built on glibc to one built on musl, or to another version of glibc,
+which Postgres never warns of, since a database restored there records that server's version. The
+tag holds no version, so the source cannot tell: a state written before such a change is read
+after it under the new order, and rows of a key or a cursor of that collation may be read twice or
+passed over. Reset the stream after such an upgrade or move.
 
 A split point is a value of the key, taken from the table's statistics, and the ids of the
 ranges it bounds carry it, as does everything that names a partition by its id: the stream's
