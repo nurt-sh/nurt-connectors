@@ -16,7 +16,7 @@ mod tests;
 use std::fmt::Write as _;
 
 use nurt_connector::limits::QUOTED_BYTES;
-use nurt_connector::{ConnectorError, Partition, PartitionId, Result, text};
+use nurt_connector::{ConnectorError, LimitExceeded, Partition, PartitionId, Result, text};
 
 use super::catalog::{self, Table};
 use crate::types::CatalogColumn;
@@ -138,12 +138,20 @@ pub(crate) fn tag(table: &Table) -> Option<String> {
     ordered(table).map(tag::tag)
 }
 
-/// `text` as an id, or a `Config` refusal of `table`, whose `what` names it.
+/// `text` as an id, or a refusal of `table`, whose `what` names the part it would name: `Config`,
+/// coded `limit_exceeded`, with the engine's limit of [`ID_BYTES`], since a column's name takes
+/// an id past it only on a server that allows names longer than 63 bytes.
 fn id(table: &Table, what: &str, text: String) -> Result<PartitionId> {
+    let bytes = text.len();
     PartitionId::parse(text).map_err(|_| {
-        ConnectorError::config(format!(
-            "the table {} takes no partition id for {what}: it passes the engine's {ID_BYTES} \
-             bytes",
+        ConnectorError::config_exceeds(LimitExceeded {
+            name: "partition id bytes",
+            limit: ID_BYTES as u64,
+            actual: bytes as u64,
+        })
+        .context(what)
+        .context(format_args!(
+            "the table {}",
             catalog::named(&table.schema, &table.name)
         ))
     })
@@ -172,7 +180,8 @@ pub(crate) fn cursor(table: &Table) -> Result<Option<PartitionId>> {
     };
     let name = &table.columns[cursor.column].0.name;
     let text = format!("{CURSOR}:{tag}:{}", escaped(name));
-    id(table, "its cursor column", text).map(Some)
+    let what = format!("the cursor column {}", text::quoted(name, QUOTED_BYTES));
+    id(table, &what, text).map(Some)
 }
 
 /// The kind of `id` and the tag it carries after it, where it carries one: `r`, `whole` or
