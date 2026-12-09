@@ -638,8 +638,9 @@ async fn a_cursor_of_another_shape_is_refused_before_any_push() {
 }
 
 /// The state of a table read by its cursor column that names another partition than its cursor's,
-/// as `whole` or a range a run before the configuration named the cursor left, that of another
-/// column, or one of no tag, is refused.
+/// as `whole` or a range a run before the configuration named the cursor left, the partition a
+/// read by another cursor column wrote, or one of no tag, is refused, naming the partition the
+/// table is read in.
 ///
 /// It is refused before anything is read, `partition_invalid`: the engine plans an incremental
 /// read, and a full one it resumes, from the state it holds, and reading the table from its start
@@ -655,7 +656,10 @@ async fn a_state_of_another_shape_is_refused() {
     let source = connected(&database, cursors(10, &[("events", "at")])).await;
     let ranged = range(Some("1"), Some("9"));
     let at = by(&*source, "events").await;
-    let other = at.replace(":at", ":other");
+    // The partition a read writes where `tables` gives the table the cursor column `note`.
+    let noted = connected(&database, cursors(10, &[("events", "note")])).await;
+    let other = by(&*noted, "events").await;
+    assert!(other.ends_with(":note"), "{other}");
     for ids in [
         vec![("whole", true)],
         vec![(ranged.as_str(), false)],

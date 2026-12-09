@@ -216,8 +216,8 @@ fn a_partition_s_id_alone_decides_its_part() {
 }
 
 /// A table read by a cursor column, keyed or not, is read as one partition, which names the
-/// column's tag and the column, alone: `whole`, a range and the partition of another column are
-/// no partitions of it.
+/// column's tag and the column, alone: `whole`, a range and the partition of another column, of
+/// whatever tag, are no partitions of it, and each is refused naming the partition it is read in.
 #[test]
 fn a_table_read_by_a_cursor_column_is_the_partition_of_its_cursor_alone() {
     let mut quoted = table(Vec::new(), Some(2));
@@ -242,19 +242,18 @@ fn a_table_read_by_a_cursor_column_is_the_partition_of_its_cursor_alone() {
             let error = Part::of(&table, &Partition::new(other.clone())).unwrap_err();
             assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
             assert_eq!(error.code(), Some(PARTITION_INVALID), "{error}");
-            let message = error.to_string();
             let named = if other.as_str().starts_with("r:") {
                 "of a range of its key".to_owned()
             } else {
                 format!("\"{other}\"")
             };
-            assert!(
-                message.starts_with(&format!(
-                    "the table \"public\".\"t\" has no partition {named}: "
-                )),
-                "{message}"
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "the table \"public\".\"t\" has no partition {named}: it is read by its \
+                     cursor column, as the partition \"cursor:{AT}:at\""
+                )
             );
-            assert!(!message.contains("1:20"), "{message}");
         }
     }
 }
@@ -291,16 +290,24 @@ fn an_id_of_another_ordering_is_refused_naming_its_columns() {
         assert_eq!(error.code(), Some(PARTITION_INVALID), "{error}");
         assert!(error.to_string().ends_with(&why), "{error}");
     }
-    let keyed_why = reordered(&keyed, &id(&format!("r:{stale}:1:"))).unwrap();
-    assert!(
-        keyed_why.contains("they stand now as \"k\" integer, \"v\" integer;"),
-        "{keyed_why}"
+    assert_eq!(
+        reordered(&keyed, &id(&format!("r:{stale}:1:"))).unwrap(),
+        "it was written under another ordering of the columns of its key than they stand in \
+         now: a column of it was renamed, retyped or given another collation since, or the key is \
+         of other columns; they stand now as \"k\" integer, \"v\" integer; reset the stream, so \
+         a new full read plans it again"
     );
-    let cursor_why = reordered(&collated, &id(&format!("cursor:{stale}:v"))).unwrap();
-    assert!(
-        cursor_why.contains("it stands now as \"v\" text COLLATE pg_catalog.\"C\";"),
-        "{cursor_why}"
+    assert_eq!(
+        reordered(&collated, &id(&format!("cursor:{stale}:v"))).unwrap(),
+        "it was written under another ordering of its cursor column than it stands in now: the \
+         column was retyped or given another collation since; it stands now as \"v\" text \
+         COLLATE pg_catalog.\"C\"; reset the stream, so a new full read plans it again"
     );
+    // Another cursor column's partition, of whatever tag, is none of the cursor's own, whose
+    // refusal names the partition the table is read in.
+    for other in [format!("cursor:{stale}:k"), format!("cursor:{stale}:v%20")] {
+        assert_eq!(reordered(&collated, &id(&other)), None, "{other}");
+    }
     // The table's own ids, ids of no tag, a tag that is no tag, and another kind's, are none.
     let own = tag(&keyed).unwrap();
     for text in [

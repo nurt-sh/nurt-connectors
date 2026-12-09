@@ -190,9 +190,11 @@ fn tagged(id: &str) -> Option<(&str, &str)> {
 /// Why `id`, of a kind `table`'s partitions take, is none of them, where it carries the tag of
 /// another ordering than its columns stand in now.
 ///
-/// Such an id was written before a column of the ordering was retyped or collated otherwise. The
-/// clause names the columns, and their types and collations as they stand, never a value; the
-/// tag is a digest, so what they were is not known.
+/// Such an id was written before a column of the ordering was retyped or collated otherwise, or,
+/// of a key, renamed, or before the key was of other columns. The partition of another cursor
+/// column is none of these: its refusal names the partition the table is read in, as any
+/// other's. The clause names the columns, and their types and collations as they stand, never a
+/// value; the tag is a digest, so what they were is not known.
 pub(crate) fn reordered(table: &Table, id: &PartitionId) -> Option<String> {
     let (kind, carried) = tagged(id.as_str())?;
     let ours = tag(table)?;
@@ -203,6 +205,13 @@ pub(crate) fn reordered(table: &Table, id: &PartitionId) -> Option<String> {
     };
     if !kinds.contains(&kind) || carried == ours {
         return None;
+    }
+    if let Some(cursor) = &table.cursor {
+        let column = escaped(&table.columns[cursor.column].0.name);
+        let written = id.as_str().get(CURSOR.len() + 1 + TAG_BYTES + 1..);
+        if written != Some(column.as_str()) {
+            return None;
+        }
     }
     let stand: Vec<String> = ordered(table)?
         .into_iter()
@@ -219,15 +228,23 @@ pub(crate) fn reordered(table: &Table, id: &PartitionId) -> Option<String> {
             )
         })
         .collect();
-    let (whose, stands) = if table.cursor.is_some() {
-        ("its cursor column", "it stands")
+    let (whose, changed, stands) = if table.cursor.is_some() {
+        (
+            "its cursor column",
+            "the column was retyped or given another collation since",
+            "it stands",
+        )
     } else {
-        ("the columns of its key", "they stand")
+        (
+            "the columns of its key",
+            "a column of it was renamed, retyped or given another collation since, or the key is of \
+             other columns",
+            "they stand",
+        )
     };
     Some(format!(
-        "it was written under another ordering of {whose} than {stands} in now, which a type, \
-         typmod or collation changed since: {stands} now as {}; reset the stream, so a new full \
-         read plans it again",
+        "it was written under another ordering of {whose} than {stands} in now: {changed}; \
+         {stands} now as {}; reset the stream, so a new full read plans it again",
         stand.join(", ")
     ))
 }
