@@ -40,11 +40,12 @@ carries the tag of the column's ordering, as ADR 0010 spells it, and the column'
 a range's bound is. Every plan of it names that partition, from empty state and from state, and
 never splits it by ranges: a resumed read starts past one value, and the ranges of a key are no
 order of the cursor's. A state that names another partition is `partition_invalid` before
-anything is read, naming the partition the table is read in: `whole` or a range a run before the
-configuration named the cursor left; the partition of another cursor column, whose last value
-would be read as one of the new column's; or the partition of the same column written under
-another ordering, its type, typmod or collation changed since, whose last value would be read
-under the new one, as a `timestamp` retyped to `timestamptz` reads its text as UTC. The engine
+anything is read. One of `whole` or a range a run before the configuration named the cursor
+left, or the partition of another cursor column, whose last value would be read as one of the new
+column's, is refused naming the partition the table is read in. The partition of the same column
+written under another ordering, its type, typmod or collation changed since, whose last value
+would be read under the new one, as a `timestamp` retyped to `timestamptz` reads its text as UTC,
+is refused naming the column's type and collation as they stand now (ADR 0010). The engine
 plans the next read from that state, and reading the table from its start beside it, or past a
 value of another column or ordering, could land rows twice or pass them over. Resetting the stream
 starts it over. Within one connected source, a read's check refuses the column retyped or given
@@ -180,6 +181,11 @@ lifted for it.
 - A cursor column retyped or given another collation between runs, even in a way that keeps its
   order, as `integer` to `bigint`, is refused at the plan of the state the old one left: reset the
   stream after such a change, so a new full read reads the table from its start.
+- A cursor's collation whose provider comes to order otherwise under the same fields, as after an
+  upgrade of ICU or of the C library, or `ALTER COLLATION … REFRESH VERSION`, keeps its tag, which
+  digests no version (ADR 0010): a read resumed past a value written before reads past it in the
+  new order, and may pass rows over or read them twice. This is an accepted risk: reset the stream
+  after such an upgrade.
 - The cursor's text counts toward a batch's bytes, which hold it, and not toward a row's, which the
   engine takes without it.
 - A table whose cursor column has no index is scanned and sorted whole by every read, and one

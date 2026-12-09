@@ -63,11 +63,12 @@ and a read can still read it whole. It dials the server as the source's sessions
 TLS, the login and the database's encoding, then in one snapshot of the catalog:
 
 - each table still exists under its name, or `stream_changed`;
-- each column the source found still bears its name and its type, as its domains resolve it,
-  and holds no nulls where it held none, and the primary key is the same, or `stream_changed`,
-  whether or not `tables` names the column. A column added since, which a read of the columns
-  found never meets, one made `NOT NULL`, and one retyped to a domain over its type, or from one,
-  pass;
+- each column the source found still bears its name, its type, as its domains resolve it, and
+  its collation, and holds no nulls where it held none, and the primary key is the same, or
+  `stream_changed`, whether or not `tables` names the column. A collation is compared by what it
+  is, its provider, whether it is deterministic, and its locale, never by its name. A column added
+  since, which a read of the columns found never meets, one made `NOT NULL`, one retyped to a
+  domain over its type, or from one, and one whose collation was renamed, pass;
 - the role may still use each table's schema and select from each table, and row-level security
   does not bind it, or `permission_denied`, with the `GRANT` that is missing where one mends it;
 - the server still runs each view's query, each materialized view still holds data, and no table
@@ -179,7 +180,7 @@ gives names them as SQL does, to run as it stands:
 | `column_missing` | An entry's `cursor` or `as_text` names a column its table does not have |
 | `cursor_unordered` | An entry's `cursor` is of a type Postgres does not order, as `json`, `xml` and `point`, or an array or a composite holding one, are not: one of no default btree ordering, or of one whose operators no statement can name |
 | `stream_name_invalid` | A table's name, or its schema's, holds a character no stream's name may, one that acts on a terminal, or reorders or hides text: rename the table, or revoke the role's `SELECT` on it |
-| `limit_exceeded` | More tables than a catalog holds, 65,536: list fewer schemas in `schemas` |
+| `limit_exceeded` | More tables than a catalog holds, 65,536: list fewer schemas in `schemas`; or an entry's `cursor` whose name, escaped in its partition's id, takes the id past the engine's 256 bytes, which only a name longer than 63 bytes does, on a server built to allow one |
 
 The source runs each view for no row as it discovers, and leaves out a view the server refuses to
 run for a reason of the view's own: a missing privilege, a value its query cannot compute, a
@@ -213,8 +214,9 @@ The configuration's own refusals come before any connection, each a `Config` err
 
 `limit_exceeded`, in both tables, is the SDK's code, `nurt_connector`'s, of a size or a count
 past a limit, which every connector refuses alike with, and its error carries the limit and what
-passed it: `batch_rows` itself, or the catalog's streams, which the error names by `schemas`, the
-setting that narrows them.
+passed it: `batch_rows` itself; the catalog's streams, which the error names by `schemas`, the
+setting that narrows them; or a partition id's bytes, which the error names by the table and its
+cursor column.
 
 ## Reading a table
 
@@ -313,20 +315,32 @@ leading column, from its low bound, inclusive, to its high bound, exclusive, eit
 be open, and its id carries both after the tag of the key's ordering: `r:<tag>:<low>:<high>`,
 each bound the column's text, its type's output, with each byte that is not printable ASCII, and
 `%` and `:`, written `%` and two hex digits, and an open end empty, as
-`r:803699c6be8592b8:1000:2000` and `r:803699c6be8592b8::1000` for a key `k` of `integer`.
+`r:0b951a851022f304:1000:2000` and `r:0b951a851022f304::1000` for a key `k` of `integer`.
 
 **Each id carries the tag of its ordering.** A key's bound, or a cursor's value, means something
 only under the ordering of the columns it was written under: their types as their domains resolve
 them, their typmods and their collations. So the id of every partition a table is read in by an
 ordering carries its tag, 16 hex digits after the id's kind: `r:<tag>:…`, the whole of a table read
-by its key, `whole:<tag>`, and `cursor:<tag>:<column>`. The tag is FNV-1a 64 of the columns' names,
-types and collations, as [ADR 0010](../../adr/0010-key-ranges-carry-their-bounds.md) spells it. A
-stream's state written before a column was retyped or given another collation names partitions no
-plan of the table names, and is refused, `partition_invalid`, before any read, naming the columns
-as they stand now: reset the stream, so a new full read reads the table from its start. So is a
-retype that keeps the order, as `integer` to `bigint` or `varchar(10)` to `varchar(20)`, and so is
-a state written before ids carried their tag. A source that stays connected refuses the change at
-each read and at `check`, `stream_changed`.
+by its key, `whole:<tag>`, and `cursor:<tag>:<column>`. The tag is FNV-1a 64 of what the catalog
+holds of each column: its name, its type's schema, name and typmod, and what its collation is,
+its provider, whether it is deterministic, and its locale, read for the database's default
+collation from the database, never the collation's name nor text the server renders, as
+[ADR 0010](../../adr/0010-key-ranges-carry-their-bounds.md) lists the fields. A stream's state
+written before a column was renamed, retyped or given another collation names partitions no plan
+of the table names, and is refused, `partition_invalid`, before any read, naming the columns as
+they stand now: reset the stream, so a new full read reads the table from its start. So is a
+retype that keeps the order, as `integer` to `bigint` or `varchar(10)` to `varchar(20)`; a state
+carried to a database whose default collation orders otherwise, of a key or a cursor of the default
+collation; a state of a `ucs_basic` column carried from Postgres 15 or 16 to 17 or later, where
+the collation is another provider's; and a state written before ids carried their tag. A source
+that stays connected refuses the change at each read and at `check`, `stream_changed`.
+
+A collation's provider may come to order otherwise under the same fields: an upgrade of ICU or of
+the C library, which Postgres warns of as a mismatch of the collation's version, or
+`ALTER COLLATION … REFRESH VERSION` after one. The tag holds no version, so the source cannot
+tell: a state written before such a change is read after it under the new order, and rows of a
+key or a cursor of that collation may be read twice or passed over. Reset the stream after such
+an upgrade.
 
 A split point is a value of the key, taken from the table's statistics, and the ids of the
 ranges it bounds carry it, as does everything that names a partition by its id: the stream's
@@ -442,7 +456,7 @@ written meanwhile is read as its range is read after it or not.
 
 A table that `tables` gives a cursor column, a table, a view or a materialized view, keyed or not,
 is one partition, `cursor:<tag>:<column>`, which carries the tag of the column's ordering and its
-name, escaped as a range's bound is, as `cursor:f393ac49ece68c71:updated_at` for a `timestamptz`
+name, escaped as a range's bound is, as `cursor:a32f806a3b9d03cd:updated_at` for a `timestamptz`
 column, which every plan of it names, never split
 ([ADR 0011](../../adr/0011-cursor-reads-checkpoint-between-values.md)). Its stream offers `full`
 and `incremental`, and reads the same way in both: a read from no cursor reads the table from its
@@ -502,11 +516,12 @@ least, has its checkpoint passed over, as a key's is, where the read goes on: a 
 checkpoint stands for the rows before it. The value a read ends at must fit, since a read by a
 cursor column must end at a checkpoint; one that does not is refused, `limit_exceeded`, naming the
 table and the column, before the rows it would follow are pushed. A state that names another
-partition than the table's `cursor:<tag>:<column>`, as `whole` or a range a read left before
-`tables` gave the table its cursor, the partition of the cursor column `tables` gave it before,
-whose last value is none of the new column's, or that of the same column retyped or given another
-collation since, is refused, `partition_invalid`, before any read, naming the partition the table
-is read in: reset the stream, so it is read again from its start.
+partition than the table's `cursor:<tag>:<column>` is refused, `partition_invalid`, before any
+read: `whole` or a range a read left before `tables` gave the table its cursor, or the partition
+of the cursor column `tables` gave it before, whose last value is none of the new column's, naming
+the partition the table is read in; that of the same column retyped or given another collation
+since, naming the column's type and collation as they stand. Reset the stream, so it is read again
+from its start.
 
 An operator of a cursor's ordering, or of a key's, moved to another schema after the source
 connected, which the read's lock of the table does not hold off, refuses each read whose statement
@@ -530,7 +545,7 @@ no plan names.
 | `limit_exceeded` | `Data` | A row whose values take more than a frame less 64 KiB and 768 bytes a column, the key's and the cursor's text left out, which is never cut; or a cursor value a read ends at whose cursor passes the limit of whoever takes the read, naming the cursor column |
 | `cursor_invalid` | `Data` | A cursor no read of the partition sends: a table read whole starts from its start; one read by its key starts there, or past a key of its key's columns that their types read, within the partition's range; one read by its cursor column starts there, or past a value its column's type reads |
 | `cursor_null` | `Data` | The cursor column of a table read by it holds a null, which a read past a value never reads: make the column `NOT NULL`, fill its nulls, or name another cursor column |
-| `partition_invalid` | `Data` | A partition no plan of the stream names; at a plan, a state that names one, or ranges that overlap, or a partition other than `cursor:<tag>:<column>` of a table read by its cursor column, as of another cursor column; or one written under another ordering of its columns, retyped or given another collation since, naming them as they stand: reset the stream |
+| `partition_invalid` | `Data` | A partition no plan of the stream names; at a plan, a state that names one, or ranges that overlap, or a partition other than `cursor:<tag>:<column>` of a table read by its cursor column, as of another cursor column, naming the partition it is read in; or one written under another ordering of its columns, a column renamed, retyped or given another collation since, naming them as they stand: reset the stream |
 | `schema_missing` | `Config` | The table's schema was renamed after the read's check and before its `COPY` |
 
 A refusal a retry mends is `Transient`, with [the destination's codes](destination.md#errors): a

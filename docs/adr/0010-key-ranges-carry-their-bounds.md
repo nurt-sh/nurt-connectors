@@ -47,37 +47,78 @@ holds, since its id could not tell it from an open end.
 
 **Each id of a part bounded or positioned under an ordering carries the tag of that ordering.** A
 bound's text, and a position's, mean something only under the ordering they were written under:
-the column's type as its domains resolve it, its typmod and its collation. So every id that one
-holds names the ordering after its kind: a range, `r:<tag>:<low>:<high>`; the whole of a table read
-by its key, `whole:<tag>`; and the partition of a table read by its cursor column,
-`cursor:<tag>:<column>` (ADR 0011). A table read whole by no ordering keeps `whole`.
+the column's type as its domains resolve it, its typmod and its collation, the collation by what
+it is, never by its name. So every id that one holds names the ordering after its kind: a range,
+`r:<tag>:<low>:<high>`; the whole of a table read by its key, `whole:<tag>`; and the partition of a
+table read by its cursor column, `cursor:<tag>:<column>` (ADR 0011). A table read whole by no
+ordering keeps `whole`.
 
 - The ordering is the columns the part is bounded or positioned by, in order: the key's, or the
   cursor column. The tag is FNV-1a 64, its offset basis `0xcbf29ce484222325` and its prime
-  `0x100000001b3`, of these bytes: for each column in order, its name, its type as `format_type`
-  prints it with the typmod its innermost domain gives it, its domains resolved (`bigint`,
-  `character varying(20)`, `public.citext`), and its collation, `quote_ident` of its schema, `.`,
-  and `quote_ident` of its name (`pg_catalog."C"`), or nothing for a type of none, each followed
-  by one zero byte, which none of them holds. It is written as 16 lower-case hex digits. A key of
-  one column `k` of `integer` is `k\0integer\0\0`, whose tag is `803699c6be8592b8`; a unit test
-  holds that and FNV-1a 64's own vectors, since ids persist between runs and releases.
-- A state written under another ordering, its columns retyped or given another collation since,
-  names partitions no plan of the table names, so the plan refuses it, `partition_invalid`, before
-  any read, as any foreign state. Where the id is of the kind the table's partitions take but
-  carries another tag, the refusal says the state was written under another ordering of the
+  `0x100000001b3`, of ten fields for each column in order, each a raw value of the catalog as
+  text, followed by one zero byte, which none of them holds:
+  1. the column's name, `attname`;
+  2. its type's schema, `nspname`, its domains resolved;
+  3. its type's name, `typname`, its domains resolved (`int8`, `varchar`, `citext`);
+  4. the typmod its innermost domain gives it, in decimal, `-1` for none;
+  5. its collation's provider, `collprovider`: `c` for libc, `i` for ICU, `b` for the builtin
+     provider;
+  6. whether the collation is deterministic, `true` or `false`;
+  7. its `collcollate` and
+  8. its `collctype`, a libc collation's locale;
+  9. its locale, an ICU or builtin collation's;
+  10. its ICU rules.
+
+  Fields 5 to 10 are what `pg_collation` says the collation is, never its name, so two names of
+  one collation give one tag and a renamed collation keeps it. The database's default collation,
+  `default`, is read from `pg_database` for the current database: `datlocprovider`, `true`,
+  `datcollate`, `datctype`, its locale and its rules. So a column of the default collation
+  carries one tag in two databases whose default orders alike, and two where it orders
+  otherwise. A type of no collation leaves all six empty. The locale is `colllocale` and
+  `datlocale` on 17 and later, `colliculocale` and `daticulocale` on 15 and 16; the rules are
+  `collicurules` and `daticurules` on 16 and later, and none on 15. The query reads each by its
+  name from `to_jsonb` of the row, so one statement serves every major, and a field a major
+  lacks, or holds null, is empty. No field is text the server renders, as `format_type` and
+  `quote_ident` render it, following the session's `quote_all_identifiers`, which a role or a
+  database may set.
+
+  It is written as 16 lower-case hex digits. A key of one column `k` of `integer` is
+  `k\0pg_catalog\0int4\0-1\0\0\0\0\0\0\0`, whose tag is `0b951a851022f304`, and one of `c` of
+  `text COLLATE "C"` is `c\0pg_catalog\0text\0-1\0c\0true\0C\0C\0\0\0`, whose tag is
+  `a7c8a4007f40b1b1`. Ids persist between runs and releases, so a unit test holds these and
+  FNV-1a 64's own vectors, and a test on every major reads the tags of a key `k integer`,
+  `0b951a851022f304`, and `k text COLLATE "C"`, `13fefc91a14f0b09`, from the catalog.
+- A state written under another ordering, a column of it renamed, retyped or given another
+  collation since, or a key of other columns, names partitions no plan of the table names, so the
+  plan refuses it, `partition_invalid`, before any read, as any foreign state. Where the id is of
+  the kind the table's partitions take but carries another tag, and, of a cursor, names the
+  table's cursor column, the refusal says the state was written under another ordering of the
   columns, names them with their types and collations as they stand now, and says to reset the
-  stream; the tag is a digest, so what they were is not known. It names no value.
+  stream; the tag is a digest, so what they were is not known. It names no value. The partition
+  of another cursor column is refused naming the partition the table is read in (ADR 0011).
 - A retype that keeps the order, as `integer` to `bigint` or `varchar(10)` to `varchar(20)`, is
   refused too: it changes the tag. Reset the stream after it, so a new full read plans the table
   from empty state.
 - An id holds 256 bytes. A range's kind, its tag and its three `:` take 20, so each bound takes at
   most 118 bytes escaped, and any two make an id. A cursor's id of a 63-byte name, all escaped,
   takes `cursor:`, the tag, a `:` and 189 bytes, 213 in all. An id past 256 bytes, as of a name a
-  server built with a longer `NAMEDATALEN` allows, is a `Config` refusal as the source connects.
+  server built with a longer `NAMEDATALEN` allows, is refused as the source connects, `Config`,
+  coded `limit_exceeded`, naming the table and the column, its error carrying the limit.
 
 Within one connected source, `holds` refuses a column whose type or collation changed as
-`stream_changed`, under each read's lock, as `check` does, so the tag's ordering is the one a read
-reads under.
+`stream_changed`, under each read's lock, as `check` does, the collation compared by the same
+fields the tag digests, so the tag's ordering is the one a read reads under.
+
+**The source's sessions pin what renders text.** Each sets, as it connects and whatever a role or
+the database sets, `quote_all_identifiers` off, `search_path` to `pg_catalog`, `TimeZone` to UTC,
+`DateStyle` to ISO, `IntervalStyle` to `iso_8601`, `extra_float_digits` to 3, `bytea_output` to
+hex, `standard_conforming_strings` on and `client_encoding` to UTF8. A bound's text and a
+cursor's value are a type's output, which the next read's input must read back as the same
+value under the ordering: `TimeZone`, `DateStyle`, `IntervalStyle`, `extra_float_digits` and
+`bytea_output` change that output. A bare operator is found through `search_path`, and a
+literal's backslashes read through `standard_conforming_strings`. The names the catalog renders,
+as `format_type` renders a type for the type mapping, follow `quote_all_identifiers`, which is set
+first, since the server renders a setting's value as it is set, the search path's among them.
 
 **Statistics decide a plan from empty state, and never one from state.**
 
@@ -202,6 +243,17 @@ it too. Its rows are as of its own snapshot, not one the table's ranges share.
 - A state carried between connections that was written under another ordering is refused, and
   the stream is reset; so is one written before ids carried their ordering. This closes, for this
   source, a key changed between attempts: its columns are named in the tag.
+- A collation's provider may come to order otherwise under the same fields: an upgrade of ICU or
+  of the C library, which Postgres warns of as a mismatch of the collation's version, or
+  `ALTER COLLATION … REFRESH VERSION` after one. The tag digests no version, which a refresh moves
+  for a change of no order too, so a state written before such a change is read after it under
+  the new order, and a bound or a position may then cut its rows elsewhere: rows may be read twice
+  or passed over. This is an accepted risk: reset the stream after an upgrade that changes a
+  collation of a key, as Postgres's warning says to rebuild what uses the collation.
+- A column of `ucs_basic` carries one tag on 15 and 16, where the collation is libc's `C`, and
+  another on 17 and later, where it is the builtin provider's: a state carried across such an
+  upgrade is refused, and the stream is reset. A column of the database's default collation keeps
+  its tag across an upgrade, which keeps the database's locale.
 - A read of a range, or past a key, of a table with a column of a domain reads one row of the
   table more, by its key's index: each of its values stored out of line is fetched, a column the
   stream excludes among them, and the expression holds a record of it for each bound. A table of
