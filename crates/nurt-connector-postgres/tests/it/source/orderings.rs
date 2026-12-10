@@ -227,7 +227,8 @@ async fn a_renamed_collation_passes_and_one_made_again_under_its_name_is_refused
 }
 
 /// A composite column's type that gains an attribute since the source connected is no reason to
-/// refuse a read that orders by other columns: the read reads the table as it stands.
+/// refuse a read that orders by other columns, its key's or its cursor's: the read reads the
+/// table as it stands.
 ///
 /// A key's composite type that gains one is refused, `stream_changed`, as a key whose type
 /// changed.
@@ -242,16 +243,24 @@ async fn a_composite_gaining_an_attribute_refuses_a_read_of_its_key_alone() {
         "CREATE TYPE holder AS (a integer, b integer); \
          CREATE TYPE duo AS (a integer, b integer); \
          CREATE TABLE held (n bigint PRIMARY KEY, h holder); \
+         CREATE TABLE marked (n bigint PRIMARY KEY, c bigint NOT NULL, h holder); \
          CREATE TABLE keyed (k duo PRIMARY KEY, n bigint NOT NULL); \
          INSERT INTO held VALUES (1, ROW(1, 1)), (2, ROW(2, 2)); \
+         INSERT INTO marked VALUES (1, 10, ROW(1, 1)), (2, 20, ROW(2, 2)); \
          INSERT INTO keyed VALUES (ROW(1, 1), 1)",
-        &["held", "keyed"],
+        &["held", "marked", "keyed"],
     )
     .await;
-    let source = connected(&database, json!({})).await;
+    let settings = json!({"tables": {"public": {"marked": {"cursor": "c"}}}});
+    let source = connected(&database, settings).await;
     let held = only(&*source, "held").await;
+    let marked = only(&*source, "marked").await;
     let keyed = only(&*source, "keyed").await;
     assert_eq!(rows(&*source, request("held", &held, None)).await, [1, 2]);
+    assert_eq!(
+        rows(&*source, request("marked", &marked, None)).await,
+        [1, 2]
+    );
     database
         .execute(
             "ALTER TYPE holder ADD ATTRIBUTE e text; \
@@ -262,6 +271,11 @@ async fn a_composite_gaining_an_attribute_refuses_a_read_of_its_key_alone() {
         rows(&*source, request("held", &held, None)).await,
         [1, 2],
         "the column's type gained an attribute"
+    );
+    assert_eq!(
+        rows(&*source, request("marked", &marked, None)).await,
+        [1, 2],
+        "beside a cursor, the column's type gained an attribute"
     );
     let error = refused(
         &*source,
