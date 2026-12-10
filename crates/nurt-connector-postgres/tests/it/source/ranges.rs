@@ -3,19 +3,17 @@
 //! checkpointed at each key it pushes past, and resumed from any of those keys.
 
 use std::collections::BTreeMap;
-use std::num::NonZeroUsize;
-use std::sync::Arc;
 
 use connectors_testkit::{Database, Postgres};
 use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::limits::MIN_CURSOR_BYTES;
 use nurt_connector::{
     ConnectorError, ConnectorErrorKind, Cursor, Limits, Partition, PartitionId, PartitionState,
-    ReadRequest, Source, StreamState, admitted_partition_channel,
+    ReadRequest, Source, StreamState,
 };
 use serde_json::{Value, json};
 
-use super::reads::Lowered;
+use super::reads::lowered;
 use super::{
     MOVABLE, ODD, Read, Sent, connected, drained, given, named_once, range, read, stream, tagged,
 };
@@ -744,12 +742,10 @@ async fn a_key_too_long_for_a_cursor_skips_its_checkpoint() {
     )
     .await;
     let source = connected(&database, json!({"batch_rows": 1})).await;
-    let lowered = Limits {
+    let (sink, feed) = lowered(Limits {
         cursor_bytes: MIN_CURSOR_BYTES,
         ..Limits::default()
-    };
-    let events = NonZeroUsize::new(16).expect("sixteen is not zero");
-    let (sink, feed) = admitted_partition_channel(events, Arc::new(Lowered(lowered)));
+    });
     let sent = Sent::of(
         drained(
             &*source,

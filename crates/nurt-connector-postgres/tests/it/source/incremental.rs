@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
-use std::sync::Arc;
 use std::time::Duration;
 
 use connectors_testkit::{Database, Postgres};
@@ -14,13 +13,13 @@ use nurt_connector::limits::MIN_CURSOR_BYTES;
 use nurt_connector::{
     ConnectorErrorKind, Cursor, Exclusion, LIMIT_EXCEEDED, Limits, Partition, PartitionId,
     PartitionState, Push, ReadMode, ReadRequest, Source, SourceEvent, StreamState,
-    admitted_partition_channel, partition_channel,
+    partition_channel,
 };
 use serde_json::{Value, json};
 use tokio::time;
 use tokio_postgres::Client;
 
-use super::reads::Lowered;
+use super::reads::lowered;
 use super::{
     MOVABLE, Read, connected, drained, given, named_once, names, numbers, range, read, stream,
 };
@@ -544,12 +543,11 @@ async fn a_cursor_value_too_long_is_passed_over_but_at_the_read_s_end() {
     )
     .await;
     let source = connected(&database, cursors(1, &[("notes", "c"), ("ends", "c")])).await;
-    let lowered = Limits {
+    let limits = Limits {
         cursor_bytes: MIN_CURSOR_BYTES,
         ..Limits::default()
     };
-    let events = NonZeroUsize::new(16).expect("sixteen is not zero");
-    let (sink, feed) = admitted_partition_channel(events, Arc::new(Lowered(lowered)));
+    let (sink, feed) = lowered(limits);
     let passed =
         Polled::of(drained(&*source, polled(&*source, "notes", None).await, sink, feed).await);
     assert_eq!(passed.numbers(), [1, 2, 3, 4]);
@@ -559,7 +557,7 @@ async fn a_cursor_value_too_long_is_passed_over_but_at_the_read_s_end() {
         .map(|(_, value)| value.as_str())
         .collect();
     assert_eq!(values, ["a", "b", "d"], "c's checkpoint passed over");
-    let (sink, feed) = admitted_partition_channel(events, Arc::new(Lowered(lowered)));
+    let (sink, feed) = lowered(limits);
     let read_out = drained(&*source, polled(&*source, "ends", None).await, sink, feed).await;
     let error = read_out.ended.as_ref().expect_err("a last value too long");
     assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
