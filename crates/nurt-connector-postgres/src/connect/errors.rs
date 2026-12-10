@@ -299,9 +299,14 @@ fn condition(sqlstate: &str) -> &'static str {
 /// The error for `what` that `failure` came to.
 pub(super) fn classify(what: &str, failure: Failure<'_>) -> ConnectorError {
     use ConnectorErrorKind::{Internal, Transient};
-    let (kind, code, message) = match failure {
-        Failure::Lost(text) => (Transient, Some(CONNECTION_LOST), format!("{what}: {text}")),
-        Failure::Driver(text) => (Internal, None, format!("{what}: {text}")),
+    let (kind, code, message, hint) = match failure {
+        Failure::Lost(text) => (
+            Transient,
+            Some(CONNECTION_LOST),
+            format!("{what}: {text}"),
+            None,
+        ),
+        Failure::Driver(text) => (Internal, None, format!("{what}: {text}"), None),
         Failure::Server {
             sqlstate,
             message,
@@ -317,25 +322,33 @@ pub(super) fn classify(what: &str, failure: Failure<'_>) -> ConnectorError {
                     named_objects(objects)
                 )
             };
-            (kind, code, text)
+            (kind, code, text, None)
         }
         Failure::Refused(sqlstate) => {
             let (kind, code) = kind_and_code(sqlstate);
             let said = format!("{what}: {sqlstate} {}", condition(sqlstate));
-            let text = if sqlstate == INSUFFICIENT_PRIVILEGE {
-                format!(
-                    "{said}: the role the connection logs in as lacks CONNECT on the database: \
-                     GRANT CONNECT ON DATABASE to it"
+            if sqlstate == INSUFFICIENT_PRIVILEGE {
+                let text = format!(
+                    "{said}: the role the connection logs in as lacks CONNECT on the database"
+                );
+                (
+                    kind,
+                    code,
+                    text,
+                    Some("grant the role CONNECT on the database"),
                 )
             } else {
-                said
-            };
-            (kind, code, text)
+                (kind, code, said, None)
+            }
         }
     };
     let error = ConnectorError::new(kind, message);
-    match code {
+    let error = match code {
         Some(code) => error.with_code(code),
+        None => error,
+    };
+    match hint {
+        Some(hint) => error.with_hint(hint),
         None => error,
     }
 }

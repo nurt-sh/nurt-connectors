@@ -113,6 +113,10 @@ fn schemas_name_at_least_one_schema_and_none_of_the_systems() {
         .expect_err("no schema");
     assert_eq!(error.kind(), ConnectorErrorKind::Config);
     assert_eq!(error.code(), Some("schemas_empty"), "{error}");
+    assert_eq!(
+        error.hint(),
+        Some("list one, or leave schemas out to read every schema but the system's")
+    );
     for system in ["pg_catalog", "pg_toast", "information_schema"] {
         let error = config(json!({"host": "h", "schemas": ["public", system]}))
             .checked()

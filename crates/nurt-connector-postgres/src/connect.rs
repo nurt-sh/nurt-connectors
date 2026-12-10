@@ -290,10 +290,10 @@ fn reaches(current: Option<&str>, schema: &str) -> Result<()> {
     match current {
         Some(current) if current != schema => Err(ConnectorError::config(
             "the session's bare names reach a schema other than the one it set, as they do \
-             behind a pooler in transaction mode, which the connector does not support: \
-             connect to the server directly, or through a pooler in session mode",
+             behind a pooler in transaction mode, which the connector does not support",
         )
-        .with_code(errors::SEARCH_PATH_OVERRIDDEN)),
+        .with_code(errors::SEARCH_PATH_OVERRIDDEN)
+        .with_hint("connect to the server directly, or through a pooler in session mode")),
         _ => Ok(()),
     }
 }

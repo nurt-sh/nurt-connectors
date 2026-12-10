@@ -98,8 +98,12 @@ fn columns(table: &Table) -> Vec<(&str, &str, LogicalType, bool)> {
 }
 
 /// The refusal of a discovery, which must be a `Config` error coded `code` that says each of
-/// `said`.
-fn refused(result: Result<Vec<Table>, ConnectorError>, code: &str, said: &[&str]) {
+/// `said`, for the caller to ask more of.
+fn refused(
+    result: Result<Vec<Table>, ConnectorError>,
+    code: &str,
+    said: &[&str],
+) -> ConnectorError {
     let error = result.expect_err("discovery is refused");
     assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
     assert_eq!(error.code(), Some(code), "{error}");
@@ -107,6 +111,7 @@ fn refused(result: Result<Vec<Table>, ConnectorError>, code: &str, said: &[&str]
     for part in said {
         assert!(message.contains(part), "{part} in {message}");
     }
+    error
 }
 
 #[tokio::test]
@@ -352,10 +357,13 @@ async fn schemas_limit_discovery_and_a_missing_schema_is_refused() {
         (ConnectorErrorKind::Auth, Some("permission_denied")),
         "{denied}"
     );
-    let message = denied.to_string();
-    assert!(
-        message.contains("GRANT USAGE ON SCHEMA \"closed\""),
-        "{message}"
+    assert_eq!(
+        denied.to_string(),
+        "the role may not use the schema \"closed\""
+    );
+    assert_eq!(
+        denied.hint(),
+        Some("GRANT USAGE ON SCHEMA \"closed\" TO the role")
     );
 }
 
@@ -601,10 +609,15 @@ async fn an_unordered_cursor_is_refused() {
         assert!(tables[0].cursor.is_some(), "{column}");
     }
     for column in ["j", "x", "p", "js", "c"] {
-        refused(
+        let error = refused(
             discovered(&database, cursor(column)).await,
             "cursor_unordered",
             &[&format!("\"{column}\""), "\"public\".\"t\""],
+        );
+        assert_eq!(
+            error.hint(),
+            Some("name a column of a type with a default btree ordering"),
+            "{column}"
         );
     }
 }
@@ -644,7 +657,7 @@ async fn a_cursor_ordered_by_a_collation_inside_its_type_is_refused() {
         assert!(tables[0].cursor.is_some(), "{column}");
     }
     for column in ["r", "c", "s", "dc", "rs", "cs", "m"] {
-        refused(
+        let error = refused(
             discovered(&database, cursor(column)).await,
             "cursor_unordered",
             &[
@@ -652,6 +665,11 @@ async fn a_cursor_ordered_by_a_collation_inside_its_type_is_refused() {
                 "\"public\".\"t\"",
                 "a collation inside its type",
             ],
+        );
+        assert_eq!(
+            error.hint(),
+            Some("name a column of another type"),
+            "{column}"
         );
     }
 }
@@ -736,10 +754,15 @@ async fn a_cursor_whose_order_no_state_holds_is_refused_naming_why() {
     }
     assert!(accepted.is_empty(), "accepted as cursors: {accepted:?}");
     for (column, why) in causes {
-        refused(
+        let error = refused(
             discovered(&database, cursor(column)).await,
             "cursor_unordered",
             &[&format!("\"{column}\""), "\"public\".\"t\"", why],
+        );
+        assert_eq!(
+            error.hint(),
+            Some("name a column of another type"),
+            "{column}"
         );
     }
 }

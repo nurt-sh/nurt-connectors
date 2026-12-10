@@ -1,9 +1,11 @@
 //! Resolving any JSON as the connection's configuration, or as the source's, never panics and,
-//! refusing it, quotes no run of 8 characters or more of any string the configuration holds.
+//! refusing it, quotes no run of 8 characters or more of any string the configuration holds, in
+//! its message or its hint.
 
 #![forbid(unsafe_code)]
 #![no_main]
 
+use std::fmt::Display;
 use std::sync::OnceLock;
 
 use libfuzzer_sys::fuzz_target;
@@ -21,13 +23,26 @@ type Refusal = fn(&Value) -> Option<String>;
 /// The refusal of `value` read as the connection's configuration.
 fn connection(value: &Value) -> Option<String> {
     let config = serde_json::from_value::<ConnectionConfig>(value.clone()).ok()?;
-    resolve(&config).err().map(|error| error.to_string())
+    resolve(&config)
+        .err()
+        .map(|error| shown(&error, error.hint()))
 }
 
 /// The refusal of `value` read as the source's configuration.
 fn source(value: &Value) -> Option<String> {
     let config = serde_json::from_value::<PostgresSourceConfig>(value.clone()).ok()?;
-    resolve_source(&config).err().map(|error| error.to_string())
+    resolve_source(&config)
+        .err()
+        .map(|error| shown(&error, error.hint()))
+}
+
+/// What a refusal shows: its message, `error`, and its `hint`, which says how to mend it, on a
+/// line of its own.
+fn shown(error: &impl Display, hint: Option<&str>) -> String {
+    match hint {
+        Some(hint) => format!("{error}\n{hint}"),
+        None => error.to_string(),
+    }
 }
 
 /// Every string `value` holds as a value, not as a key.

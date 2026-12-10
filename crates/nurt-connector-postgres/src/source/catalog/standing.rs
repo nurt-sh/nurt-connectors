@@ -38,8 +38,8 @@ pub(crate) struct Stood {
 /// Each of `held`, the tables a source found as it connected, as it stands, in `held`'s order,
 /// where each still stands as the source found it and a read could still read it whole; or the
 /// refusal of the first that does not, in words that name it: one the role may no longer read, as
-/// `permission_denied`, naming the grant, and one that is gone or changed, or a view the server no
-/// longer runs, as `stream_changed`, or the server's refusal to run the view.
+/// `permission_denied`, its hint the grant, and one that is gone or changed, or a view the server
+/// no longer runs, as `stream_changed`, or the server's refusal to run the view.
 ///
 /// An error is a failure to read the catalog, which names no table, as its caller names what it
 /// was reading; or a column's collation the catalog holds no provider of, which names its table.
@@ -217,22 +217,27 @@ fn collated(column: &CatalogColumn) -> &str {
 fn refused(table: &Table, left_out: &LeftOut) -> ConnectorError {
     let named = catalog::named(&table.schema, &table.name);
     match left_out {
-        LeftOut::Schema => {
-            let schema = connect::quoted(&table.schema);
-            catalog::denied(format!(
-                "the role may no longer use the schema of {named}: GRANT USAGE ON SCHEMA {schema} \
-                 to it"
-            ))
-        }
-        LeftOut::Select => catalog::denied(format!(
-            "the role may no longer select from {named}: GRANT SELECT ON TABLE {} to it",
-            catalog::in_sql(&table.schema, &table.name)
-        )),
-        LeftOut::RowSecurity => catalog::denied(format!(
-            "row-level security binds the role on {named} since the source connected, so a read \
-             would hold only the rows a policy lets the role see: give the role BYPASSRLS, or turn \
-             the table's row-level security off"
-        )),
+        LeftOut::Schema => catalog::denied(
+            format!("the role may no longer use the schema of {named}"),
+            &format!(
+                "GRANT USAGE ON SCHEMA {} TO the role",
+                connect::quoted(&table.schema)
+            ),
+        ),
+        LeftOut::Select => catalog::denied(
+            format!("the role may no longer select from {named}"),
+            &format!(
+                "GRANT SELECT ON TABLE {} TO the role",
+                catalog::in_sql(&table.schema, &table.name)
+            ),
+        ),
+        LeftOut::RowSecurity => catalog::denied(
+            format!(
+                "row-level security binds the role on {named} since the source connected, so a \
+                 read would hold only the rows a policy lets the role see"
+            ),
+            "give the role BYPASSRLS, or turn the table's row-level security off",
+        ),
         LeftOut::Reserved
         | LeftOut::Partition
         | LeftOut::Unpopulated

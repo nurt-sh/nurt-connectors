@@ -60,11 +60,11 @@ dials the server as a session does, which checks TLS, the login and the database
 within one transaction it rolls back:
 
 - the schema exists, or `schema_missing`;
-- the role holds `USAGE` and `CREATE` on it, or `permission_denied`, with the `GRANT` that is
+- the role holds `USAGE` and `CREATE` on it, or `permission_denied`, its hint the `GRANT` that is
   missing;
 - no table takes a name the destination keeps for its catalog, or `table_name_clash`;
 - what of the catalog is missing can be created, and the role may read and write what stands,
-  or `permission_denied`, with the `GRANT` that is missing;
+  or `permission_denied`, its hint the `GRANT` that is missing;
 - no publication publishes deletes from a table of the destination's own whose replica identity
   was taken from it, or the updates of `_nurt_epochs` or `_nurt_tables`, which the destination
   updates, or `publication_needs_identity` ([publications](#publications)).
@@ -129,8 +129,8 @@ connection could be run on another, where it is missing, or where another client
 holds its name. PgBouncer's `max_prepared_statements` follows prepared statements across server
 connections, but not the rest of the session. Each connection checks that its bare names reach
 the configured schema once its settings are made, and is refused as `search_path_overridden`
-where they reach another; a cheap guard, which a pooler that happens to keep a session on one
-server connection passes.
+where they reach another, its hint to connect directly or through a pooler in session mode; a
+cheap guard, which a pooler that happens to keep a session on one server connection passes.
 
 ## Configuration
 
@@ -187,15 +187,16 @@ is written as a document writes a duration: `"250ms"`, `"30s"`, `"5m"`.
 ### Refused configurations
 
 A configuration is refused when the destination is configured, before any connection, as a
-`Config` error whose message names the field and never quotes its value:
+`Config` error whose message names the field and never quotes its value; where a setting mends
+it, its hint says which:
 
 | Code | Where |
 |---|---|
 | `connection_missing` | Neither `dsn` nor `host` is given; or neither names a user, which is refused at the first connection, before it is made |
-| `connection_ambiguous` | Both `dsn` and a field of the connection; a `dsn` whose `sslmode` is weaker than `tls.mode`; `tls.ca` with `tls.mode` `require`, which uses no root; TLS material, or `login.channel_binding` `require`, with `tls.mode` `disable` |
+| `connection_ambiguous` | Both `dsn` and a field of the connection, its hint to give one; a `dsn` whose `sslmode` is weaker than `tls.mode`, its hint to drop the `sslmode`; `tls.ca` with `tls.mode` `require`, which uses no root, its hint to use `verify-ca` or `verify-full`; TLS material, or `login.channel_binding` `require`, with `tls.mode` `disable` |
 | `dsn_invalid` | A `dsn` that is not such a URL, or holds a parameter other than one `sslmode` |
-| `plaintext_refused` | `tls.mode` `disable` without `allow_plaintext` |
-| `tls_ca_missing` | `tls.mode` `verify-ca` without `tls.ca` |
+| `plaintext_refused` | `tls.mode` `disable` without `allow_plaintext`, its hint to set it |
+| `tls_ca_missing` | `tls.mode` `verify-ca` without `tls.ca`, its hint to set it or use `verify-full` |
 | `client_identity_incomplete` | `tls.client_cert` without `tls.client_key`, or the reverse |
 | `tls_material_invalid` | TLS material that is not PEM of the kind its field holds |
 | `schema_reserved` | A `schema` that starts with `pg_`, or is `information_schema` |
@@ -403,7 +404,7 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
   not wait never makes it give way, as a lock request that waited `deadlock_timeout` would, so
   the table is left for as long as the vacuum runs, and under a publication each run meanwhile
   fails as `identity_pending`, the staging tables and the merged tables, the largest and most
-  vacuumed, most likely. The refusal gives the statement that settles it,
+  vacuumed, most likely. The refusal's hint gives the statement that settles it,
   `ALTER TABLE … REPLICA IDENTITY FULL`: run by hand, it waits for the lock, so an ordinary
   autovacuum gives way to it; one run to prevent transaction ID wraparound does not, and the
   statement waits for its end. While it waits, every later reader and writer of the table queues
@@ -419,7 +420,7 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
     gives it one.
   - a table whose identity was taken from it, `NOTHING`, an index that is gone or not valid, or
     a key Postgres checks only as a transaction ends: `Config`, coded
-    `publication_needs_identity`, with the statement that gives it one, as
+    `publication_needs_identity`, its hint the statement that gives it one, as
     `ALTER TABLE "loads"."_nurt_segments" REPLICA IDENTITY FULL`.
 
   The destination's own tables, which every pipeline's commits and discards delete from, and of
@@ -521,16 +522,19 @@ a table's columns ([limits](#limits)).
 
 ## Errors
 
-An error's kind tells the engine what to do, and its code tells an operator what happened.
-Postgres's own message is kept only where its class names schema objects and conditions; any
-other is described by its `SQLSTATE` and the name of its condition, since Postgres's text may
-quote a value. No error holds a secret or any part of a connection string.
+An error's kind tells the engine what to do, and its code tells an operator what happened. Where
+the operator can mend it, its hint says how, apart from its message: the `GRANT` a role lacks,
+the statement that gives a table its identity, the setting that accepts what was refused. The
+engine's report and the command line carry the hint as the destination's own words. Postgres's
+own message is kept only where its class names schema objects and conditions; any other is
+described by its `SQLSTATE` and the name of its condition, since Postgres's text may quote a
+value. No error, nor its hint, holds a secret or any part of a connection string.
 
 A server words its refusal of a login with the role or the database the connection logs in as,
 which are parts of a connection string, so a refused login is never told in the server's words:
 only its `SQLSTATE` and the name of its condition, such as `28P01 invalid_password`, and, for a
-role that lacks `CONNECT` on the database, the grant to make. The configuration's own debug output
-names no part of a connection either.
+role that lacks `CONNECT` on the database, the grant to make, in its hint. The configuration's own
+debug output names no part of a connection either.
 
 A client certificate the server does not trust ends the TLS handshake, `tls_handshake_failed`,
 with the server's alert named, such as `UnknownCA`: under TLS 1.3 the alert arrives at the login's

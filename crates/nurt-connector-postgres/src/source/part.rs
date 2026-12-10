@@ -87,19 +87,23 @@ impl Part {
             format!("whole, as the partition {}{ranges}", in_quotes(&whole))
         };
         let table_named = catalog::named(&table.schema, &table.name);
-        let message = match reordered(table, id) {
-            Some(why) => format!(
+        let refused = |why: &str| {
+            let message = format!(
                 "the table {table_named} has no partition {}: {why}",
                 named(id)
-            ),
-            None => format!(
-                "the table {table_named} has no partition {}: it is read {read}",
-                named(id)
-            ),
+            );
+            ConnectorError::data(message).with_code(PARTITION_INVALID)
         };
-        Err(ConnectorError::data(message).with_code(PARTITION_INVALID))
+        Err(match reordered(table, id) {
+            Some(why) => refused(&why).with_hint(RESET),
+            None => refused(&format!("it is read {read}")),
+        })
     }
 }
+
+/// How a stream is mended whose state names a partition no plan of its table names, as a
+/// refusal's hint says: its state reset, so the read starts over from none.
+pub(crate) const RESET: &str = "reset the stream, so a new full read plans it again";
 
 /// `id` as a refusal names it: quoted, but a range's, whose bounds are key values, which a refusal
 /// never quotes, as `of a range of its key`.
@@ -195,7 +199,8 @@ fn tagged(id: &str) -> Option<(&str, &str)> {
 /// columns, or of its columns in another order. The partition of another cursor column is none of
 /// these: its refusal names the partition the table is read in, as any other's. The clause names
 /// the columns, and their types and collations as they stand, the database's default by its
-/// provider and locale, never a value; the tag is a digest, so what they were is not known.
+/// provider and locale, never a value; the tag is a digest, so what they were is not known. A
+/// refusal for it is mended as [`RESET`] says, which its hint gives.
 pub(crate) fn reordered(table: &Table, id: &PartitionId) -> Option<String> {
     let (kind, carried) = tagged(id.as_str())?;
     let ours = tag(table)?;
@@ -243,7 +248,7 @@ pub(crate) fn reordered(table: &Table, id: &PartitionId) -> Option<String> {
     };
     Some(format!(
         "it was written under another ordering of {whose} than {stands} in now: {changed}; \
-         {stands} now as {}; reset the stream, so a new full read plans it again",
+         {stands} now as {}",
         stand.join(", ")
     ))
 }

@@ -111,18 +111,16 @@ async fn a_table_left_without_an_identity_that_another_session_holds_is_told_how
     let held = refused(committing.commit(&meta).await);
     told(&held, (ConnectorErrorKind::Transient, "identity_pending"));
     let left = "another session held a lock on _nurt_staging__t, left without one";
-    assert!(held.to_string().contains(left), "{held}");
-    assert!(
-        held.to_string().contains(&remedy("_nurt_staging__t")),
-        "{held}"
-    );
-    // Run by hand, the statement waits for the lock, and every later reader and writer of the
-    // table queues behind it as it does.
+    assert!(held.to_string().ends_with(left), "{held}");
+    // Run by hand, the statement its hint gives waits for the lock, and every later reader and
+    // writer of the table queues behind it as it does.
+    let hint = held.hint().unwrap_or_default();
     for clause in [
+        &format!("to give one now, run {}", remedy("_nurt_staging__t")),
         "after SET lock_timeout = '1s', again until it lands",
         "every later reader and writer of the table queues behind it as it waits",
     ] {
-        assert!(held.to_string().contains(clause), "{held}");
+        assert!(hint.contains(clause), "{hint}");
     }
     assert_eq!(identity(&committing, "_nurt_staging__t").await, "d");
     reader.batch_execute("COMMIT").await.expect("the hold ends");
@@ -160,7 +158,11 @@ async fn a_table_whose_identity_was_taken_as_it_loaded_is_told_the_statement_tha
         (ConnectorErrorKind::Config, "publication_needs_identity"),
     );
     let statement = "ALTER TABLE \"public\".\"k\" REPLICA IDENTITY FULL";
-    assert!(taken.to_string().contains(statement), "{taken}");
+    assert!(
+        taken.hint().is_some_and(|hint| hint.contains(statement)),
+        "{taken}: {:?}",
+        taken.hint()
+    );
     assert_eq!(committing.rows("SELECT count(*)::text FROM k").await, ["0"]);
     assert_eq!(committing.staged("k").await, 2);
 }
@@ -188,7 +190,11 @@ async fn a_replaced_table_whose_identity_was_taken_is_refused_as_a_commit_emptie
         (ConnectorErrorKind::Config, "publication_needs_identity"),
     );
     let statement = "ALTER TABLE \"public\".\"t\" REPLICA IDENTITY FULL";
-    assert!(taken.to_string().contains(statement), "{taken}");
+    assert!(
+        taken.hint().is_some_and(|hint| hint.contains(statement)),
+        "{taken}: {:?}",
+        taken.hint()
+    );
     assert_eq!(committing.rows("SELECT count(*)::text FROM t").await, ["2"]);
 }
 
@@ -197,14 +203,15 @@ fn remedy(table: &str) -> String {
     format!("ALTER TABLE \"public\".\"{table}\" REPLICA IDENTITY FULL")
 }
 
-/// `error`, refused for `table`, whose identity a user took: `Config`, with the statement that
-/// gives it one.
+/// `error`, refused for `table`, whose identity a user took: `Config`, its hint the statement
+/// that gives it one.
 fn taken_from(error: &ConnectorError, table: &str) {
     told(
         error,
         (ConnectorErrorKind::Config, "publication_needs_identity"),
     );
-    assert!(error.to_string().contains(&remedy(table)), "{error}");
+    let hint = error.hint().unwrap_or_default();
+    assert!(hint.contains(&remedy(table)), "{error}: {hint}");
 }
 
 #[tokio::test]

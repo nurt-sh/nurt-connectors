@@ -248,13 +248,16 @@ fn a_refused_login_is_told_by_its_condition_alone() {
             Auth,
             Some("permission_denied"),
             "42501 insufficient_privilege: the role the connection logs in as lacks CONNECT on \
-             the database: GRANT CONNECT ON DATABASE to it",
+             the database",
         ),
     ] {
         let error = classify("connecting", Failure::Refused(sqlstate));
         assert_eq!(error.to_string(), format!("connecting: {said}"));
         assert_eq!(error.kind(), kind, "{sqlstate}");
         assert_eq!(error.code(), code, "{sqlstate}");
+        // Only the grant the role lacks has a mend the connector can name.
+        let hint = (sqlstate == "42501").then_some("grant the role CONNECT on the database");
+        assert_eq!(error.hint(), hint, "{sqlstate}");
     }
 }
 

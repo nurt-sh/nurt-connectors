@@ -682,7 +682,11 @@ async fn a_state_of_another_shape_is_refused() {
         assert_eq!(error.code(), Some("partition_invalid"), "{ids:?}: {error}");
         named_once(&error, "public", "events");
         let message = error.to_string();
-        assert!(message.contains("reset the stream"), "{message}");
+        assert_eq!(
+            error.hint(),
+            Some("reset the stream, so a new full read plans it again"),
+            "{message}"
+        );
         assert!(
             message.contains(&format!(
                 "it is read by its cursor column, as the partition \"{at}\""
@@ -703,8 +707,8 @@ async fn a_state_of_another_shape_is_refused() {
 /// never says hold none, and reads as any other while it holds none.
 ///
 /// A read refuses a table whose cursor column holds a null anywhere, past the value it resumes
-/// from or not, before any push, `cursor_null`, naming the table and the column and the ways out:
-/// a read past a value never reads a null, so its row would be passed over for good.
+/// from or not, before any push, `cursor_null`, naming the table and the column, its hint the ways
+/// out: a read past a value never reads a null, so its row would be passed over for good.
 #[tokio::test]
 async fn a_null_cursor_value_is_refused_before_any_push() {
     let Some(postgres) = Postgres::shared().await else {
@@ -736,13 +740,12 @@ async fn a_null_cursor_value_is_refused_before_any_push() {
             assert_eq!(error.code(), Some("cursor_null"), "{name}: {error}");
             named_once(&error, "public", name);
             let message = error.to_string();
-            for said in [
-                "the cursor column \"c\"",
-                "NOT NULL",
-                "another cursor column",
-            ] {
-                assert!(message.contains(said), "{said} in {message}");
-            }
+            assert!(message.contains("the cursor column \"c\""), "{message}");
+            assert_eq!(
+                error.hint(),
+                Some("make the column NOT NULL, fill its nulls, or name another cursor column"),
+                "{message}"
+            );
         }
     }
 }

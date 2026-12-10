@@ -82,10 +82,12 @@ impl PostgresSourceConfig {
         if let Some(schemas) = &self.schemas {
             if schemas.is_empty() {
                 return Err(ConnectorError::config(
-                    "schemas lists no schema, so the source would read nothing: list one, or \
-                     leave schemas out to read every schema but the system's",
+                    "schemas lists no schema, so the source would read nothing",
                 )
-                .with_code(SCHEMAS_EMPTY));
+                .with_code(SCHEMAS_EMPTY)
+                .with_hint(
+                    "list one, or leave schemas out to read every schema but the system's",
+                ));
             }
             for schema in schemas {
                 named("schemas", schema)?;

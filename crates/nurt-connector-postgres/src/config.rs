@@ -174,8 +174,9 @@ impl ConnectionConfig {
         if self.dsn.is_some() && fields {
             return Err(refusal(
                 CONNECTION_AMBIGUOUS,
-                "give the connection as a dsn or as fields, not both",
-            ));
+                "the connection is given both as a dsn and as fields",
+            )
+            .with_hint("give it as a dsn or as fields, not both"));
         }
         if self.dsn.is_none() && self.host.as_deref().is_none_or(str::is_empty) {
             return Err(refusal(
@@ -186,8 +187,9 @@ impl ConnectionConfig {
         if self.tls.mode == TlsMode::Disable && !self.allow_plaintext {
             return Err(refusal(
                 PLAINTEXT_REFUSED,
-                "tls.mode disable sends the password in the clear: set allow_plaintext to accept it",
-            ));
+                "tls.mode disable sends the password in the clear",
+            )
+            .with_hint("set allow_plaintext to accept it"));
         }
         self.tls.validate()?;
         if self.tls.mode == TlsMode::Disable
@@ -263,8 +265,9 @@ fn parse_dsn(dsn: &str, mode: TlsMode) -> Result<Target, ConnectorError> {
         if given < wanted {
             return Err(refusal(
                 CONNECTION_AMBIGUOUS,
-                "the dsn's sslmode is weaker than tls.mode, which decides: drop the sslmode",
-            ));
+                "the dsn's sslmode is weaker than tls.mode, which decides",
+            )
+            .with_hint("drop the sslmode"));
         }
     }
     let host = match url.host() {

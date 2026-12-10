@@ -221,10 +221,13 @@ async fn check_names_a_missing_grant() {
     assert_eq!(error.kind(), ConnectorErrorKind::Auth);
     assert_eq!(error.code(), Some("permission_denied"));
     let message = error.to_string();
-    assert!(message.contains("public"), "{message}");
     assert!(
-        message.contains("GRANT CREATE ON SCHEMA \"public\""),
+        message.contains("CREATE on the schema \"public\""),
         "{message}"
+    );
+    assert_eq!(
+        error.hint(),
+        Some("GRANT CREATE ON SCHEMA \"public\" TO the role")
     );
     assert!(!message.contains(&stripped.user), "{message}");
     assert_eq!(kept(&stripped).await, 0);
@@ -260,8 +263,12 @@ async fn check_names_a_missing_usage() {
     assert_eq!(error.code(), Some("permission_denied"));
     let message = error.to_string();
     assert!(
-        message.contains("GRANT USAGE ON SCHEMA \"locked\""),
+        message.contains("USAGE on the schema \"locked\""),
         "{message}"
+    );
+    assert_eq!(
+        error.hint(),
+        Some("GRANT USAGE ON SCHEMA \"locked\" TO the role")
     );
 }
 
@@ -322,8 +329,14 @@ async fn check_and_open_need_to_read_and_write_a_catalog_another_role_made() {
     assert_eq!(checked.code(), Some("permission_denied"), "{checked}");
     let message = checked.to_string();
     assert!(
-        message.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE \"public\"."),
+        message.contains("on the destination's table \"_nurt_"),
         "{message}"
+    );
+    let hint = checked.hint().unwrap_or_default();
+    assert!(
+        hint.starts_with("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE \"public\".")
+            && hint.ends_with(" TO the role"),
+        "{hint}"
     );
     assert!(!message.contains(&database.user), "{message}");
     let Err(opening) = open(&*destination, "second").await else {

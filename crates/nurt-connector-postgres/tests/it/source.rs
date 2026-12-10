@@ -174,13 +174,12 @@ async fn waiting_for_a_lock(database: &Database) {
     panic!("no session of the database waited for a lock in 30 seconds");
 }
 
-/// Asserts that `error` names the table `schema`.`name` once, quoted as the SDK quotes a name,
-/// before any `GRANT` it gives to run, which names it as SQL does.
+/// Asserts that `error` names the table `schema`.`name` once, quoted as the SDK quotes a name: a
+/// `GRANT` its hint gives to run names it as SQL does.
 fn named_once(error: &ConnectorError, schema: &str, name: &str) {
     let message = error.to_string();
-    let said = message.split(": GRANT ").next().unwrap_or_default();
     let table = format!("\"{schema}\".\"{name}\"");
-    assert_eq!(said.matches(&table).count(), 1, "{table} in {message}");
+    assert_eq!(message.matches(&table).count(), 1, "{table} in {message}");
 }
 
 /// Each column's name in `batch`, in order.
@@ -599,81 +598,94 @@ struct Unreadable {
     code: &'static str,
     /// What the refusal says.
     said: &'static str,
+    /// How the refusal says to mend it, its hint.
+    hint: &'static str,
 }
 
-/// Each change of one of [`granted`]'s relations that leaves a read unable to read it whole.
-///
-/// Row-level security come to bind the role, and a grant revoked, are `permission_denied`, of
-/// the role's credentials, `Auth`; a view the server no longer runs, a materialized view emptied,
-/// or a table made a partition, are `stream_changed`, `Config`.
+/// How a refusal of a table that changed since the source connected says to mend it.
+const CONNECT_AGAIN: &str =
+    "connect the source again, as a new run of its pipeline does, to read it as it stands";
+
+/// Each change of one of [`granted`]'s relations that leaves a read unable to read it whole:
+/// those [`denied`] says, then those [`changed`] says.
 fn unreadable(owner: &Database, grantee: &Database) -> Vec<Unreadable> {
-    use ConnectorErrorKind::{Auth, Config};
-    let (role, keeper) = (&grantee.user, format!("{}_keeper", owner.name));
-    let unreadable = |schema, name, change, kind, code, said| Unreadable {
+    let mut all = denied(grantee);
+    all.extend(changed(owner));
+    all
+}
+
+/// Row-level security come to bind `grantee`'s role, and a grant revoked from it, which are
+/// `permission_denied`, of the role's credentials, `Auth`, mended as their hint says.
+fn denied(grantee: &Database) -> Vec<Unreadable> {
+    let role = &grantee.user;
+    let denied = |schema, name, change, said, hint| Unreadable {
         schema,
         name,
         change,
-        kind,
-        code,
+        kind: ConnectorErrorKind::Auth,
+        code: "permission_denied",
         said,
+        hint,
     };
     vec![
-        unreadable(
+        denied(
             "public",
             "secret",
             "ALTER TABLE secret ENABLE ROW LEVEL SECURITY; \
              CREATE POLICY mine ON secret USING (owner_name = current_user)"
                 .to_owned(),
-            Auth,
-            "permission_denied",
             "row-level security",
+            "give the role BYPASSRLS, or turn the table's row-level security off",
         ),
-        unreadable(
+        denied(
             "public",
             "lost",
             format!("REVOKE SELECT ON lost FROM \"{role}\""),
-            Auth,
-            "permission_denied",
-            "GRANT SELECT ON TABLE \"public\".\"lost\"",
+            "may no longer select from \"public\".\"lost\"",
+            "GRANT SELECT ON TABLE \"public\".\"lost\" TO the role",
         ),
-        unreadable(
+        denied(
             "sales",
             "orders",
             format!("REVOKE USAGE ON SCHEMA sales FROM \"{role}\""),
-            Auth,
-            "permission_denied",
-            "GRANT USAGE ON SCHEMA \"sales\"",
+            "may no longer use the schema of \"sales\".\"orders\"",
+            "GRANT USAGE ON SCHEMA \"sales\" TO the role",
         ),
-        unreadable(
-            "public",
+    ]
+}
+
+/// A view the server no longer runs, a materialized view emptied, or a table of `owner`'s made a
+/// partition, which are `stream_changed`, `Config`, which connecting again mends.
+fn changed(owner: &Database) -> Vec<Unreadable> {
+    let keeper = format!("{}_keeper", owner.name);
+    let changed = |name, change, said| Unreadable {
+        schema: "public",
+        name,
+        change,
+        kind: ConnectorErrorKind::Config,
+        code: "stream_changed",
+        said,
+        hint: CONNECT_AGAIN,
+    };
+    vec![
+        changed(
             "shown",
             "CREATE OR REPLACE VIEW shown AS SELECT (1 / 0)::integer AS i".to_owned(),
-            Config,
-            "stream_changed",
             "whose query the server refuses: 22012",
         ),
-        unreadable(
-            "public",
+        changed(
             "seen",
             format!("CREATE ROLE \"{keeper}\"; ALTER VIEW seen OWNER TO \"{keeper}\""),
-            Config,
-            "stream_changed",
             "which may not select from one of them",
         ),
-        unreadable(
-            "public",
+        changed(
             "filled",
             "REFRESH MATERIALIZED VIEW filled WITH NO DATA".to_owned(),
-            Config,
-            "stream_changed",
             "holds no data",
         ),
-        unreadable(
-            "public",
+        changed(
             "loose",
             "ALTER TABLE measured ATTACH PARTITION loose FOR VALUES FROM (0) TO (10)".to_owned(),
-            Config,
-            "stream_changed",
             "partition",
         ),
     ]
@@ -723,11 +735,14 @@ async fn check_fails_where_the_role_lost_select() {
     assert_eq!(error.kind(), ConnectorErrorKind::Auth, "{error}");
     assert_eq!(error.code(), Some("permission_denied"), "{error}");
     let message = error.to_string();
-    assert!(
-        message.contains("GRANT SELECT ON TABLE \"public\".\"other\""),
-        "{message}"
+    assert_eq!(
+        message,
+        "the role may no longer select from \"public\".\"other\""
     );
-    assert!(!message.contains(role.as_str()), "{message}");
+    assert_eq!(
+        error.hint(),
+        Some("GRANT SELECT ON TABLE \"public\".\"other\" TO the role")
+    );
     database
         .execute(&format!("GRANT SELECT ON other TO \"{role}\""))
         .await;
@@ -743,12 +758,14 @@ async fn check_fails_where_the_role_lost_select() {
         (ConnectorErrorKind::Auth, Some("permission_denied")),
         "{error}"
     );
-    let message = error.to_string();
-    assert!(
-        message.contains("GRANT USAGE ON SCHEMA \"sales\""),
-        "{message}"
+    assert_eq!(
+        error.to_string(),
+        "the role may no longer use the schema of \"sales\".\"orders\""
     );
-    assert!(message.contains("\"sales\".\"orders\""), "{message}");
+    assert_eq!(
+        error.hint(),
+        Some("GRANT USAGE ON SCHEMA \"sales\" TO the role")
+    );
     database
         .execute(&format!("GRANT USAGE ON SCHEMA sales TO \"{role}\""))
         .await;
@@ -780,10 +797,10 @@ async fn check_fails_where_the_role_lost_select_on_a_view() {
         (ConnectorErrorKind::Auth, Some("permission_denied")),
         "{error}"
     );
-    let message = error.to_string();
-    assert!(
-        message.contains("GRANT SELECT ON TABLE \"public\".\"glance\""),
-        "{message}"
+    assert_eq!(
+        error.hint(),
+        Some("GRANT SELECT ON TABLE \"public\".\"glance\" TO the role"),
+        "{error}"
     );
 }
 
@@ -801,6 +818,7 @@ async fn check_fails_where_a_read_could_no_longer_read_whole() {
         kind,
         code,
         said,
+        hint,
         ..
     } in unreadable(&owner, &grantee)
     {
@@ -811,6 +829,7 @@ async fn check_fails_where_a_read_could_no_longer_read_whole() {
         assert_eq!(error.kind(), kind, "{change}: {error}");
         assert_eq!(error.code(), Some(code), "{change}: {error}");
         assert!(error.to_string().contains(said), "{change}: {error}");
+        assert_eq!(error.hint(), Some(hint), "{change}: {error}");
     }
 }
 
@@ -835,7 +854,7 @@ async fn check_fails_where_a_table_changed() {
         assert_eq!(error.code(), Some("stream_changed"), "{change}: {error}");
         let message = error.to_string();
         assert!(message.contains(said), "{change}: {message}");
-        assert!(message.contains("connect the source again"), "{message}");
+        assert_eq!(error.hint(), Some(CONNECT_AGAIN), "{message}");
     }
 }
 

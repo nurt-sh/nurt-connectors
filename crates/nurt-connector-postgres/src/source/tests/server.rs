@@ -44,6 +44,7 @@ async fn a_catalog_past_the_limit_is_refused() {
         error.to_string(),
         "schemas: catalog streams is 3, over the limit of 2"
     );
+    assert_eq!(error.hint(), Some("list fewer schemas in schemas"));
     database.schema("empty").await;
     let narrowed = config(&database, json!({"schemas": ["empty"]}));
     PostgresSource::connected(narrowed, 2)

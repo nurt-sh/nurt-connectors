@@ -222,8 +222,8 @@ pub(super) async fn prepared(
 }
 
 /// Refuses `schema` where it is missing, as a `Config` error, or where the role lacks `USAGE` or
-/// `CREATE` on it, as an `Auth` error: each names the schema, and the latter the grant, the schema
-/// quoted as `dialect` quotes it.
+/// `CREATE` on it, as an `Auth` error: each names the schema, and the latter's hint the grant, the
+/// schema quoted as `dialect` quotes it.
 async fn granted(tx: &Tx<'_>, dialect: &Postgres, schema: &str) -> Result<()> {
     let privilege = |privilege: &str| {
         format!(
@@ -256,11 +256,13 @@ async fn granted(tx: &Tx<'_>, dialect: &Postgres, schema: &str) -> Result<()> {
     for (grant, held) in [("USAGE", usage), ("CREATE", create)] {
         if integer(held)? == 0 {
             return Err(ConnectorError::auth(format!(
-                "the role the connection logs in as lacks {grant} on the schema {named}: \
-                 GRANT {grant} ON SCHEMA {} TO it",
-                dialect.quote(schema)
+                "the role the connection logs in as lacks {grant} on the schema {named}"
             ))
-            .with_code(PERMISSION_DENIED));
+            .with_code(PERMISSION_DENIED)
+            .with_hint(format!(
+                "GRANT {grant} ON SCHEMA {} TO the role",
+                dialect.quote(schema)
+            )));
         }
     }
     Ok(())

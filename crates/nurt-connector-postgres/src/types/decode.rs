@@ -316,12 +316,12 @@ impl Decoder {
             {
                 let field = self.schema.field(index);
                 return Err(ConnectorError::data(format!(
-                    "{} {what}, which `{}` does not hold: list the column in its table's \
-                     `as_text` to read it as its text",
+                    "{} {what}, which `{}` does not hold",
                     place(&self.schema, &self.key, index, &self.pending[..length]),
                     logical(field),
                 ))
-                .with_code(VALUE_UNREPRESENTABLE));
+                .with_code(VALUE_UNREPRESENTABLE)
+                .with_hint("list the column in its table's `as_text` to read it as its text"));
             }
             builder.append(raw).map_err(|error| {
                 ConnectorError::internal(error.to_string()).context(column(&self.schema, index))

@@ -279,8 +279,8 @@ before its batch is pushed, coded with `nurt_connector`'s codes as a write's ref
   within its quotes past 128 bytes, where it ends in `…"`. A row of a table with no primary key
   is named as a row.
 - A special value is never read as a null, or as the largest value its logical type holds. The
-  way out is `as_text`: a column it lists lands as its exact text, `infinity`, `NaN` and
-  `[0:1]={1,2}` included.
+  way out, which the refusal's hint gives, is `as_text`: a column it lists lands as its exact
+  text, `infinity`, `NaN` and `[0:1]={1,2}` included.
 - A batch ends before a row that would take its values past half the frame the engine reads in:
   a value of text or bytes takes its bytes and four more, any other value the bytes of its slot.
   A row may take the frame less what the frame keeps beside its values, counted without the text

@@ -75,16 +75,17 @@ TLS, the login and the database's encoding, then in one snapshot of the catalog:
   are read changes, as where its composite type gains an array below its top, and passes where
   it gains or loses another attribute;
 - the role may still use each table's schema and select from each table, and row-level security
-  does not bind it, or `permission_denied`, with the `GRANT` that is missing where one mends it;
+  does not bind it, or `permission_denied`, its hint the `GRANT` that is missing where one mends
+  it, or else `BYPASSRLS`;
 - the server still runs each view's query, each materialized view still holds data, and no table
   became a partition, or `stream_changed`, saying why. A view's query refused for a reason a
   retry mends, as [a refused discovery](#refused-discoveries) lists them, fails `check` as
   transient.
 
 The source reads each table as it found it as it connected, whatever attempt of a run reads it,
-so `stream_changed` after the source connected is a `Config` error: connect the source again, as
-a new run of its pipeline does, to read the table as it stands. A read of a table refuses what
-`check` refuses of it, in the same words, before it reads a row
+so `stream_changed` after the source connected is a `Config` error, whose hint says to connect
+the source again, as a new run of its pipeline does, to read the table as it stands. A read of a
+table refuses what `check` refuses of it, in the same words and hint, before it reads a row
 ([refused reads](#refused-reads)). The codes of a `tables` entry,
 as `column_missing` and `cursor_unordered`, are those of a connection alone. A table made since
 the source connected changes nothing `check` says.
@@ -175,20 +176,21 @@ connected: list fewer schemas in `schemas`.
 
 A discovery is refused as the source connects, as a `Config` error, or an `Auth` error coded
 `permission_denied` for what the role may not do, naming the schema, the table or the column,
-each quoted as the SDK quotes a name, as `"public"."orders"`; a `GRANT` the error gives names them
-as SQL does, to run as it stands. Each code but `cursor_unordered` is the SDK's,
-`nurt_connector`'s, which every connector refuses with alike:
+each quoted as the SDK quotes a name, as `"public"."orders"`. Where the user can mend it, its hint
+says how, apart from its message; a `GRANT` the hint gives names them as SQL does, to run as it
+stands. Each code but `cursor_unordered` is the SDK's, `nurt_connector`'s, which every connector
+refuses with alike:
 
 | Code | Where |
 |---|---|
 | `schema_missing` | `schemas` lists a schema that does not exist |
-| `permission_denied` | `schemas` lists a schema the role may not use, with the `GRANT` that is missing |
+| `permission_denied` | `schemas` lists a schema the role may not use; its hint: the `GRANT` that is missing |
 | `table_missing` | An entry of `tables` finds no stream: the table does not exist, is no table, view or materialized view of a schema discovery reads, or is one discovery leaves out, and the message says why |
 | `column_missing` | An entry's `cursor` or `as_text` names a column its table does not have |
-| `cursor_unordered` | An entry's `cursor` is of a type Postgres does not order, as `json`, `xml` and `point`, or an array or a composite holding one, are not: one of no default btree ordering, or of one whose operators no statement can name. Or it is of a type the source does not order ([ranges of a key](#ranges-of-a-key)), and the message says why: `jsonb`, which compares its strings by the database's default collation; `citext` of another collation than the default, which that default lower-cases; `money`, whose text follows the server's `lc_monetary`; a collation inside its type, as of a range over `text` or a composite holding a `text`; a type whose own definition orders it, as a composite, an enum, and a range or another type outside `pg_catalog` but `citext`; a type of `pg_catalog`'s internals, as `pg_node_tree`; or a type of `pg_catalog` the source does not know the order of, as a range a later major adds |
+| `cursor_unordered` | An entry's `cursor` is of a type Postgres does not order, as `json`, `xml` and `point`, or an array or a composite holding one, are not: one of no default btree ordering, or of one whose operators no statement can name. Or it is of a type the source does not order ([ranges of a key](#ranges-of-a-key)), and the message says why: `jsonb`, which compares its strings by the database's default collation; `citext` of another collation than the default, which that default lower-cases; `money`, whose text follows the server's `lc_monetary`; a collation inside its type, as of a range over `text` or a composite holding a `text`; a type whose own definition orders it, as a composite, an enum, and a range or another type outside `pg_catalog` but `citext`; a type of `pg_catalog`'s internals, as `pg_node_tree`; or a type of `pg_catalog` the source does not know the order of, as a range a later major adds. Its hint: name a column of a type with a default btree ordering, or, of one the source does not order, of another type |
 | `stream_name_invalid` | A table's name, or its schema's, holds a character no stream's name may, one that acts on a terminal, or reorders or hides text, refused as the SDK refuses such a name, `table "public"."orders": no stream takes its name`, the name's refusal its cause; its hint: rename it, or revoke the role's `SELECT` on it |
 | `partition_id_invalid` | An entry's `cursor` whose name, escaped in its partition's id, takes the id past the engine's 256 bytes, which only a name longer than 63 bytes does, on a server built to allow one, refused as the SDK refuses a partition no id takes; its hint: name a cursor column of a shorter name |
-| `limit_exceeded` | More tables than a catalog holds, 65,536: list fewer schemas in `schemas` |
+| `limit_exceeded` | More tables than a catalog holds, 65,536; its hint: list fewer schemas in `schemas` |
 
 The source runs each view for no row as it discovers, and leaves out a view the server refuses to
 run for a reason of the view's own: a missing privilege, a value its query cannot compute, a
@@ -216,7 +218,7 @@ The configuration's own refusals come before any connection, each a `Config` err
 |---|---|
 | The connection's | As [the destination's](destination.md#refused-configurations) |
 | `limit_exceeded` | `batch_rows` past the engine's limit |
-| `schemas_empty` | `schemas` lists no schema |
+| `schemas_empty` | `schemas` lists no schema; its hint: list one, or leave `schemas` out to read every schema but the system's |
 | `schema_reserved` | `schemas` lists a schema of the system's |
 | `name_invalid` | `schemas` or `tables` names something by a name that holds a NUL, which no Postgres name does |
 
@@ -338,8 +340,8 @@ databases whose default is defined by the same fields give a column of it one ta
 database's default is the named collation of its locale, whatever libc locale the database has
 beside it. A stream's state written before a column was renamed, retyped or given another collation
 names partitions no plan of the table names, and is refused, `partition_invalid`, before any read,
-naming the columns as they stand now: reset the stream, so a new full read reads the table from its
-start. So is a retype that keeps the order, as `integer` to `bigint` or `varchar(10)` to
+naming the columns as they stand now, its hint to reset the stream, so a new full read reads the
+table from its start. So is a retype that keeps the order, as `integer` to `bigint` or `varchar(10)` to
 `varchar(20)`; a state carried to a database whose default collation is defined by other fields, of
 a key or a cursor of the default collation, though some order alike: a libc locale spelled
 otherwise, as `en_US.utf8` and `en_US.UTF-8`, and a collation of code-point order named otherwise,
@@ -401,8 +403,8 @@ its state's ids carry, and covers each stretch of the key they leave out with a 
 it never splits again from statistics, which may have moved since. Postgres orders the bounds,
 by the column's own type. A state that names a partition no plan of the table names, its whole
 beside ranges, ranges that overlap, or a stretch between two whose bounds no id holds, is
-refused, `partition_invalid`, before any read: reset the stream, so a new full read splits it
-again. A plan takes the table's lock and reads its catalog as a read does, and refuses it where
+refused, `partition_invalid`, before any read, its hint to reset the stream, so a new full read
+splits it again. A plan takes the table's lock and reads its catalog as a read does, and refuses it where
 `check` would.
 
 **When a table is not split**, or is split unevenly:
@@ -554,8 +556,8 @@ What every read by a cursor column assumes:
   is refused, `stream_changed`, before any row, as `check` refuses it. A column that may hold
   nulls, as every column of a view may, is asked, by each read in its own snapshot before its
   `COPY`, whether it holds a null anywhere in the table, before the value the read resumes past
-  or after it; one that does is refused, `cursor_null`, before any row: make the column
-  `NOT NULL`, fill its nulls, or name another cursor column. Without an index on the column, the
+  or after it; one that does is refused, `cursor_null`, before any row, its hint to make the
+  column `NOT NULL`, fill its nulls, or name another cursor column. Without an index on the column, the
   question reads the whole table, once for each read.
 - **The column wants an index** ordered as the read orders, on `(c)` or on `(c, k)` for a key `k`:
   without one each read scans the whole table and sorts it. The read sorts its rows once, in a
@@ -587,17 +589,18 @@ read by without a word.
 Each refusal of a read, or of a plan, names its table, quoted as the SDK quotes a name, as
 `"public"."orders"`, and quotes no value but the key of a refused row, and the id of a partition
 no plan names. `permission_denied`, `schema_missing`, `value_unrepresentable` and
-`limit_exceeded` are the SDK's codes, `nurt_connector`'s; the rest are the source's own.
+`limit_exceeded` are the SDK's codes, `nurt_connector`'s; the rest are the source's own. Where the
+user can mend a refusal, its hint says how.
 
 | Code | Kind | Where |
 |---|---|---|
-| `stream_changed` | `Config` | The table no longer stands as the source found it, or a read could no longer read it whole, as [`check`](#what-check-verifies) says; or a materialized view was dropped as the read ran, whether or not another was made under its name, emptied, or lost a column the read selects; or a column was retyped or given another collation; or an operator of a key's or a cursor's ordering moved to another schema since the source connected, as the catalog, read again, says |
-| `permission_denied` | `Auth` | The role may no longer use the table's schema, or select from it, with the `GRANT` that mends it; or row-level security binds the role on it since the source connected, which would have the read hold only the rows a policy lets the role see |
-| `value_unrepresentable` | `Data` | A value the column's type holds and its logical type does not, as an infinite date, [on the types page](types.md#values-a-read-refuses): list the column in `as_text` |
+| `stream_changed` | `Config` | The table no longer stands as the source found it, or a read could no longer read it whole, as [`check`](#what-check-verifies) says; or a materialized view was dropped as the read ran, whether or not another was made under its name, emptied, or lost a column the read selects; or a column was retyped or given another collation; or an operator of a key's or a cursor's ordering moved to another schema since the source connected, as the catalog, read again, says. Its hint: connect the source again |
+| `permission_denied` | `Auth` | The role may no longer use the table's schema, or select from it, its hint the `GRANT` that mends it; or row-level security binds the role on it since the source connected, which would have the read hold only the rows a policy lets the role see, its hint to give the role `BYPASSRLS` or turn the table's row-level security off |
+| `value_unrepresentable` | `Data` | A value the column's type holds and its logical type does not, as an infinite date, [on the types page](types.md#values-a-read-refuses); its hint: list the column in `as_text` |
 | `limit_exceeded` | `Data` | A row whose values take more than a frame less 64 KiB and 768 bytes a column, the key's and the cursor's text left out, which is never cut; or a cursor value a read ends at whose cursor passes the limit of whoever takes the read, naming the cursor column |
 | `cursor_invalid` | `Data` | A cursor no read of the partition sends: a table read whole starts from its start; one read by its key starts there, or past a key of its key's columns that their types read, within the partition's range; one read by its cursor column starts there, or past a value its column's type reads |
-| `cursor_null` | `Data` | The cursor column of a table read by it holds a null, which a read past a value never reads: make the column `NOT NULL`, fill its nulls, or name another cursor column |
-| `partition_invalid` | `Data` | A partition no plan of the stream names; at a plan, a state that names one, or ranges that overlap, or a partition other than `cursor:<tag>:<column>` of a table read by its cursor column, as of another cursor column, naming the partition it is read in; or one written under another ordering of its columns, a column renamed, retyped or given another collation since, naming them as they stand: reset the stream |
+| `cursor_null` | `Data` | The cursor column of a table read by it holds a null, which a read past a value never reads; its hint: make the column `NOT NULL`, fill its nulls, or name another cursor column |
+| `partition_invalid` | `Data` | A partition no plan of the stream names; at a plan, a state that names one, or ranges that overlap, or a partition other than `cursor:<tag>:<column>` of a table read by its cursor column, as of another cursor column, naming the partition it is read in; or one written under another ordering of its columns, a column renamed, retyped or given another collation since, naming them as they stand. A state's, or one of another ordering, hints to reset the stream |
 | `schema_missing` | `Config` | The table's schema was renamed after the read's check and before its `COPY` |
 
 A refusal a retry mends is `Transient`, with [the destination's codes](destination.md#errors): a

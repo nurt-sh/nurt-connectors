@@ -132,9 +132,9 @@ pub(super) async fn derived(
 ///
 /// A database that takes the name of one for a relation named otherwise is refused, and so is a
 /// catalog table that stands where the role lacks any of [`CATALOG_GRANTS`] on it, as an `Auth`
-/// error coded `permission_denied` that names the table, quoted in `schema`, and the `GRANT`: the
-/// creation of what stands, which checks no privilege, would not, and a run would fail at its
-/// first write to it.
+/// error coded `permission_denied` that names the table, quoted in `schema`, its hint the
+/// `GRANT`: the creation of what stands, which checks no privilege, would not, and a run would
+/// fail at its first write to it.
 pub(super) async fn catalog(
     tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
@@ -170,15 +170,18 @@ pub(super) async fn catalog(
             let table = text(table)?;
             return Err(ConnectorError::auth(format!(
                 "the role the connection logs in as lacks {} on the destination's table {} in \
-                 the schema {}: GRANT {} ON TABLE {}.{} TO it",
+                 the schema {}",
                 lacking.join(", "),
                 in_quotes(&table),
                 in_quotes(schema),
+            ))
+            .with_code(PERMISSION_DENIED)
+            .with_hint(format!(
+                "GRANT {} ON TABLE {}.{} TO the role",
                 CATALOG_GRANTS.join(", "),
                 dialect.quote(schema),
                 dialect.quote(&table)
-            ))
-            .with_code(PERMISSION_DENIED));
+            )));
         }
     }
     Ok(standing)

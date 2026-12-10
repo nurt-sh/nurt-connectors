@@ -268,10 +268,11 @@ pub(crate) async fn planned(
         let Some(id) = range.id(&tag) else {
             return Err(ConnectorError::data(format!(
                 "the state of the table {} names ranges of its key that leave out a stretch no \
-                 id can name: reset the stream, so a new full read plans it again",
+                 id can name",
                 catalog::named(&table.schema, &table.name)
             ))
-            .with_code(PARTITION_INVALID));
+            .with_code(PARTITION_INVALID)
+            .with_hint(part::RESET));
         };
         partitions.push(Partition::new(id));
     }
@@ -289,7 +290,8 @@ fn unplanned(table: &Table, id: &PartitionId) -> ConnectorError {
             catalog::named(&table.schema, &table.name),
             part::named(id),
         ))
-        .with_code(PARTITION_INVALID);
+        .with_code(PARTITION_INVALID)
+        .with_hint(part::RESET);
     }
     let read = match part::cursor(table).ok().flatten() {
         Some(cursor) => format!(
@@ -299,12 +301,12 @@ fn unplanned(table: &Table, id: &PartitionId) -> ConnectorError {
         None => String::new(),
     };
     ConnectorError::data(format!(
-        "the state of the table {} names the partition {}, which no plan of it names{read}; reset \
-         the stream, so a new full read plans it again",
+        "the state of the table {} names the partition {}, which no plan of it names{read}",
         catalog::named(&table.schema, &table.name),
         part::named(id),
     ))
     .with_code(PARTITION_INVALID)
+    .with_hint(part::RESET)
 }
 
 /// What `pg_stats` holds of the column `$3` of the table `$1`.`$2`, the leading column of its key,
@@ -437,11 +439,11 @@ async fn replanned(
     }
     let refused = || {
         ConnectorError::data(format!(
-            "the state of the table {} names ranges of its key no plan of it names: reset the \
-             stream, so a new full read plans it again",
+            "the state of the table {} names ranges of its key no plan of it names",
             catalog::named(&table.schema, &table.name)
         ))
         .with_code(PARTITION_INVALID)
+        .with_hint(part::RESET)
     };
     let ranks = rank(tx, table, &bounds, subject)
         .await

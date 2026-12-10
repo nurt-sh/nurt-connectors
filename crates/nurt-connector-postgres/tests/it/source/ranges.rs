@@ -817,6 +817,7 @@ async fn a_plan_from_state_of_another_plan_is_refused() {
         named_once(&error, "public", name);
         // A range's id carries key values, which a refusal never quotes.
         assert!(!error.to_string().contains("\"r:"), "{error}");
+        assert_eq!(error.hint(), Some(RESET), "{ids:?}: {error}");
     }
     // A state of whole alone, of a table with no key or one read by its key, names it again; a
     // table read by its key names its whole with its key's tag, and its whole of no tag is none.
@@ -829,7 +830,11 @@ async fn a_plan_from_state_of_another_plan_is_refused() {
         .await
         .expect_err("a whole of no tag");
     assert_eq!(error.code(), Some("partition_invalid"), "{error}");
+    assert_eq!(error.hint(), Some(RESET), "{error}");
 }
+
+/// How a refusal of a state no plan of its table names says to mend it.
+const RESET: &str = "reset the stream, so a new full read plans it again";
 
 /// A table keyed by an array is read whole, as a table with no key is: one partition, from its
 /// start, with no checkpoint, and no cursor past a key, which its key's text, an array, cannot be

@@ -27,6 +27,8 @@ fn a_refusal_names_each_publication_once() {
     );
 }
 
+/// The refusal names each publication and table once, and its hint each statement that gives
+/// a table its identity once.
 #[test]
 fn a_table_whose_identity_was_taken_is_told_the_statement_that_gives_it_one() {
     let taken = [
@@ -43,15 +45,23 @@ fn a_table_whose_identity_was_taken_is_told_the_statement_that_gives_it_one() {
             Some("publication_needs_identity")
         )
     );
-    let refusal = refusal.to_string();
+    let message = refusal.to_string();
     for named in [
         "\"every\"",
         "\"named\"",
-        "ALTER TABLE \"loads\".\"_nurt_segments\" REPLICA IDENTITY FULL",
-        "ALTER TABLE \"loads\".\"_nurt_staging__t\" REPLICA IDENTITY FULL",
+        "_nurt_segments",
+        "_nurt_staging__t",
     ] {
-        assert_eq!(refusal.matches(named).count(), 1, "{named}: {refusal}");
+        assert_eq!(message.matches(named).count(), 1, "{named}: {message}");
     }
+    assert!(!message.contains("ALTER TABLE"), "{message}");
+    assert_eq!(
+        refusal.hint(),
+        Some(
+            "give each one, as ALTER TABLE \"loads\".\"_nurt_segments\" REPLICA IDENTITY FULL; \
+             ALTER TABLE \"loads\".\"_nurt_staging__t\" REPLICA IDENTITY FULL does"
+        )
+    );
 }
 
 #[test]

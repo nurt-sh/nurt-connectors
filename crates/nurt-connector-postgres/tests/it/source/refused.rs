@@ -15,9 +15,9 @@ use serde_json::json;
 use tokio::time;
 
 use super::{
-    CHANGED, UNCHANGED, Unreadable, begun, connected, drained, granted, named_once, names,
-    planned_ids, range, read, reader, reader_settings, stream, unreadable, waiting_for_a_lock,
-    whole,
+    CHANGED, CONNECT_AGAIN, UNCHANGED, Unreadable, begun, connected, drained, granted, named_once,
+    names, planned_ids, range, read, reader, reader_settings, stream, unreadable,
+    waiting_for_a_lock, whole,
 };
 
 /// A table changed since the source connected only as [`UNCHANGED`] says is read as `check` lets
@@ -80,9 +80,10 @@ async fn a_table_changed_since_connect_is_refused_before_any_row_as_check_refuse
         assert_eq!(error.code(), Some("stream_changed"), "{change}: {error}");
         let message = error.to_string();
         assert!(message.contains(said), "{change}: {message}");
-        assert!(message.contains("connect the source again"), "{message}");
+        assert_eq!(error.hint(), Some(CONNECT_AGAIN), "{message}");
         let checked = source.check().await.expect_err(change);
         assert_eq!(checked.to_string(), message, "a read refuses as check does");
+        assert_eq!(checked.hint(), error.hint(), "a read hints as check does");
     }
 }
 
@@ -350,6 +351,7 @@ async fn a_relation_the_role_may_no_longer_read_whole_is_refused_as_check_refuse
         kind,
         code,
         said,
+        hint,
     } in unreadable(&owner, &grantee)
     {
         let source = connected(&grantee, json!({})).await;
@@ -362,9 +364,11 @@ async fn a_relation_the_role_may_no_longer_read_whole_is_refused_as_check_refuse
         assert_eq!(error.code(), Some(code), "{change}: {error}");
         let message = error.to_string();
         assert!(message.contains(said), "{change}: {message}");
+        assert_eq!(error.hint(), Some(hint), "{change}: {message}");
         assert!(!message.contains(grantee.user.as_str()), "{message}");
         let checked = source.check().await.expect_err(&change);
         assert_eq!(checked.to_string(), message, "a read refuses as check does");
+        assert_eq!(checked.hint(), Some(hint), "a read hints as check does");
     }
 }
 
