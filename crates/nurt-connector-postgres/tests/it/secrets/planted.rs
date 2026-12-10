@@ -210,6 +210,22 @@ impl Planted {
         own(database, &statement).await;
     }
 
+    /// Makes the schema `schema`, which the role may use, holding what it may select from: the
+    /// table `nulled`, whose cursor column `c` holds a null, and the view `slow`, whose rows
+    /// come a minute after it is asked for them.
+    pub(super) async fn readable(&self, database: &Database, schema: &str, nulled: &str) {
+        let user = &self.user;
+        let statement = format!(
+            "CREATE SCHEMA \"{schema}\"; \
+             GRANT USAGE ON SCHEMA \"{schema}\" TO \"{user}\"; \
+             CREATE TABLE \"{schema}\".\"{nulled}\" (n bigint PRIMARY KEY, c integer); \
+             INSERT INTO \"{schema}\".\"{nulled}\" VALUES (1, 1), (2, NULL); \
+             CREATE VIEW \"{schema}\".slow AS SELECT 1 AS i FROM pg_catalog.pg_sleep(60); \
+             GRANT SELECT ON ALL TABLES IN SCHEMA \"{schema}\" TO \"{user}\""
+        );
+        own(database, &statement).await;
+    }
+
     /// The secret `name`, as `plant` puts it into a configuration.
     pub(super) fn secret(&self, name: &str, plant: Plant) -> Value {
         match plant {
