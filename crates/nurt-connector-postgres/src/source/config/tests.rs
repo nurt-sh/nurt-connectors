@@ -1,10 +1,11 @@
 //! The source's configuration: its defaults, its tables' settings and its refusals.
 
-use nurt_connector::{ConnectorErrorKind, LIMIT_EXCEEDED, LimitExceeded, Limits};
+use nurt_connector::limits::BATCH_ROWS;
+use nurt_connector::{ConnectorErrorKind, LIMIT_EXCEEDED, LimitExceeded};
 use schemars::schema_for;
 use serde_json::{Value, json};
 
-use super::{MAX_BATCH_ROWS, PostgresSourceConfig, TableConfig};
+use super::{PostgresSourceConfig, TableConfig};
 
 /// The configuration `value` says.
 fn config(value: Value) -> PostgresSourceConfig {
@@ -23,16 +24,8 @@ fn the_defaults_read_every_schema_four_at_once() {
     let properties = &schema["properties"];
     assert_eq!(properties["readers"]["default"], 4);
     assert_eq!(properties["batch_rows"]["default"], 65_536);
-    assert_eq!(properties["batch_rows"]["maximum"], 1_048_576);
+    assert_eq!(properties["batch_rows"]["maximum"], BATCH_ROWS);
     assert_eq!(properties["host"]["type"], json!(["string", "null"]));
-}
-
-#[test]
-fn the_batch_row_limit_and_the_schema_s_maximum_are_the_engine_s() {
-    let engine = Limits::default().batch_rows;
-    assert_eq!(u64::from(MAX_BATCH_ROWS), engine);
-    let schema = serde_json::to_value(schema_for!(PostgresSourceConfig)).unwrap();
-    assert_eq!(schema["properties"]["batch_rows"]["maximum"], engine);
 }
 
 #[test]
@@ -91,17 +84,13 @@ fn a_dsn_and_fields_together_are_refused() {
 
 #[test]
 fn batch_rows_past_the_engine_limit_is_refused() {
-    let at = config(json!({"host": "h", "batch_rows": MAX_BATCH_ROWS}));
+    let at = config(json!({"host": "h", "batch_rows": BATCH_ROWS}));
     at.checked().expect("the engine's limit is taken");
-    let past = config(json!({"host": "h", "batch_rows": 1_048_577}));
+    let past = config(json!({"host": "h", "batch_rows": BATCH_ROWS + 1}));
     let error = past.checked().expect_err("past the limit");
     assert_eq!(error.kind(), ConnectorErrorKind::Config);
     assert_eq!(error.code(), Some(LIMIT_EXCEEDED));
-    let exceeded = LimitExceeded {
-        name: "batch_rows",
-        limit: 1_048_576,
-        actual: 1_048_577,
-    };
+    let exceeded = LimitExceeded::new("batch_rows", BATCH_ROWS, BATCH_ROWS + 1);
     assert_eq!(error.limit(), Some(exceeded), "{error}");
     assert_eq!(
         error.to_string(),

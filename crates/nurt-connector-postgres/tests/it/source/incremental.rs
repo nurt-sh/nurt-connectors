@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use connectors_testkit::{Database, Postgres};
 use nurt_connector::arrow_array::RecordBatch;
+use nurt_connector::limits::MIN_CURSOR_BYTES;
 use nurt_connector::{
     ConnectorErrorKind, Cursor, Exclusion, LIMIT_EXCEEDED, Limits, Partition, PartitionId,
     PartitionState, Push, ReadMode, ReadRequest, Source, SourceEvent, StreamState,
@@ -544,7 +545,7 @@ async fn a_cursor_value_too_long_is_passed_over_but_at_the_read_s_end() {
     .await;
     let source = connected(&database, cursors(1, &[("notes", "c"), ("ends", "c")])).await;
     let lowered = Limits {
-        cursor_bytes: 4 << 10,
+        cursor_bytes: MIN_CURSOR_BYTES,
         ..Limits::default()
     };
     let events = NonZeroUsize::new(16).expect("sixteen is not zero");
@@ -564,7 +565,10 @@ async fn a_cursor_value_too_long_is_passed_over_but_at_the_read_s_end() {
     assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
     assert_eq!(error.code(), Some(LIMIT_EXCEEDED), "{error}");
     let limit = error.limit().expect("the limit");
-    assert_eq!((limit.name, limit.limit), ("cursor bytes", 4 << 10));
+    assert_eq!(
+        (limit.name, limit.limit),
+        ("cursor bytes", MIN_CURSOR_BYTES)
+    );
     named_once(error, "public", "ends");
     let message = error.to_string();
     assert!(message.contains("the cursor column \"c\""), "{message}");

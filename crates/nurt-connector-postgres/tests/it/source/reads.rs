@@ -11,6 +11,7 @@ use connectors_testkit::Postgres;
 use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::arrow_array::cast::AsArray;
 use nurt_connector::arrow_array::types::Int32Type;
+use nurt_connector::limits::{MIN_BATCH_ROWS, MIN_FRAME_BYTES};
 use nurt_connector::{
     Admission, BoxFuture, ConnectorError, ConnectorErrorKind, Exclusion, LIMIT_EXCEEDED,
     LimitExceeded, Limits, PartitionFeed, PartitionSink, Permit, SourceEvent, StreamState,
@@ -155,7 +156,7 @@ async fn a_peer_s_fewer_rows_a_batch_bound_each_batch() {
     .await;
     let source = connected(&database, json!({})).await;
     let lowered = Limits {
-        batch_rows: 1024,
+        batch_rows: MIN_BATCH_ROWS,
         ..Limits::default()
     };
     let events = NonZeroUsize::new(16).expect("sixteen is not zero");
@@ -218,7 +219,7 @@ async fn a_small_frame_reads_in_batches_the_sdk_takes_whole() {
     )
     .await;
     let source = connected(&database, json!({})).await;
-    let frame = 4 << 20;
+    let frame = MIN_FRAME_BYTES;
     let (sink, feed) = framed(frame);
     let batches = drained(
         &*source,
@@ -275,7 +276,7 @@ async fn a_row_as_large_as_a_row_may_be_goes_and_a_larger_one_is_refused() {
         return;
     };
     let database = postgres.database().await;
-    let frame = 4 << 20;
+    let frame = MIN_FRAME_BYTES;
     given(
         &database,
         &format!(

@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use connectors_testkit::{Database, Postgres};
 use nurt_connector::arrow_array::RecordBatch;
+use nurt_connector::limits::MIN_CURSOR_BYTES;
 use nurt_connector::{
     ConnectorError, ConnectorErrorKind, Cursor, Limits, Partition, PartitionId, PartitionState,
     ReadRequest, Source, StreamState, admitted_partition_channel,
@@ -744,7 +745,7 @@ async fn a_key_too_long_for_a_cursor_skips_its_checkpoint() {
     .await;
     let source = connected(&database, json!({"batch_rows": 1})).await;
     let lowered = Limits {
-        cursor_bytes: 4 << 10,
+        cursor_bytes: MIN_CURSOR_BYTES,
         ..Limits::default()
     };
     let events = NonZeroUsize::new(16).expect("sixteen is not zero");
