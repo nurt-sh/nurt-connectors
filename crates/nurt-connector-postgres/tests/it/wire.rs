@@ -1,6 +1,8 @@
 //! Certification over the wire: the binaries spawned for each connection, as a host spawns them,
-//! and listening over mutual TLS; what the certify binary published read back through the binary
-//! itself, and nothing read back through the shipped one.
+//! and listening over mutual TLS.
+//!
+//! Each binary serves both roles. The destination is certified through the certify binary, which
+//! reads back what it published, and nothing is read back through the shipped one.
 
 use std::path::Path;
 
@@ -13,13 +15,13 @@ use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::{BoxFuture, Result, TableRef};
 use serde_json::Value;
 
-use super::certify::drop_column;
+use super::certify::{assert_inapplicable, drop_column};
 use super::config;
 
 /// The id both binaries answer to.
 const ID: &str = "sh.nurt.postgres";
 
-/// The shipped binary, which serves the destination and nothing else.
+/// The shipped binary, which serves the source and the destination, and reads back nothing.
 const SHIPPED: &str = env!("CARGO_BIN_EXE_nurt-connector-postgres");
 
 /// The certify binary, whose destination also reads back what it published.
@@ -62,9 +64,17 @@ async fn dropping<'a>(target: &'a Target, config: &Value, database: &Database) -
     }
 }
 
-/// Asserts that every clause of `report` that applies to a destination passed, and that only
-/// `K-DESTINATION` is noted, as passed on loads that were `ended`: `killed` or `cut`.
-fn assert_certified(report: &Report, ended: &str) {
+/// What a certification of the destination finds does not apply to it, each clause with why: the
+/// binary serves the source too, and a destination grants credit, and spends none.
+const DESTINATION_INAPPLICABLE: [(&str, &str); 2] = [
+    ("P-ROLE", "the connector serves the source role too"),
+    ("P-CREDIT", "a destination grants credit, and spends none"),
+];
+
+/// Asserts that every clause of `report` that applies passed, that those of `inapplicable`, and
+/// they alone, do not apply, each for the reason beside it, and that only `kill`, the role's kill
+/// clause, is noted, as passed on loads that were `ended`: `killed` or `cut`.
+fn assert_certified(report: &Report, inapplicable: &[(&str, &str)], kill: &str, ended: &str) {
     report.assert_passed();
     let not_passed: Vec<_> = report
         .results
@@ -72,20 +82,17 @@ fn assert_certified(report: &Report, ended: &str) {
         .filter(|result| result.outcome != Outcome::Passed)
         .map(|result| result.clause.id)
         .collect();
-    // A destination grants credit, and spends none.
-    assert_eq!(not_passed, ["P-CREDIT"], "{report}");
-    let credit = report.outcome("P-CREDIT");
-    assert!(matches!(credit, Some(Outcome::Inapplicable(_))), "{report}");
+    let expected: Vec<&str> = inapplicable.iter().map(|(clause, _)| *clause).collect();
+    assert_eq!(not_passed, expected, "{report}");
+    assert_inapplicable(report, inapplicable);
     let noted: Vec<_> = report
         .results
         .iter()
         .filter(|result| result.note.is_some())
         .map(|result| result.clause.id)
         .collect();
-    assert_eq!(noted, ["K-DESTINATION"], "{report}");
-    let note = report
-        .note("K-DESTINATION")
-        .expect("K-DESTINATION is noted");
+    assert_eq!(noted, [kill], "{report}");
+    let note = report.note(kill).expect("the kill clause is noted");
     assert!(note.starts_with(&format!("{ended}: ")), "{report}");
 }
 
@@ -104,7 +111,12 @@ async fn the_destination_is_certified_spawned() {
     let probe = dropping(&target, &config, &database).await;
     let report = certify_destination(&target, config, &probe).await;
     // A process of its own for each connection, which each kill ends outright.
-    assert_certified(&report, "killed");
+    assert_certified(
+        &report,
+        &DESTINATION_INAPPLICABLE,
+        "K-DESTINATION",
+        "killed",
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -118,7 +130,7 @@ async fn the_destination_is_certified_listening() {
     let probe = dropping(&target, &config, &database).await;
     let report = certify_destination(&target, config, &probe).await;
     // No process is seen to stop: a host cuts the connections of a connector it cannot kill.
-    assert_certified(&report, "cut");
+    assert_certified(&report, &DESTINATION_INAPPLICABLE, "K-DESTINATION", "cut");
 }
 
 #[tokio::test(flavor = "multi_thread")]
