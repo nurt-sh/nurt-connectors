@@ -1,7 +1,9 @@
 //! What a partition reads, apart from a server: the part its id names, the ids of ranges, which
 //! carry their bounds, and the tag of the ordering every id of a part bounded by one carries.
 
-use nurt_connector::{ConnectorErrorKind, LIMIT_EXCEEDED, Partition, PartitionId, StreamName};
+use nurt_connector::{
+    ConnectorErrorKind, IdError, PARTITION_ID_INVALID, Partition, PartitionId, StreamName,
+};
 
 use super::whole as whole_of;
 use super::{
@@ -395,10 +397,11 @@ fn a_refusal_names_the_default_collation_by_its_provider_and_locale() {
     }
 }
 
-/// A cursor column whose name, escaped, takes its id past 256 bytes is refused as `Config`, coded
-/// `limit_exceeded`, naming the table, the column and the limit, where a name of 63 bytes, all
-/// escaped, fits: 7 bytes of `cursor:`, the tag and a `:`, and three for each byte of the name,
-/// 213 bytes in all.
+/// A cursor column whose name, escaped, takes its id past 256 bytes is refused as the SDK refuses
+/// a partition no `PartitionId` takes, `Config` coded `partition_id_invalid`, naming the table and
+/// the column, the id's refusal its cause and a shorter name its hint, where a name of 63 bytes,
+/// all escaped, fits: 7 bytes of `cursor:`, the tag and a `:`, and three for each byte of the
+/// name, 213 bytes in all.
 #[test]
 fn a_cursor_column_whose_name_takes_no_id_is_refused() {
     let mut longest = table(Vec::new(), Some(2));
@@ -414,17 +417,24 @@ fn a_cursor_column_whose_name_takes_no_id_is_refused() {
     past.columns[2].0.name = "\u{2603}".repeat(27);
     let error = cursor(&past).unwrap_err();
     assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
-    assert_eq!(error.code(), Some(LIMIT_EXCEEDED), "{error}");
-    let limit = error.limit().expect("the limit");
+    assert_eq!(error.code(), Some(PARTITION_ID_INVALID), "{error}");
     assert_eq!(
-        (limit.name, limit.limit, limit.actual),
-        ("partition id bytes", 256, 7 + 16 + 1 + 3 * 81)
+        error.hint(),
+        Some("name a cursor column of a shorter name"),
+        "{error}"
     );
+    let refused =
+        std::error::Error::source(&error).and_then(|cause| cause.downcast_ref::<IdError>());
+    let too_long = IdError::TooLong {
+        kind: "partition id",
+        max: ID_BYTES,
+        actual: 7 + 16 + 1 + 3 * 81,
+    };
+    assert_eq!(refused, Some(&too_long), "{error}");
     assert_eq!(
         error.to_string(),
         format!(
-            "the table \"public\".\"t\": the cursor column \"{}\": partition id bytes is 267, \
-             over the limit of 256",
+            "the table \"public\".\"t\": the cursor column \"{}\": no partition takes its name",
             "\u{2603}".repeat(27)
         )
     );

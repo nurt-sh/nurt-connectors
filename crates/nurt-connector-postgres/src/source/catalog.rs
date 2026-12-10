@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 
 use nurt_connector::{
     COLUMN_MISSING, ConnectorError, ConnectorErrorKind, LimitExceeded, PERMISSION_DENIED, Result,
-    SCHEMA_MISSING, STREAM_NAME_INVALID, StreamName, TABLE_MISSING, in_quotes,
+    SCHEMA_MISSING, StreamName, TABLE_MISSING, in_quotes,
 };
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
@@ -383,13 +383,10 @@ fn table(
         kind,
         left_out: _,
     } = relation;
-    let stream = StreamName::with_namespace(&schema, &name).map_err(|error| {
-        ConnectorError::config(format!(
-            "the table {} has a name no stream takes, as {error}: rename it, or revoke the role's \
-             SELECT on it",
-            named(&schema, &name)
-        ))
-        .with_code(STREAM_NAME_INVALID)
+    let stream = StreamName::with_namespace(&schema, &name).map_err(|refused| {
+        let table = format!("table {}", named(&schema, &name));
+        ConnectorError::stream_name_invalid(table, refused)
+            .with_hint("rename it, or revoke the role's SELECT on it")
     })?;
     let table = named(&schema, &name);
     let as_text: &[String] = setting.map_or(&[], |setting| &setting.as_text);

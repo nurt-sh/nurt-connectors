@@ -9,7 +9,7 @@ use std::fs;
 
 use connectors_testkit::{Database, Postgres};
 use nurt_connector::limits::MAX_CATALOG_STREAMS;
-use nurt_connector::{ConnectorError, ConnectorErrorKind, LogicalType, StreamName};
+use nurt_connector::{ConnectorError, ConnectorErrorKind, IdError, LogicalType, StreamName};
 use serde_json::{Value, json};
 
 use super::super::ordering::{Ordering, orderings};
@@ -419,17 +419,41 @@ async fn names_are_found_exactly() {
 }
 
 /// A name a stream cannot take, as one holding a character that reorders text, refuses
-/// discovery, which names the table as SQL quotes it.
+/// discovery as the SDK refuses one, `stream_name_invalid`: naming the table as the SDK quotes a
+/// name, which escapes the character, the name's refusal its cause, and how to mend it its hint.
 #[tokio::test]
 async fn a_name_no_stream_can_take_is_refused() {
     let Some((_, database)) = database().await else {
         return;
     };
     owned(&database, "CREATE TABLE \"left\u{202e}right\" (i integer)").await;
-    refused(
-        discovered(&database, json!({})).await,
-        "stream_name_invalid",
-        &["\"public\".\"left"],
+    let error = discovered(&database, json!({}))
+        .await
+        .expect_err("a name no stream takes");
+    assert_eq!(
+        (error.kind(), error.code()),
+        (ConnectorErrorKind::Config, Some("stream_name_invalid")),
+        "{error}"
+    );
+    assert_eq!(
+        error.to_string(),
+        r#"table "public"."left\u{202e}right": no stream takes its name"#
+    );
+    assert_eq!(
+        error.hint(),
+        Some("rename it, or revoke the role's SELECT on it")
+    );
+    let refused =
+        std::error::Error::source(&error).and_then(|cause| cause.downcast_ref::<IdError>());
+    assert!(
+        matches!(
+            refused,
+            Some(IdError::InvalidChar {
+                character: '\u{202e}',
+                ..
+            })
+        ),
+        "{error}: {refused:?}"
     );
     database.schema("other").await;
     let read = discovered(&database, json!({"schemas": ["other"]})).await;

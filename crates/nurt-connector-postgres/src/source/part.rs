@@ -15,7 +15,7 @@ mod tests;
 
 use std::fmt::Write as _;
 
-use nurt_connector::{ConnectorError, LimitExceeded, Partition, PartitionId, Result, in_quotes};
+use nurt_connector::{ConnectorError, Partition, PartitionId, Result, in_quotes};
 
 use super::catalog::{self, Table};
 use crate::types::{CatalogColumn, Collation};
@@ -134,22 +134,14 @@ pub(crate) fn tag(table: &Table) -> Option<String> {
     ordered(table).map(tag::tag)
 }
 
-/// `text` as an id, or a refusal of `table`, whose `what` names the part it would name: `Config`,
-/// coded `limit_exceeded`, with the engine's limit of [`ID_BYTES`], since a column's name takes
-/// an id past it only on a server that allows names longer than 63 bytes.
+/// `text` as an id, or the SDK's refusal of a partition no id takes, `Config` coded
+/// `partition_id_invalid`, naming `table` and `what`, the part it would name, the id's refusal
+/// its cause: past the engine's [`ID_BYTES`], since an id is printable ASCII, which a column's
+/// name takes it past only on a server that allows names longer than 63 bytes.
 fn id(table: &Table, what: &str, text: String) -> Result<PartitionId> {
-    let bytes = text.len();
-    PartitionId::parse(text).map_err(|_| {
-        ConnectorError::config_exceeds(LimitExceeded {
-            name: "partition id bytes",
-            limit: ID_BYTES as u64,
-            actual: bytes as u64,
-        })
-        .context(what)
-        .context(format_args!(
-            "the table {}",
-            catalog::named(&table.schema, &table.name)
-        ))
+    PartitionId::parse(text).map_err(|refused| {
+        let named = catalog::named(&table.schema, &table.name);
+        ConnectorError::partition_id_invalid(format_args!("the table {named}: {what}"), refused)
     })
 }
 
@@ -168,8 +160,8 @@ pub(crate) fn whole(table: &Table) -> Result<PartitionId> {
 /// It carries the column's [`tag`] and its name, escaped as a range's bound is: so state left by a
 /// read by another column, or by the column as it stood before it was retyped or collated
 /// otherwise, names a partition no plan of the table names, and is refused. None for a table with
-/// no cursor column; a `Config` refusal where the column's name, escaped, takes the id past 256
-/// bytes, which a name of 63 bytes never does.
+/// no cursor column; a `Config` refusal, `partition_id_invalid`, where the column's name,
+/// escaped, takes the id past 256 bytes, which a name of 63 bytes never does.
 pub(crate) fn cursor(table: &Table) -> Result<Option<PartitionId>> {
     let (Some(cursor), Some(tag)) = (&table.cursor, tag(table)) else {
         return Ok(None);
@@ -177,7 +169,9 @@ pub(crate) fn cursor(table: &Table) -> Result<Option<PartitionId>> {
     let name = &table.columns[cursor.column].0.name;
     let text = format!("{CURSOR}:{tag}:{}", escaped(name));
     let what = format!("the cursor column {}", in_quotes(name));
-    id(table, &what, text).map(Some)
+    id(table, &what, text)
+        .map(Some)
+        .map_err(|refused| refused.with_hint("name a cursor column of a shorter name"))
 }
 
 /// The kind of `id` and the tag it carries after it, where it carries one: `r`, `whole` or

@@ -186,8 +186,9 @@ as SQL does, to run as it stands. Each code but `cursor_unordered` is the SDK's,
 | `table_missing` | An entry of `tables` finds no stream: the table does not exist, is no table, view or materialized view of a schema discovery reads, or is one discovery leaves out, and the message says why |
 | `column_missing` | An entry's `cursor` or `as_text` names a column its table does not have |
 | `cursor_unordered` | An entry's `cursor` is of a type Postgres does not order, as `json`, `xml` and `point`, or an array or a composite holding one, are not: one of no default btree ordering, or of one whose operators no statement can name. Or it is of a type the source does not order ([ranges of a key](#ranges-of-a-key)), and the message says why: `jsonb`, which compares its strings by the database's default collation; `citext` of another collation than the default, which that default lower-cases; `money`, whose text follows the server's `lc_monetary`; a collation inside its type, as of a range over `text` or a composite holding a `text`; a type whose own definition orders it, as a composite, an enum, and a range or another type outside `pg_catalog` but `citext`; a type of `pg_catalog`'s internals, as `pg_node_tree`; or a type of `pg_catalog` the source does not know the order of, as a range a later major adds |
-| `stream_name_invalid` | A table's name, or its schema's, holds a character no stream's name may, one that acts on a terminal, or reorders or hides text: rename the table, or revoke the role's `SELECT` on it |
-| `limit_exceeded` | More tables than a catalog holds, 65,536: list fewer schemas in `schemas`; or an entry's `cursor` whose name, escaped in its partition's id, takes the id past the engine's 256 bytes, which only a name longer than 63 bytes does, on a server built to allow one |
+| `stream_name_invalid` | A table's name, or its schema's, holds a character no stream's name may, one that acts on a terminal, or reorders or hides text, refused as the SDK refuses such a name, `table "public"."orders": no stream takes its name`, the name's refusal its cause; its hint: rename it, or revoke the role's `SELECT` on it |
+| `partition_id_invalid` | An entry's `cursor` whose name, escaped in its partition's id, takes the id past the engine's 256 bytes, which only a name longer than 63 bytes does, on a server built to allow one, refused as the SDK refuses a partition no id takes; its hint: name a cursor column of a shorter name |
+| `limit_exceeded` | More tables than a catalog holds, 65,536: list fewer schemas in `schemas` |
 
 The source runs each view for no row as it discovers, and leaves out a view the server refuses to
 run for a reason of the view's own: a missing privilege, a value its query cannot compute, a
@@ -221,9 +222,8 @@ The configuration's own refusals come before any connection, each a `Config` err
 
 `limit_exceeded`, in both tables, is the SDK's code, `nurt_connector`'s, of a size or a count
 past a limit, which every connector refuses alike with, and its error carries the limit and what
-passed it: `batch_rows` itself; the catalog's streams, which the error names by `schemas`, the
-setting that narrows them; or a partition id's bytes, which the error names by the table and its
-cursor column.
+passed it: `batch_rows` itself; or the catalog's streams, which the error names by `schemas`, the
+setting that narrows them.
 
 ## Reading a table
 
