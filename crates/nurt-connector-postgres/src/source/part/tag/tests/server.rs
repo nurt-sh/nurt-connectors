@@ -161,7 +161,7 @@ async fn a_jsonb_key_carries_no_tag() {
             .expect("a table of the session's own");
         let read: Vec<String> = client
             .query(
-                "SELECT k::pg_catalog.text FROM pg_temp.documents ORDER BY k",
+                "SELECT d.k::pg_catalog.text FROM pg_temp.documents AS d ORDER BY d.k",
                 &[],
             )
             .await
@@ -171,6 +171,56 @@ async fn a_jsonb_key_carries_no_tag() {
             .collect();
         assert_eq!(read, order, "{suffix}");
         tags.push(key_tag(&client, "pg_temp.documents").await);
+        dropped(&database, &name, client).await;
+    }
+    assert_eq!(tags, [None, None], "C and en_US.utf8");
+}
+
+/// A `citext` key of a collation other than the database's default carries no tag, so the source
+/// orders no such key: `citext` lower-cases its strings by the database's default collation,
+/// whatever the column's, which then names no field of it, so two databases whose defaults fold
+/// `É` otherwise would give it one tag.
+#[tokio::test]
+async fn a_citext_key_of_another_collation_carries_no_tag() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let mut tags = Vec::new();
+    for (suffix, locale, order) in [
+        ("c", "LOCALE 'C'", ["f", "Éb", "éa"]),
+        ("english", "LOCALE 'en_US.utf8'", ["f", "éa", "Éb"]),
+    ] {
+        let (name, client) = made(&database, suffix, locale).await;
+        database
+            .execute(&format!(
+                "ALTER DATABASE \"{name}\" OWNER TO \"{}\"",
+                database.user
+            ))
+            .await;
+        client
+            .batch_execute(
+                "START TRANSACTION READ WRITE; \
+                 CREATE EXTENSION IF NOT EXISTS citext SCHEMA public; \
+                 CREATE TEMPORARY TABLE folded (k public.citext COLLATE \"C\" PRIMARY KEY) \
+                     ON COMMIT PRESERVE ROWS; \
+                 INSERT INTO pg_temp.folded VALUES ('Éb'), ('éa'), ('f'); \
+                 COMMIT",
+            )
+            .await
+            .expect("a table of the session's own");
+        let read: Vec<String> = client
+            .query(
+                "SELECT f.k::pg_catalog.text FROM pg_temp.folded AS f ORDER BY f.k",
+                &[],
+            )
+            .await
+            .expect("the keys")
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        assert_eq!(read, order, "{suffix}");
+        tags.push(key_tag(&client, "pg_temp.folded").await);
         dropped(&database, &name, client).await;
     }
     assert_eq!(tags, [None, None], "C and en_US.utf8");

@@ -27,7 +27,7 @@ use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
 
 use super::{PostgresSourceConfig, TableConfig, part};
 use crate::connect::{self, PERMISSION_DENIED, SCHEMA_MISSING};
-use crate::types::{CatalogColumn, Order, Reading, Tree, Typed, reading};
+use crate::types::{CatalogColumn, Collation, Order, Reading, Tree, Typed, reading};
 use ordering::Ordering;
 use relations::{LeftOut, Relation};
 pub(crate) use standing::{Stood, holds, stands};
@@ -289,7 +289,12 @@ where
                     nests_array: row.get(5),
                     casts_to_json: row.get(6),
                     nests_vector: row.get(7),
-                    order: ordered::order(&queries::nodes(&row)),
+                    order: ordered::order(
+                        &queries::nodes(&row),
+                        collation
+                            .as_ref()
+                            .is_some_and(|collation| collation.name == Collation::DEFAULT),
+                    ),
                 },
                 not_null: row.get(8),
                 domain: row.get(10),
@@ -502,6 +507,11 @@ fn unheld(table: &Table, cursor: usize, order: Order) -> ConnectorError {
             "is of a type that orders its strings by the database's default collation, whatever \
              the column's, as jsonb does, which no stream's state of it holds"
         }
+        Order::DefaultFolding => {
+            "is of a type that lower-cases its strings by the database's default collation, \
+             whatever the column's, as citext does, which no stream's state of it holds where the \
+             column is of another collation"
+        }
         Order::CollationInside => {
             "is ordered by a collation inside its type, as a range over text or a composite \
              holding text is, which no stream's state of it holds"
@@ -510,6 +520,10 @@ fn unheld(table: &Table, cursor: usize, order: Order) -> ConnectorError {
             "is of a type whose own definition orders it, as a composite's, an enum's and a \
              type's outside pg_catalog do, which can change under its name and no stream's state \
              of it holds"
+        }
+        Order::Internal => {
+            "is of a type of the server's own internals, as pg_node_tree, whose input takes no \
+             value"
         }
         Order::Unknown | Order::Held => "is of a type the source does not know the order of",
     };

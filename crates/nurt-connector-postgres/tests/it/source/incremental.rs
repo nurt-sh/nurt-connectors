@@ -21,7 +21,7 @@ use tokio_postgres::Client;
 
 use super::reads::Lowered;
 use super::{
-    ODD, Read, connected, drained, given, named_once, names, numbers, range, read, stream,
+    MOVABLE, Read, connected, drained, given, named_once, names, numbers, range, read, stream,
 };
 
 /// The partition of `public`.`name`, read by its cursor column, as a plan of it from empty state
@@ -803,17 +803,20 @@ async fn a_cursor_s_nulls_are_judged_as_it_stands() {
 /// An operator of a cursor's ordering moved to another schema since the source connected, which
 /// no lock of the table holds off, refuses a read past a value as the table changed, before any
 /// push: the read names the operator where the source found it, and the server finds none.
+///
+/// The cursor is a `citext` of the database's default collation, one of whose operators, `>`,
+/// moves alone.
 #[tokio::test]
 async fn a_cursor_s_operator_moved_since_connect_is_refused_as_a_change() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
     let database = postgres.database().await;
-    database.execute(ODD).await;
+    database.execute(MOVABLE).await;
     given(
         &database,
-        "CREATE TABLE marks (n bigint PRIMARY KEY, c odd NOT NULL); \
-         INSERT INTO marks VALUES (1, 'a'), (2, 'b'), (3, 'b'), (4, 'c')",
+        "CREATE TABLE marks (n bigint PRIMARY KEY, c citext NOT NULL); \
+         INSERT INTO marks VALUES (1, 'a'), (2, 'b'), (3, 'B'), (4, 'c')",
         &["marks"],
     )
     .await;
@@ -821,9 +824,9 @@ async fn a_cursor_s_operator_moved_since_connect_is_refused_as_a_change() {
     let full = Polled::of(read(&*source, polled(&*source, "marks", None).await).await);
     assert_eq!(full.numbers(), [1, 2, 3, 4]);
     let rest = Polled::of(read(&*source, polled(&*source, "marks", Some("a")).await).await);
-    assert_eq!(rest.numbers(), [2, 3, 4], "past a by the operator ~>~");
+    assert_eq!(rest.numbers(), [2, 3, 4], "past a by citext's >");
     database
-        .execute("ALTER OPERATOR public.~>~ (odd, odd) SET SCHEMA other")
+        .execute("ALTER OPERATOR public.> (citext, citext) SET SCHEMA other")
         .await;
     let error = read(&*source, polled(&*source, "marks", Some("a")).await)
         .await
@@ -879,10 +882,10 @@ async fn a_read_stopped_while_it_reads_its_orderings_again_ends_cleanly() {
         return;
     };
     let database = postgres.database().await;
-    database.execute(ODD).await;
+    database.execute(MOVABLE).await;
     given(
         &database,
-        "CREATE TABLE marks (n bigint PRIMARY KEY, c odd NOT NULL); \
+        "CREATE TABLE marks (n bigint PRIMARY KEY, c citext NOT NULL); \
          INSERT INTO marks VALUES (1, 'a'), (2, 'b')",
         &["marks"],
     )
@@ -894,7 +897,7 @@ async fn a_read_stopped_while_it_reads_its_orderings_again_ends_cleanly() {
     assert_eq!(full.numbers(), [1, 2]);
     let past = polled(&*source, "marks", Some("a")).await;
     database
-        .execute("ALTER OPERATOR public.~>~ (odd, odd) SET SCHEMA other")
+        .execute("ALTER OPERATOR public.> (citext, citext) SET SCHEMA other")
         .await;
     let admin = database.admin().await;
     admin

@@ -5,16 +5,21 @@
 //! ranges, multiranges and composites hold. Domains and arrays are walked through: a domain orders
 //! as its base, and an array as its element, by the column's own collation, which the tag holds.
 //! Every other type of the tree is ordered where it is one of these:
-//! - a collatable type at the top of the tree, of any schema, as `text` and `citext`: the column's
-//!   collation, which the tag holds, orders it;
+//! - a collatable type of `pg_catalog` at the top of the tree that [`COLLATED`] names, as `text`:
+//!   the column's collation, which the tag holds, orders it;
+//! - `citext`, of its extension, at the top of the tree of a column of the database's default
+//!   collation: it lower-cases its strings by that default, and orders them by the column's, so
+//!   the tag holds both only where they are one;
 //! - a range or a multirange of `pg_catalog`, whose subtype the tree holds too;
 //! - a type of `pg_catalog` [`ORDERED`] names, whose order hangs on its values alone.
 //!
-//! Any other is read whole as a key, and refused as a cursor: one a later major adds, until it is
-//! named; `jsonb`, which compares its strings by the database's default collation; a composite, an
-//! enum, a range or multirange outside `pg_catalog` and any other type outside `pg_catalog`, whose
-//! definition orders it and can change under its name; and a collatable type below a range, a
-//! multirange or a composite, whose collation the column's does not carry.
+//! Any other is read whole as a key, and refused as a cursor, as [`Order`] names why: one of
+//! `pg_catalog` the lists do not name, as a later major adds, until it is named; one of the
+//! server's internals; `jsonb`, which compares its strings by the database's default collation;
+//! `citext` of another collation; a composite, an enum, and a range, a multirange or any other type
+//! outside `pg_catalog`, whose definition orders it and can change under its name; and a
+//! collatable type below a range, a multirange or a composite, whose collation the column's does
+//! not carry.
 
 #[cfg(test)]
 mod tests;
@@ -62,6 +67,25 @@ pub(crate) const ORDERED: [&str; 30] = [
 /// whatever a column's, by name.
 pub(crate) const DEFAULT_COLLATED: [&str; 1] = ["jsonb"];
 
+/// The collatable types of `pg_catalog` that order by their collation alone, which a column names,
+/// by name.
+pub(crate) const COLLATED: [&str; 4] = ["bpchar", "name", "text", "varchar"];
+
+/// The collatable types of `pg_catalog` of the server's own internals, whose input takes no value,
+/// by name: the source orders none.
+pub(crate) const INTERNAL: [&str; 6] = [
+    "pg_brin_bloom_summary",
+    "pg_brin_minmax_multi_summary",
+    "pg_dependencies",
+    "pg_mcv_list",
+    "pg_ndistinct",
+    "pg_node_tree",
+];
+
+/// The extension, and its type, that lower-cases its strings by the database's default collation
+/// before it orders them by a column's.
+const CITEXT: &str = "citext";
+
 /// The `typtype` of a composite type.
 const COMPOSITE: u8 = b'c';
 
@@ -89,31 +113,31 @@ pub(crate) struct Node {
     /// Whether it lies below a range's subtype, a multirange's range or a composite's attribute,
     /// where the column's own collation does not reach.
     pub inside: bool,
+    /// The extension it is a member of, as `pg_depend` holds it; empty for none.
+    pub extension: String,
 }
 
-/// Whether the source orders a column whose tree holds `nodes`, or why not: the cause given last
-/// in [`Order`] of any of them, and [`Order::Unknown`] for none, which no column's tree is.
-pub(crate) fn order(nodes: &[Node]) -> Order {
+/// Whether the source orders a column whose tree holds `nodes`, of the database's default collation
+/// where `default` says, or why not: the cause given last in [`Order`] of any of them, and
+/// [`Order::Unknown`] for none, which no column's tree is.
+pub(crate) fn order(nodes: &[Node], default: bool) -> Order {
     nodes
         .iter()
-        .map(Node::order)
+        .map(|node| node.order(default))
         .max()
         .unwrap_or(Order::Unknown)
 }
 
 impl Node {
-    /// Whether the source orders this type of a column's tree, or why not.
-    fn order(&self) -> Order {
+    /// Whether the source orders this type of the tree of a column, of the database's default
+    /// collation where `default` says, or why not.
+    fn order(&self, default: bool) -> Order {
         let catalog = self.schema == CATALOG;
         if catalog && DEFAULT_COLLATED.contains(&self.name.as_str()) {
             return Order::DefaultCollation;
         }
         if self.collatable {
-            return if self.inside {
-                Order::CollationInside
-            } else {
-                Order::Held
-            };
+            return self.collated(catalog, default);
         }
         match self.kind {
             COMPOSITE | ENUM => Order::Defined,
@@ -121,6 +145,29 @@ impl Node {
             _ if !catalog => Order::Defined,
             _ if ORDERED.contains(&self.name.as_str()) => Order::Held,
             _ => Order::Unknown,
+        }
+    }
+
+    /// Whether the source orders this collatable type of the tree of a column, of the database's
+    /// default collation where `default` says, the type of `pg_catalog` where `catalog` says.
+    fn collated(&self, catalog: bool, default: bool) -> Order {
+        let name = self.name.as_str();
+        if self.inside {
+            Order::CollationInside
+        } else if catalog && COLLATED.contains(&name) {
+            Order::Held
+        } else if catalog && INTERNAL.contains(&name) {
+            Order::Internal
+        } else if catalog {
+            Order::Unknown
+        } else if self.extension == CITEXT && name == CITEXT {
+            if default {
+                Order::Held
+            } else {
+                Order::DefaultFolding
+            }
+        } else {
+            Order::Defined
         }
     }
 }

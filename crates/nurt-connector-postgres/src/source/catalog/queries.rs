@@ -82,9 +82,9 @@ pub(super) const EXISTS: &str =
 /// `pg_database`, which is deterministic; for none, nulls. Then what a refusal of the column
 /// names: its table's schema and name, and the server's major version. Last, each type of its
 /// tree but its domains and arrays, which the walk goes through, as [`super::ordered::Node`] holds
-/// it, in five arrays of one length: their schemas, their names, their `typtype`s, whether each
-/// takes a collation, and whether each lies below a range's subtype, a multirange's range or a
-/// composite's attribute. The tree is walked through domains' bases, arrays' elements, ranges'
+/// it, in six arrays of one length: their schemas, their names, their `typtype`s, whether each
+/// takes a collation, whether each lies below a range's subtype, a multirange's range or a
+/// composite's attribute, and the extension each is a member of, empty for none. The tree is walked through domains' bases, arrays' elements, ranges'
 /// subtypes, multiranges' ranges and composites' attributes; none for a type whose tree holds no
 /// type but domains and arrays, which no type's does.
 ///
@@ -192,7 +192,13 @@ pub(super) const COLUMNS: &str = "\
                 AS kinds, \
             pg_catalog.array_agg(t.typcollation <> 0 ORDER BY walked.type, walked.inside) \
                 AS collatable, \
-            pg_catalog.array_agg(walked.inside ORDER BY walked.type, walked.inside) AS inside \
+            pg_catalog.array_agg(walked.inside ORDER BY walked.type, walked.inside) AS inside, \
+            pg_catalog.array_agg(COALESCE((SELECT x.extname::pg_catalog.text \
+                FROM pg_catalog.pg_depend e \
+                JOIN pg_catalog.pg_extension x ON x.oid = e.refobjid \
+                WHERE e.classid = 'pg_catalog.pg_type'::pg_catalog.regclass AND e.objid = t.oid \
+                    AND e.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass \
+                    AND e.deptype = 'e'), '') ORDER BY walked.type, walked.inside) AS extensions \
         FROM walked \
         JOIN pg_catalog.pg_type t ON t.oid = walked.type \
         JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
@@ -213,7 +219,7 @@ pub(super) const COLUMNS: &str = "\
         coll.provider, coll.deterministic, coll.collate, coll.ctype, coll.locale, coll.rules, \
         rn.nspname::pg_catalog.text, r.relname::pg_catalog.text, \
         pg_catalog.current_setting('server_version_num')::pg_catalog.int4 / 10000, \
-        w.schemas, w.names, w.kinds, w.collatable, w.inside \
+        w.schemas, w.names, w.kinds, w.collatable, w.inside, w.extensions \
     FROM attributes c \
     JOIN pg_catalog.pg_class r ON r.oid = c.attrelid \
     JOIN pg_catalog.pg_namespace rn ON rn.oid = r.relnamespace \
@@ -319,20 +325,18 @@ pub(super) fn nodes(row: &Row) -> Vec<Node> {
     let kinds: Vec<String> = row.get::<_, Option<_>>(26).unwrap_or_default();
     let collatable: Vec<bool> = row.get::<_, Option<_>>(27).unwrap_or_default();
     let inside: Vec<bool> = row.get::<_, Option<_>>(28).unwrap_or_default();
+    let extensions: Vec<String> = row.get::<_, Option<_>>(29).unwrap_or_default();
     let mut nodes = Vec::with_capacity(names.len());
-    for ((((schema, name), kind), collatable), inside) in schemas
-        .into_iter()
-        .zip(names)
-        .zip(kinds)
-        .zip(collatable)
-        .zip(inside)
-    {
+    let types = schemas.into_iter().zip(names).zip(kinds);
+    let facts = collatable.into_iter().zip(inside).zip(extensions);
+    for (((schema, name), kind), ((collatable, inside), extension)) in types.zip(facts) {
         nodes.push(Node {
             schema,
             name,
             kind: kind.bytes().next().unwrap_or_default(),
             collatable,
             inside,
+            extension,
         });
     }
     nodes

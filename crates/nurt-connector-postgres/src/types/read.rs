@@ -109,6 +109,9 @@ pub(crate) struct Collation {
 }
 
 impl Collation {
+    /// The name of the database's default collation, as the catalog's columns render it.
+    pub(crate) const DEFAULT: &str = "pg_catalog.\"default\"";
+
     /// The collation as a message names it with what orders it beside its name: its provider and
     /// its locale, as `pg_catalog."default" (libc "en_US.utf8")`, and of libc's its `LC_CTYPE` too
     /// where that is not its `LC_COLLATE`.
@@ -186,13 +189,20 @@ pub(crate) enum Order {
     /// A type in its tree of `pg_catalog` that the source does not know the order of, as one a
     /// later major adds.
     Unknown,
+    /// A type in its tree of the server's own internals, as `pg_node_tree`, whose input takes no
+    /// value.
+    Internal,
     /// A type in its tree whose own definition orders it, which can change under its name and
     /// which the tag does not hold: a composite, an enum, a range or a multirange outside
-    /// `pg_catalog`, or another type outside `pg_catalog` that takes no collation.
+    /// `pg_catalog`, or another type outside `pg_catalog` but `citext`.
     Defined,
     /// A collatable type inside it, below a range's subtype, a multirange's range or a composite's
     /// attribute, as in a range over `text`, whose collation the column's own does not carry.
     CollationInside,
+    /// `citext` at its top, of a column of another collation than the database's default:
+    /// `citext` lower-cases its strings by that default, whatever the column's, which the
+    /// column's collation does not name.
+    DefaultFolding,
     /// A type in its tree that compares its strings by the database's default collation, whatever
     /// the column's, which no column's collation names: `jsonb`.
     DefaultCollation,

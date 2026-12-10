@@ -123,19 +123,19 @@ const TYPED: [(&str, &str, &[&str]); 26] = [
     (
         "k_citext",
         "CREATE EXTENSION IF NOT EXISTS citext; \
-         CREATE TABLE k_citext (k citext COLLATE \"C\" PRIMARY KEY); \
+         CREATE TABLE k_citext (k citext PRIMARY KEY); \
          INSERT INTO k_citext VALUES ('a'), ('B'), ('c'), ('D')",
         &["k"],
     ),
     (
         "k_lead",
-        "CREATE TABLE k_lead (a citext COLLATE \"C\", b bigint, PRIMARY KEY (a, b)); \
+        "CREATE TABLE k_lead (a citext, b bigint, PRIMARY KEY (a, b)); \
          INSERT INTO k_lead VALUES ('a', 1), ('B', 1), ('B', 2), ('c', 1)",
         &["a", "b"],
     ),
     (
         "k_mixed",
-        "CREATE TABLE k_mixed (a bigint, b citext COLLATE \"C\", PRIMARY KEY (a, b)); \
+        "CREATE TABLE k_mixed (a bigint, b citext, PRIMARY KEY (a, b)); \
          INSERT INTO k_mixed VALUES (1, 'a'), (1, 'B'), (1, 'c'), (2, 'a'), (2, 'B')",
         &["a", "b"],
     ),
@@ -291,10 +291,10 @@ const TYPED: [(&str, &str, &[&str]); 26] = [
     ),
 ];
 
-/// The relations of [`TYPED`] keyed by text of a collation that orders it apart from the
-/// database's default, and the text of each row's key in the key's order: `C`, which orders by
-/// bytes, and a nondeterministic ICU collation, which orders the numbers in text by their values
-/// and is blind to case.
+/// The relations of [`TYPED`] keyed by text that orders apart from `text` of the database's
+/// default, and the text of each row's key in the key's order: of `C`, which orders by bytes, of a
+/// nondeterministic ICU collation, which orders the numbers in text by their values and is blind to
+/// case, and `citext`, which is blind to case.
 const COLLATED: [(&str, &[&str]); 3] = [
     ("k_c", &["B", "a", "b"]),
     ("k_loose", &["a9", "a10", "B2"]),

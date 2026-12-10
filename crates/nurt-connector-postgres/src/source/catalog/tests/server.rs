@@ -641,6 +641,8 @@ async fn a_cursor_whose_order_no_state_holds_is_refused_naming_why() {
     database
         .execute(&format!(
             "CREATE EXTENSION IF NOT EXISTS citext; \
+             CREATE DOMAIN casing AS citext COLLATE \"C\"; \
+             {} \
              CREATE DOMAIN document AS jsonb; \
              CREATE TYPE duo AS (a integer, b integer); \
              CREATE TYPE mood AS ENUM ('sad', 'ok'); \
@@ -649,8 +651,11 @@ async fn a_cursor_whose_order_no_state_holds_is_refused_naming_why() {
                  j jsonb NOT NULL, dj document NOT NULL, ja jsonb[] NOT NULL, \
                  d duo NOT NULL, e mood NOT NULL, r step NOT NULL, \
                  u uuid NOT NULL, n numeric NOT NULL, i int4range NOT NULL, \
-                 a integer[] NOT NULL, x text NOT NULL, c citext NOT NULL); \
+                 a integer[] NOT NULL, x text NOT NULL, c citext NOT NULL, \
+                 cc citext COLLATE \"C\" NOT NULL, dc casing NOT NULL, \
+                 ca citext[] COLLATE \"C\" NOT NULL, o tagged NOT NULL); \
              GRANT SELECT ON t TO \"{}\"",
+            ordered_type("tagged", ["~<~", "~<=~", "~=~", "~>=~", "~>~"]),
             database.user
         ))
         .await;
@@ -663,6 +668,7 @@ async fn a_cursor_whose_order_no_state_holds_is_refused_naming_why() {
     }
     let default = "orders its strings by the database's default collation";
     let defined = "is of a type whose own definition orders it";
+    let folded = "lower-cases its strings by the database's default collation";
     let causes = [
         ("j", default),
         ("dj", default),
@@ -670,6 +676,10 @@ async fn a_cursor_whose_order_no_state_holds_is_refused_naming_why() {
         ("d", defined),
         ("e", defined),
         ("r", defined),
+        ("o", defined),
+        ("cc", folded),
+        ("dc", folded),
+        ("ca", folded),
     ];
     let mut accepted = Vec::new();
     for (column, _) in causes {
@@ -752,8 +762,8 @@ fn operators(ordering: &Ordering) -> String {
 /// They are an extension's for `citext` and a domain over it, and `pg_catalog`'s for a built-in
 /// type, a domain over one, and a type Postgres orders by an operator class of another type, as an
 /// enum, `varchar` (by `text`'s) and an array. A type whose ordering's operators bear other names,
-/// or are of two schemas, is compared by them as they are, never by an operator named `>` of the
-/// schema its class is in.
+/// or are of two schemas, is found by them as they are, never by an operator named `>` of the
+/// schema its class is in; the source orders no key or cursor by such a type of a user's.
 #[tokio::test]
 async fn a_column_s_operators_are_found_by_strategy() {
     let Some((_, database)) = database().await else {
@@ -785,9 +795,6 @@ async fn a_column_s_operators_are_found_by_strategy() {
         ("m", "pg_catalog.< pg_catalog.= pg_catalog.>= pg_catalog.>"),
         ("v", "pg_catalog.< pg_catalog.= pg_catalog.>= pg_catalog.>"),
         ("a", "pg_catalog.< pg_catalog.= pg_catalog.>= pg_catalog.>"),
-        ("o", "public.~<~ public.~=~ public.~>=~ public.~>~"),
-        ("h", "public.< public.= public.>= public.~>~"),
-        ("s", "public.< public.= public.>= other.>"),
     ] {
         let tables = discovered(&database, cursor(column))
             .await
@@ -795,13 +802,16 @@ async fn a_column_s_operators_are_found_by_strategy() {
         let found = found(&tables, "t").cursor.as_ref().expect("a cursor");
         assert_eq!(operators(&found.ordering), expected, "{column}");
     }
-    // An enum, which the source orders no cursor by, takes `anyenum`'s ordering.
-    assert_eq!(
-        found_orderings(&database, "public.t", &["e"]).await,
-        [Some(
-            "pg_catalog.< pg_catalog.= pg_catalog.>= pg_catalog.>".to_owned()
-        )]
-    );
+    // The enum and the user's own types, which the source orders no cursor by, take `anyenum`'s
+    // ordering and their own, whose operators are found as they are.
+    let own = found_orderings(&database, "public.t", &["e", "o", "h", "s"]).await;
+    let expected = [
+        "pg_catalog.< pg_catalog.= pg_catalog.>= pg_catalog.>",
+        "public.~<~ public.~=~ public.~>=~ public.~>~",
+        "public.< public.= public.>= public.~>~",
+        "public.< public.= public.>= other.>",
+    ];
+    assert_eq!(own, expected.map(|operators| Some(operators.to_owned())));
     let tables = discovered(&database, json!({})).await.expect("discovery");
     let keyed = found(&tables, "keyed");
     let compared: Vec<String> = keyed.compared.iter().map(operators).collect();
@@ -812,7 +822,8 @@ async fn a_column_s_operators_are_found_by_strategy() {
             "public.< public.= public.>= public.>"
         ]
     );
-    assert!(keyed.ranged());
+    // Its leading column is of a user's own type, which the source orders no key by.
+    assert!(!keyed.ranged());
 }
 
 /// What makes the type `name`, stored as `text` is and of the category `category`, with no

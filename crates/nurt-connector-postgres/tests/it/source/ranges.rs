@@ -15,7 +15,9 @@ use nurt_connector::{
 use serde_json::{Value, json};
 
 use super::reads::Lowered;
-use super::{ODD, Read, Sent, connected, drained, given, named_once, range, read, stream, tagged};
+use super::{
+    MOVABLE, ODD, Read, Sent, connected, drained, given, named_once, range, read, stream, tagged,
+};
 
 /// A request to read the partition `id` of `public`.`name` from `cursor`, `id` written bare, as
 /// `whole` or a range's `r:<low>:<high>`, and named as `source` names the table's partitions, with
@@ -512,6 +514,31 @@ async fn a_key_ordered_by_a_collation_inside_its_type_is_read_whole() {
     assert!(sent.checkpoints.is_empty(), "{:?}", sent.checkpoints);
 }
 
+/// The tables of [`a_key_whose_order_no_id_holds_is_read_whole`], each keyed by `k`, with `n`
+/// naming its rows.
+const UNHELD: &str = "CREATE EXTENSION IF NOT EXISTS citext; \
+     CREATE DOMAIN casing AS citext COLLATE \"C\"; \
+     CREATE TABLE cased (k citext COLLATE \"C\" PRIMARY KEY, n bigint NOT NULL); \
+     CREATE TABLE recased (k casing PRIMARY KEY, n bigint NOT NULL); \
+     CREATE TABLE odds (k odd PRIMARY KEY, n bigint NOT NULL); \
+     CREATE DOMAIN document AS jsonb; \
+     CREATE TYPE jsonspan AS RANGE (subtype = jsonb); \
+     CREATE TYPE duo AS (a integer, b integer); \
+     CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy'); \
+     CREATE TYPE step AS RANGE (subtype = integer); \
+     CREATE TABLE documents (k jsonb PRIMARY KEY, n bigint NOT NULL); \
+     CREATE TABLE filed (k document PRIMARY KEY, n bigint NOT NULL); \
+     CREATE TABLE spanned (k jsonspan PRIMARY KEY, n bigint NOT NULL); \
+     CREATE TABLE duos (k duo PRIMARY KEY, n bigint NOT NULL); \
+     CREATE TABLE moods (k mood PRIMARY KEY, n bigint NOT NULL); \
+     CREATE TABLE steps (k step PRIMARY KEY, n bigint NOT NULL); \
+     CREATE TABLE lists (k integer[] PRIMARY KEY, n bigint NOT NULL); \
+     CREATE TABLE ids (k uuid PRIMARY KEY, n bigint NOT NULL); \
+     CREATE TABLE ints (k int4range PRIMARY KEY, n bigint NOT NULL); \
+     CREATE TABLE notes (k text PRIMARY KEY, n bigint NOT NULL); \
+     CREATE TABLE folded (k citext PRIMARY KEY, n bigint NOT NULL); \
+     INSERT INTO documents VALUES ('\"a\"', 1), ('\"B\"', 2), ('\"c\"', 3)";
+
 /// A key of a type whose order hangs on what no partition's id holds is read whole, by no
 /// ordering, as `whole`: `jsonb`, which compares its strings by the database's default collation,
 /// a domain over it and a range over it; and a type whose own definition orders it, which can
@@ -535,28 +562,15 @@ async fn a_key_whose_order_no_id_holds_is_read_whole() {
         "moods",
         "steps",
         "lists",
+        "cased",
+        "recased",
+        "odds",
     ];
     let ordered = ["ids", "ints", "notes", "folded"];
+    database.execute(ODD).await;
     given(
         &database,
-        "CREATE EXTENSION IF NOT EXISTS citext; \
-         CREATE DOMAIN document AS jsonb; \
-         CREATE TYPE jsonspan AS RANGE (subtype = jsonb); \
-         CREATE TYPE duo AS (a integer, b integer); \
-         CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy'); \
-         CREATE TYPE step AS RANGE (subtype = integer); \
-         CREATE TABLE documents (k jsonb PRIMARY KEY, n bigint NOT NULL); \
-         CREATE TABLE filed (k document PRIMARY KEY, n bigint NOT NULL); \
-         CREATE TABLE spanned (k jsonspan PRIMARY KEY, n bigint NOT NULL); \
-         CREATE TABLE duos (k duo PRIMARY KEY, n bigint NOT NULL); \
-         CREATE TABLE moods (k mood PRIMARY KEY, n bigint NOT NULL); \
-         CREATE TABLE steps (k step PRIMARY KEY, n bigint NOT NULL); \
-         CREATE TABLE lists (k integer[] PRIMARY KEY, n bigint NOT NULL); \
-         CREATE TABLE ids (k uuid PRIMARY KEY, n bigint NOT NULL); \
-         CREATE TABLE ints (k int4range PRIMARY KEY, n bigint NOT NULL); \
-         CREATE TABLE notes (k text PRIMARY KEY, n bigint NOT NULL); \
-         CREATE TABLE folded (k citext PRIMARY KEY, n bigint NOT NULL); \
-         INSERT INTO documents VALUES ('\"a\"', 1), ('\"B\"', 2), ('\"c\"', 3)",
+        UNHELD,
         &[unordered.as_slice(), ordered.as_slice()].concat(),
     )
     .await;
@@ -860,14 +874,14 @@ async fn a_plan_of_a_table_changed_since_connect_is_refused() {
     named_once(&error, "public", "t");
 }
 
-/// A key of an extension's type, `citext`, under a collation that orders its text apart from its
-/// values, `C`, is read in its own order and resumed from each checkpoint, alone, as the second
-/// column of a key, and as the first of `(citext, integer)`.
+/// A key of an extension's type, `citext`, of the database's default collation, is read in its own
+/// order and resumed from each checkpoint, alone, as the second column of a key, and as the first
+/// of `(citext, integer)`.
 ///
-/// Its bounds compare by its own operators, which order its rows: a bare `>` in the source's
-/// sessions, whose `search_path` is `pg_catalog` alone, would compare it as `text`, by bytes, and
-/// pass over `B` past `a`; and a bare `=` past `(a, 1)` would tell `A` from `a`, and pass over
-/// `(A, 2)`, which the key's own order puts after it.
+/// Its bounds compare by its own operators, which order its rows: a bare `=` in the source's
+/// sessions, whose `search_path` is `pg_catalog` alone, would compare it as `text`, and past
+/// `(a, 1)` would tell `A` from `a`, and pass over `(A, 2)`, which the key's own order puts after
+/// it.
 #[tokio::test]
 async fn a_citext_key_is_read_and_resumed_in_its_own_order() {
     let Some(postgres) = Postgres::shared().await else {
@@ -879,13 +893,13 @@ async fn a_citext_key_is_read_and_resumed_in_its_own_order() {
         .await;
     given(
         &database,
-        "CREATE TABLE t (k citext COLLATE \"C\" PRIMARY KEY, n bigint NOT NULL); \
+        "CREATE TABLE t (k citext PRIMARY KEY, n bigint NOT NULL); \
          INSERT INTO t VALUES ('a', 1), ('B', 2), ('c', 3), ('D', 4), ('e', 5); \
-         CREATE TABLE pair (a integer, b citext COLLATE \"C\", n bigint NOT NULL, \
+         CREATE TABLE pair (a integer, b citext, n bigint NOT NULL, \
              PRIMARY KEY (a, b)); \
          INSERT INTO pair VALUES (1, 'a', 1), (1, 'B', 2), (1, 'c', 3), (2, 'a', 4), \
              (2, 'B', 5); \
-         CREATE TABLE ci (b citext COLLATE \"C\", k integer, n bigint NOT NULL, \
+         CREATE TABLE ci (b citext, k integer, n bigint NOT NULL, \
              PRIMARY KEY (b, k)); \
          INSERT INTO ci VALUES ('a', 1, 1), ('A', 2, 2), ('B', 1, 3), ('c', 1, 4)",
         &["t", "pair", "ci"],
@@ -904,8 +918,8 @@ async fn a_citext_key_is_read_and_resumed_in_its_own_order() {
     }
 }
 
-/// A `citext` key under `C`, lower case in its first half and upper case in its second, is split
-/// into ranges whose reads hold every row once, and so is a key of an `integer` and a `citext`.
+/// A `citext` key, lower case in its first half and upper case in its second, is split into ranges
+/// whose reads hold every row once, and so is a key of an `integer` and a `citext`.
 ///
 /// Postgres ranks a split's bounds by the key's own type, and each range's read bounds the key by
 /// its own operators; a range of the second key, resumed from each of its checkpoints, reads the
@@ -921,12 +935,12 @@ async fn a_citext_key_splits_into_ranges_that_hold_every_row_once() {
         .await;
     given(
         &database,
-        "CREATE TABLE t (k citext COLLATE \"C\" PRIMARY KEY, n bigint NOT NULL, pad text) \
+        "CREATE TABLE t (k citext PRIMARY KEY, n bigint NOT NULL, pad text) \
              WITH (autovacuum_enabled = false); \
          INSERT INTO t SELECT CASE WHEN i <= 150000 THEN 'x' ELSE 'X' END \
              || pg_catalog.lpad(i::text, 7, '0'), i, repeat('p', 250) \
              FROM generate_series(1, 300000) AS i; \
-         CREATE TABLE pair (a integer, b citext COLLATE \"C\", n bigint NOT NULL, pad text, \
+         CREATE TABLE pair (a integer, b citext, n bigint NOT NULL, pad text, \
              PRIMARY KEY (a, b)) WITH (autovacuum_enabled = false); \
          INSERT INTO pair SELECT i / 2, CASE WHEN i % 2 = 0 THEN 'B' ELSE 'a' END, i, \
              repeat('p', 250) FROM generate_series(1, 300000) AS i; \
@@ -968,10 +982,10 @@ async fn a_key_s_operator_moved_since_connect_is_refused_as_a_change() {
         return;
     };
     let database = postgres.database().await;
-    database.execute(ODD).await;
+    database.execute(MOVABLE).await;
     given(
         &database,
-        "CREATE TABLE marks (k odd PRIMARY KEY, n bigint NOT NULL); \
+        "CREATE TABLE marks (k citext PRIMARY KEY, n bigint NOT NULL); \
          INSERT INTO marks VALUES ('a', 1), ('b', 2), ('c', 3), ('d', 4)",
         &["marks"],
     )
@@ -980,9 +994,9 @@ async fn a_key_s_operator_moved_since_connect_is_refused_as_a_change() {
     let id = range(Some("a"), Some("z"));
     let past = json!({"key": ["b"]});
     let rest = Sent::of(reading(&*source, "marks", &id, Some(&past)).await);
-    assert_eq!(rest.numbers(), [3, 4], "past b by the operator ~>~");
+    assert_eq!(rest.numbers(), [3, 4], "past b by citext's >");
     database
-        .execute("ALTER OPERATOR public.~>=~ (odd, odd) SET SCHEMA other")
+        .execute("ALTER OPERATOR public.>= (citext, citext) SET SCHEMA other")
         .await;
     let error = reading(&*source, "marks", &id, Some(&past)).await.refused();
     assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");

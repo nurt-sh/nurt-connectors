@@ -27,10 +27,12 @@ use tokio::time;
 
 use super::config;
 
-/// What makes the type `odd`, a collatable type stored as `text` is, as `citext` is, which the
-/// source orders as it orders `citext`, and its default btree ordering by its text, by operators of
-/// names no built-in type's ordering holds, `~<~`, `~=~`, `~>=~` and `~>~`; and the schema `other`,
-/// which such an operator may be moved to.
+/// What makes the type `odd`, a collatable type stored as `text` is, as `citext` is, and its
+/// default btree ordering by its text, by operators of names no built-in type's ordering holds,
+/// `~<~`, `~=~`, `~>=~` and `~>~`; and the schema `other`.
+///
+/// The source orders no such type of a user's, whose definition, as its functions, can change
+/// under its name.
 const ODD: &str = "CREATE SCHEMA other; \
      CREATE TYPE odd; \
      CREATE FUNCTION odd_in(cstring) RETURNS odd LANGUAGE internal IMMUTABLE STRICT AS 'textin'; \
@@ -58,6 +60,11 @@ const ODD: &str = "CREATE SCHEMA other; \
      CREATE OPERATOR CLASS odd_ops DEFAULT FOR TYPE odd USING btree AS \
          OPERATOR 1 ~<~, OPERATOR 2 ~<=~, OPERATOR 3 ~=~, OPERATOR 4 ~>=~, \
          OPERATOR 5 ~>~, FUNCTION 1 odd_cmp(odd, odd)";
+
+/// What makes `citext`, whose operators are an extension's own, of the schema `public`, and the
+/// schema `other`, which one of them may be moved to alone, as a read of a `citext` key or cursor
+/// of the database's default collation then meets.
+const MOVABLE: &str = "CREATE EXTENSION IF NOT EXISTS citext; CREATE SCHEMA other";
 
 /// The ids a plan of `schema`.`name` from empty state names, by `source`.
 async fn planned_ids(source: &dyn Source, schema: &str, name: &str) -> Vec<String> {

@@ -262,14 +262,11 @@ pub(crate) fn reordered(table: &Table, id: &PartitionId) -> Option<String> {
     ))
 }
 
-/// The name of the database's default collation, as the catalog's columns render it.
-const DEFAULT: &str = "pg_catalog.\"default\"";
-
 /// `collation` as a refusal names it: its name, and beside the database's `default`, whose name
 /// tells nothing of what orders it, its provider and its locale, as
 /// [`Collation::described`] gives them.
 fn collated(collation: &Collation) -> String {
-    if collation.name == DEFAULT {
+    if collation.name == Collation::DEFAULT {
         collation.described()
     } else {
         collation.name.clone()
