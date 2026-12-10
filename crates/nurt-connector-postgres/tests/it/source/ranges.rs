@@ -520,6 +520,7 @@ const UNHELD: &str = "CREATE EXTENSION IF NOT EXISTS citext; \
      CREATE TABLE cased (k citext COLLATE \"C\" PRIMARY KEY, n bigint NOT NULL); \
      CREATE TABLE recased (k casing PRIMARY KEY, n bigint NOT NULL); \
      CREATE TABLE odds (k odd PRIMARY KEY, n bigint NOT NULL); \
+     CREATE TABLE registered (k regclass PRIMARY KEY, n bigint NOT NULL); \
      CREATE DOMAIN document AS jsonb; \
      CREATE TYPE jsonspan AS RANGE (subtype = jsonb); \
      CREATE TYPE duo AS (a integer, b integer); \
@@ -540,13 +541,15 @@ const UNHELD: &str = "CREATE EXTENSION IF NOT EXISTS citext; \
 
 /// A key of a type whose order hangs on what no partition's id holds is read whole, by no
 /// ordering, as `whole`: `jsonb`, which compares its strings by the database's default collation,
-/// a domain over it and a range over it; and a type whose own definition orders it, which can
-/// change under its name: a composite, even of two `integer`s, an enum, and a range outside
-/// `pg_catalog`, even over `integer`.
+/// a domain over it and a range over it; `citext` of another collation than the default, and a
+/// domain over such a one, which the default lower-cases; a type whose own definition orders it,
+/// which can change under its name: a composite, even of two `integer`s, an enum, a range outside
+/// `pg_catalog`, even over `integer`, and a user's own collatable type; and a type of `pg_catalog`
+/// the source does not know the order of, as `regclass`.
 ///
 /// A key of a type of `pg_catalog` that the source knows the order of, as `uuid` and
-/// `int4range`, and of a collatable type, whose collation the id holds, as `text` and `citext`,
-/// is read by its key; an `integer[]` is read whole, as every array key is.
+/// `int4range`, and of a collatable type, whose collation the id holds, as `text` and `citext` of
+/// the default, is read by its key; an `integer[]` is read whole, as every array key is.
 #[tokio::test]
 async fn a_key_whose_order_no_id_holds_is_read_whole() {
     let Some(postgres) = Postgres::shared().await else {
@@ -564,6 +567,7 @@ async fn a_key_whose_order_no_id_holds_is_read_whole() {
         "cased",
         "recased",
         "odds",
+        "registered",
     ];
     let ordered = ["ids", "ints", "notes", "folded"];
     database.execute(ODD).await;

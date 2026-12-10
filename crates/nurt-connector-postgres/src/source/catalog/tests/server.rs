@@ -641,7 +641,8 @@ fn of_every_order(user: &str) -> String {
              u uuid NOT NULL, n numeric NOT NULL, i int4range NOT NULL, \
              a integer[] NOT NULL, x text NOT NULL, c citext NOT NULL, \
              cc citext COLLATE \"C\" NOT NULL, dc casing NOT NULL, \
-             ca citext[] COLLATE \"C\" NOT NULL, o tagged NOT NULL, mo money NOT NULL); \
+             ca citext[] COLLATE \"C\" NOT NULL, o tagged NOT NULL, mo money NOT NULL, \
+             rc regclass NOT NULL); \
          GRANT SELECT ON t TO \"{user}\"",
         ordered_type("tagged", ["~<~", "~<=~", "~=~", "~>=~", "~>~"]),
     )
@@ -649,9 +650,12 @@ fn of_every_order(user: &str) -> String {
 
 /// A cursor of a type whose order hangs on what no stream's state holds is refused,
 /// `cursor_unordered`, naming the cause: `jsonb`, a domain over it and an array of it, which
-/// compare its strings by the database's default collation; and a type whose own definition
-/// orders it, which can change under its name: a composite, even of two `integer`s, an enum, and a
-/// range outside `pg_catalog`, even over `integer`.
+/// compare its strings by the database's default collation; `citext` of another collation than
+/// the default, a domain over one and an array of one, which the default lower-cases; `money`,
+/// whose text follows the server's `lc_monetary`; a type whose own definition orders it, which can
+/// change under its name: a composite, even of two `integer`s, an enum, a range outside
+/// `pg_catalog`, even over `integer`, and a user's own collatable type; and a type of `pg_catalog`
+/// the source does not know the order of, as `regclass`.
 ///
 /// One of a type of `pg_catalog` that the source knows the order of, as `uuid`, `numeric`,
 /// `int4range` and `integer[]`, or of a collatable type, whose collation the state holds, as
@@ -673,6 +677,7 @@ async fn a_cursor_whose_order_no_state_holds_is_refused_naming_why() {
     let defined = "is of a type whose own definition orders it";
     let folded = "lower-cases its strings by the database's default collation";
     let monetary = "whose text follows the server's lc_monetary";
+    let unknown = "is of a type the source does not know the order of";
     let causes = [
         ("j", default),
         ("dj", default),
@@ -685,6 +690,7 @@ async fn a_cursor_whose_order_no_state_holds_is_refused_naming_why() {
         ("dc", folded),
         ("ca", folded),
         ("mo", monetary),
+        ("rc", unknown),
     ];
     let mut accepted = Vec::new();
     for (column, _) in causes {
