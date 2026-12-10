@@ -642,7 +642,7 @@ fn of_every_order(user: &str) -> String {
              a integer[] NOT NULL, x text NOT NULL, c citext NOT NULL, \
              cc citext COLLATE \"C\" NOT NULL, dc casing NOT NULL, \
              ca citext[] COLLATE \"C\" NOT NULL, o tagged NOT NULL, mo money NOT NULL, \
-             rc regclass NOT NULL); \
+             rc regclass NOT NULL, nt pg_node_tree NOT NULL); \
          GRANT SELECT ON t TO \"{user}\"",
         ordered_type("tagged", ["~<~", "~<=~", "~=~", "~>=~", "~>~"]),
     )
@@ -654,8 +654,9 @@ fn of_every_order(user: &str) -> String {
 /// the default, a domain over one and an array of one, which the default lower-cases; `money`,
 /// whose text follows the server's `lc_monetary`; a type whose own definition orders it, which can
 /// change under its name: a composite, even of two `integer`s, an enum, a range outside
-/// `pg_catalog`, even over `integer`, and a user's own collatable type; and a type of `pg_catalog`
-/// the source does not know the order of, as `regclass`.
+/// `pg_catalog`, even over `integer`, and a user's own collatable type; a type of the server's own
+/// internals, as `pg_node_tree`, which Postgres orders through its cast to `text`; and a type of
+/// `pg_catalog` the source does not know the order of, as `regclass`.
 ///
 /// One of a type of `pg_catalog` that the source knows the order of, as `uuid`, `numeric`,
 /// `int4range` and `integer[]`, or of a collatable type, whose collation the state holds, as
@@ -678,6 +679,8 @@ async fn a_cursor_whose_order_no_state_holds_is_refused_naming_why() {
     let folded = "lower-cases its strings by the database's default collation";
     let monetary = "whose text follows the server's lc_monetary";
     let unknown = "is of a type the source does not know the order of";
+    let internal = "is of a type of the server's own internals, as pg_node_tree and the planner's \
+        statistics, whose form is the server's own";
     let causes = [
         ("j", default),
         ("dj", default),
@@ -691,6 +694,7 @@ async fn a_cursor_whose_order_no_state_holds_is_refused_naming_why() {
         ("ca", folded),
         ("mo", monetary),
         ("rc", unknown),
+        ("nt", internal),
     ];
     let mut accepted = Vec::new();
     for (column, _) in causes {

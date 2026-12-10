@@ -198,8 +198,8 @@ pub(crate) enum Order {
     /// column's, which is so never ordered.
     #[default]
     Unknown,
-    /// A type in its tree of the server's own internals, as `pg_node_tree`, whose input takes no
-    /// value.
+    /// A type in its tree of the server's own internals, as `pg_node_tree` and the planner's
+    /// statistics, whose form is the server's own.
     Internal,
     /// A type in its tree whose own definition orders it, which can change under its name and
     /// which the tag does not hold: a composite, an enum, a range or a multirange outside

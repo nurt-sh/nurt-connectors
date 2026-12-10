@@ -275,9 +275,9 @@ Any other key is read whole, by no ordering, as `whole`:
   carry, follows the server's `lc_monetary`, which the source leaves as the server sets it: under
   another locale of the same symbol and another decimal mark, `$1.50` written under `en_US` reads
   as `$ 150,00` under `es_AR`, in silence.
-- A collatable type of `pg_catalog`'s own internals, `pg_node_tree`, `pg_ndistinct`,
-  `pg_dependencies`, `pg_mcv_list`, `pg_brin_bloom_summary` and `pg_brin_minmax_multi_summary`,
-  whose input takes no value.
+- A collatable type of `pg_catalog`'s own internals, `pg_node_tree` and the planner's
+  statistics, `pg_ndistinct`, `pg_dependencies`, `pg_mcv_list`, `pg_brin_bloom_summary` and
+  `pg_brin_minmax_multi_summary`, whose form is the server's own.
 - A type of `pg_catalog` the lists do not name, as one a later major adds, until it is named. A
   test on every major the testkit runs lists every type of a default btree ordering, and every
   collatable type of `pg_catalog`, and fails on one the lists do not classify.

@@ -112,7 +112,8 @@ statement can name, as one of no default btree ordering, is refused as the sourc
   the column's own;
 - a type whose own definition orders it, which can change under its name: a composite, an enum,
   and a range, a multirange or another type outside `pg_catalog` but `citext`, collatable or not;
-- a type of `pg_catalog`'s own internals, as `pg_node_tree`, whose input takes no value;
+- a type of `pg_catalog`'s own internals, as `pg_node_tree` and the planner's statistics, whose
+  form is the server's own;
 - a type of `pg_catalog` the source does not know the order of.
 
 What orders such a type is none the tag of its partition's id holds, or its text is none a

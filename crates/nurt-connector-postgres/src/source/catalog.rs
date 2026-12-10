@@ -527,8 +527,8 @@ fn unheld(table: &Table, cursor: usize, order: Order) -> ConnectorError {
              of it holds"
         }
         Order::Internal => {
-            "is of a type of the server's own internals, as pg_node_tree, whose input takes no \
-             value"
+            "is of a type of the server's own internals, as pg_node_tree and the planner's \
+             statistics, whose form is the server's own"
         }
         Order::Unknown | Order::Held => "is of a type the source does not know the order of",
     };

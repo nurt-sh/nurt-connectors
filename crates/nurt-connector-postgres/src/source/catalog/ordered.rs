@@ -75,8 +75,8 @@ pub(crate) const MONETARY: [&str; 1] = ["money"];
 /// by name.
 pub(crate) const COLLATED: [&str; 4] = ["bpchar", "name", "text", "varchar"];
 
-/// The collatable types of `pg_catalog` of the server's own internals, whose input takes no value,
-/// by name: the source orders none.
+/// The collatable types of `pg_catalog` of the server's own internals, as `pg_node_tree` and the
+/// planner's statistics, whose form is the server's own, by name: the source orders none.
 pub(crate) const INTERNAL: [&str; 6] = [
     "pg_brin_bloom_summary",
     "pg_brin_minmax_multi_summary",
