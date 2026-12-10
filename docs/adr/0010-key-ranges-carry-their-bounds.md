@@ -299,10 +299,11 @@ it too. Its rows are as of its own snapshot, not one the table's ranges share.
   test of the statement a read runs, on every major. It draws its types from the lists
   themselves, and fails on a listed type it has no sample of, so each such type's bound is held to
   read back as itself. A range or multirange of `pg_catalog`, which the source orders by rule and
-  no list names, is held by `int4range`'s alone. Another round trip holds keys of several columns, a domain, a partitioned table,
-  a view and a materialized view. A third holds `citext`, a key of an `integer` and a `citext` and
-  one of a `citext` and a `bigint`, in a database whose default collation is `C`, where `text`
-  orders by bytes and so apart from `citext`, which a read compared as `text` would break.
+  no list names, is held by `int4range`'s alone. Another round trip holds keys of several
+  columns, a domain, a partitioned table, a view and a materialized view. A third holds `citext`,
+  a key of an `integer` and a `citext` and one of a `citext` and a `bigint`, in a database whose
+  default collation is `C`, where `text` orders by bytes and so apart from `citext`, which a read
+  compared as `text` would break.
 - An operator of a key's ordering moved to another schema after the source connected, which no
   lock of the table holds off, refuses each bounded read of the table as `stream_changed`, before
   any row, until the source connects again. The server refuses the read's `COPY`, or its check of
