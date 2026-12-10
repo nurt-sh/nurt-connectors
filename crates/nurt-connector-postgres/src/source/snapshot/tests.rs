@@ -74,3 +74,60 @@ async fn a_read_s_base_follows_its_table_as_it_stands() {
         "a domain gone"
     );
 }
+
+/// Whether a read of `table` in `client` asks for a null in its cursor column, as the
+/// transaction it reads in finds the table.
+async fn asked(client: &mut Client, table: &Table) -> bool {
+    let taken = taken(client, table, &table.name)
+        .await
+        .expect("the read's transaction");
+    taken.nullable
+}
+
+/// Whether a read asks for a null in its cursor column is decided as the column stands under the
+/// read's lock, not as the source found it: a cursor column found nullable and made `NOT NULL`
+/// since is not asked, one found `NOT NULL` is not, and a table with no cursor never is.
+#[tokio::test]
+async fn a_read_asks_for_a_cursor_s_nulls_as_its_column_stands() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database
+        .execute(&format!(
+            "CREATE TABLE loose (k bigint PRIMARY KEY, c integer); \
+             CREATE TABLE held (k bigint PRIMARY KEY, c integer NOT NULL); \
+             CREATE TABLE plain (k bigint PRIMARY KEY, c integer); \
+             GRANT SELECT ON loose, held, plain TO \"{}\"",
+            database.user
+        ))
+        .await;
+    let cursor = json!({"cursor": "c"});
+    let config = config(
+        &database,
+        json!({"schemas": ["public"], "tables": {"public": {"loose": cursor, "held": cursor}}}),
+    );
+    let mut client = Dialer::new(&config.connection)
+        .expect("a dialer")
+        .dial(&purpose())
+        .await
+        .expect("a session");
+    let tx = begin(&mut client).await.expect("a snapshot");
+    let found = discover(&tx, &config, MAX_CATALOG_STREAMS)
+        .await
+        .expect("discovery");
+    drop(tx);
+    let [loose, held, plain] = ["loose", "held", "plain"].map(|name| {
+        found
+            .iter()
+            .find(|table| table.name == name)
+            .unwrap_or_else(|| panic!("{name} is found"))
+    });
+    assert!(asked(&mut client, loose).await, "found nullable");
+    assert!(!asked(&mut client, held).await, "found NOT NULL");
+    assert!(!asked(&mut client, plain).await, "no cursor");
+    database
+        .execute("ALTER TABLE loose ALTER COLUMN c SET NOT NULL")
+        .await;
+    assert!(!asked(&mut client, loose).await, "made NOT NULL since");
+}

@@ -16,6 +16,8 @@ use tokio_postgres::{Client, IsolationLevel};
 
 use super::super::{rank, split};
 use crate::connect::Dialer;
+use crate::source::catalog::ordered;
+use crate::source::catalog::ordering::orderings;
 use crate::source::catalog::tests::server::config;
 use crate::source::catalog::{Table, begin, discover};
 use crate::source::cursor::Position;
@@ -25,8 +27,13 @@ use crate::source::query::{Base, SET_BOUNDS, query};
 use crate::types::{BatchLimits, Decoder, reading};
 
 /// A session of the source's own, of `database`.
-async fn session(database: &Database) -> Client {
-    let config = config(database, json!({}));
+pub(crate) async fn session(database: &Database) -> Client {
+    session_of(database, &database.name).await
+}
+
+/// A session of the source's own, of the database `name` of `database`'s server, as its role.
+async fn session_of(database: &Database, name: &str) -> Client {
+    let config = config(database, json!({"database": name}));
     Dialer::new(&config.connection)
         .expect("a dialer")
         .dial(&purpose())
@@ -35,9 +42,15 @@ async fn session(database: &Database) -> Client {
 }
 
 /// Each relation of `public` in `database` that discovery finds, as it finds it.
-async fn tables(database: &Database) -> Vec<Table> {
-    let config = config(database, json!({"schemas": ["public"]}));
-    let mut client = session(database).await;
+pub(crate) async fn tables(database: &Database) -> Vec<Table> {
+    tables_of(database, &database.name).await
+}
+
+/// Each relation of `public` in the database `name` of `database`'s server that discovery finds,
+/// as it finds it.
+async fn tables_of(database: &Database, name: &str) -> Vec<Table> {
+    let config = config(database, json!({"database": name, "schemas": ["public"]}));
+    let mut client = session_of(database, name).await;
     let tx = begin(&mut client).await.expect("a snapshot");
     discover(&tx, &config, MAX_CATALOG_STREAMS)
         .await
@@ -46,7 +59,7 @@ async fn tables(database: &Database) -> Vec<Table> {
 
 /// The relation `name` among `tables`, each of its columns read as its text, so that every value
 /// of every type is read as it prints.
-fn texted(tables: &[Table], name: &str) -> Table {
+pub(crate) fn texted(tables: &[Table], name: &str) -> Table {
     let mut table = tables
         .iter()
         .find(|table| table.name == name)
@@ -67,7 +80,7 @@ async fn keys(
     part: &Part,
     from: &Position,
 ) -> Vec<Vec<String>> {
-    let query = query(table, part, from, &Exclusion::default(), base).expect("a query");
+    let query = query(table, part, from, &Exclusion::default(), base);
     let tx = client
         .build_transaction()
         .isolation_level(IsolationLevel::RepeatableRead)
@@ -118,7 +131,7 @@ async fn keys(
 /// Each relation of the round trip, the statements that make it as the superuser, and the
 /// columns of the key it is read by: its primary key, or for a view and a materialized view,
 /// which have none, a column a test reads it by.
-const TYPED: [(&str, &str, &[&str]); 27] = [
+const TYPED: [(&str, &str, &[&str]); 23] = [
     (
         "k_bigint",
         "CREATE TABLE k_bigint (k bigint PRIMARY KEY); INSERT INTO k_bigint VALUES \
@@ -180,13 +193,6 @@ const TYPED: [(&str, &str, &[&str]); 27] = [
         &["k"],
     ),
     (
-        "k_enum",
-        "CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy'); \
-         CREATE TABLE k_enum (k mood PRIMARY KEY); \
-         INSERT INTO k_enum VALUES ('sad'), ('happy'), ('ok')",
-        &["k"],
-    ),
-    (
         "k_domain",
         "CREATE DOMAIN posint AS integer CHECK (VALUE > 0); \
          CREATE TABLE k_domain (k posint PRIMARY KEY); \
@@ -205,19 +211,6 @@ const TYPED: [(&str, &str, &[&str]); 27] = [
         "CREATE TYPE holder AS (v strict_text); \
          CREATE TABLE k_nested (k bigint PRIMARY KEY, h holder, l strict_text[]); \
          INSERT INTO k_nested VALUES (1, ROW('a'), '{a}'), (2, NULL, NULL), (3, ROW('c'), '{}')",
-        &["k"],
-    ),
-    (
-        "k_jsonb",
-        "CREATE TABLE k_jsonb (k jsonb PRIMARY KEY); INSERT INTO k_jsonb VALUES ('{\"a\": 1}'), \
-         ('\"str\"'), ('1.000000000000000000001'), ('[1, 2]'), ('null')",
-        &["k"],
-    ),
-    (
-        "k_jsonb_domain",
-        "CREATE DOMAIN document AS jsonb CHECK (VALUE IS NOT NULL); \
-         CREATE TABLE k_jsonb_domain (k document PRIMARY KEY); \
-         INSERT INTO k_jsonb_domain VALUES ('{\"a\": 1}'), ('\"str\"'), ('null'), ('[]')",
         &["k"],
     ),
     (
@@ -248,13 +241,6 @@ const TYPED: [(&str, &str, &[&str]); 27] = [
         "k_timestamp",
         "CREATE TABLE k_timestamp (k timestamp PRIMARY KEY); INSERT INTO k_timestamp VALUES \
          ('2026-12-08 10:00:00.5'), ('infinity'), ('-infinity'), ('4713-01-01 00:00:00 BC')",
-        &["k"],
-    ),
-    (
-        "k_pair",
-        "CREATE TYPE pair AS (a integer, b text); \
-         CREATE TABLE k_pair (k pair PRIMARY KEY); INSERT INTO k_pair VALUES \
-         (ROW(1, 'x,\"y')), (ROW(NULL, 'z')), (ROW(1, NULL)), (ROW(2, '(a)'))",
         &["k"],
     ),
     (
@@ -298,16 +284,46 @@ const TYPED: [(&str, &str, &[&str]); 27] = [
     ),
 ];
 
-/// The relations of [`TYPED`] keyed by text of a collation that orders it apart from the
-/// database's default, and the text of each row's key in the key's order: `C`, which orders by
-/// bytes, and a nondeterministic ICU collation, which orders the numbers in text by their values
-/// and is blind to case.
-const COLLATED: [(&str, &[&str]); 2] =
-    [("k_c", &["B", "a", "b"]), ("k_loose", &["a9", "a10", "B2"])];
+/// Each relation keyed by `citext` of the database's default, the statements that make it as the
+/// database's owner, and the columns of its key, which [`citext_bounds_round_trip_where_text_orders_by_bytes`]
+/// reads in a database whose default collation is `C`.
+const FOLDED: [(&str, &str, &[&str]); 3] = [
+    (
+        "k_citext",
+        "CREATE TABLE k_citext (k citext PRIMARY KEY); \
+         INSERT INTO k_citext VALUES ('a'), ('B'), ('c'), ('D')",
+        &["k"],
+    ),
+    (
+        "k_lead",
+        "CREATE TABLE k_lead (a citext, b bigint, PRIMARY KEY (a, b)); \
+         INSERT INTO k_lead VALUES ('a', 1), ('B', 1), ('B', 2), ('c', 1)",
+        &["a", "b"],
+    ),
+    (
+        "k_mixed",
+        "CREATE TABLE k_mixed (a bigint, b citext, PRIMARY KEY (a, b)); \
+         INSERT INTO k_mixed VALUES (1, 'a'), (1, 'B'), (1, 'c'), (2, 'a'), (2, 'B')",
+        &["a", "b"],
+    ),
+];
+
+/// The relations keyed by text that orders apart from `text` of the database's default, and the
+/// text of each row's leading key value in the key's order: of [`TYPED`], of `C`, which orders by
+/// bytes, and of a nondeterministic ICU collation, which orders the numbers in text by their values
+/// and is blind to case; and of [`FOLDED`], `citext` in a database whose default is `C`, which
+/// lower-cases its strings before it orders them by their bytes, where `text` orders `B` before
+/// `a`.
+const COLLATED: [(&str, &[&str]); 4] = [
+    ("k_c", &["B", "a", "b"]),
+    ("k_loose", &["a9", "a10", "B2"]),
+    ("k_citext", &["a", "B", "c", "D"]),
+    ("k_lead", &["a", "B", "B", "c"]),
+];
 
 /// The relations of [`TYPED`] that hold a column of a domain, whose bounds a read populates over a
 /// row of their own: every other's it populates over a null.
-const DOMAINED: [&str; 4] = ["k_domain", "k_strict", "k_jsonb_domain", "k_named"];
+const DOMAINED: [&str; 3] = ["k_domain", "k_strict", "k_named"];
 
 /// The bases a read may populate the bounds of `table` over: a row of it, which any table takes,
 /// and a null of its row type, where no column of it is of a domain, as a read then takes.
@@ -319,12 +335,44 @@ fn bases(table: &Table) -> Vec<Base> {
     }
 }
 
-/// The bounds a read sets are read back by each key's type exactly, as the statement a read
-/// runs reads them: past each key a read reads exactly the rows after it, and between the
-/// leading values of any two rows exactly the rows from the first to the second, for every type
-/// a key may be of, on a table holding a domain that holds no nulls, a partitioned table, a view
-/// and a materialized view, each over a row of it, and over a null where no column of it is of a
-/// domain; and a range of a table that holds no row reads none, over either base.
+/// `table` read as if keyed by its columns `key`, a view's among them, each compared by its
+/// type's ordering as discovery finds a key's, in `client`.
+async fn keyed(client: &mut Client, mut table: Table, key: &[&str]) -> Table {
+    table.key = key
+        .iter()
+        .map(|column| {
+            table
+                .columns
+                .iter()
+                .position(|(found, _)| found.name == *column)
+                .expect("a key column")
+        })
+        .collect();
+    let asked: Vec<(u32, String)> = table
+        .key
+        .iter()
+        .map(|&index| (table.oid, table.columns[index].0.name.clone()))
+        .collect();
+    let tx = client.transaction().await.expect("a transaction");
+    let orderings = orderings(&tx, &asked).await.expect("the orderings");
+    drop(tx);
+    table.compared = asked
+        .iter()
+        .map(|column| orderings[column].clone())
+        .collect();
+    table
+}
+
+/// The bounds a read sets are read back by each key's type exactly, as the statement a read runs
+/// reads them: past each key a read reads exactly the rows after it, and between the leading values
+/// of any two rows exactly the rows from the first to the second, for keys of one and of several
+/// columns, of the types of `pg_catalog` the source orders, of a collation other than the
+/// default's, and of a domain, on a table holding a domain that holds no nulls, a partitioned
+/// table, a view and a materialized view, each over a row of it, and over a null where no column
+/// of it is of a domain; and a range of a table that holds no row reads none, over either base.
+///
+/// [`every_type_the_source_orders_round_trips_its_bounds`] holds each listed type, and
+/// [`citext_bounds_round_trip_where_text_orders_by_bytes`] `citext`.
 ///
 /// A key of a collation other than the database's default is read in the key's collation, which
 /// takes a bound blind to case for the key it differs from in case alone.
@@ -363,17 +411,7 @@ async fn bounds_round_trip_by_every_key_type_on_every_kind_of_relation() {
     let found = tables(&database).await;
     let mut client = session(&database).await;
     for (name, _, key) in TYPED {
-        let mut table = texted(&found, name);
-        table.key = key
-            .iter()
-            .map(|column| {
-                table
-                    .columns
-                    .iter()
-                    .position(|(found, _)| found.name == *column)
-                    .expect("a key column")
-            })
-            .collect();
+        let table = keyed(&mut client, texted(&found, name), key).await;
         let over = bases(&table);
         assert_eq!(over == [Base::Row], DOMAINED.contains(&name), "{name}");
         for base in over {
@@ -391,6 +429,228 @@ async fn bounds_round_trip_by_every_key_type_on_every_kind_of_relation() {
         for base in bases(&empty) {
             let read = keys(&mut client, (&empty, base), &ranged, &resumed).await;
             assert!(read.is_empty(), "{name} over {base:?}: {read:?}");
+        }
+    }
+}
+
+/// The bounds a read sets of a key of `citext` of the database's default round-trip as
+/// [`bounds_round_trip_by_every_key_type_on_every_kind_of_relation`] holds them, alone, as the first
+/// column of `(citext, bigint)` and as the second of `(bigint, citext)`, over each base, in a
+/// database whose default collation is `C`.
+///
+/// There `citext` lower-cases its strings by the default before it orders them, `a` before `B`,
+/// and `text` orders by bytes, `B` before `a`: so a read that compared the key by `text`'s
+/// operators, as a bare `>` through the sessions' `search_path`, `pg_catalog` alone, finds them,
+/// would read past each key other rows, where under `en_US.utf8` the two orders agree.
+#[tokio::test]
+async fn citext_bounds_round_trip_where_text_orders_by_bytes() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let name = format!("{}_c", database.name);
+    database
+        .execute(&format!(
+            "CREATE DATABASE \"{name}\" TEMPLATE template0 ENCODING 'UTF8' LOCALE 'C'"
+        ))
+        .await;
+    database
+        .execute(&format!(
+            "ALTER DATABASE \"{name}\" OWNER TO \"{}\"",
+            database.user
+        ))
+        .await;
+    let mut client = session_of(&database, &name).await;
+    let made: Vec<&str> = FOLDED.iter().map(|(_, made, _)| *made).collect();
+    client
+        .batch_execute(&format!(
+            "START TRANSACTION READ WRITE; SET LOCAL search_path TO public; \
+             CREATE EXTENSION citext; {}; COMMIT",
+            made.join("; ")
+        ))
+        .await
+        .expect("the tables of the database's owner");
+    let found = tables_of(&database, &name).await;
+    for (relation, _, key) in FOLDED {
+        let table = keyed(&mut client, texted(&found, relation), key).await;
+        for base in bases(&table) {
+            round_trip(&mut client, relation, (&table, base)).await;
+        }
+    }
+    drop(client);
+    database
+        .execute(&format!("DROP DATABASE \"{name}\" WITH (FORCE)"))
+        .await;
+}
+
+/// A sample of each type the source's lists order a key by, by its name in the list: the column
+/// type a table is keyed by, beside an `integer`, and three values of it, apart by the type, but
+/// for `bool`, which holds two.
+const SAMPLES: [(&str, &str, &[&str]); 33] = [
+    ("bit", "bit(3)", &["B'101'", "B'000'", "B'111'"]),
+    ("bool", "boolean", &["true", "false"]),
+    ("bytea", "bytea", &["'\\x00'", "'\\x'", "'\\xff00'"]),
+    ("char", "\"char\"", &["'a'", "'B'", "'c'"]),
+    (
+        "cidr",
+        "cidr",
+        &["'10.0.0.0/8'", "'192.168.0.0/16'", "'::1/128'"],
+    ),
+    (
+        "date",
+        "date",
+        &["'2026-12-10'", "'infinity'", "'-infinity'"],
+    ),
+    ("float4", "real", &["0.1", "'-0'", "'NaN'", "'-Infinity'"]),
+    ("float8", "double precision", &["0.1", "'NaN'", "1e308"]),
+    ("inet", "inet", &["'10.1.2.3'", "'10.1.2.3/8'", "'::1'"]),
+    ("int2", "smallint", &["-32768", "0", "32767"]),
+    ("int4", "integer", &["-2147483648", "0", "2147483647"]),
+    (
+        "int8",
+        "bigint",
+        &["-9223372036854775808", "0", "9223372036854775807"],
+    ),
+    (
+        "interval",
+        "interval",
+        &["'1 day'", "'25 hours'", "'-1 mon'"],
+    ),
+    (
+        "macaddr",
+        "macaddr",
+        &[
+            "'08:00:2b:01:02:03'",
+            "'00:00:00:00:00:00'",
+            "'ff:ff:ff:ff:ff:ff'",
+        ],
+    ),
+    (
+        "macaddr8",
+        "macaddr8",
+        &[
+            "'08:00:2b:01:02:03:04:05'",
+            "'00:00:00:00:00:00:00:00'",
+            "'ff:ff:ff:ff:ff:ff:ff:ff'",
+        ],
+    ),
+    ("numeric", "numeric", &["1.0", "'NaN'", "-0.5"]),
+    ("oid", "oid", &["0", "1", "4294967295"]),
+    ("oid8", "oid8", &["'0'", "'1'", "'18446744073709551615'"]),
+    (
+        "pg_lsn",
+        "pg_lsn",
+        &["'0/0'", "'16/B374D848'", "'FFFFFFFF/FFFFFFFF'"],
+    ),
+    (
+        "tid",
+        "tid",
+        &["'(0,1)'", "'(0,2)'", "'(4294967295,65535)'"],
+    ),
+    ("time", "time", &["'00:00'", "'12:34:56.789'", "'24:00:00'"]),
+    (
+        "timestamp",
+        "timestamp",
+        &["'2026-12-10 10:00'", "'infinity'", "'-infinity'"],
+    ),
+    (
+        "timestamptz",
+        "timestamptz",
+        &["'2026-12-10 10:00+01'", "'infinity'", "'-infinity'"],
+    ),
+    (
+        "timetz",
+        "timetz",
+        &["'04:05:06.789+02'", "'04:05:06.789-03'", "'00:00+00'"],
+    ),
+    ("tsquery", "tsquery", &["'a & b'", "'a | b'", "'!a'"]),
+    ("tsvector", "tsvector", &["'a b'", "'a:1 b:2'", "'c'"]),
+    (
+        "uuid",
+        "uuid",
+        &[
+            "'00000000-0000-0000-0000-000000000000'",
+            "'ffffffff-ffff-ffff-ffff-ffffffffffff'",
+            "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'",
+        ],
+    ),
+    ("varbit", "varbit", &["B''", "B'1'", "B'10'"]),
+    ("xid8", "xid8", &["'0'", "'1'", "'18446744073709551615'"]),
+    ("bpchar", "character(3)", &["'a'", "'b '", "'c'"]),
+    ("name", "name", &["'a'", "'B'", "'c'"]),
+    ("text", "text", &["'a'", "'B'", "'c'"]),
+    ("varchar", "character varying(5)", &["'a'", "'B'", "'c'"]),
+];
+
+/// The types the source's lists name that a major before some lacks, each with the first major
+/// that has it.
+const LACKED: [(&str, u32); 1] = [("oid8", 19)];
+
+/// Every type the source's lists order a key by round-trips its bounds, as
+/// [`bounds_round_trip_by_every_key_type_on_every_kind_of_relation`] holds them: the test draws its
+/// types from the lists themselves, [`ordered::ORDERED`] and [`ordered::COLLATED`], and fails on a
+/// listed type it has no sample of, so each type the source orders by is held to read its bound
+/// back as itself.
+///
+/// Each keys a table `(k, n)`, its rows' `n` apart, over each base it may take. Only a type of
+/// [`LACKED`] on a major before its own is passed over; every other sample's column must name its
+/// listed type, by the server's `typname`, so that a sample of another type, or of none, fails.
+#[tokio::test]
+async fn every_type_the_source_orders_round_trips_its_bounds() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let admin = database.admin().await;
+    let mut made = Vec::new();
+    for name in ordered::ORDERED.iter().chain(&ordered::COLLATED) {
+        let (_, column, values) = SAMPLES
+            .iter()
+            .find(|(sampled, _, _)| sampled == name)
+            .unwrap_or_else(|| panic!("no sample of {name}, a type the source orders"));
+        let lacked = LACKED
+            .iter()
+            .any(|(type_name, major)| type_name == name && postgres.major() < *major);
+        if lacked {
+            continue;
+        }
+        let resolved: Option<String> = admin
+            .query_one(
+                "SELECT t.typname::pg_catalog.text FROM pg_catalog.pg_type AS t \
+                 WHERE t.oid = pg_catalog.to_regtype($1)",
+                &[column],
+            )
+            .await
+            .ok()
+            .map(|row| row.get(0));
+        assert_eq!(
+            resolved.as_deref(),
+            Some(*name),
+            "the sample of {name}: {column}"
+        );
+        let rows: Vec<String> = values
+            .iter()
+            .enumerate()
+            .flat_map(|(n, value)| [format!("({value}, {n})"), format!("({value}, {})", n + 10)])
+            .collect();
+        let table = format!("s_{name}");
+        database
+            .execute(&format!(
+                "CREATE TABLE {table} (k {column}, n integer, PRIMARY KEY (k, n)); \
+                 INSERT INTO {table} VALUES {}; \
+                 GRANT SELECT ON {table} TO \"{}\"",
+                rows.join(", "),
+                database.user
+            ))
+            .await;
+        made.push(table);
+    }
+    let found = tables(&database).await;
+    let mut client = session(&database).await;
+    for table in &made {
+        let keyed = keyed(&mut client, texted(&found, table), &["k", "n"]).await;
+        for base in bases(&keyed) {
+            round_trip(&mut client, table, (&keyed, base)).await;
         }
     }
 }
@@ -471,7 +731,7 @@ async fn explained(client: &mut Client, table: &Table, base: Base) -> String {
         high: Some("50000".to_owned()),
     });
     let resumed = Position::Key(vec!["2000".to_owned(), "x1".to_owned()]);
-    let query = query(table, &ranged, &resumed, &Exclusion::default(), base).expect("a query");
+    let query = query(table, &ranged, &resumed, &Exclusion::default(), base);
     let select = query
         .sql
         .strip_prefix("COPY (")
@@ -560,16 +820,11 @@ async fn a_range_is_read_by_the_key_s_index() {
 
 /// The relations the ranking of bounds is held on, each of its key `k`, which the role may read.
 const RANKED_TABLES: &str = "\
-    CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy'); \
     CREATE DOMAIN posint AS integer CHECK (VALUE > 0); \
-    CREATE TYPE pair AS (a integer, b text); \
-    CREATE TABLE r_enum (k mood PRIMARY KEY); \
     CREATE TABLE r_text (k text COLLATE \"en-x-icu\" PRIMARY KEY); \
     CREATE TABLE r_domain (k posint PRIMARY KEY); \
-    CREATE TABLE r_jsonb (k jsonb PRIMARY KEY); \
     CREATE TABLE r_numeric (k numeric PRIMARY KEY); \
     CREATE TABLE r_tstz (k timestamptz PRIMARY KEY); \
-    CREATE TABLE r_pair (k pair PRIMARY KEY); \
     CREATE TABLE r_bytea (k bytea PRIMARY KEY); \
     CREATE TABLE r_span (k int4range PRIMARY KEY); \
     CREATE TABLE r_char (k char(3) PRIMARY KEY); \
@@ -579,15 +834,9 @@ const RANKED_TABLES: &str = "\
 
 /// Each relation of [`RANKED_TABLES`], bounds of its key, and the rank of each in the key's
 /// order.
-const RANKED: [(&str, &[&str], &[i64]); 12] = [
-    ("r_enum", &["happy", "sad", "ok"], &[3, 1, 2]),
+const RANKED: [(&str, &[&str], &[i64]); 9] = [
     ("r_text", &["b", "a", "B", "ä", "a"], &[3, 1, 4, 2, 1]),
     ("r_domain", &["10", "9", "100"], &[2, 1, 3]),
-    (
-        "r_jsonb",
-        &["{\"a\": 1}", "\"str\"", "[1, 2]", "null"],
-        &[4, 2, 3, 1],
-    ),
     ("r_numeric", &["1.00", "1.0", "-1", "NaN"], &[2, 2, 1, 3]),
     (
         "r_tstz",
@@ -597,11 +846,6 @@ const RANKED: [(&str, &[&str], &[i64]); 12] = [
             "2026-12-08 11:00:00+01",
         ],
         &[1, 2, 1],
-    ),
-    (
-        "r_pair",
-        &["(2,a)", "(1,\"x,\\\"y\")", "(1,)", "(,z)"],
-        &[3, 1, 2, 4],
     ),
     (
         "r_bytea",
@@ -615,10 +859,9 @@ const RANKED: [(&str, &[&str], &[i64]); 12] = [
 ];
 
 /// Postgres orders a plan's bounds by their column's type, each bound as one array in text, which
-/// its type reads: an enum by its labels' order, text by its collation, an ICU one, `C` and a
-/// nondeterministic one blind to case among them, a domain, `jsonb`, a composite, `bytea`, a range
-/// and `char` as their types, and bounds equal by the type, as `numeric`'s `1.0` and `1.00`, or by
-/// the collation, as `a9` and `A9`, alike.
+/// its type reads: text by its collation, an ICU one, `C` and a nondeterministic one blind to case
+/// among them, a domain, `bytea`, a range and `char` as their types, and bounds equal by the type,
+/// as `numeric`'s `1.0` and `1.00`, or by the collation, as `a9` and `A9`, alike.
 #[tokio::test]
 async fn bounds_are_ranked_in_their_column_s_order() {
     let Some(postgres) = Postgres::shared().await else {

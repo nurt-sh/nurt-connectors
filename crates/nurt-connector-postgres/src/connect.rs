@@ -369,6 +369,10 @@ fn unchecked(code: Option<&SqlState>) -> bool {
 ///
 /// JIT is off: it compiles a statement over a wide table into hundreds of functions, whose
 /// memory a backend can run out of, for statements that gain little from it.
+/// `quote_all_identifiers` is off, which a role or a database may turn on, and first, since a
+/// setting's value is rendered as it is set, as the search path's: the names the catalog renders,
+/// as `format_type` renders a type, which the type mapping reads, are then as a server renders
+/// them by default, whoever's session reads them.
 fn settings(purpose: &Purpose, timeouts: &Timeouts) -> String {
     let milliseconds = |duration: Duration| {
         duration
@@ -383,7 +387,8 @@ fn settings(purpose: &Purpose, timeouts: &Timeouts) -> String {
         "; SET row_security TO off"
     };
     format!(
-        "SET search_path TO {schema}; \
+        "SET quote_all_identifiers TO off; \
+         SET search_path TO {schema}; \
          SET application_name TO '{name}'; \
          SET statement_timeout TO {statement}; \
          SET lock_timeout TO {lock}; \

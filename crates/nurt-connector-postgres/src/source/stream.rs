@@ -39,11 +39,9 @@ impl QueriedTable {
     }
 }
 
-/// What the stream of `table` declares: its columns as they land, its primary key, and a full
-/// read alone, cursor or none.
-///
-/// No read yet reads past a cursor value, so an incremental run would read the table whole once,
-/// and its only partition no more.
+/// What the stream of `table` declares: its columns as they land, its primary key, a full read,
+/// and an incremental one where the configuration gives it a cursor column, whose read ends at a
+/// checkpoint past the last value it read, from which the next reads on.
 ///
 /// A queried table can be read again from any cursor, and checkpoints where its read chooses.
 fn spec(table: &Table) -> Result<StreamSpec> {
@@ -58,9 +56,14 @@ fn spec(table: &Table) -> Result<StreamSpec> {
             table.stream
         ))
     })?;
+    let modes = if table.cursor.is_some() {
+        vec![ReadMode::Full, ReadMode::Incremental]
+    } else {
+        vec![ReadMode::Full]
+    };
     let spec = StreamSpec::new(table.stream.clone())
         .with_schema(schema)
-        .with_read_modes([ReadMode::Full])
+        .with_read_modes(modes)
         .with_checkpointing(Checkpointing::Natural)
         .with_replayable(true);
     if table.key.is_empty() {
@@ -80,8 +83,8 @@ impl ReadStream<PostgresSource> for QueriedTable {
         self.spec.clone()
     }
 
-    /// Partitions that end: the whole table, or ranges of its key, as [`ranges::planned`] plans
-    /// them.
+    /// Partitions that end: the whole table, ranges of its key, or the partition a table read by
+    /// its cursor column is read in, as [`ranges::planned`] plans them.
     async fn partitions(
         &self,
         source: &PostgresSource,

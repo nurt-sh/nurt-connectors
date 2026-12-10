@@ -1,6 +1,7 @@
 //! The Postgres source: the tables of a database, each a stream, which it discovers as it
 //! connects.
 
+mod boundary;
 mod catalog;
 mod config;
 mod cursor;

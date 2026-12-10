@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 use nurt_connector::{DecimalType, Field, LogicalType, TimeUnit};
 
-use crate::types::{CatalogColumn, Native, Reading, Selected, Special, Tree, reading, selected};
+use crate::types::{
+    CatalogColumn, Collation, Native, Order, Reading, Selected, Special, Tree, Typed, reading,
+    selected,
+};
 
 /// A nullable column `c` of `declared`, whose resolved type's `typtype` is `typtype`, neither an
 /// array nor holding anything below it.
@@ -17,6 +20,8 @@ fn column(declared: &str, typtype: u8) -> CatalogColumn {
         tree: Tree::default(),
         not_null: false,
         domain: false,
+        collation: None,
+        typed: Typed::default(),
     }
 }
 
@@ -487,4 +492,97 @@ fn a_reading_is_decoded_into_its_field() {
         assert_eq!(decoded.native, read.selected.native());
         assert_eq!(decoded.special, read.special);
     }
+}
+
+/// A collation orders as another where every field but their names is the same, and never where
+/// any one of them differs.
+#[test]
+fn a_collation_orders_as_another_by_what_it_is_never_by_its_name() {
+    let icu = Collation {
+        name: "public.english".to_owned(),
+        provider: "i".to_owned(),
+        deterministic: true,
+        collate: String::new(),
+        ctype: String::new(),
+        locale: "en".to_owned(),
+        rules: String::new(),
+    };
+    let renamed = Collation {
+        name: "public.\"en-x-icu\"".to_owned(),
+        ..icu.clone()
+    };
+    assert!(icu.orders_as(&renamed));
+    let others = [
+        Collation {
+            provider: "b".to_owned(),
+            ..icu.clone()
+        },
+        Collation {
+            deterministic: false,
+            ..icu.clone()
+        },
+        Collation {
+            collate: "en_US.utf8".to_owned(),
+            ..icu.clone()
+        },
+        Collation {
+            ctype: "en_US.utf8".to_owned(),
+            ..icu.clone()
+        },
+        Collation {
+            locale: "de".to_owned(),
+            ..icu.clone()
+        },
+        Collation {
+            rules: "&a < b".to_owned(),
+            ..icu.clone()
+        },
+    ];
+    for other in others {
+        assert!(!icu.orders_as(&other), "{other:?}");
+        assert!(!other.orders_as(&icu), "{other:?}");
+    }
+}
+
+/// A collation is named in a refusal with what orders it beside its name: its provider and
+/// locale, libc's `LC_CTYPE` where it is not its `LC_COLLATE`, and, where they are not the
+/// default, that it is nondeterministic and its ICU rules; so two collations of one name that
+/// differ in any of these are named apart.
+#[test]
+fn a_collation_is_described_by_all_that_orders_it() {
+    let collation = |provider: &str, deterministic: bool, rules: &str| Collation {
+        name: "public.mine".to_owned(),
+        provider: provider.to_owned(),
+        deterministic,
+        collate: "C".to_owned(),
+        ctype: "C".to_owned(),
+        locale: "en".to_owned(),
+        rules: rules.to_owned(),
+    };
+    for (described, expected) in [
+        (collation("c", true, ""), r#"public.mine (libc "C")"#),
+        (collation("i", true, ""), r#"public.mine (icu "en")"#),
+        (
+            collation("i", false, ""),
+            r#"public.mine (icu "en", nondeterministic)"#,
+        ),
+        (
+            collation("i", true, "&b < a"),
+            r#"public.mine (icu "en", rules "&b < a")"#,
+        ),
+        (
+            collation("i", false, "&b < a"),
+            r#"public.mine (icu "en", nondeterministic, rules "&b < a")"#,
+        ),
+    ] {
+        assert_eq!(described.described(), expected);
+    }
+}
+
+/// A tree built without the walk of a column's types, as a synthetic column's, is never ordered:
+/// its order is unknown until the walk says otherwise.
+#[test]
+fn a_tree_built_without_the_walk_is_ordered_by_nothing() {
+    assert_eq!(Order::default(), Order::Unknown);
+    assert_eq!(Tree::default().order, Order::Unknown);
 }

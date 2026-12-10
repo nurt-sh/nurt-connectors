@@ -12,7 +12,7 @@ use nurt_connector::arrow_array::cast::AsArray as _;
 use nurt_connector::arrow_schema::DataType;
 
 use crate::connect::login::{Allowed, Follower, Method, Progress, Stop};
-use crate::types::{self, BatchLimits, CatalogColumn, Tree, reading};
+use crate::types::{self, BatchLimits, CatalogColumn, Tree, Typed, reading};
 use crate::{ConnectionConfig, PostgresSourceConfig};
 
 /// The batch a decoder answers, the SDK's, which a target reads without naming Arrow itself.
@@ -40,6 +40,8 @@ impl Column {
             tree: Tree::default(),
             not_null: false,
             domain: false,
+            collation: None,
+            typed: Typed::default(),
         };
         Self(reading(&column, false))
     }

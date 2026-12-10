@@ -8,6 +8,8 @@
 //! entry of the configuration's `tables` must find its table, and each column an entry names must
 //! be one of its table's.
 
+pub(crate) mod ordered;
+pub(crate) mod ordering;
 mod queries;
 mod relations;
 mod standing;
@@ -23,16 +25,15 @@ use nurt_connector::{
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
 
-use super::{PostgresSourceConfig, TableConfig};
+use super::{PostgresSourceConfig, TableConfig, part};
 use crate::connect::{self, PERMISSION_DENIED, SCHEMA_MISSING};
-use crate::types::{CatalogColumn, Reading, Tree, reading};
+use crate::types::{CatalogColumn, Collation, Order, Reading, Tree, Typed, reading};
+use ordering::Ordering;
 use relations::{LeftOut, Relation};
-pub(crate) use standing::{holds, stands};
+pub(crate) use standing::{Stood, holds, stands};
 
 /// The code of a table the configuration's `tables` names that discovery did not find.
 pub(crate) const TABLE_MISSING: &str = "table_missing";
-/// The code of a cursor column that may hold nulls.
-pub(crate) const CURSOR_NULLABLE: &str = "cursor_nullable";
 /// The code of a cursor column of a type Postgres does not order.
 pub(crate) const CURSOR_UNORDERED: &str = "cursor_unordered";
 /// The code of a table whose name no stream can take.
@@ -76,8 +77,21 @@ pub(crate) struct Table {
     /// The columns of the primary key, in its order, each an index of `columns`; none for a table
     /// with no primary key.
     pub key: Vec<usize>,
-    /// The cursor column the configuration names, an index of `columns`.
-    pub cursor: Option<usize>,
+    /// How Postgres compares the values of each column of the key, in the key's order, as
+    /// [`ordering`] finds it; none where it cannot name the operators of one.
+    pub compared: Vec<Ordering>,
+    /// The cursor column the configuration names.
+    pub cursor: Option<CursorColumn>,
+}
+
+/// The cursor column a configuration names for a table, and how Postgres compares its values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CursorColumn {
+    /// The column, an index of its table's columns.
+    pub column: usize,
+    /// The operators of its type's default btree ordering, which also orders its values, as
+    /// [`ordering`] finds them.
+    pub ordering: Ordering,
 }
 
 impl Table {
@@ -93,14 +107,21 @@ impl Table {
     /// Whether a read reads the table by its key: in its key's order, checkpointed at each key it
     /// pushes past, and in ranges of its key's leading column.
     ///
-    /// A table with a primary key is, unless the configuration gives it a cursor column, or a
-    /// column of its key is an array: a key's text is bound as an element of an array of its
-    /// column's type, and an array of arrays is one array of more dimensions, whose elements are
-    /// not arrays.
+    /// A table with a primary key is, unless the configuration gives it a cursor column, a column
+    /// of its key is an array, the operators that compare a column of its key cannot be named, or
+    /// the source does not order a column of its key, as [`Order`] says why. A key's text is bound
+    /// as an element of an array of its column's type, and an array of arrays is one array of more
+    /// dimensions, whose elements are not arrays. What orders a type the source does not order is
+    /// none the tag of an id holds, so a state carried to a database whose collations order
+    /// otherwise, or past a change of the type under its name, would keep its ids.
     pub(crate) fn ranged(&self) -> bool {
         !self.key.is_empty()
             && self.cursor.is_none()
-            && self.key.iter().all(|&index| !self.columns[index].0.array)
+            && self.compared.len() == self.key.len()
+            && self.key.iter().all(|&index| {
+                let column = &self.columns[index].0;
+                !column.array && column.tree.order == Order::Held
+            })
     }
 }
 
@@ -131,8 +152,8 @@ pub(crate) async fn begin(
 /// The tables `config` has the source read, by schema and then name as their bytes order them,
 /// read in `tx`, or a `Config` error naming what of `config` the catalog refuses: a schema that is
 /// missing or not the role's to use, a `tables` entry that finds no table or one discovery leaves
-/// out, saying why, or a column it names that is missing, or a cursor that may hold nulls or is
-/// of a type Postgres does not order.
+/// out, saying why, or a column it names that is missing, or a cursor of a type Postgres does not
+/// order by operators a statement can name.
 ///
 /// More tables than `most`, the streams a catalog holds, are refused as `limit_exceeded`, with the
 /// limit, named by `schemas`, which narrows them. A relation dropped since `tx`'s snapshot began
@@ -243,7 +264,8 @@ async fn usable(tx: &Transaction<'_>, schemas: &[String]) -> Result<()> {
 }
 
 /// The columns of the relations `tables` names, by relation and then in each relation's order,
-/// as the catalog states them.
+/// as the catalog states them; refused as `Internal` where it holds no provider of a column's
+/// collation, as [`queries::Collated::collation`] says.
 pub(crate) async fn columns<C>(client: &C, tables: &[u32]) -> Result<Vec<Attribute>>
 where
     C: GenericClient + Sync,
@@ -254,6 +276,7 @@ where
         .map_err(connect::failed("reading the columns"))?;
     let mut attributes = Vec::with_capacity(rows.len());
     for row in rows {
+        let collation = queries::Collated::of(&row).collation()?;
         let typtype: String = row.get(3);
         attributes.push(Attribute {
             table: row.get(0),
@@ -266,9 +289,21 @@ where
                     nests_array: row.get(5),
                     casts_to_json: row.get(6),
                     nests_vector: row.get(7),
+                    order: ordered::order(
+                        &queries::nodes(&row),
+                        collation
+                            .as_ref()
+                            .is_some_and(|collation| collation.name == Collation::DEFAULT),
+                    ),
                 },
                 not_null: row.get(8),
                 domain: row.get(10),
+                collation,
+                typed: Typed {
+                    schema: row.get(12),
+                    name: row.get(13),
+                    typmod: row.get(14),
+                },
             },
             key: row.get(9),
         });
@@ -288,27 +323,63 @@ async fn described(
         by_table.entry(attribute.table).or_default().push(attribute);
     }
     let mut tables = Vec::with_capacity(relations.len());
+    let mut cursors = Vec::with_capacity(relations.len());
     for relation in relations {
         let attributes = by_table.remove(&relation.oid).unwrap_or_default();
         let setting = settings
             .get(&relation.schema)
             .and_then(|tables| tables.get(&relation.name));
-        tables.push(table(relation, attributes, setting)?);
+        let (table, cursor) = table(relation, attributes, setting)?;
+        tables.push(table);
+        cursors.push(cursor);
     }
-    for table in &tables {
-        if let Some(cursor) = table.cursor {
-            ordered(tx, table, cursor).await?;
+    let mut asked = Vec::new();
+    for (table, cursor) in tables.iter().zip(&cursors) {
+        if let Some(column) = *cursor {
+            ordered(tx, table, column).await?;
         }
+        for index in table.key.iter().chain(cursor) {
+            asked.push((table.oid, table.columns[*index].0.name.clone()));
+        }
+    }
+    let orderings = ordering::orderings(tx, &asked).await?;
+    for (table, cursor) in tables.iter_mut().zip(cursors) {
+        let of = |index: usize| orderings.get(&(table.oid, table.columns[index].0.name.clone()));
+        let compared: Option<Vec<Ordering>> =
+            table.key.iter().map(|&index| of(index).cloned()).collect();
+        let cursor = match cursor {
+            Some(column) => {
+                // Whether Postgres orders it at all comes first.
+                let Some(ordering) = of(column) else {
+                    return Err(unordered(table, column));
+                };
+                let order = table.columns[column].0.tree.order;
+                if order != Order::Held {
+                    return Err(unheld(table, column, order));
+                }
+                Some(CursorColumn {
+                    column,
+                    ordering: ordering.clone(),
+                })
+            }
+            None => None,
+        };
+        table.compared = compared.unwrap_or_default();
+        table.cursor = cursor;
+        // A cursor column whose name, escaped, takes no id is refused as the source connects.
+        part::cursor(table)?;
     }
     Ok(tables)
 }
 
-/// `relation`, of `attributes`, as a table whose columns are read as `setting` says.
+/// `relation`, of `attributes`, as a table whose columns are read as `setting` says, and the
+/// column it names the table's cursor, an index of its columns, which the table is given once
+/// Postgres is found to order it.
 fn table(
     relation: Relation,
     attributes: Vec<Attribute>,
     setting: Option<&TableConfig>,
-) -> Result<Table> {
+) -> Result<(Table, Option<usize>)> {
     let Relation {
         oid,
         schema,
@@ -333,16 +404,6 @@ fn table(
         Some(column) => Some(index(&attributes, column, "as the cursor of", &table)?),
         None => None,
     };
-    if let Some(cursor) = cursor
-        && !attributes[cursor].column.not_null
-    {
-        return Err(ConnectorError::config(format!(
-            "the cursor {} of {table} may hold nulls, which a read past a cursor value never \
-             reaches: name a column that holds none",
-            text::quoted(&attributes[cursor].column.name, QUOTED_BYTES),
-        ))
-        .with_code(CURSOR_NULLABLE));
-    }
     let key = key(&attributes);
     let columns = attributes
         .into_iter()
@@ -352,7 +413,7 @@ fn table(
             (attribute.column, read)
         })
         .collect();
-    Ok(Table {
+    let table = Table {
         schema,
         name,
         oid,
@@ -360,8 +421,10 @@ fn table(
         kind,
         columns,
         key,
-        cursor,
-    })
+        compared: Vec::new(),
+        cursor: None,
+    };
+    Ok((table, cursor))
 }
 
 /// Where among `attributes`, the columns of `table`, the column `column` is, which `tables`
@@ -413,21 +476,68 @@ async fn ordered(tx: &Transaction<'_>, table: &Table, cursor: usize) -> Result<(
     let Err(error) = tx.batch_execute(&probe).await else {
         return Ok(());
     };
-    let named = named(&table.schema, &table.name);
     match error.code() {
-        Some(code) if *code == SqlState::UNDEFINED_FUNCTION => {
-            Err(ConnectorError::config(format!(
-                "the cursor {} of {named} is of a type Postgres does not order: name a column of \
-                 a type with a default btree ordering",
-                text::quoted(column, QUOTED_BYTES),
-            ))
-            .with_code(CURSOR_UNORDERED))
-        }
+        Some(code) if *code == SqlState::UNDEFINED_FUNCTION => Err(unordered(table, cursor)),
         Some(code) if *code == SqlState::UNDEFINED_TABLE || *code == SqlState::UNDEFINED_COLUMN => {
-            Err(vanished(&named))
+            Err(vanished(&named(&table.schema, &table.name)))
         }
         _ => Err(connect::failed("ordering by the cursor")(error)),
     }
+}
+
+/// The refusal of the cursor of `table`, the column at `cursor`, whose type Postgres does not
+/// order, or orders by operators a statement cannot name as they stand.
+fn unordered(table: &Table, cursor: usize) -> ConnectorError {
+    ConnectorError::config(format!(
+        "the cursor {} of {} is of a type Postgres does not order by operators a read can name: \
+         name a column of a type with a default btree ordering",
+        text::quoted(&table.columns[cursor].0.name, QUOTED_BYTES),
+        named(&table.schema, &table.name),
+    ))
+    .with_code(CURSOR_UNORDERED)
+}
+
+/// The refusal of the cursor of `table`, the column at `cursor`, whose type Postgres orders but the
+/// source does not, for the cause `order` names: what orders it is none a stream's state holds,
+/// so a value carried to a database whose collations order otherwise, or past a change of the type
+/// under its name, would be read past in another order.
+fn unheld(table: &Table, cursor: usize, order: Order) -> ConnectorError {
+    let why = match order {
+        Order::DefaultCollation => {
+            "is of a type that orders its strings by the database's default collation, whatever \
+             the column's, as jsonb does, which no stream's state of it holds"
+        }
+        Order::DefaultFolding => {
+            "is of a type that lower-cases its strings by the database's default collation, \
+             whatever the column's, as citext does, which no stream's state of it holds where the \
+             column is of another collation"
+        }
+        Order::Monetary => {
+            "is of a type whose text follows the server's lc_monetary, as money's does, which no \
+             stream's state of it holds: under another locale of the same symbol it reads back as \
+             another amount"
+        }
+        Order::CollationInside => {
+            "is ordered by a collation inside its type, as a range over text or a composite \
+             holding text is, which no stream's state of it holds"
+        }
+        Order::Defined => {
+            "is of a type whose own definition orders it, as a composite's, an enum's and a \
+             type's outside pg_catalog do, which can change under its name and no stream's state \
+             of it holds"
+        }
+        Order::Internal => {
+            "is of a type of the server's own internals, as pg_node_tree and the planner's \
+             statistics, whose form is the server's own"
+        }
+        Order::Unknown | Order::Held => "is of a type the source does not know the order of",
+    };
+    ConnectorError::config(format!(
+        "the cursor {} of {} {why}: name a column of another type",
+        text::quoted(&table.columns[cursor].0.name, QUOTED_BYTES),
+        named(&table.schema, &table.name),
+    ))
+    .with_code(CURSOR_UNORDERED)
 }
 
 /// `schema` and `name` as a message names the table: each quoted as the SDK quotes a name.

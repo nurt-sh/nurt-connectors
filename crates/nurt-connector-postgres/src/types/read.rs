@@ -17,7 +17,10 @@
 #[cfg(test)]
 mod tests;
 
-use nurt_connector::{Field, LogicalType};
+use std::fmt::Write as _;
+
+use nurt_connector::limits::QUOTED_BYTES;
+use nurt_connector::{Field, LogicalType, text};
 
 use super::Native;
 use super::decode::Column;
@@ -60,10 +63,110 @@ pub(crate) struct CatalogColumn {
     /// Whether the column's own type is a domain, before it is resolved to the type it is over:
     /// a row populated over a null runs a domain's input with a null, which it may refuse.
     pub domain: bool,
+    /// The column's collation: a domain's where the column names none of its own; none for a type
+    /// that takes no collation.
+    pub collation: Option<Collation>,
+    /// The column's type, its domains resolved, as the catalog holds it, not as it renders it.
+    pub typed: Typed,
+}
+
+/// A column's type, its domains resolved, as the catalog holds it: by what no setting of a
+/// session, and no keyword a release adds, renders otherwise.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Typed {
+    /// The schema the type is in, its `nspname`.
+    pub schema: String,
+    /// The type's own name, its `typname`.
+    pub name: String,
+    /// The typmod its innermost domain, or the column, gives it, as `atttypmod` holds it: `-1`
+    /// for none.
+    pub typmod: i32,
+}
+
+/// A column's collation: its name, as a message names it, and what orders by it, as the catalog
+/// holds that, which its name does not tell.
+///
+/// The collation `default` orders as its database's locale says, which `pg_database` holds; any
+/// other as `pg_collation` holds it. Each field is as the server's columns of this major hold it,
+/// the locale of an ICU or a builtin provider in one field however the major names its column, and
+/// a field a major lacks, or leaves null, empty.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Collation {
+    /// Its schema and its name, each quoted where an identifier needs it, as `pg_catalog."C"`.
+    pub name: String,
+    /// Its provider: `c` for libc, `i` for ICU, `b` for builtin.
+    pub provider: String,
+    /// Whether it holds values equal only where they are the same bytes.
+    pub deterministic: bool,
+    /// Its `LC_COLLATE`, of libc.
+    pub collate: String,
+    /// Its `LC_CTYPE`, of libc.
+    pub ctype: String,
+    /// Its locale, of ICU or of the builtin provider.
+    pub locale: String,
+    /// Its ICU rules, from Postgres 16.
+    pub rules: String,
+}
+
+impl Collation {
+    /// The name of the database's default collation, as the catalog's columns render it.
+    pub(crate) const DEFAULT: &str = "pg_catalog.\"default\"";
+
+    /// The collation as a message names it with what orders it beside its name: its provider and
+    /// its locale, as `pg_catalog."default" (libc "en_US.utf8")`; of libc's its `LC_CTYPE` too
+    /// where that is not its `LC_COLLATE`; and, where they are not the default, that it is
+    /// nondeterministic and its ICU rules.
+    pub(crate) fn described(&self) -> String {
+        let (provider, locale) = match self.provider.as_str() {
+            "c" => ("libc", &self.collate),
+            "i" => ("icu", &self.locale),
+            "b" => ("builtin", &self.locale),
+            other => (other, &self.locale),
+        };
+        let mut named = format!(
+            "{} ({provider} {}",
+            self.name,
+            text::quoted(locale, QUOTED_BYTES)
+        );
+        if provider == "libc" && self.ctype != self.collate {
+            let ctype = text::quoted(&self.ctype, QUOTED_BYTES);
+            write!(named, ", LC_CTYPE {ctype}").expect("writing to a string");
+        }
+        if !self.deterministic {
+            named.push_str(", nondeterministic");
+        }
+        if !self.rules.is_empty() {
+            let rules = text::quoted(&self.rules, QUOTED_BYTES);
+            write!(named, ", rules {rules}").expect("writing to a string");
+        }
+        named.push(')');
+        named
+    }
+
+    /// Whether `self` orders values as `other` does, whatever either is named: every field but the
+    /// name is the same.
+    pub(crate) fn orders_as(&self, other: &Self) -> bool {
+        (
+            &self.provider,
+            self.deterministic,
+            &self.collate,
+            &self.ctype,
+            &self.locale,
+            &self.rules,
+        ) == (
+            &other.provider,
+            other.deterministic,
+            &other.collate,
+            &other.ctype,
+            &other.locale,
+            &other.rules,
+        )
+    }
 }
 
 /// What a column's type holds, found by walking its tree: a domain's base, an array's element
-/// and a composite's attributes, each in turn, however deep.
+/// and a composite's attributes, each in turn, however deep; and, for its order, a range's subtype
+/// and a multirange's range too.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Tree {
     /// Whether an array lies below the top of the type: in a composite's attribute, as an
@@ -76,6 +179,45 @@ pub(crate) struct Tree {
     /// type, as `int2vector` and `oidvector` do: each counts from 0, which `to_json` drops and
     /// its text never shows.
     pub nests_vector: bool,
+    /// Whether the source orders the column by its type, or why not.
+    pub order: Order,
+}
+
+/// Whether the source orders a column by its type, which a partition's id then holds the tag of,
+/// or why not.
+///
+/// Where the types of its tree give several causes, it takes the cause given last here. A key the
+/// source does not order is read whole, and a cursor it does not order is refused.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Order {
+    /// Ordered: every type in its tree orders by its values alone, and by its own collation where
+    /// it is collatable, which the column's collation names and the tag holds.
+    Held,
+    /// A type in its tree of `pg_catalog` that the source does not know the order of, as one a
+    /// later major adds; and a tree built without the walk of the column's types, as a synthetic
+    /// column's, which is so never ordered.
+    #[default]
+    Unknown,
+    /// A type in its tree of the server's own internals, as `pg_node_tree` and the planner's
+    /// statistics, whose form is the server's own.
+    Internal,
+    /// A type in its tree whose own definition orders it, which can change under its name and
+    /// which the tag does not hold: a composite, an enum, a range or a multirange outside
+    /// `pg_catalog`, or another type outside `pg_catalog` but `citext`.
+    Defined,
+    /// A type in its tree whose text follows the server's `lc_monetary`, which no stream's state
+    /// holds, and under another locale of the same symbol reads back as another value: `money`.
+    Monetary,
+    /// A collatable type inside it, below a range's subtype, a multirange's range or a composite's
+    /// attribute, as in a range over `text`, whose collation the column's own does not carry.
+    CollationInside,
+    /// `citext` at its top, of a column of another collation than the database's default:
+    /// `citext` lower-cases its strings by that default, whatever the column's, which the
+    /// column's collation does not name.
+    DefaultFolding,
+    /// A type in its tree that compares its strings by the database's default collation, whatever
+    /// the column's, which no column's collation names: `jsonb`.
+    DefaultCollation,
 }
 
 /// How a column is read and what it lands as.

@@ -1,6 +1,8 @@
 //! The source through its public surface: what it discovers, what `check` says of it, what its
 //! reads send, and that a refused login names no part of the connection.
 
+mod incremental;
+mod orderings;
 mod ranges;
 mod reads;
 mod refused;
@@ -16,20 +18,92 @@ use nurt_connector::arrow_array::types::Int64Type;
 use nurt_connector::{
     Catalog, Checkpointing, ColumnPath, ConnectContext, ConnectorError, ConnectorErrorKind,
     DecimalType, Field, LogicalType, Partition, PartitionFeed, PartitionId, PartitionSink, Push,
-    ReadMode, ReadRequest, Source, SourceEvent, StreamName, TableSchema, TimeUnit,
+    ReadMode, ReadRequest, Source, SourceEvent, StreamName, StreamState, TableSchema, TimeUnit,
     partition_channel, source_factory,
 };
 use nurt_connector_postgres::PostgresSource;
 use serde_json::{Value, json};
 use tokio::time;
+use tokio_postgres::{Client, NoTls};
 
 use super::config;
 
-/// A read of the whole of `schema`.`name`, from its start.
-fn whole(schema: &str, name: &str) -> ReadRequest {
+/// What makes the type `odd`, a collatable type stored as `text` is, as `citext` is, and its
+/// default btree ordering by its text, by operators of names no built-in type's ordering holds,
+/// `~<~`, `~=~`, `~>=~` and `~>~`; and the schema `other`.
+///
+/// The source orders no such type of a user's, whose definition, as its functions, can change
+/// under its name.
+const ODD: &str = "CREATE SCHEMA other; \
+     CREATE TYPE odd; \
+     CREATE FUNCTION odd_in(cstring) RETURNS odd LANGUAGE internal IMMUTABLE STRICT AS 'textin'; \
+     CREATE FUNCTION odd_out(odd) RETURNS cstring LANGUAGE internal IMMUTABLE STRICT \
+         AS 'textout'; \
+     CREATE TYPE odd (INPUT = odd_in, OUTPUT = odd_out, LIKE = text, COLLATABLE = true); \
+     CREATE CAST (odd AS text) WITHOUT FUNCTION; \
+     CREATE FUNCTION odd_cmp(odd, odd) RETURNS integer IMMUTABLE LANGUAGE sql \
+         AS 'SELECT pg_catalog.bttextcmp($1::pg_catalog.text, $2::pg_catalog.text)'; \
+     CREATE FUNCTION odd_lt(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
+         AS 'SELECT $1::pg_catalog.text OPERATOR(pg_catalog.<) $2::pg_catalog.text'; \
+     CREATE FUNCTION odd_le(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
+         AS 'SELECT $1::pg_catalog.text OPERATOR(pg_catalog.<=) $2::pg_catalog.text'; \
+     CREATE FUNCTION odd_eq(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
+         AS 'SELECT $1::pg_catalog.text OPERATOR(pg_catalog.=) $2::pg_catalog.text'; \
+     CREATE FUNCTION odd_ge(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
+         AS 'SELECT $1::pg_catalog.text OPERATOR(pg_catalog.>=) $2::pg_catalog.text'; \
+     CREATE FUNCTION odd_gt(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
+         AS 'SELECT $1::pg_catalog.text OPERATOR(pg_catalog.>) $2::pg_catalog.text'; \
+     CREATE OPERATOR ~<~ (LEFTARG = odd, RIGHTARG = odd, FUNCTION = odd_lt); \
+     CREATE OPERATOR ~<=~ (LEFTARG = odd, RIGHTARG = odd, FUNCTION = odd_le); \
+     CREATE OPERATOR ~=~ (LEFTARG = odd, RIGHTARG = odd, FUNCTION = odd_eq); \
+     CREATE OPERATOR ~>=~ (LEFTARG = odd, RIGHTARG = odd, FUNCTION = odd_ge); \
+     CREATE OPERATOR ~>~ (LEFTARG = odd, RIGHTARG = odd, FUNCTION = odd_gt); \
+     CREATE OPERATOR CLASS odd_ops DEFAULT FOR TYPE odd USING btree AS \
+         OPERATOR 1 ~<~, OPERATOR 2 ~<=~, OPERATOR 3 ~=~, OPERATOR 4 ~>=~, \
+         OPERATOR 5 ~>~, FUNCTION 1 odd_cmp(odd, odd)";
+
+/// What makes `citext`, whose operators are an extension's own, of the schema `public`, and the
+/// schema `other`, which one of them may be moved to alone, as a read of a `citext` key or cursor
+/// of the database's default collation then meets.
+const MOVABLE: &str = "CREATE EXTENSION IF NOT EXISTS citext; CREATE SCHEMA other";
+
+/// The ids a plan of `schema`.`name` from empty state names, by `source`.
+async fn planned_ids(source: &dyn Source, schema: &str, name: &str) -> Vec<String> {
+    source
+        .plan(&stream(schema, name), &StreamState::default())
+        .await
+        .unwrap_or_else(|error| panic!("a plan of {name}: {error}"))
+        .partitions
+        .iter()
+        .map(|partition| partition.id().as_str().to_owned())
+        .collect()
+}
+
+/// `id`, written bare, as `whole` or a range's `r:<low>:<high>` is, with the tag of the ordering
+/// the ids of `schema`.`name` carry, as a plan of it from empty state names them, where they
+/// carry one: so a test names a table's partitions as the source writes them now.
+async fn tagged(source: &dyn Source, schema: &str, name: &str, id: &str) -> String {
+    let planned = planned_ids(source, schema, name).await;
+    let tag = planned[0]
+        .split_once(':')
+        .and_then(|(_, rest)| rest.get(..16))
+        .filter(|tag| tag.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let Some(tag) = tag else {
+        return id.to_owned();
+    };
+    match id.strip_prefix("r:") {
+        Some(bounds) if !bounds.starts_with(&format!("{tag}:")) => format!("r:{tag}:{bounds}"),
+        None if id == "whole" => format!("whole:{tag}"),
+        _ => id.to_owned(),
+    }
+}
+
+/// A read of the whole of `schema`.`name`, from its start, as the partition a plan of it names.
+async fn whole(source: &dyn Source, schema: &str, name: &str) -> ReadRequest {
+    let id = tagged(source, schema, name, "whole").await;
     ReadRequest::new(
         stream(schema, name),
-        Partition::new(PartitionId::whole()),
+        Partition::new(PartitionId::parse(id).expect("a partition id")),
         None,
     )
 }
@@ -232,6 +306,55 @@ fn configured(database: &Database, settings: Value) -> Value {
     Value::Object(value.clone())
 }
 
+/// A database of `database`'s server made `UTF8` from `template0` with the locale `C`, named
+/// after `database`'s and owned by its role, with `citext` made in it, and a session of the
+/// role's of it, in the clear, as the testkit's own sessions are; the source reads it where its
+/// settings name it, `{"database": name}`.
+///
+/// Its default collation orders `text` by bytes, `B` before `a`, and `citext` of that default
+/// lower-cases its strings before it orders them, `a` before `B`: so a read that compared a
+/// `citext` as `text` would read its rows in another order, where under `en_US.utf8` the two
+/// orders agree.
+async fn of_c(database: &Database) -> (String, Client) {
+    let name = format!("{}_c", database.name);
+    database
+        .execute(&format!(
+            "CREATE DATABASE \"{name}\" TEMPLATE template0 ENCODING 'UTF8' LOCALE 'C'"
+        ))
+        .await;
+    database
+        .execute(&format!(
+            "ALTER DATABASE \"{name}\" OWNER TO \"{}\"",
+            database.user
+        ))
+        .await;
+    let (client, connection) = tokio_postgres::Config::new()
+        .host(&database.host)
+        .port(database.port)
+        .user(&database.user)
+        .password(&database.password)
+        .dbname(&name)
+        .connect(NoTls)
+        .await
+        .unwrap_or_else(|error| panic!("a session of the role's: {}", database.said(&error)));
+    tokio::spawn(async move {
+        connection.await.ok();
+    });
+    client
+        .batch_execute("CREATE EXTENSION citext")
+        .await
+        .unwrap_or_else(|error| panic!("citext: {}", database.said(&error)));
+    (name, client)
+}
+
+/// Drops the database `name` of `database`'s server, once `client`, a session of it, is gone.
+async fn dropped(database: &Database, name: &str, client: Client) {
+    drop(client);
+    database
+        .execute(&format!("DROP DATABASE \"{name}\" WITH (FORCE)"))
+        .await;
+}
+
 /// Runs `sql` in `database` as its role, made by the superuser and then given to the role.
 async fn given(database: &Database, sql: &str, tables: &[&str]) {
     database.execute(sql).await;
@@ -298,8 +421,8 @@ async fn connect_builds_one_stream_a_table_with_its_spec() {
     );
     assert_eq!(
         orders.read_modes(),
-        [ReadMode::Full],
-        "a cursor is read by no read yet"
+        [ReadMode::Full, ReadMode::Incremental],
+        "a cursor reads incrementally"
     );
     assert_eq!(orders.checkpointing(), Checkpointing::Natural);
     assert!(orders.is_replayable());
@@ -402,14 +525,30 @@ fn reader_settings() -> Value {
     json!({"tables": {"public": {"kept": {"cursor": "at", "as_text": ["v"]}}}})
 }
 
+/// A read from its start of `public`.`name`, a relation of [`reader`]'s, of the partition a plan
+/// of it under [`reader_settings`] names: the partition of the cursor column `at` for `kept`,
+/// which they give it, as a plan names it, and `whole` for any other, which none is keyed.
+async fn begun(source: &dyn Source, name: &str) -> ReadRequest {
+    let id = if name == "kept" {
+        planned_ids(source, "public", name).await.remove(0)
+    } else {
+        "whole".to_owned()
+    };
+    ReadRequest::new(
+        stream("public", name),
+        Partition::new(PartitionId::parse(id).expect("a partition id")),
+        None,
+    )
+}
+
 /// Each change of one of [`reader`]'s relations since the source connected, which `check` and a
 /// read refuse alike, as `stream_changed`: the relation, the first in the catalog's order the
 /// change changes, the change, and what the refusal says.
 ///
 /// A table dropped or renamed, or its schema renamed, and one renamed whose name a new table took;
-/// a column the source read dropped, renamed, retyped or let hold nulls it did not; a primary key
-/// changed; and a materialized view made again, of another type.
-const CHANGED: [(&str, &str, &str); 12] = [
+/// a column the source read dropped, renamed, retyped, given another collation, or let hold nulls
+/// it did not; a primary key changed; and a materialized view made again, of another type.
+const CHANGED: [(&str, &str, &str); 13] = [
     ("other", "DROP TABLE other", "it is gone"),
     (
         "other",
@@ -435,6 +574,11 @@ const CHANGED: [(&str, &str, &str); 12] = [
         "other",
         "ALTER TABLE other DROP COLUMN i",
         "its column \"i\" is gone",
+    ),
+    (
+        "kept",
+        "ALTER TABLE kept ALTER COLUMN v TYPE text COLLATE \"C\"",
+        "its column \"v\" changed collation, from pg_catalog.\"default\" to pg_catalog.\"C\"",
     ),
     (
         "kept",

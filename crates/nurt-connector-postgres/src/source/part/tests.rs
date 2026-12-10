@@ -1,11 +1,16 @@
-//! What a partition reads, apart from a server: the part its id names, and the ids of ranges,
-//! which carry their bounds.
+//! What a partition reads, apart from a server: the part its id names, the ids of ranges, which
+//! carry their bounds, and the tag of the ordering every id of a part bounded by one carries.
 
-use nurt_connector::{ConnectorErrorKind, Partition, PartitionId, StreamName};
+use nurt_connector::{ConnectorErrorKind, LIMIT_EXCEEDED, Partition, PartitionId, StreamName};
 
-use super::{BOUND_BYTES, ID_BYTES, PARTITION_INVALID, Part, Range};
-use crate::source::catalog::{Table, TableKind};
-use crate::types::{CatalogColumn, Tree, reading};
+use super::whole as whole_of;
+use super::{
+    BOUND_BYTES, CURSOR, ID_BYTES, PARTITION_INVALID, Part, Range, TAG_BYTES, cursor, reordered,
+    tag,
+};
+use crate::source::catalog::ordering::Ordering;
+use crate::source::catalog::{CursorColumn, Table, TableKind};
+use crate::types::{CatalogColumn, Collation, Order, Tree, Typed, reading};
 
 fn range(low: Option<&str>, high: Option<&str>) -> Range {
     Range {
@@ -29,9 +34,18 @@ fn table(key: Vec<usize>, cursor: Option<usize>) -> Table {
                 declared: "integer".to_owned(),
                 typtype: b'b',
                 array: false,
-                tree: Tree::default(),
+                tree: Tree {
+                    order: Order::Held,
+                    ..Tree::default()
+                },
                 not_null: true,
                 domain: false,
+                collation: None,
+                typed: Typed {
+                    schema: "pg_catalog".to_owned(),
+                    name: "int4".to_owned(),
+                    typmod: -1,
+                },
             };
             let read = reading(&column, false);
             (column, read)
@@ -43,51 +57,72 @@ fn table(key: Vec<usize>, cursor: Option<usize>) -> Table {
         oid: 1,
         stream: StreamName::with_namespace("public", "t").unwrap(),
         kind: TableKind::Table,
+        compared: key.iter().map(|_| Ordering::of("pg_catalog")).collect(),
         columns,
         key,
-        cursor,
+        cursor: cursor.map(|column| CursorColumn {
+            column,
+            ordering: Ordering::of("pg_catalog"),
+        }),
     }
 }
 
-/// The id of a range names its bounds, each escaped to printable ASCII but for `%` and `:`, an
-/// open end as nothing, and parses back to the range.
+/// The tag of the key `k`, an `integer`, of [`table`] keyed by its first column.
+const K: &str = "0b951a851022f304";
+
+/// The tag of the cursor column `at`, an `integer`, of [`table`] read by its third column.
+const AT: &str = "6fc2ce9d34b2c0b2";
+
+/// The id of a range names its tag and its bounds, each escaped to printable ASCII but for `%`
+/// and `:`, an open end as nothing, and parses back to the range under that tag alone.
 #[test]
 fn a_range_id_round_trips_and_escapes_its_bounds() {
     for (range, text) in [
-        (range(Some("10"), Some("20")), "r:10:20"),
-        (range(None, Some("20")), "r::20"),
-        (range(Some("10"), None), "r:10:"),
-        (range(None, None), "r::"),
+        (range(Some("10"), Some("20")), format!("r:{K}:10:20")),
+        (range(None, Some("20")), format!("r:{K}::20")),
+        (range(Some("10"), None), format!("r:{K}:10:")),
+        (range(None, None), format!("r:{K}::")),
         (
             range(Some("2026-12-08 10:00:00+00"), Some("a:b%c")),
-            "r:2026-12-08%2010%3A00%3A00+00:a%3Ab%25c",
+            format!("r:{K}:2026-12-08%2010%3A00%3A00+00:a%3Ab%25c"),
         ),
         (
             range(Some("ä\t\"x\""), Some("🙂")),
-            "r:%C3%A4%09\"x\":%F0%9F%99%82",
+            format!("r:{K}:%C3%A4%09\"x\":%F0%9F%99%82"),
         ),
     ] {
-        let made = range.id().expect("an id that fits");
+        let made = range.id(K).expect("an id that fits");
         assert_eq!(made.as_str(), text);
-        assert_eq!(Range::parse(&made), Some(range));
+        assert_eq!(Range::parse(&made, K), Some(range));
+        assert_eq!(Range::parse(&made, AT), None, "another ordering's");
     }
 }
 
-/// An id holds at most the engine's 256 bytes, so a range whose escaped bounds pass them has none;
-/// and an empty bound, which its id could not tell from an open end, has none either.
+/// An id holds at most the engine's 256 bytes, so a range whose escaped bounds pass them beside
+/// its tag has none; and an empty bound, which its id could not tell from an open end, has none
+/// either.
 #[test]
 fn bounds_too_long_for_an_id_answer_none() {
-    // "r:" and ":" take three bytes, and each bound up to half the rest fits beside any other.
-    assert_eq!(BOUND_BYTES, (ID_BYTES - 3) / 2);
-    let most = "x".repeat(ID_BYTES - 3);
+    // "r:", the tag and two ":" take 20 bytes, and each bound up to half the rest fits beside any
+    // other: 118 bytes.
+    assert_eq!(BOUND_BYTES, (ID_BYTES - 4 - TAG_BYTES) / 2);
+    assert_eq!(BOUND_BYTES, 118);
+    let most = "x".repeat(ID_BYTES - 4 - TAG_BYTES);
     let fits = range(Some(&most[..most.len() - 1]), Some("y"));
-    assert_eq!(fits.id().map(|id| id.as_str().len()), Some(ID_BYTES));
-    assert_eq!(range(Some(&most), Some("y")).id(), None);
-    // Escaped, a byte takes three.
-    assert_eq!(range(Some(&"é".repeat(43)), None).id(), None);
-    assert!(range(Some(&"é".repeat(42)), None).id().is_some());
-    assert_eq!(range(Some(""), Some("x")).id(), None);
-    assert_eq!(range(None, Some("")).id(), None);
+    assert_eq!(fits.id(K).map(|id| id.as_str().len()), Some(ID_BYTES));
+    assert_eq!(range(Some(&most), Some("y")).id(K), None);
+    let bound = "x".repeat(BOUND_BYTES);
+    assert!(Range::fits(&bound));
+    assert!(!Range::fits(&format!("{bound}x")));
+    assert!(range(Some(&bound), Some(&bound)).id(K).is_some());
+    // Escaped, a byte takes three: 39 two-byte characters take 234 bytes, 40 take 240.
+    assert!(range(Some(&"é".repeat(39)), None).id(K).is_some());
+    assert_eq!(range(Some(&"é".repeat(40)), None).id(K), None);
+    assert!(Range::fits(&"é".repeat(19)));
+    assert!(!Range::fits(&"é".repeat(20)));
+    assert_eq!(range(Some(""), Some("x")).id(K), None);
+    assert_eq!(range(None, Some("")).id(K), None);
+    assert!(!Range::fits(""));
 }
 
 /// The engine holds a partition id to 256 bytes: the copy here is the engine's.
@@ -97,70 +132,302 @@ fn an_id_holds_the_engine_s_bytes() {
     assert!(PartitionId::parse("x".repeat(ID_BYTES + 1)).is_err());
 }
 
-/// An id that is not one a range makes is no range: `whole`, another kind, a third part, an
-/// escape that is not two upper-case hex digits or that a range would not write, a byte a range
-/// escapes left bare, or bytes that are not UTF-8.
+/// An id that is not one a range makes under the tag is no range: `whole`, another kind, an id of
+/// no tag or another, a fourth part, an escape that is not two upper-case hex digits or that a
+/// range would not write, a byte a range escapes left bare, or bytes that are not UTF-8.
 #[test]
 fn an_id_of_another_shape_parses_to_none() {
     for text in [
-        "whole",
-        "cursor",
-        "r",
-        "r:",
-        "r:1",
-        "r:1:2:3",
-        "x:1:2",
-        "R:1:2",
-        "r:%4:2",
-        "r:%4g:2",
-        "r:%c3%a4:",
-        "r:%31:2",
-        "r:a b:",
-        "r:%FF:",
+        "whole".to_owned(),
+        format!("whole:{K}"),
+        "cursor".to_owned(),
+        "r".to_owned(),
+        "r:".to_owned(),
+        "r:1:2".to_owned(),
+        format!("r:{K}"),
+        format!("r:{K}:"),
+        format!("r:{K}:1"),
+        format!("r:{AT}:1:2"),
+        format!("r:{K}:1:2:3"),
+        format!("x:{K}:1:2"),
+        format!("R:{K}:1:2"),
+        format!("r:{K}:%4:2"),
+        format!("r:{K}:%4g:2"),
+        format!("r:{K}:%c3%a4:"),
+        format!("r:{K}:%31:2"),
+        format!("r:{K}:a b:"),
+        format!("r:{K}:%FF:"),
     ] {
-        assert_eq!(Range::parse(&id(text)), None, "{text}");
+        assert_eq!(Range::parse(&id(&text), K), None, "{text}");
     }
 }
 
-/// A partition's id decides what it reads: `whole`, or, of a table read by its key, a range of
-/// its key, by the bounds its id carries; any other id is no partition of the table.
+/// A partition's id decides what it reads: the whole of a table read by its key, `whole:<tag>`,
+/// or a range of its key, by the bounds its id carries beside the key's tag; any other id is no
+/// partition of the table.
 #[test]
 fn a_partition_s_id_alone_decides_its_part() {
-    let whole = Partition::new(PartitionId::whole());
     let keyed = table(vec![0], None);
+    let whole = Partition::new(id(&format!("whole:{K}")));
+    assert_eq!(whole_of(&keyed).unwrap(), *whole.id());
     assert_eq!(Part::of(&keyed, &whole).unwrap(), Part::Whole);
-    assert_eq!(
-        Part::of(&keyed, &Partition::single()).unwrap(),
-        Part::Whole,
-        "the id decides, not whether it ends"
-    );
-    let ranged = Partition::new(PartitionId::parse("r:1:20").unwrap());
+    let ranged = Partition::new(id(&format!("r:{K}:1:20")));
     assert_eq!(
         Part::of(&keyed, &ranged).unwrap(),
         Part::Range(range(Some("1"), Some("20")))
     );
-    let other = Partition::new(PartitionId::parse("r:1:2:3").unwrap());
-    let error = Part::of(&keyed, &other).unwrap_err();
-    assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
-    assert_eq!(error.code(), Some(PARTITION_INVALID), "{error}");
-    assert_eq!(
-        error.to_string(),
-        "the table \"public\".\"t\" has no partition \"r:1:2:3\": it is read whole, as the \
-         partition \"whole\", or by ranges of its key"
-    );
-    // A table with no key, read by a cursor column, or keyed by an array, is read whole alone.
-    let cursored = table(vec![0], Some(2));
+    // A range's id carries key values, which a refusal never quotes.
+    for (other, named) in [
+        (format!("r:{K}:1:2:3"), "of a range of its key"),
+        ("whole".to_owned(), "\"whole\""),
+        ("r:1:20".to_owned(), "of a range of its key"),
+    ] {
+        let error = Part::of(&keyed, &Partition::new(id(&other))).unwrap_err();
+        assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
+        assert_eq!(error.code(), Some(PARTITION_INVALID), "{error}");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the table \"public\".\"t\" has no partition {named}: it is read whole, as the \
+                 partition \"whole:{K}\", or by ranges of its key"
+            )
+        );
+    }
+    // A table with no key, keyed by an array, keyed by a column whose operators cannot be named,
+    // or keyed by a column the source does not order, is read whole by no ordering
+    // alone, as `whole`, and has no partition of a cursor.
     let keyless = table(Vec::new(), None);
     let mut arrayed = table(vec![0], None);
     arrayed.columns[0].0.array = true;
-    for table in [cursored, keyless, arrayed] {
-        let error = Part::of(&table, &ranged).unwrap_err();
-        assert_eq!(error.code(), Some(PARTITION_INVALID), "{error}");
-        assert!(
-            error
-                .to_string()
-                .ends_with("it is read whole, as the partition \"whole\""),
-            "{error}"
-        );
+    let mut unnamed = table(vec![0], None);
+    unnamed.compared.clear();
+    let mut collated = table(vec![0, 1], None);
+    collated.columns[1].0.tree.order = Order::CollationInside;
+    let plain = Partition::new(PartitionId::whole());
+    let cursor = Partition::new(id(&format!("{CURSOR}:{AT}:at")));
+    for table in [keyless, arrayed, unnamed, collated] {
+        assert_eq!(whole_of(&table).unwrap(), PartitionId::whole());
+        assert_eq!(Part::of(&table, &plain).unwrap(), Part::Whole);
+        for partition in [&ranged, &cursor, &whole] {
+            let error = Part::of(&table, partition).unwrap_err();
+            assert_eq!(error.code(), Some(PARTITION_INVALID), "{error}");
+            assert!(
+                error
+                    .to_string()
+                    .ends_with("it is read whole, as the partition \"whole\""),
+                "{error}"
+            );
+        }
     }
+}
+
+/// A table read by a cursor column, keyed or not, is read as one partition, which names the
+/// column's tag and the column, alone: `whole`, a range and the partition of another column, of
+/// whatever tag, are no partitions of it, and each is refused naming the partition it is read in.
+#[test]
+fn a_table_read_by_a_cursor_column_is_the_partition_of_its_cursor_alone() {
+    let mut quoted = table(Vec::new(), Some(2));
+    quoted.columns[2].0.name = "a:b c".to_owned();
+    assert_eq!(
+        cursor(&quoted).unwrap().unwrap().as_str(),
+        "cursor:bb4fabe13f2ed1bb:a%3Ab%20c"
+    );
+    assert_eq!(cursor(&table(Vec::new(), None)).unwrap(), None);
+    for table in [table(vec![0], Some(2)), table(Vec::new(), Some(2))] {
+        let cursor = Partition::new(cursor(&table).unwrap().unwrap());
+        assert_eq!(cursor.id().as_str(), format!("cursor:{AT}:at"));
+        assert_eq!(Part::of(&table, &cursor).unwrap(), Part::Cursor);
+        let others = [
+            PartitionId::whole(),
+            id(&format!("whole:{K}")),
+            id(&format!("r:{K}:1:20")),
+            id(&format!("cursor:{K}:v")),
+            id("cursor:at"),
+        ];
+        for other in others {
+            let error = Part::of(&table, &Partition::new(other.clone())).unwrap_err();
+            assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
+            assert_eq!(error.code(), Some(PARTITION_INVALID), "{error}");
+            let named = if other.as_str().starts_with("r:") {
+                "of a range of its key".to_owned()
+            } else {
+                format!("\"{other}\"")
+            };
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "the table \"public\".\"t\" has no partition {named}: it is read by its \
+                     cursor column, as the partition \"cursor:{AT}:at\""
+                )
+            );
+        }
+    }
+}
+
+/// Why a range of [`table`] keyed by `k` and `v` written under another ordering is none of its.
+const KEY_REORDERED: &str = "it was written under another ordering of the columns of its key \
+    than they stand in now: a column of it was renamed, or its type or collation is not what it \
+    was, as where it was retyped or given another collation since, or the key is of other \
+    columns, or of its columns in another order; they stand now as \"k\" integer, \"v\" \
+    integer; reset the stream, so a new full read plans it again";
+
+/// An id of a kind the table's partitions take, carrying the tag of another ordering than its
+/// columns stand in, is refused as written under another ordering, naming the columns as they
+/// stand, their types and collations, and how to start over; one of no tag, or of another kind,
+/// is refused as no partition of the table.
+#[test]
+fn an_id_of_another_ordering_is_refused_naming_its_columns() {
+    let keyed = table(vec![0, 1], None);
+    let mut collated = table(Vec::new(), Some(1));
+    collated.columns[1].0.declared = "text".to_owned();
+    collated.columns[1].0.typed.name = "text".to_owned();
+    collated.columns[1].0.collation = Some(Collation {
+        name: "pg_catalog.\"C\"".to_owned(),
+        provider: "c".to_owned(),
+        deterministic: true,
+        collate: "C".to_owned(),
+        ctype: "C".to_owned(),
+        locale: String::new(),
+        rules: String::new(),
+    });
+    let stale = "0123456789abcdef";
+    for (table, other, said) in [
+        (&keyed, format!("r:{stale}:1:"), "the columns of its key"),
+        (&keyed, format!("whole:{stale}"), "the columns of its key"),
+        (&collated, format!("cursor:{stale}:v"), "its cursor column"),
+    ] {
+        let why = reordered(table, &id(&other)).expect("another ordering");
+        assert!(why.contains(said), "{why}");
+        assert!(why.contains("reset the stream"), "{why}");
+        let error = Part::of(table, &Partition::new(id(&other))).unwrap_err();
+        assert_eq!(error.code(), Some(PARTITION_INVALID), "{error}");
+        assert!(error.to_string().ends_with(&why), "{error}");
+    }
+    assert_eq!(
+        reordered(&keyed, &id(&format!("r:{stale}:1:"))).unwrap(),
+        KEY_REORDERED
+    );
+    assert_eq!(
+        reordered(&collated, &id(&format!("cursor:{stale}:v"))).unwrap(),
+        "it was written under another ordering of its cursor column than it stands in now: the \
+         column's type or collation is not what it was, as where it was retyped or given another \
+         collation since; it stands now as \"v\" text COLLATE pg_catalog.\"C\"; reset the \
+         stream, so a new full read plans it again"
+    );
+    // Another cursor column's partition, of whatever tag, is none of the cursor's own, whose
+    // refusal names the partition the table is read in.
+    for other in [format!("cursor:{stale}:k"), format!("cursor:{stale}:v%20")] {
+        assert_eq!(reordered(&collated, &id(&other)), None, "{other}");
+    }
+    // The table's own ids, ids of no tag, a tag that is no tag, and another kind's, are none.
+    let own = tag(&keyed).unwrap();
+    for text in [
+        format!("r:{own}:1:"),
+        format!("whole:{own}"),
+        "whole".to_owned(),
+        "r:1:".to_owned(),
+        format!("cursor:{stale}:v"),
+        "r:0123456789ABCDEF:1:".to_owned(),
+        "r:0123456789abcde:1:".to_owned(),
+        "r:0123456789abcdefg:".to_owned(),
+    ] {
+        assert_eq!(reordered(&keyed, &id(&text)), None, "{text}");
+    }
+    assert_eq!(
+        reordered(&table(Vec::new(), None), &id(&format!("r:{stale}::"))),
+        None
+    );
+}
+
+/// A refusal of a state written under another ordering names a column's collation by its name,
+/// and the database's `default`, whose name tells nothing of what orders it, by its provider and
+/// its locale beside it: of libc its `LC_COLLATE`, and its `LC_CTYPE` where that differs, and of
+/// ICU and the builtin provider their locale.
+#[test]
+fn a_refusal_names_the_default_collation_by_its_provider_and_locale() {
+    let default = "pg_catalog.\"default\"";
+    for (name, [provider, collate, ctype, locale], named) in [
+        (
+            default,
+            ["c", "en_US.utf8", "en_US.utf8", ""],
+            "pg_catalog.\"default\" (libc \"en_US.utf8\")",
+        ),
+        (
+            default,
+            ["c", "en_US.utf8", "C", ""],
+            "pg_catalog.\"default\" (libc \"en_US.utf8\", LC_CTYPE \"C\")",
+        ),
+        (
+            default,
+            ["i", "", "", "en"],
+            "pg_catalog.\"default\" (icu \"en\")",
+        ),
+        (
+            default,
+            ["b", "", "", "C.UTF-8"],
+            "pg_catalog.\"default\" (builtin \"C.UTF-8\")",
+        ),
+        (
+            default,
+            ["x", "", "", "y"],
+            "pg_catalog.\"default\" (x \"y\")",
+        ),
+        (
+            "pg_catalog.\"C\"",
+            ["c", "C", "en_US.utf8", ""],
+            "pg_catalog.\"C\"",
+        ),
+    ] {
+        let mut moved = table(Vec::new(), Some(1));
+        moved.columns[1].0.declared = "text".to_owned();
+        moved.columns[1].0.collation = Some(Collation {
+            name: name.to_owned(),
+            provider: provider.to_owned(),
+            deterministic: true,
+            collate: collate.to_owned(),
+            ctype: ctype.to_owned(),
+            locale: locale.to_owned(),
+            rules: String::new(),
+        });
+        let why = reordered(&moved, &id("cursor:0123456789abcdef:v")).expect("another ordering");
+        let stands = format!("it stands now as \"v\" text COLLATE {named}; reset");
+        assert!(why.contains(&stands), "{stands} in {why}");
+    }
+}
+
+/// A cursor column whose name, escaped, takes its id past 256 bytes is refused as `Config`, coded
+/// `limit_exceeded`, naming the table, the column and the limit, where a name of 63 bytes, all
+/// escaped, fits: 7 bytes of `cursor:`, the tag and a `:`, and three for each byte of the name,
+/// 213 bytes in all.
+#[test]
+fn a_cursor_column_whose_name_takes_no_id_is_refused() {
+    let mut longest = table(Vec::new(), Some(2));
+    longest.columns[2].0.name = "\u{2603}".repeat(21);
+    assert_eq!(longest.columns[2].0.name.len(), 63);
+    let made = cursor(&longest).unwrap().unwrap();
+    assert_eq!(
+        made.as_str().len(),
+        "cursor:".len() + TAG_BYTES + 1 + 3 * 63
+    );
+    assert_eq!(made.as_str().len(), 213);
+    let mut past = table(Vec::new(), Some(2));
+    past.columns[2].0.name = "\u{2603}".repeat(27);
+    let error = cursor(&past).unwrap_err();
+    assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
+    assert_eq!(error.code(), Some(LIMIT_EXCEEDED), "{error}");
+    let limit = error.limit().expect("the limit");
+    assert_eq!(
+        (limit.name, limit.limit, limit.actual),
+        ("partition id bytes", 256, 7 + 16 + 1 + 3 * 81)
+    );
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "the table \"public\".\"t\": the cursor column \"{}\": partition id bytes is 267, \
+             over the limit of 256",
+            "\u{2603}".repeat(27)
+        )
+    );
+    let error = Part::of(&past, &Partition::new(PartitionId::whole())).unwrap_err();
+    assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
 }

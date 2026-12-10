@@ -18,7 +18,7 @@ use proptest::prelude::*;
 use super::builder::Builder;
 use super::{BatchLimits, Column, Decoder, addressable};
 use crate::types::{COPY_HEADER, COPY_TRAILER, ROW_BYTES, numeric_to_sql};
-use crate::types::{CatalogColumn, Native, Special, Tree, encode, reading};
+use crate::types::{CatalogColumn, Native, Special, Tree, Typed, encode, reading};
 
 /// What a batch holds at most: `rows` rows, ended before its values pass `bytes`, of which a row
 /// may take as many.
@@ -1419,6 +1419,8 @@ fn uuid_and_json_columns_carry_their_extension_names() {
             tree: Tree::default(),
             not_null: false,
             domain: false,
+            collation: None,
+            typed: Typed::default(),
         };
         read.push(reading(&column, false).column());
     }

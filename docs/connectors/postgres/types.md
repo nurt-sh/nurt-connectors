@@ -225,11 +225,12 @@ form, which is its text.
   `lc_monetary`: the number has as many decimal places as that locale's currency has, two in
   `en_US.UTF-8` and in `C`, none in `ja_JP.UTF-8`, so a value that is `$7.00` under the one lands
   as `700` under the other. `as_text` reads it as its own text, as `$7.00` or `￥700`, which its
-  input function reads back under the same `lc_monetary`. The source reads a `money` key a read
-  resumes past, and the bounds of a range of one, by their text too, under the read's
-  `lc_monetary`: a key whose text it no longer reads is refused, `cursor_invalid`, and a plan of
-  ranges whose bounds it no longer reads, `partition_invalid`. Inside an array or a composite, a
-  `money` lands as its text.
+  input function reads back under the same `lc_monetary`. The source reads a table keyed by
+  `money` whole, by no ordering, and refuses a `money` cursor, `cursor_unordered`: a key's text,
+  which a range's bounds and a resumed key would carry in a stream's state, follows
+  `lc_monetary`, and under another locale of the same symbol reads back as another amount, as
+  `$1.50` written under `en_US` reads as `$ 150,00` under `es_AR`. Inside an array or a
+  composite, a `money` lands as its text.
 - **`oid`** is unsigned, so it lands as an `int64`, which holds every one.
 - **Times and timestamps** of any precision land in microseconds, which is what Postgres keeps of
   them. A timestamp with a time zone is an instant, in `UTC`. A time of `24:00:00` lands as the

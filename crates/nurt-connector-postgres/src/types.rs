@@ -25,7 +25,7 @@ use serde::Deserialize;
 pub(crate) use decode::{BatchLimits, Column, Decoder};
 pub(crate) use encode::{encode, storable};
 pub(crate) use numeric::{numeric_from_sql, numeric_to_sql};
-pub(crate) use read::{CatalogColumn, Reading, Tree, reading, selected};
+pub(crate) use read::{CatalogColumn, Collation, Order, Reading, Tree, Typed, reading, selected};
 #[cfg(test)]
 pub(crate) use read::{Selected, Special};
 

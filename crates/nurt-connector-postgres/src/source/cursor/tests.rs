@@ -3,9 +3,10 @@
 use nurt_connector::{ConnectorErrorKind, Cursor, StreamName};
 
 use super::{CURSOR_INVALID, Position, outside, unread};
-use crate::source::catalog::{Table, TableKind};
+use crate::source::catalog::ordering::Ordering;
+use crate::source::catalog::{CursorColumn, Table, TableKind};
 use crate::source::part::{Part, Range};
-use crate::types::{CatalogColumn, Tree, reading};
+use crate::types::{CatalogColumn, Order, Tree, Typed, reading};
 
 /// A table `t` of `public` with no column, which the cursor's checks read only the name of.
 fn table() -> Table {
@@ -17,6 +18,7 @@ fn table() -> Table {
         kind: TableKind::Table,
         columns: Vec::new(),
         key: Vec::new(),
+        compared: Vec::new(),
         cursor: None,
     }
 }
@@ -82,9 +84,14 @@ fn ranged() -> Table {
             declared: "integer".to_owned(),
             typtype: b'b',
             array: false,
-            tree: Tree::default(),
+            tree: Tree {
+                order: Order::Held,
+                ..Tree::default()
+            },
             not_null: true,
             domain: false,
+            collation: None,
+            typed: Typed::default(),
         };
         let read = reading(&column, false);
         (column, read)
@@ -92,6 +99,7 @@ fn ranged() -> Table {
     Table {
         columns: vec![column("a"), column("b")],
         key: vec![1, 0],
+        compared: vec![Ordering::of("pg_catalog"); 2],
         ..table()
     }
 }
@@ -131,18 +139,70 @@ fn a_read_by_the_key_starts_at_the_start_or_past_a_key_of_its_columns() {
             );
         }
     }
-    // Given a cursor column, it is read whole, from its start alone.
-    let cursored = Table {
-        cursor: Some(0),
+}
+
+/// A keyed table whose key's operators no statement can name is read whole, from its start
+/// alone: a key is no cursor a read of it sends.
+#[test]
+fn a_key_of_no_ordering_a_read_can_name_is_read_from_its_start() {
+    let mut unnamed = ranged();
+    unnamed.compared = Vec::new();
+    Position::Start
+        .starts(&unnamed, &Part::Whole)
+        .expect("the start");
+    let error = Position::Key(vec!["7".to_owned(), "8".to_owned()])
+        .starts(&unnamed, &Part::Whole)
+        .expect_err("no cursor of it");
+    assert_eq!(error.code(), Some(CURSOR_INVALID), "{error}");
+    assert_eq!(
+        error.to_string(),
+        "the table \"public\".\"t\" is read whole, from its start, and a read of it sends no \
+         cursor past a key"
+    );
+}
+
+/// A table read by its cursor column, keyed or not, is read from its start, or past a value of
+/// its cursor column; a key is no cursor a read of it sends, refused naming no value.
+#[test]
+fn a_read_by_the_cursor_starts_at_the_start_or_past_a_value() {
+    let cursor = Some(CursorColumn {
+        column: 0,
+        ordering: Ordering::of("pg_catalog"),
+    });
+    let keyed = Table {
+        cursor: cursor.clone(),
         ..ranged()
     };
-    let error = Position::Key(vec!["7".to_owned(), "8".to_owned()])
-        .starts(&cursored, &Part::Whole)
-        .expect_err("a table read whole");
-    assert!(
-        error.to_string().contains("is read whole, from its start,"),
-        "{error}"
-    );
+    let keyless = Table {
+        cursor,
+        key: Vec::new(),
+        ..ranged()
+    };
+    for table in [keyed, keyless] {
+        Position::Start
+            .starts(&table, &Part::Cursor)
+            .expect("the start");
+        Position::Value("secret-7f".to_owned())
+            .starts(&table, &Part::Cursor)
+            .expect("past a value");
+        for position in [
+            Position::Key(vec!["7".to_owned(), "8".to_owned()]),
+            Position::Key(vec!["7".to_owned()]),
+        ] {
+            let error = position.starts(&table, &Part::Cursor).expect_err("a key");
+            assert_eq!(error.code(), Some(CURSOR_INVALID), "{error}");
+            assert_eq!(
+                error.to_string(),
+                "the table \"public\".\"t\" is read by its cursor column, and a read of it sends \
+                 no cursor past a key"
+            );
+        }
+        assert_eq!(
+            unread(&table).to_string(),
+            "the table \"public\".\"t\" is read by its cursor column, and a read of it sends no \
+             cursor past a value the column's type does not read"
+        );
+    }
 }
 
 /// A key outside its range, or one its columns' types do not read, is refused naming the table

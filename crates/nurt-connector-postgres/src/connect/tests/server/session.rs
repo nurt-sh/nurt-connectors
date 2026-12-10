@@ -50,8 +50,9 @@ async fn a_session_is_set_as_its_purpose_says() {
     // A database whose own defaults differ is set all the same.
     database
         .execute(&format!(
-            "ALTER DATABASE \"{}\" SET bytea_output = 'escape'",
-            database.name
+            "ALTER DATABASE \"{}\" SET bytea_output = 'escape'; \
+             ALTER DATABASE \"{}\" SET quote_all_identifiers = on",
+            database.name, database.name
         ))
         .await;
     let dialer = Dialer::new(&configuration(&database, "localhost", &trusting(&database)))
@@ -76,6 +77,7 @@ async fn a_session_is_set_as_its_purpose_says() {
     assert_eq!(show(&reading, "IntervalStyle").await, "iso_8601");
     assert_eq!(show(&reading, "extra_float_digits").await, "3");
     assert_eq!(show(&reading, "bytea_output").await, "hex");
+    assert_eq!(show(&reading, "quote_all_identifiers").await, "off");
     assert_eq!(show(&reading, "jit").await, "off");
     assert_eq!(
         show(&reading, "client_connection_check_interval").await,

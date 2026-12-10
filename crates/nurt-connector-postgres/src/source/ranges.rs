@@ -11,7 +11,7 @@
 //! bound, by the column's own type. A table whose split is one range is one partition, `whole`.
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 
@@ -21,7 +21,7 @@ use tokio_postgres::Transaction;
 
 use super::PostgresSource;
 use super::catalog::{self, Table, TableKind};
-use super::part::{PARTITION_INVALID, Range};
+use super::part::{self, PARTITION_INVALID, Range};
 use super::query::{self, Text};
 use super::snapshot;
 use crate::connect::{VALUE_REFUSED, commit, failed_on};
@@ -200,30 +200,43 @@ fn covered(mut named: Vec<Range>, rank: &impl Fn(&str) -> i64) -> Option<Vec<Ran
 
 /// The partitions a plan of `table` from `state` reads, each one that ends.
 ///
-/// A table not read by its key is one partition, `whole`, and so is one whose state names
-/// `whole`. Otherwise a plan from empty state names the ranges [`split`] answers, or `whole` where
-/// it answers fewer than two, and a plan from state the ranges [`replanned`] answers. A partition
-/// `state` names that no plan of the table names is refused as `Data`, coded
-/// `partition_invalid`, before anything is asked of the server.
+/// A table with a cursor column is one partition, `cursor:<tag>:<column>`, from empty state and
+/// from state alike, which the engine reads from where state leaves it. Any other table not read
+/// by its key is one partition, `whole`, and one read by its key whose state names its whole,
+/// `whole:<tag>`, is that one. Each id of a table read by an ordering carries its [`part::tag`], so
+/// state written under another ordering names partitions no plan of the table names. Otherwise a plan
+/// from empty state names the ranges [`split`] answers, or `whole` where it answers fewer than
+/// two, and a plan from state the ranges [`replanned`] answers. A partition `state` names that no
+/// plan of the table names, as a range a read left before the configuration named a cursor
+/// column, is refused as `Data`, coded `partition_invalid`, before anything is asked of the
+/// server: the engine plans every read but a new full one from the state it holds, and reading
+/// around such a state could land rows twice.
 ///
-/// The plan reads the server in a transaction of one snapshot that locks the table and refuses
-/// it where `check` would, as a read does.
+/// The plan of a table read by its key reads the server in a transaction of one snapshot that
+/// locks the table and refuses it where `check` would, as a read does.
 pub(crate) async fn planned(
     source: &PostgresSource,
     table: &Table,
     state: &StreamState,
 ) -> Result<Vec<Partition>> {
-    let whole = PartitionId::whole();
     let ids: Vec<&PartitionId> = state.partitions.keys().collect();
+    if let Some(cursor) = part::cursor(table)? {
+        return match ids.iter().find(|id| ***id != cursor) {
+            Some(id) => Err(unplanned(table, id)),
+            None => Ok(vec![Partition::new(cursor)]),
+        };
+    }
+    let whole = part::whole(table)?;
     if !table.ranged() || ids.contains(&&whole) {
         return match ids.iter().find(|id| ***id != whole) {
             Some(id) => Err(unplanned(table, id)),
             None => Ok(vec![Partition::new(whole)]),
         };
     }
+    let tag = part::tag(table).unwrap_or_default();
     let mut carried = Vec::with_capacity(ids.len());
     for id in &ids {
-        match Range::parse(id) {
+        match Range::parse(id, &tag) {
             Some(range) => carried.push(range),
             None => return Err(unplanned(table, id)),
         }
@@ -242,6 +255,8 @@ pub(crate) async fn planned(
     } else {
         replanned(&tx, table, carried, &subject).await?
     };
+    // A ranking `split` saw refused, as `ranked` takes it, leaves the transaction aborted, and
+    // its commit ends it as a rollback: nothing may run in it between the split and the commit.
     let committed = commit(tx, ticket)
         .await
         .map_err(failed_on(&subject, "ending the plan"))?;
@@ -251,7 +266,7 @@ pub(crate) async fn planned(
     }
     let mut partitions = Vec::with_capacity(ranges.len());
     for range in &ranges {
-        let Some(id) = range.id() else {
+        let Some(id) = range.id(&tag) else {
             return Err(ConnectorError::data(format!(
                 "the state of the table {} names ranges of its key that leave out a stretch no \
                  id can name: reset the stream, so a new full read plans it again",
@@ -264,13 +279,31 @@ pub(crate) async fn planned(
     Ok(partitions)
 }
 
-/// The refusal of `id`, a partition the state of `table`'s stream names that no plan of it names.
+/// The refusal of `id`, a partition the state of `table`'s stream names that no plan of it names,
+/// as one a read by another cursor column left, which the message says the table is read by now,
+/// or one written under another ordering of the columns its part is bounded or positioned by, as
+/// [`part::reordered`] says.
 fn unplanned(table: &Table, id: &PartitionId) -> ConnectorError {
+    if let Some(why) = part::reordered(table, id) {
+        return ConnectorError::data(format!(
+            "the state of the table {} names the partition {}: {why}",
+            catalog::named(&table.schema, &table.name),
+            part::named(id),
+        ))
+        .with_code(PARTITION_INVALID);
+    }
+    let read = match part::cursor(table).ok().flatten() {
+        Some(cursor) => format!(
+            ": it is read by its cursor column, as the partition {}",
+            text::quoted(&cursor, QUOTED_BYTES)
+        ),
+        None => String::new(),
+    };
     ConnectorError::data(format!(
-        "the state of the table {} names the partition {}, which no plan of it names: reset the \
-         stream, so a new full read plans it again",
+        "the state of the table {} names the partition {}, which no plan of it names{read}; reset \
+         the stream, so a new full read plans it again",
         catalog::named(&table.schema, &table.name),
-        text::quoted(id, QUOTED_BYTES),
+        part::named(id),
     ))
     .with_code(PARTITION_INVALID)
 }
@@ -359,7 +392,8 @@ async fn split(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<Vec
 ///
 /// `ANALYZE` reads the values the table holds, which a type can refuse later, as a domain's
 /// constraint added `NOT VALID` refuses the rows that break it, and a split only balances the
-/// ranges.
+/// ranges. The refusal leaves the transaction it ran in aborted, so the transaction runs nothing
+/// more before it ends: its commit ends it as a rollback.
 fn ranked(ranks: Result<Vec<i64>>) -> Result<Option<Vec<i64>>> {
     match ranks {
         Ok(ranks) => Ok(Some(ranks)),

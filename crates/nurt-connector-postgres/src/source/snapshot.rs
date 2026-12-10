@@ -11,10 +11,10 @@
 #[cfg(test)]
 mod tests;
 
-use nurt_connector::Result;
+use nurt_connector::{ConnectorError, Result};
 use tokio_postgres::{Client, Transaction};
 
-use super::catalog::{self, Table};
+use super::catalog::{self, Stood, Table};
 use super::query::{self, Base};
 use crate::connect::failed_on;
 
@@ -24,6 +24,9 @@ pub(super) struct Taken<'a> {
     pub tx: Transaction<'a>,
     /// What a read of the table populates its bounds over, as its columns stand.
     pub base: Base,
+    /// Whether the table's cursor column may hold nulls as it stands, an unvalidated constraint
+    /// not counted, which a read by it then asks; false for a table with none.
+    pub nullable: bool,
 }
 
 /// A transaction of `client` that reads one snapshot and writes nothing, in which `table` is
@@ -38,8 +41,17 @@ pub(super) async fn taken<'a>(
         .await
         .map_err(failed_on(subject, "starting the transaction"))?;
     locked(&tx, table, subject).await?;
-    let base = checked(&tx, table, subject).await?;
-    Ok(Taken { tx, base })
+    let stood = checked(&tx, table, subject).await?;
+    let nullable = table.cursor.as_ref().is_some_and(|cursor| {
+        !stood
+            .not_null
+            .contains(&table.columns[cursor.column].0.name)
+    });
+    Ok(Taken {
+        tx,
+        base: Base::of(stood.domained),
+        nullable,
+    })
 }
 
 /// Locks `table` in `tx`, as [`query::lock`] says, before anything takes the transaction's
@@ -73,13 +85,16 @@ async fn locked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()
     Err(refused)
 }
 
-/// Refuses `table` in `tx` where `check` would, in `check`'s words, which name it; otherwise the
-/// base a read of it populates its bounds over, as its columns stand.
+/// Refuses `table` in `tx` where `check` would, in `check`'s words, which name it; otherwise what
+/// a read finds of it as it stands.
 ///
 /// A failure to read the catalog is named by `subject`.
-async fn checked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<Base> {
-    let domained = catalog::stands(tx, &[table])
+async fn checked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<Stood> {
+    let mut stood = catalog::stands(tx, &[table])
         .await
         .map_err(|error| error.context(subject))??;
-    Ok(Base::of(domained.contains(&true)))
+    stood.pop().ok_or_else(|| {
+        ConnectorError::internal("the catalog gave nothing of the table it was asked of")
+            .context(subject)
+    })
 }
