@@ -38,11 +38,7 @@ async fn a_catalog_past_the_limit_is_refused() {
         .expect_err("three tables, past the limit");
     assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
     assert_eq!(error.code(), Some(LIMIT_EXCEEDED), "{error}");
-    let exceeded = LimitExceeded {
-        name: "catalog streams",
-        limit: 2,
-        actual: 3,
-    };
+    let exceeded = LimitExceeded::new("catalog streams", 2_u64, 3_u64);
     assert_eq!(error.limit(), Some(exceeded), "{error}");
     assert_eq!(
         error.to_string(),

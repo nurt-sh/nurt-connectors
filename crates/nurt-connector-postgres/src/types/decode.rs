@@ -296,11 +296,7 @@ impl Decoder {
     /// field `index`'s the most, take `weight` bytes as far as the field whose length starts at
     /// `at`, more than a row may: past the limit, named by that field and the row's key.
     fn too_long(&self, index: usize, weight: usize, at: usize) -> ConnectorError {
-        let exceeded = LimitExceeded {
-            name: ROW_BYTES,
-            limit: u64::try_from(self.limits.row_bytes).unwrap_or(u64::MAX),
-            actual: u64::try_from(weight).unwrap_or(u64::MAX),
-        };
+        let exceeded = LimitExceeded::new(ROW_BYTES, self.limits.row_bytes, weight);
         ConnectorError::exceeds(exceeded).context(place(
             &self.schema,
             &self.key,

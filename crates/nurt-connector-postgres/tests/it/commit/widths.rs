@@ -246,11 +246,7 @@ async fn a_change_stream_one_column_wider_is_refused_before_anything_is_staged()
         assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
         assert_eq!(error.code(), Some("limit_exceeded"), "{error}");
         // Refused as wider than the widest table it merges into, by its columns.
-        let refused = LimitExceeded {
-            name: "columns of a change stream's table",
-            limit: u64::try_from(width).expect("a width"),
-            actual: u64::try_from(width + 1).expect("a width"),
-        };
+        let refused = LimitExceeded::new("columns of a change stream's table", width, width + 1);
         assert_eq!(error.limit(), Some(refused), "{error}");
         assert_eq!(merged(&committing, width).await, kept, "{deletion:?}");
         assert_eq!(committing.staged("orders").await, 0, "{deletion:?}");
@@ -310,11 +306,7 @@ async fn a_table_too_wide_for_its_staging_is_refused_before_anything_is_written(
     // Postgres holds 1,600 columns a table: a staging adds four of its own, and a change stream's
     // history the op of each change besides.
     for (name, history, widest) in [("plain", false, 1_596), ("versions", true, 1_595)] {
-        let refused = |actual: usize| LimitExceeded {
-            name: "columns of a table",
-            limit: u64::try_from(widest).expect("a width"),
-            actual: u64::try_from(actual).expect("a width"),
-        };
+        let refused = |actual: usize| LimitExceeded::new("columns of a table", widest, actual);
         let (at_widest, columns) = wide(name, history, widest);
         committing.create(&at_widest, &borrowed(&columns)).await;
         let added = TableChange::AddColumn {

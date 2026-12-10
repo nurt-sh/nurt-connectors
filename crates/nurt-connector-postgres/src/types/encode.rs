@@ -66,11 +66,7 @@ fn within(batch: &RecordBatch, columns: &[Native], limit: usize) -> Result<()> {
             };
             *size += column.values.bytes(index);
             if *size > limit {
-                let exceeded = LimitExceeded {
-                    name: ROW_BYTES,
-                    limit: u64::try_from(limit).unwrap_or(u64::MAX),
-                    actual: u64::try_from(*size).unwrap_or(u64::MAX),
-                };
+                let exceeded = LimitExceeded::new(ROW_BYTES, limit, *size);
                 return Err(ConnectorError::exceeds(exceeded).context(subject(column.name, row)));
             }
             column

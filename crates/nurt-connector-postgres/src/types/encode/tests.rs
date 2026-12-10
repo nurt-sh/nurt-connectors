@@ -1057,11 +1057,7 @@ fn a_value_past_the_row_s_limit_is_refused_as_past_it_whatever_else_it_holds() {
 fn past(error: &ConnectorError, subject: &str, limit: u64, actual: u64) {
     assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
     assert_eq!(error.code(), Some(LIMIT_EXCEEDED), "{error}");
-    let exceeded = LimitExceeded {
-        name: ROW_BYTES,
-        limit,
-        actual,
-    };
+    let exceeded = LimitExceeded::new(ROW_BYTES, limit, actual);
     assert_eq!(error.limit(), Some(exceeded), "{error}");
     assert!(error.to_string().starts_with(subject), "{error}");
 }

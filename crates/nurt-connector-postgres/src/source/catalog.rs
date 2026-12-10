@@ -192,11 +192,7 @@ pub(crate) async fn discover(
     relations.retain(|relation| relation.left_out.is_none());
     if relations.len() > most {
         // Named by the setting that narrows what discovery reads.
-        let exceeded = LimitExceeded {
-            name: "catalog streams",
-            limit: u64::try_from(most).unwrap_or(u64::MAX),
-            actual: u64::try_from(relations.len()).unwrap_or(u64::MAX),
-        };
+        let exceeded = LimitExceeded::new("catalog streams", most, relations.len());
         return Err(ConnectorError::config_exceeds(exceeded).context("schemas"));
     }
     described(tx, relations, &config.tables).await

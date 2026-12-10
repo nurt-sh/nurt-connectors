@@ -419,11 +419,7 @@ impl<'a> Pushing<'a> {
         if fits(position, limit) {
             return Ok(());
         }
-        let exceeded = LimitExceeded {
-            name: "cursor bytes",
-            limit,
-            actual: encoded(position),
-        };
+        let exceeded = LimitExceeded::new("cursor bytes", limit, encoded(position));
         let column = self.cursor.as_deref().unwrap_or_default();
         Err(ConnectorError::exceeds(exceeded)
             .context(format_args!("the cursor column {column}"))
@@ -511,15 +507,13 @@ fn last_key(batch: &RecordBatch, key: &[usize]) -> Result<Position> {
 /// whether a cursor fits, as `Emitter::checkpoint` only refuses one that does not: the engine's
 /// gap D42.
 fn fits(position: &Position, limit: u64) -> bool {
-    encoded(position) <= limit
+    u64::try_from(encoded(position)).is_ok_and(|bytes| bytes <= limit)
 }
 
 /// The bytes of the cursor at `position`, as the SDK encodes it, as [`fits`] measures it: past
 /// any limit where it does not encode.
-fn encoded(position: &Position) -> u64 {
-    serde_json::to_vec(position).map_or(u64::MAX, |cursor| {
-        u64::try_from(cursor.len()).unwrap_or(u64::MAX)
-    })
+fn encoded(position: &Position) -> usize {
+    serde_json::to_vec(position).map_or(usize::MAX, |cursor| cursor.len())
 }
 
 /// What a batch of `columns` columns, as a read pushes it, holds, which `peer`, the limits of
