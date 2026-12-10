@@ -15,7 +15,9 @@ pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 
-use nurt_connector::{ConnectorError, Partition, PartitionId, Result, StreamState, in_quotes};
+use nurt_connector::{
+    ConnectorError, ContextExt as _, Partition, PartitionId, Result, StreamState, in_quotes,
+};
 use tokio_postgres::Transaction;
 
 use super::PostgresSource;
@@ -241,11 +243,7 @@ pub(crate) async fn planned(
         }
     }
     let subject = format!("table {}", catalog::named(&table.schema, &table.name));
-    let mut pooled = source
-        .readers
-        .get()
-        .await
-        .map_err(|error| error.context(&subject))?;
+    let mut pooled = source.readers.get().await.at(&subject)?;
     let ticket = pooled.ticket();
     let snapshot::Taken { tx, .. } = snapshot::taken(&mut pooled, table, &subject).await?;
     let fresh = carried.is_empty();
@@ -483,7 +481,7 @@ async fn rank(
         .await
         .map_err(failed_on(subject, "ordering the bounds of its ranges"))?;
     let ranked = rows.iter().map(|row| (row.get(0), row.get(1)));
-    placed(bounds.len(), ranked).map_err(|error| error.context(subject))
+    placed(bounds.len(), ranked).at(subject)
 }
 
 /// The rank of each of `count` bounds, from `ranked`, Postgres's rank of the bound at each place,

@@ -21,7 +21,9 @@ use std::sync::Arc;
 use bytes::{Buf as _, Bytes, BytesMut};
 use nurt_connector::arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use nurt_connector::arrow_schema::{Field, Schema, SchemaRef};
-use nurt_connector::{ConnectorError, LimitExceeded, Result, VALUE_UNREPRESENTABLE, in_quotes};
+use nurt_connector::{
+    ConnectorError, ContextExt as _, LimitExceeded, Result, VALUE_UNREPRESENTABLE, in_quotes,
+};
 
 use super::read::Special;
 use super::{COPY_HEADER, COPY_TRAILER, Native, ROW_BYTES};
@@ -266,7 +268,7 @@ impl Decoder {
                 return Ok(None);
             };
             let length = i32::from_be_bytes(length.try_into().expect("four bytes"));
-            let size = field(length).map_err(|error| error.context(column(&self.schema, index)))?;
+            let size = field(length).at_with(|| column(&self.schema, index))?;
             if let Some(size) = size
                 && !builder.takes(size)
             {

@@ -11,7 +11,7 @@
 #[cfg(test)]
 mod tests;
 
-use nurt_connector::{ConnectorError, Result};
+use nurt_connector::{ConnectorError, ContextExt as _, Result};
 use tokio_postgres::{Client, Transaction};
 
 use super::catalog::{self, Stood, Table};
@@ -90,9 +90,7 @@ async fn locked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()
 ///
 /// A failure to read the catalog is named by `subject`.
 async fn checked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<Stood> {
-    let mut stood = catalog::stands(tx, &[table])
-        .await
-        .map_err(|error| error.context(subject))??;
+    let mut stood = catalog::stands(tx, &[table]).await.at(subject)??;
     stood.pop().ok_or_else(|| {
         ConnectorError::internal("the catalog gave nothing of the table it was asked of")
             .context(subject)

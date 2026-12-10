@@ -269,7 +269,7 @@ async fn stage(tx: &Tx<'_>, writer: &PostgresWriter) -> Result<WriteStats> {
         let names: Vec<&str> = fields.map(|field| field.name().as_str()).collect();
         let bulk = planner.stage_bulk(&read.owned, table, *epoch, *segment, &names)?;
         let [stored, staged] = natives(table, [&read.target, &read.staging], &names)?;
-        storable(&batch, &stored).map_err(|refusal| refusal.context(named(table)))?;
+        storable(&batch, &stored).at_with(|| named(table))?;
         let leading = leading(&bulk.leading)?;
         prepared.push(Prepared {
             segment: *segment,
