@@ -28,7 +28,12 @@ use crate::types::{BatchLimits, Decoder, reading};
 
 /// A session of the source's own, of `database`.
 pub(crate) async fn session(database: &Database) -> Client {
-    let config = config(database, json!({}));
+    session_of(database, &database.name).await
+}
+
+/// A session of the source's own, of the database `name` of `database`'s server, as its role.
+async fn session_of(database: &Database, name: &str) -> Client {
+    let config = config(database, json!({"database": name}));
     Dialer::new(&config.connection)
         .expect("a dialer")
         .dial(&purpose())
@@ -38,8 +43,14 @@ pub(crate) async fn session(database: &Database) -> Client {
 
 /// Each relation of `public` in `database` that discovery finds, as it finds it.
 pub(crate) async fn tables(database: &Database) -> Vec<Table> {
-    let config = config(database, json!({"schemas": ["public"]}));
-    let mut client = session(database).await;
+    tables_of(database, &database.name).await
+}
+
+/// Each relation of `public` in the database `name` of `database`'s server that discovery finds,
+/// as it finds it.
+async fn tables_of(database: &Database, name: &str) -> Vec<Table> {
+    let config = config(database, json!({"database": name, "schemas": ["public"]}));
+    let mut client = session_of(database, name).await;
     let tx = begin(&mut client).await.expect("a snapshot");
     discover(&tx, &config, MAX_CATALOG_STREAMS)
         .await
@@ -120,26 +131,7 @@ async fn keys(
 /// Each relation of the round trip, the statements that make it as the superuser, and the
 /// columns of the key it is read by: its primary key, or for a view and a materialized view,
 /// which have none, a column a test reads it by.
-const TYPED: [(&str, &str, &[&str]); 26] = [
-    (
-        "k_citext",
-        "CREATE EXTENSION IF NOT EXISTS citext; \
-         CREATE TABLE k_citext (k citext PRIMARY KEY); \
-         INSERT INTO k_citext VALUES ('a'), ('B'), ('c'), ('D')",
-        &["k"],
-    ),
-    (
-        "k_lead",
-        "CREATE TABLE k_lead (a citext, b bigint, PRIMARY KEY (a, b)); \
-         INSERT INTO k_lead VALUES ('a', 1), ('B', 1), ('B', 2), ('c', 1)",
-        &["a", "b"],
-    ),
-    (
-        "k_mixed",
-        "CREATE TABLE k_mixed (a bigint, b citext, PRIMARY KEY (a, b)); \
-         INSERT INTO k_mixed VALUES (1, 'a'), (1, 'B'), (1, 'c'), (2, 'a'), (2, 'B')",
-        &["a", "b"],
-    ),
+const TYPED: [(&str, &str, &[&str]); 23] = [
     (
         "k_bigint",
         "CREATE TABLE k_bigint (k bigint PRIMARY KEY); INSERT INTO k_bigint VALUES \
@@ -292,14 +284,41 @@ const TYPED: [(&str, &str, &[&str]); 26] = [
     ),
 ];
 
-/// The relations of [`TYPED`] keyed by text that orders apart from `text` of the database's
-/// default, and the text of each row's key in the key's order: of `C`, which orders by bytes, of a
-/// nondeterministic ICU collation, which orders the numbers in text by their values and is blind to
-/// case, and `citext`, which is blind to case.
-const COLLATED: [(&str, &[&str]); 3] = [
+/// Each relation keyed by `citext` of the database's default, the statements that make it as the
+/// database's owner, and the columns of its key, which [`citext_bounds_round_trip_where_text_orders_by_bytes`]
+/// reads in a database whose default collation is `C`.
+const FOLDED: [(&str, &str, &[&str]); 3] = [
+    (
+        "k_citext",
+        "CREATE TABLE k_citext (k citext PRIMARY KEY); \
+         INSERT INTO k_citext VALUES ('a'), ('B'), ('c'), ('D')",
+        &["k"],
+    ),
+    (
+        "k_lead",
+        "CREATE TABLE k_lead (a citext, b bigint, PRIMARY KEY (a, b)); \
+         INSERT INTO k_lead VALUES ('a', 1), ('B', 1), ('B', 2), ('c', 1)",
+        &["a", "b"],
+    ),
+    (
+        "k_mixed",
+        "CREATE TABLE k_mixed (a bigint, b citext, PRIMARY KEY (a, b)); \
+         INSERT INTO k_mixed VALUES (1, 'a'), (1, 'B'), (1, 'c'), (2, 'a'), (2, 'B')",
+        &["a", "b"],
+    ),
+];
+
+/// The relations keyed by text that orders apart from `text` of the database's default, and the
+/// text of each row's leading key value in the key's order: of [`TYPED`], of `C`, which orders by
+/// bytes, and of a nondeterministic ICU collation, which orders the numbers in text by their values
+/// and is blind to case; and of [`FOLDED`], `citext` in a database whose default is `C`, which
+/// lower-cases its strings before it orders them by their bytes, where `text` orders `B` before
+/// `a`.
+const COLLATED: [(&str, &[&str]); 4] = [
     ("k_c", &["B", "a", "b"]),
     ("k_loose", &["a9", "a10", "B2"]),
     ("k_citext", &["a", "B", "c", "D"]),
+    ("k_lead", &["a", "B", "B", "c"]),
 ];
 
 /// The relations of [`TYPED`] that hold a column of a domain, whose bounds a read populates over a
@@ -346,10 +365,14 @@ async fn keyed(client: &mut Client, mut table: Table, key: &[&str]) -> Table {
 
 /// The bounds a read sets are read back by each key's type exactly, as the statement a read runs
 /// reads them: past each key a read reads exactly the rows after it, and between the leading values
-/// of any two rows exactly the rows from the first to the second, for every type the source orders
-/// a key by, on a table holding a domain that holds no nulls, a partitioned table, a view and a
-/// materialized view, each over a row of it, and over a null where no column of it is of a domain;
-/// and a range of a table that holds no row reads none, over either base.
+/// of any two rows exactly the rows from the first to the second, for keys of one and of several
+/// columns, of the types of `pg_catalog` the source orders, of a collation other than the
+/// default's, and of a domain, on a table holding a domain that holds no nulls, a partitioned
+/// table, a view and a materialized view, each over a row of it, and over a null where no column
+/// of it is of a domain; and a range of a table that holds no row reads none, over either base.
+///
+/// [`every_type_the_source_orders_round_trips_its_bounds`] holds each listed type, and
+/// [`citext_bounds_round_trip_where_text_orders_by_bytes`] `citext`.
 ///
 /// A key of a collation other than the database's default is read in the key's collation, which
 /// takes a bound blind to case for the key it differs from in case alone.
@@ -408,6 +431,56 @@ async fn bounds_round_trip_by_every_key_type_on_every_kind_of_relation() {
             assert!(read.is_empty(), "{name} over {base:?}: {read:?}");
         }
     }
+}
+
+/// The bounds a read sets of a key of `citext` of the database's default round-trip as
+/// [`bounds_round_trip_by_every_key_type_on_every_kind_of_relation`] holds them, alone, as the first
+/// column of `(citext, bigint)` and as the second of `(bigint, citext)`, over each base, in a
+/// database whose default collation is `C`.
+///
+/// There `citext` lower-cases its strings by the default before it orders them, `a` before `B`,
+/// and `text` orders by bytes, `B` before `a`: so a read that compared the key by `text`'s
+/// operators, as a bare `>` through the sessions' `search_path`, `pg_catalog` alone, finds them,
+/// would read past each key other rows, where under `en_US.utf8` the two orders agree.
+#[tokio::test]
+async fn citext_bounds_round_trip_where_text_orders_by_bytes() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let name = format!("{}_c", database.name);
+    database
+        .execute(&format!(
+            "CREATE DATABASE \"{name}\" TEMPLATE template0 ENCODING 'UTF8' LOCALE 'C'"
+        ))
+        .await;
+    database
+        .execute(&format!(
+            "ALTER DATABASE \"{name}\" OWNER TO \"{}\"",
+            database.user
+        ))
+        .await;
+    let mut client = session_of(&database, &name).await;
+    let made: Vec<&str> = FOLDED.iter().map(|(_, made, _)| *made).collect();
+    client
+        .batch_execute(&format!(
+            "START TRANSACTION READ WRITE; SET LOCAL search_path TO public; \
+             CREATE EXTENSION citext; {}; COMMIT",
+            made.join("; ")
+        ))
+        .await
+        .expect("the tables of the database's owner");
+    let found = tables_of(&database, &name).await;
+    for (relation, _, key) in FOLDED {
+        let table = keyed(&mut client, texted(&found, relation), key).await;
+        for base in bases(&table) {
+            round_trip(&mut client, relation, (&table, base)).await;
+        }
+    }
+    drop(client);
+    database
+        .execute(&format!("DROP DATABASE \"{name}\" WITH (FORCE)"))
+        .await;
 }
 
 /// A sample of each type the source's lists order a key by, by its name in the list: the column

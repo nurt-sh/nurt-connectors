@@ -16,7 +16,8 @@ use serde_json::{Value, json};
 
 use super::reads::Lowered;
 use super::{
-    MOVABLE, ODD, Read, Sent, connected, drained, given, named_once, range, read, stream, tagged,
+    MOVABLE, ODD, Read, Sent, connected, drained, dropped, given, named_once, of_c, range, read,
+    stream, tagged,
 };
 
 /// A request to read the partition `id` of `public`.`name` from `cursor`, `id` written bare, as
@@ -884,24 +885,22 @@ async fn a_plan_of_a_table_changed_since_connect_is_refused() {
 
 /// A key of an extension's type, `citext`, of the database's default collation, is read in its own
 /// order and resumed from each checkpoint, alone, as the second column of a key, and as the first
-/// of `(citext, integer)`.
+/// of `(citext, integer)`, in a database whose default collation is `C`.
 ///
-/// Its bounds compare by its own operators, which order its rows: a bare `=` in the source's
-/// sessions, whose `search_path` is `pg_catalog` alone, would compare it as `text`, and past
-/// `(a, 1)` would tell `A` from `a`, and pass over `(A, 2)`, which the key's own order puts after
-/// it.
+/// Its bounds compare by its own operators, which order its rows: a bare `>` in the source's
+/// sessions, whose `search_path` is `pg_catalog` alone, would compare it as `text`, by bytes, and
+/// pass over `B` past `a`; and a bare `=` past `(a, 1)` would tell `A` from `a`, and pass over
+/// `(A, 2)`, which the key's own order puts after it.
 #[tokio::test]
 async fn a_citext_key_is_read_and_resumed_in_its_own_order() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
     let database = postgres.database().await;
-    database
-        .execute("CREATE EXTENSION IF NOT EXISTS citext")
-        .await;
-    given(
-        &database,
-        "CREATE TABLE t (k citext PRIMARY KEY, n bigint NOT NULL); \
+    let (name, client) = of_c(&database).await;
+    client
+        .batch_execute(
+            "CREATE TABLE t (k citext PRIMARY KEY, n bigint NOT NULL); \
          INSERT INTO t VALUES ('a', 1), ('B', 2), ('c', 3), ('D', 4), ('e', 5); \
          CREATE TABLE pair (a integer, b citext, n bigint NOT NULL, \
              PRIMARY KEY (a, b)); \
@@ -910,24 +909,28 @@ async fn a_citext_key_is_read_and_resumed_in_its_own_order() {
          CREATE TABLE ci (b citext, k integer, n bigint NOT NULL, \
              PRIMARY KEY (b, k)); \
          INSERT INTO ci VALUES ('a', 1, 1), ('A', 2, 2), ('B', 1, 3), ('c', 1, 4)",
-        &["t", "pair", "ci"],
-    )
-    .await;
-    let source = connected(&database, json!({"batch_rows": 1})).await;
-    for (name, rows) in [("t", 5), ("pair", 5), ("ci", 4)] {
-        let whole = Sent::of(reading(&*source, name, "whole", None).await);
-        assert_eq!(whole.numbers(), (1..=rows).collect::<Vec<i64>>(), "{name}");
+        )
+        .await
+        .expect("the tables");
+    let source = connected(&database, json!({"database": name, "batch_rows": 1})).await;
+    for (table, rows) in [("t", 5), ("pair", 5), ("ci", 4)] {
+        let whole = Sent::of(reading(&*source, table, "whole", None).await);
+        assert_eq!(whole.numbers(), (1..=rows).collect::<Vec<i64>>(), "{table}");
         assert_eq!(
             whole.checkpoints.len(),
             usize::try_from(rows - 1).unwrap(),
-            "{name}"
+            "{table}"
         );
-        resumed(&*source, name, "whole", &whole).await;
+        resumed(&*source, table, "whole", &whole).await;
     }
+    drop(source);
+    dropped(&database, &name, client).await;
 }
 
 /// A `citext` key, lower case in its first half and upper case in its second, is split into ranges
-/// whose reads hold every row once, and so is a key of an `integer` and a `citext`.
+/// whose reads hold every row once, and so is a key of an `integer` and a `citext`, in a database
+/// whose default collation is `C`, where `text` orders every upper-case key before every lower-case
+/// one, and `citext` orders them by their numbers.
 ///
 /// Postgres ranks a split's bounds by the key's own type, and each range's read bounds the key by
 /// its own operators; a range of the second key, resumed from each of its checkpoints, reads the
@@ -938,12 +941,10 @@ async fn a_citext_key_splits_into_ranges_that_hold_every_row_once() {
         return;
     };
     let database = postgres.database().await;
-    database
-        .execute("CREATE EXTENSION IF NOT EXISTS citext")
-        .await;
-    given(
-        &database,
-        "CREATE TABLE t (k citext PRIMARY KEY, n bigint NOT NULL, pad text) \
+    let (name, client) = of_c(&database).await;
+    client
+        .batch_execute(
+            "CREATE TABLE t (k citext PRIMARY KEY, n bigint NOT NULL, pad text) \
              WITH (autovacuum_enabled = false); \
          INSERT INTO t SELECT CASE WHEN i <= 150000 THEN 'x' ELSE 'X' END \
              || pg_catalog.lpad(i::text, 7, '0'), i, repeat('p', 250) \
@@ -953,14 +954,14 @@ async fn a_citext_key_splits_into_ranges_that_hold_every_row_once() {
          INSERT INTO pair SELECT i / 2, CASE WHEN i % 2 = 0 THEN 'B' ELSE 'a' END, i, \
              repeat('p', 250) FROM generate_series(1, 300000) AS i; \
          ANALYZE t, pair",
-        &["t", "pair"],
-    )
-    .await;
-    let source = connected(&database, json!({"batch_rows": 100_000})).await;
-    for name in ["t", "pair"] {
-        let ids = planned(&*source, name, &StreamState::default()).await;
-        assert!(ids.len() >= 2, "{name}: {ids:?}");
-        let mut every: Vec<i64> = read_all(&*source, name, &ids)
+        )
+        .await
+        .expect("the tables");
+    let source = connected(&database, json!({"database": name, "batch_rows": 100_000})).await;
+    for table in ["t", "pair"] {
+        let ids = planned(&*source, table, &StreamState::default()).await;
+        assert!(ids.len() >= 2, "{table}: {ids:?}");
+        let mut every: Vec<i64> = read_all(&*source, table, &ids)
             .await
             .into_iter()
             .flatten()
@@ -968,16 +969,18 @@ async fn a_citext_key_splits_into_ranges_that_hold_every_row_once() {
         every.sort_unstable();
         assert!(
             every.iter().copied().eq(1..=300_000),
-            "{name}: each row once"
+            "{table}: each row once"
         );
     }
-    let resumable = connected(&database, json!({"batch_rows": 3})).await;
+    let resumable = connected(&database, json!({"database": name, "batch_rows": 3})).await;
     let small = range(Some("10"), Some("20"));
     let sent = Sent::of(read(&*resumable, request(&*source, "pair", &small, None).await).await);
     // From the key (10, 'a'), the row 21, to (19, 'B'), the row 38: `a` sorts before `B`.
     let order: Vec<i64> = (10..20).flat_map(|a| [2 * a + 1, 2 * a]).collect();
     assert_eq!(sent.numbers(), order);
     resumed(&*resumable, "pair", &small, &sent).await;
+    drop((source, resumable));
+    dropped(&database, &name, client).await;
 }
 
 /// An operator of a key's ordering moved to another schema since the source connected, which no
