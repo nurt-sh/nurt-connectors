@@ -844,8 +844,8 @@ async fn a_cursor_s_operator_moved_since_connect_is_refused_as_a_change() {
 
 /// Waits until a session's read of the orderings, the statement that starts
 /// `WITH RECURSIVE asked`, waits for a lock on `pg_opclass`, as the lock `holder` holds makes it;
-/// at most 8 seconds, within the 10 the test gives the read, so a read that never waits there
-/// fails with this wait's own words.
+/// at most 8 seconds by the clock, however long each look takes, within the 10 the test gives the
+/// read, so a read that never waits there fails with this wait's own words.
 ///
 /// `holder` asks within the transaction that holds the lock, where the activity of every session
 /// is read once and kept: so it lets that go before each look, and sees each statement as it
@@ -855,18 +855,21 @@ async fn reading_orderings_waits(holder: &Client) {
         JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid \
         WHERE l.relation = 'pg_catalog.pg_opclass'::pg_catalog.regclass AND NOT l.granted \
             AND a.query LIKE 'WITH RECURSIVE asked%')";
-    for _ in 0..160 {
-        holder
-            .batch_execute("SELECT pg_catalog.pg_stat_clear_snapshot()")
-            .await
-            .expect("the activity let go");
-        let row = holder.query_one(waiting, &[]).await.expect("the locks");
-        if row.get::<_, bool>(0) {
-            return;
+    let polled = time::timeout(Duration::from_secs(8), async {
+        loop {
+            holder
+                .batch_execute("SELECT pg_catalog.pg_stat_clear_snapshot()")
+                .await
+                .expect("the activity let go");
+            let row = holder.query_one(waiting, &[]).await.expect("the locks");
+            if row.get::<_, bool>(0) {
+                return;
+            }
+            time::sleep(Duration::from_millis(50)).await;
         }
-        time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("no read of the orderings waited for the lock on pg_opclass in 8 seconds");
+    })
+    .await;
+    polled.expect("a read of the orderings waits for the lock on pg_opclass within 8 seconds");
 }
 
 /// A read stopped while it reads its orderings again, after the server refused an operator of
