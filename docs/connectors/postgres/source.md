@@ -69,10 +69,11 @@ TLS, the login and the database's encoding, then in one snapshot of the catalog:
   is, its provider, whether it is deterministic, and its locale, never by its name. A column added
   since, which a read of the columns found never meets, one made `NOT NULL`, one retyped to a
   domain over its type, or from one, and one whose collation was renamed, pass. A column of the
-  key or the cursor, which a read orders by, is refused where what orders its type changes, as
-  where a key's composite type gains a collatable attribute. Any other column is refused only
-  where how its values are read changes, as where its composite type gains an array below its
-  top, and passes where it gains or loses another attribute;
+  key or the cursor, which a read orders by, is refused where the source's classing of its order
+  changes, as where a key's composite type gains a collatable attribute; a key of a composite,
+  read whole, passes another attribute. Any other column is refused only where how its values
+  are read changes, as where its composite type gains an array below its top, and passes where
+  it gains or loses another attribute;
 - the role may still use each table's schema and select from each table, and row-level security
   does not bind it, or `permission_denied`, with the `GRANT` that is missing where one mends it;
 - the server still runs each view's query, each materialized view still holds data, and no table
