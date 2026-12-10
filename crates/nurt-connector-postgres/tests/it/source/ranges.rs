@@ -466,8 +466,8 @@ async fn a_key_named_as_an_output_of_the_read_is_read_in_its_order() {
 /// over `text`, a composite holding a `text`, a domain over either and a multirange over such a
 /// range.
 ///
-/// A key of a range of `pg_catalog` over a type of no collation, or of a domain over `text`,
-/// whose collation is its own, is still read by its key.
+/// A key of a range of `pg_catalog` the source's list names, over a type of no collation, as
+/// `int4range`, or of a domain over `text`, whose collation is its own, is still read by its key.
 #[tokio::test]
 async fn a_key_ordered_by_a_collation_inside_its_type_is_read_whole() {
     let Some(postgres) = Postgres::shared().await else {

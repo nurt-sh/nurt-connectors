@@ -104,8 +104,9 @@ statement can name, as one of no default btree ordering, is refused as the sourc
 
 - `jsonb`, anywhere in its type, which compares its strings by the database's default
   collation, whatever the column's;
-- `citext` of a column of another collation than the database's default, which lower-cases its
-  strings by that default, whatever the column's;
+- `citext` of a column of another collation than the database's default, in whatever schema its
+  extension is in, `pg_catalog` among them, which lower-cases its strings by that default,
+  whatever the column's;
 - `money`, whose order is its value's, but whose text, which a resumed value carries, follows the
   server's `lc_monetary` (ADR 0010);
 - a collation inside its type, as of a range over `text` or a composite holding a `text`, never
@@ -114,7 +115,8 @@ statement can name, as one of no default btree ordering, is refused as the sourc
   and a range, a multirange or another type outside `pg_catalog` but `citext`, collatable or not;
 - a type of `pg_catalog`'s own internals, as `pg_node_tree` and the planner's statistics, whose
   form is the server's own;
-- a type of `pg_catalog` the source does not know the order of.
+- a type of `pg_catalog` the source does not know the order of, as a range or another type a
+  later major adds, until its lists name it.
 
 What orders such a type is none the tag of its partition's id holds, or its text is none a
 stream's state holds as it reads back, so a value carried to a database whose collations order

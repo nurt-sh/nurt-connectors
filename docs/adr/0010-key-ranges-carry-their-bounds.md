@@ -241,12 +241,16 @@ column's own collation. Every other type of the tree is one of these:
 
 - a collatable type of `pg_catalog` at the top of the tree that the list names, `text`,
   `varchar`, `bpchar` and `name`: the column's `attcollation`, which the tag holds, orders it;
-- `citext`, a member of its extension, at the top of the tree of a column of the database's
-  default collation. It lower-cases its strings by the database's default collation, whatever the
-  column's, and orders them by the column's: the tag holds both only where they are one, the
-  default;
-- a range or a multirange of `pg_catalog`, as `int4range` and `tstzrange`, whose subtype the tree
-  holds too;
+- `citext`, a member of its extension, in whatever schema the extension is in, `pg_catalog`
+  among them, at the top of the tree of a column of the database's default collation. It
+  lower-cases its strings by the database's default collation, whatever the column's, and orders
+  them by the column's: the tag holds both only where they are one, the default;
+- a range of `pg_catalog` the source's list of ranges names, `daterange`, `int4range`,
+  `int8range`, `numrange`, `tsrange` and `tstzrange`, or a multirange of one, `datemultirange`,
+  `int4multirange`, `int8multirange`, `nummultirange`, `tsmultirange` and `tstzmultirange`, which
+  its list of multiranges names. Each compares its subtype by that subtype's default btree
+  ordering, under no collation, and its subtype, which the tree holds too, is one the list below
+  names;
 - a type of `pg_catalog` the source's list names, whose order hangs on its values alone: `bit`,
   `bool`, `bytea`, `char`, `cidr`, `date`, `float4`, `float8`, `inet`, `int2`, `int4`, `int8`,
   `interval`, `macaddr`, `macaddr8`, `numeric`, `oid`, `oid8`, `pg_lsn`, `tid`, `time`,
@@ -278,9 +282,13 @@ Any other key is read whole, by no ordering, as `whole`:
 - A collatable type of `pg_catalog`'s own internals, `pg_node_tree` and the planner's
   statistics, `pg_ndistinct`, `pg_dependencies`, `pg_mcv_list`, `pg_brin_bloom_summary` and
   `pg_brin_minmax_multi_summary`, whose form is the server's own.
-- A type of `pg_catalog` the lists do not name, as one a later major adds, until it is named. A
-  test on every major the testkit runs lists every type of a default btree ordering, and every
-  collatable type of `pg_catalog`, and fails on one the lists do not classify.
+- A type of `pg_catalog` the lists do not name, as a range or another type a later major adds,
+  until it is named. A test on every major the testkit runs lists every type of a default btree
+  ordering, and every collatable type of `pg_catalog`, and fails on one the lists do not classify.
+  A range's ordering is `anyrange`'s, so another lists every range of `pg_catalog` from
+  `pg_range`, with its multirange, and fails on one the lists do not name, on one they name that
+  the server lacks, and on one whose subtype is not one the list names, or is compared by another
+  than its default btree ordering, or under a collation.
 
 Reading such a key whole is the safe default: it costs a read in parallel, never a row. A key of an
 array is read whole by the rule above, whatever its element: a `text[]` takes the column's own
@@ -295,15 +303,14 @@ it too. Its rows are as of its own snapshot, not one the table's ranges share.
 
 - A null base would refuse every bounded read of a table holding a column of a domain that
   refuses nulls, `23502`: so such a table takes a row of its own as its base.
-- The round trip of every key type the source's lists name, over each base a table may take, is a
-  test of the statement a read runs, on every major. It draws its types from the lists
-  themselves, and fails on a listed type it has no sample of, so each such type's bound is held to
-  read back as itself. A range or multirange of `pg_catalog`, which the source orders by rule and
-  no list names, is held by `int4range`'s alone. Another round trip holds keys of several
-  columns, a domain, a partitioned table, a view and a materialized view. A third holds `citext`,
-  a key of an `integer` and a `citext` and one of a `citext` and a `bigint`, in a database whose
-  default collation is `C`, where `text` orders by bytes and so apart from `citext`, which a read
-  compared as `text` would break.
+- The round trip of every key type the source orders, over each base a table may take, is a test
+  of the statement a read runs, on every major. One draws its types from the source's lists
+  themselves, the ranges and multiranges among them, and fails on a listed type it has no sample
+  of, so each type's bound is held to read back as itself. Another holds keys of several columns,
+  a domain, a partitioned table, a view and a materialized view. A third holds `citext`, which no
+  list names, a key of an `integer` and a `citext` and one of a `citext` and a `bigint`, in a
+  database whose default collation is `C`, where `text` orders by bytes and so apart from
+  `citext`, which a read compared as `text` would break.
 - An operator of a key's ordering moved to another schema after the source connected, which no
   lock of the table holds off, refuses each bounded read of the table as `stream_changed`, before
   any row, until the source connects again. The server refuses the read's `COPY`, or its check of
