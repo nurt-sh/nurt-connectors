@@ -39,8 +39,7 @@ use crate::{
     config::{CONNECTION_MISSING, Target},
 };
 pub(crate) use errors::{
-    LOCK_TIMEOUT, PERMISSION_DENIED, SCHEMA_MISSING, VALUE_REFUSED, failed, failed_on,
-    failed_stale, stale, transient,
+    LOCK_TIMEOUT, VALUE_REFUSED, failed, failed_on, failed_stale, stale, transient,
 };
 pub(crate) use pool::{Pool, commit};
 pub(crate) use statements::Statements;
@@ -291,10 +290,10 @@ fn reaches(current: Option<&str>, schema: &str) -> Result<()> {
     match current {
         Some(current) if current != schema => Err(ConnectorError::config(
             "the session's bare names reach a schema other than the one it set, as they do \
-             behind a pooler in transaction mode, which the connector does not support: \
-             connect to the server directly, or through a pooler in session mode",
+             behind a pooler in transaction mode, which the connector does not support",
         )
-        .with_code(errors::SEARCH_PATH_OVERRIDDEN)),
+        .with_code(errors::SEARCH_PATH_OVERRIDDEN)
+        .with_hint("connect to the server directly, or through a pooler in session mode")),
         _ => Ok(()),
     }
 }

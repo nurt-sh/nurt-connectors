@@ -6,8 +6,7 @@
 //! statement names may have moved to another schema, which no lock holds off either: the server's
 //! refusal, 42883, may say so, and the read asks the catalog again before it says it.
 
-use nurt_connector::limits::QUOTED_BYTES;
-use nurt_connector::{ConnectorError, Result, text};
+use nurt_connector::{ConnectorError, Result, in_quotes};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, Transaction};
 
@@ -95,7 +94,7 @@ pub(super) async fn confirmed(
     };
     for (&(index, ordering), column) in held.iter().zip(&asked) {
         if found.get(column) != Some(ordering) {
-            let name = text::quoted(&table.columns[index].0.name, QUOTED_BYTES);
+            let name = in_quotes(&table.columns[index].0.name);
             return catalog::changed(
                 &catalog::named(&table.schema, &table.name),
                 &format!(

@@ -8,9 +8,8 @@ mod tls;
 use std::fmt;
 use std::time::Duration;
 
-use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::units::{self, DurationText};
-use nurt_connector::{ConnectorError, Secret, text};
+use nurt_connector::{ConnectorError, Secret, in_quotes};
 use percent_encoding::percent_decode_str;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -175,8 +174,9 @@ impl ConnectionConfig {
         if self.dsn.is_some() && fields {
             return Err(refusal(
                 CONNECTION_AMBIGUOUS,
-                "give the connection as a dsn or as fields, not both",
-            ));
+                "the connection is given both as a dsn and as fields",
+            )
+            .with_hint("give it as a dsn or as fields, not both"));
         }
         if self.dsn.is_none() && self.host.as_deref().is_none_or(str::is_empty) {
             return Err(refusal(
@@ -187,8 +187,9 @@ impl ConnectionConfig {
         if self.tls.mode == TlsMode::Disable && !self.allow_plaintext {
             return Err(refusal(
                 PLAINTEXT_REFUSED,
-                "tls.mode disable sends the password in the clear: set allow_plaintext to accept it",
-            ));
+                "tls.mode disable sends the password in the clear",
+            )
+            .with_hint("set allow_plaintext to accept it"));
         }
         self.tls.validate()?;
         if self.tls.mode == TlsMode::Disable
@@ -264,8 +265,9 @@ fn parse_dsn(dsn: &str, mode: TlsMode) -> Result<Target, ConnectorError> {
         if given < wanted {
             return Err(refusal(
                 CONNECTION_AMBIGUOUS,
-                "the dsn's sslmode is weaker than tls.mode, which decides: drop the sslmode",
-            ));
+                "the dsn's sslmode is weaker than tls.mode, which decides",
+            )
+            .with_hint("drop the sslmode"));
         }
     }
     let host = match url.host() {
@@ -307,7 +309,7 @@ pub(crate) fn reserved(schema: &str) -> Result<(), ConnectorError> {
             SCHEMA_RESERVED,
             format!(
                 "the schema {} is one Postgres keeps for itself",
-                text::quoted(schema, QUOTED_BYTES)
+                in_quotes(schema)
             ),
         ));
     }

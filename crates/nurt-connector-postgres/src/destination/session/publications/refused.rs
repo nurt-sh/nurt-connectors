@@ -188,6 +188,7 @@ async fn refusal(
              tries again",
             changing(&left)
         );
+        let mut hint = None;
         if held.is_empty() {
             if identifiable {
                 write!(message, "; this session gave {table} one")
@@ -196,13 +197,17 @@ async fn refusal(
         } else {
             write!(
                 message,
-                "; another session held a lock on {table}, left without one: {}",
-                by_hand(*planner.dialect(), schema, &[table.as_str()])
+                "; another session held a lock on {table}, left without one"
             )
             .expect("a string takes what is written");
+            hint = Some(by_hand(*planner.dialect(), schema, &[table.as_str()]));
         }
-        let pending = ConnectorError::new(ConnectorErrorKind::Transient, message);
-        return Ok(Some(pending.with_code(IDENTITY_PENDING)));
+        let pending =
+            ConnectorError::new(ConnectorErrorKind::Transient, message).with_code(IDENTITY_PENDING);
+        return Ok(Some(match hint {
+            Some(hint) => pending.with_hint(hint),
+            None => pending,
+        }));
     }
     if taken.is_empty() {
         return Ok(None);

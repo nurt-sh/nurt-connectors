@@ -9,7 +9,7 @@ use std::fs;
 
 use connectors_testkit::{Database, Postgres};
 use nurt_connector::limits::MAX_CATALOG_STREAMS;
-use nurt_connector::{ConnectorError, ConnectorErrorKind, LogicalType, StreamName};
+use nurt_connector::{ConnectorError, ConnectorErrorKind, IdError, LogicalType, StreamName};
 use serde_json::{Value, json};
 
 use super::super::ordering::{Ordering, orderings};
@@ -98,8 +98,12 @@ fn columns(table: &Table) -> Vec<(&str, &str, LogicalType, bool)> {
 }
 
 /// The refusal of a discovery, which must be a `Config` error coded `code` that says each of
-/// `said`.
-fn refused(result: Result<Vec<Table>, ConnectorError>, code: &str, said: &[&str]) {
+/// `said`, for the caller to ask more of.
+fn refused(
+    result: Result<Vec<Table>, ConnectorError>,
+    code: &str,
+    said: &[&str],
+) -> ConnectorError {
     let error = result.expect_err("discovery is refused");
     assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
     assert_eq!(error.code(), Some(code), "{error}");
@@ -107,6 +111,7 @@ fn refused(result: Result<Vec<Table>, ConnectorError>, code: &str, said: &[&str]
     for part in said {
         assert!(message.contains(part), "{part} in {message}");
     }
+    error
 }
 
 #[tokio::test]
@@ -344,10 +349,21 @@ async fn schemas_limit_discovery_and_a_missing_schema_is_refused() {
         "schema_missing",
         &["\"Sales\""],
     );
-    refused(
-        discovered(&database, json!({"schemas": ["closed"]})).await,
-        "permission_denied",
-        &["GRANT USAGE ON SCHEMA \"closed\""],
+    let denied = discovered(&database, json!({"schemas": ["closed"]}))
+        .await
+        .expect_err("a schema the role may not use");
+    assert_eq!(
+        (denied.kind(), denied.code()),
+        (ConnectorErrorKind::Auth, Some("permission_denied")),
+        "{denied}"
+    );
+    assert_eq!(
+        denied.to_string(),
+        "the role may not use the schema \"closed\""
+    );
+    assert_eq!(
+        denied.hint(),
+        Some("GRANT USAGE ON SCHEMA \"closed\" TO the role")
     );
 }
 
@@ -411,17 +427,41 @@ async fn names_are_found_exactly() {
 }
 
 /// A name a stream cannot take, as one holding a character that reorders text, refuses
-/// discovery, which names the table as SQL quotes it.
+/// discovery as the SDK refuses one, `stream_name_invalid`: naming the table as the SDK quotes a
+/// name, which escapes the character, the name's refusal its cause, and how to mend it its hint.
 #[tokio::test]
 async fn a_name_no_stream_can_take_is_refused() {
     let Some((_, database)) = database().await else {
         return;
     };
     owned(&database, "CREATE TABLE \"left\u{202e}right\" (i integer)").await;
-    refused(
-        discovered(&database, json!({})).await,
-        "stream_name_invalid",
-        &["\"public\".\"left"],
+    let error = discovered(&database, json!({}))
+        .await
+        .expect_err("a name no stream takes");
+    assert_eq!(
+        (error.kind(), error.code()),
+        (ConnectorErrorKind::Config, Some("stream_name_invalid")),
+        "{error}"
+    );
+    assert_eq!(
+        error.to_string(),
+        r#"table "public"."left\u{202e}right": no stream takes its name"#
+    );
+    assert_eq!(
+        error.hint(),
+        Some("rename it, or revoke the role's SELECT on it")
+    );
+    let refused =
+        std::error::Error::source(&error).and_then(|cause| cause.downcast_ref::<IdError>());
+    assert!(
+        matches!(
+            refused,
+            Some(IdError::InvalidChar {
+                character: '\u{202e}',
+                ..
+            })
+        ),
+        "{error}: {refused:?}"
     );
     database.schema("other").await;
     let read = discovered(&database, json!({"schemas": ["other"]})).await;
@@ -569,10 +609,15 @@ async fn an_unordered_cursor_is_refused() {
         assert!(tables[0].cursor.is_some(), "{column}");
     }
     for column in ["j", "x", "p", "js", "c"] {
-        refused(
+        let error = refused(
             discovered(&database, cursor(column)).await,
             "cursor_unordered",
             &[&format!("\"{column}\""), "\"public\".\"t\""],
+        );
+        assert_eq!(
+            error.hint(),
+            Some("name a column of a type with a default btree ordering"),
+            "{column}"
         );
     }
 }
@@ -612,7 +657,7 @@ async fn a_cursor_ordered_by_a_collation_inside_its_type_is_refused() {
         assert!(tables[0].cursor.is_some(), "{column}");
     }
     for column in ["r", "c", "s", "dc", "rs", "cs", "m"] {
-        refused(
+        let error = refused(
             discovered(&database, cursor(column)).await,
             "cursor_unordered",
             &[
@@ -620,6 +665,11 @@ async fn a_cursor_ordered_by_a_collation_inside_its_type_is_refused() {
                 "\"public\".\"t\"",
                 "a collation inside its type",
             ],
+        );
+        assert_eq!(
+            error.hint(),
+            Some("name a column of another type"),
+            "{column}"
         );
     }
 }
@@ -704,10 +754,15 @@ async fn a_cursor_whose_order_no_state_holds_is_refused_naming_why() {
     }
     assert!(accepted.is_empty(), "accepted as cursors: {accepted:?}");
     for (column, why) in causes {
-        refused(
+        let error = refused(
             discovered(&database, cursor(column)).await,
             "cursor_unordered",
             &[&format!("\"{column}\""), "\"public\".\"t\"", why],
+        );
+        assert_eq!(
+            error.hint(),
+            Some("name a column of another type"),
+            "{column}"
         );
     }
 }
@@ -743,7 +798,7 @@ async fn citext_in_pg_catalog_is_ordered_as_its_extension_s_member() {
         .await
         .unwrap_or_else(|error| panic!("d orders: {error}"));
     assert!(tables[0].cursor.is_some(), "d");
-    refused(
+    let error = refused(
         discovered(&database, cursor("c")).await,
         "cursor_unordered",
         &[
@@ -752,6 +807,7 @@ async fn citext_in_pg_catalog_is_ordered_as_its_extension_s_member() {
             "lower-cases its strings by the database's default collation",
         ],
     );
+    assert_eq!(error.hint(), Some("name a column of another type"));
 }
 
 /// The statements that make a collatable type `name`, stored as `text` is, as `citext` is, with
@@ -998,7 +1054,7 @@ fn probed(schema: &str, name: &str, column: &str) -> Table {
 /// again, and a schema the role may not use is as the server refuses it.
 #[tokio::test]
 async fn an_ordering_refused_otherwise_says_why() {
-    use ConnectorErrorKind::{Config, Transient};
+    use ConnectorErrorKind::{Auth, Transient};
     let Some((_, database)) = database().await else {
         return;
     };
@@ -1014,7 +1070,7 @@ async fn an_ordering_refused_otherwise_says_why() {
     for (schema, name, column, kind, code) in [
         ("public", "gone", "c", Transient, STREAM_CHANGED),
         ("public", "t", "gone", Transient, STREAM_CHANGED),
-        ("closed", "t", "c", Config, "permission_denied"),
+        ("closed", "t", "c", Auth, "permission_denied"),
     ] {
         let tx = begin(&mut client).await.expect("a snapshot");
         let error = ordered(&tx, &probed(schema, name, column), 0)

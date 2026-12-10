@@ -1,11 +1,11 @@
 mod server;
 
 use nurt_connector::sqlgen::SqlValue;
-use nurt_connector::{ConnectorError, ConnectorErrorKind, GenerationId};
+use nurt_connector::{ConnectorError, ConnectorErrorKind, GenerationId, PERMISSION_DENIED};
 
 use super::clear::{Cleared, EMPTIES_FROM, empties, held_elsewhere};
 use super::staged_segment;
-use crate::connect::{LOCK_TIMEOUT, PERMISSION_DENIED};
+use crate::connect::LOCK_TIMEOUT;
 use crate::destination::database::Refused;
 
 #[test]
@@ -23,7 +23,7 @@ fn only_a_lock_another_session_holds_lets_a_commit_delete_instead() {
     // The same refusal of another statement of the flight is that statement's.
     assert!(!held_elsewhere(&held, 3));
     // A refusal of the lock but a held lock's ends the commit: a permission's, a cancel's.
-    let denied = refused(4, ConnectorErrorKind::Config, Some(PERMISSION_DENIED));
+    let denied = refused(4, ConnectorErrorKind::Auth, Some(PERMISSION_DENIED));
     assert!(!held_elsewhere(&denied, 4));
     let cancelled = refused(4, ConnectorErrorKind::Transient, Some("statement_timeout"));
     assert!(!held_elsewhere(&cancelled, 4));

@@ -10,8 +10,8 @@ use std::time::Duration;
 use connectors_testkit::{Database, Postgres};
 use nurt::{Connector, DeleteMode, Host, Nested, Pipeline, ReadMode, Side, Stream, WriteMode};
 use nurt_connector::{
-    ConnectContext, Destination, GenerationId, OpenContext, OpenedSession, PipelineId,
-    SchemaVersion, TablePath, TableRef, destination_factory,
+    ConnectContext, ConnectorErrorKind, Destination, GenerationId, OpenContext, OpenedSession,
+    PipelineId, SchemaVersion, TablePath, TableRef, destination_factory,
 };
 use nurt_connector_postgres::PostgresDestination;
 use nurt_connector_reference::changes::ChangedStream;
@@ -425,6 +425,10 @@ async fn an_open_that_may_not_lock_a_table_fails() {
     let Err(refused) = within(destination.open(&context)).await else {
         panic!("the open is refused");
     };
-    assert_eq!(refused.code(), Some("permission_denied"), "{refused}");
+    assert_eq!(
+        (refused.kind(), refused.code()),
+        (ConnectorErrorKind::Auth, Some("permission_denied")),
+        "{refused}"
+    );
     assert_eq!(identity(&database, "_nurt_segments").await, "d");
 }

@@ -3,18 +3,17 @@
 //! checkpointed at each key it pushes past, and resumed from any of those keys.
 
 use std::collections::BTreeMap;
-use std::num::NonZeroUsize;
-use std::sync::Arc;
 
 use connectors_testkit::{Database, Postgres};
 use nurt_connector::arrow_array::RecordBatch;
+use nurt_connector::limits::MIN_CURSOR_BYTES;
 use nurt_connector::{
     ConnectorError, ConnectorErrorKind, Cursor, Limits, Partition, PartitionId, PartitionState,
-    ReadRequest, Source, StreamState, admitted_partition_channel,
+    ReadRequest, Source, StreamState,
 };
 use serde_json::{Value, json};
 
-use super::reads::Lowered;
+use super::reads::lowered;
 use super::{
     MOVABLE, ODD, Read, Sent, connected, drained, given, named_once, range, read, stream, tagged,
 };
@@ -743,12 +742,10 @@ async fn a_key_too_long_for_a_cursor_skips_its_checkpoint() {
     )
     .await;
     let source = connected(&database, json!({"batch_rows": 1})).await;
-    let lowered = Limits {
-        cursor_bytes: 4 << 10,
+    let (sink, feed) = lowered(Limits {
+        cursor_bytes: MIN_CURSOR_BYTES,
         ..Limits::default()
-    };
-    let events = NonZeroUsize::new(16).expect("sixteen is not zero");
-    let (sink, feed) = admitted_partition_channel(events, Arc::new(Lowered(lowered)));
+    });
     let sent = Sent::of(
         drained(
             &*source,
@@ -816,6 +813,7 @@ async fn a_plan_from_state_of_another_plan_is_refused() {
         named_once(&error, "public", name);
         // A range's id carries key values, which a refusal never quotes.
         assert!(!error.to_string().contains("\"r:"), "{error}");
+        assert_eq!(error.hint(), Some(RESET), "{ids:?}: {error}");
     }
     // A state of whole alone, of a table with no key or one read by its key, names it again; a
     // table read by its key names its whole with its key's tag, and its whole of no tag is none.
@@ -828,7 +826,11 @@ async fn a_plan_from_state_of_another_plan_is_refused() {
         .await
         .expect_err("a whole of no tag");
     assert_eq!(error.code(), Some("partition_invalid"), "{error}");
+    assert_eq!(error.hint(), Some(RESET), "{error}");
 }
+
+/// How a refusal of a state no plan of its table names says to mend it.
+const RESET: &str = "reset the stream, so a new full read plans it again";
 
 /// A table keyed by an array is read whole, as a table with no key is: one partition, from its
 /// start, with no checkpoint, and no cursor past a key, which its key's text, an array, cannot be

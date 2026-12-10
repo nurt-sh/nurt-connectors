@@ -15,8 +15,9 @@ pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 
-use nurt_connector::limits::QUOTED_BYTES;
-use nurt_connector::{ConnectorError, Partition, PartitionId, Result, StreamState, text};
+use nurt_connector::{
+    ConnectorError, ContextExt as _, Partition, PartitionId, Result, StreamState, in_quotes,
+};
 use tokio_postgres::Transaction;
 
 use super::PostgresSource;
@@ -242,11 +243,7 @@ pub(crate) async fn planned(
         }
     }
     let subject = format!("table {}", catalog::named(&table.schema, &table.name));
-    let mut pooled = source
-        .readers
-        .get()
-        .await
-        .map_err(|error| error.context(&subject))?;
+    let mut pooled = source.readers.get().await.at(&subject)?;
     let ticket = pooled.ticket();
     let snapshot::Taken { tx, .. } = snapshot::taken(&mut pooled, table, &subject).await?;
     let fresh = carried.is_empty();
@@ -269,10 +266,11 @@ pub(crate) async fn planned(
         let Some(id) = range.id(&tag) else {
             return Err(ConnectorError::data(format!(
                 "the state of the table {} names ranges of its key that leave out a stretch no \
-                 id can name: reset the stream, so a new full read plans it again",
+                 id can name",
                 catalog::named(&table.schema, &table.name)
             ))
-            .with_code(PARTITION_INVALID));
+            .with_code(PARTITION_INVALID)
+            .with_hint(part::RESET));
         };
         partitions.push(Partition::new(id));
     }
@@ -290,22 +288,23 @@ fn unplanned(table: &Table, id: &PartitionId) -> ConnectorError {
             catalog::named(&table.schema, &table.name),
             part::named(id),
         ))
-        .with_code(PARTITION_INVALID);
+        .with_code(PARTITION_INVALID)
+        .with_hint(part::RESET);
     }
     let read = match part::cursor(table).ok().flatten() {
         Some(cursor) => format!(
             ": it is read by its cursor column, as the partition {}",
-            text::quoted(&cursor, QUOTED_BYTES)
+            in_quotes(&cursor)
         ),
         None => String::new(),
     };
     ConnectorError::data(format!(
-        "the state of the table {} names the partition {}, which no plan of it names{read}; reset \
-         the stream, so a new full read plans it again",
+        "the state of the table {} names the partition {}, which no plan of it names{read}",
         catalog::named(&table.schema, &table.name),
         part::named(id),
     ))
     .with_code(PARTITION_INVALID)
+    .with_hint(part::RESET)
 }
 
 /// What `pg_stats` holds of the column `$3` of the table `$1`.`$2`, the leading column of its key,
@@ -438,11 +437,11 @@ async fn replanned(
     }
     let refused = || {
         ConnectorError::data(format!(
-            "the state of the table {} names ranges of its key no plan of it names: reset the \
-             stream, so a new full read plans it again",
+            "the state of the table {} names ranges of its key no plan of it names",
             catalog::named(&table.schema, &table.name)
         ))
         .with_code(PARTITION_INVALID)
+        .with_hint(part::RESET)
     };
     let ranks = rank(tx, table, &bounds, subject)
         .await
@@ -482,7 +481,7 @@ async fn rank(
         .await
         .map_err(failed_on(subject, "ordering the bounds of its ranges"))?;
     let ranked = rows.iter().map(|row| (row.get(0), row.get(1)));
-    placed(bounds.len(), ranked).map_err(|error| error.context(subject))
+    placed(bounds.len(), ranked).at(subject)
 }
 
 /// The rank of each of `count` bounds, from `ranked`, Postgres's rank of the bound at each place,

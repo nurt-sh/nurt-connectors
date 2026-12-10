@@ -214,6 +214,10 @@ async fn a_session_that_reaches_another_schema_is_refused() {
         .expect_err("a session that reaches another schema");
     assert_eq!(error.kind(), ConnectorErrorKind::Config);
     assert_eq!(error.code(), Some("search_path_overridden"));
+    assert_eq!(
+        error.hint(),
+        Some("connect to the server directly, or through a pooler in session mode")
+    );
     assert!(!error.to_string().contains("pg_catalog"), "{error}");
     assert!(!error.to_string().contains("public"), "{error}");
     client

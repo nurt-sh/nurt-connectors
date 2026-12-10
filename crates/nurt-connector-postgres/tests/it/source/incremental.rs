@@ -5,21 +5,21 @@
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
-use std::sync::Arc;
 use std::time::Duration;
 
 use connectors_testkit::{Database, Postgres};
 use nurt_connector::arrow_array::RecordBatch;
+use nurt_connector::limits::MIN_CURSOR_BYTES;
 use nurt_connector::{
     ConnectorErrorKind, Cursor, Exclusion, LIMIT_EXCEEDED, Limits, Partition, PartitionId,
     PartitionState, Push, ReadMode, ReadRequest, Source, SourceEvent, StreamState,
-    admitted_partition_channel, partition_channel,
+    partition_channel,
 };
 use serde_json::{Value, json};
 use tokio::time;
 use tokio_postgres::Client;
 
-use super::reads::Lowered;
+use super::reads::lowered;
 use super::{
     MOVABLE, Read, connected, drained, given, named_once, names, numbers, range, read, stream,
 };
@@ -543,12 +543,11 @@ async fn a_cursor_value_too_long_is_passed_over_but_at_the_read_s_end() {
     )
     .await;
     let source = connected(&database, cursors(1, &[("notes", "c"), ("ends", "c")])).await;
-    let lowered = Limits {
-        cursor_bytes: 4 << 10,
+    let limits = Limits {
+        cursor_bytes: MIN_CURSOR_BYTES,
         ..Limits::default()
     };
-    let events = NonZeroUsize::new(16).expect("sixteen is not zero");
-    let (sink, feed) = admitted_partition_channel(events, Arc::new(Lowered(lowered)));
+    let (sink, feed) = lowered(limits);
     let passed =
         Polled::of(drained(&*source, polled(&*source, "notes", None).await, sink, feed).await);
     assert_eq!(passed.numbers(), [1, 2, 3, 4]);
@@ -558,13 +557,16 @@ async fn a_cursor_value_too_long_is_passed_over_but_at_the_read_s_end() {
         .map(|(_, value)| value.as_str())
         .collect();
     assert_eq!(values, ["a", "b", "d"], "c's checkpoint passed over");
-    let (sink, feed) = admitted_partition_channel(events, Arc::new(Lowered(lowered)));
+    let (sink, feed) = lowered(limits);
     let read_out = drained(&*source, polled(&*source, "ends", None).await, sink, feed).await;
     let error = read_out.ended.as_ref().expect_err("a last value too long");
     assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
     assert_eq!(error.code(), Some(LIMIT_EXCEEDED), "{error}");
     let limit = error.limit().expect("the limit");
-    assert_eq!((limit.name, limit.limit), ("cursor bytes", 4 << 10));
+    assert_eq!(
+        (limit.name, limit.limit),
+        ("cursor bytes", MIN_CURSOR_BYTES)
+    );
     named_once(error, "public", "ends");
     let message = error.to_string();
     assert!(message.contains("the cursor column \"c\""), "{message}");
@@ -678,7 +680,11 @@ async fn a_state_of_another_shape_is_refused() {
         assert_eq!(error.code(), Some("partition_invalid"), "{ids:?}: {error}");
         named_once(&error, "public", "events");
         let message = error.to_string();
-        assert!(message.contains("reset the stream"), "{message}");
+        assert_eq!(
+            error.hint(),
+            Some("reset the stream, so a new full read plans it again"),
+            "{message}"
+        );
         assert!(
             message.contains(&format!(
                 "it is read by its cursor column, as the partition \"{at}\""
@@ -699,8 +705,8 @@ async fn a_state_of_another_shape_is_refused() {
 /// never says hold none, and reads as any other while it holds none.
 ///
 /// A read refuses a table whose cursor column holds a null anywhere, past the value it resumes
-/// from or not, before any push, `cursor_null`, naming the table and the column and the ways out:
-/// a read past a value never reads a null, so its row would be passed over for good.
+/// from or not, before any push, `cursor_null`, naming the table and the column, its hint the ways
+/// out: a read past a value never reads a null, so its row would be passed over for good.
 #[tokio::test]
 async fn a_null_cursor_value_is_refused_before_any_push() {
     let Some(postgres) = Postgres::shared().await else {
@@ -732,13 +738,12 @@ async fn a_null_cursor_value_is_refused_before_any_push() {
             assert_eq!(error.code(), Some("cursor_null"), "{name}: {error}");
             named_once(&error, "public", name);
             let message = error.to_string();
-            for said in [
-                "the cursor column \"c\"",
-                "NOT NULL",
-                "another cursor column",
-            ] {
-                assert!(message.contains(said), "{said} in {message}");
-            }
+            assert!(message.contains("the cursor column \"c\""), "{message}");
+            assert_eq!(
+                error.hint(),
+                Some("make the column NOT NULL, fill its nulls, or name another cursor column"),
+                "{message}"
+            );
         }
     }
 }

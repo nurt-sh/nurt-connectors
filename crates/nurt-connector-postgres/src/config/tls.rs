@@ -62,9 +62,9 @@ impl TlsConfig {
         if self.mode == TlsMode::Require && self.ca.is_some() {
             return Err(refusal(
                 super::CONNECTION_AMBIGUOUS,
-                "tls.ca is set but tls.mode is require, which trusts any certificate: \
-                 use verify-ca or verify-full",
-            ));
+                "tls.ca is set but tls.mode is require, which trusts any certificate",
+            )
+            .with_hint("use verify-ca or verify-full"));
         }
         // Any root of the system's signs a certificate for a name its holder controls, so where
         // the name is not checked, those roots would authenticate no server.
@@ -72,8 +72,9 @@ impl TlsConfig {
             return Err(refusal(
                 super::TLS_CA_MISSING,
                 "tls.mode verify-ca checks no host name, so it needs tls.ca: the system's roots \
-                 would trust a certificate of any name they signed; set tls.ca, or use verify-full",
-            ));
+                 would trust a certificate of any name they signed",
+            )
+            .with_hint("set tls.ca, or use verify-full"));
         }
         let invalid = |field| {
             refusal(

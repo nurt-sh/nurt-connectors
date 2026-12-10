@@ -466,7 +466,11 @@ async fn refused_then_read_as_text(client: &Client, declared: &str, texts: &[&st
     let message = error.to_string();
     assert!(message.contains("column \"v\""), "{message}");
     assert!(message.contains("keyed (\"7\")"), "{message}");
-    assert!(message.contains("as_text"), "{message}");
+    assert_eq!(
+        error.hint(),
+        Some("list the column in its table's `as_text` to read it as its text"),
+        "{message}"
+    );
     let (reading, as_text) = read(client, true, usize::MAX).await;
     assert_eq!(reading.field.logical_type(), &LogicalType::Utf8);
     let landed = shown(&as_text.expect(declared));

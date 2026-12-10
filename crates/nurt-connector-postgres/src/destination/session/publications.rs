@@ -49,12 +49,11 @@ mod refused;
 #[cfg(test)]
 mod tests;
 
-use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::sqlgen::{
     CATALOG_EPOCHS, CATALOG_TABLES, SqlDialect as _, SqlPlanner, SqlValue, Statement,
 };
 use nurt_connector::{
-    ConnectorError, ConnectorErrorKind, PipelineId, RESERVED_PREFIX, Result, TableRef,
+    ConnectorError, ConnectorErrorKind, PipelineId, RESERVED_PREFIX, Result, TableRef, in_quotes,
 };
 
 use super::super::database::{Tx, integer, query, text};
@@ -174,8 +173,8 @@ pub(super) fn replicable(dialect: Postgres, schema: &str, exposed: &[Exposed]) -
 
 /// Refuses `pipeline`'s open, in `schema`, where `exposed` holds a table of the destination's own
 /// of the pipeline's that the open left without an identity, as another session held a lock on
-/// it: a `Transient` error coded `identity_pending`, which the next open, retried, gives it, with
-/// the statements that give them one now.
+/// it: a `Transient` error coded `identity_pending`, which the next open, retried, gives it, its
+/// hint the statements that give them one now.
 pub(super) async fn pending(
     tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
@@ -209,16 +208,16 @@ pub(super) async fn pending(
         ConnectorErrorKind::Transient,
         format!(
             "{}, which have no replica identity yet: another session held a lock on each as this \
-             open gave the pipeline's tables theirs, and a later open gives them one; {}",
+             open gave the pipeline's tables theirs, and a later open gives them one",
             changing(&left),
-            by_hand(*planner.dialect(), schema, &tables)
         ),
     )
-    .with_code(IDENTITY_PENDING))
+    .with_code(IDENTITY_PENDING)
+    .with_hint(by_hand(*planner.dialect(), schema, &tables)))
 }
 
 /// How to give each of `tables`, of `schema`, its replica identity now, `dialect` quoting the
-/// statements, as a clause of a refusal: unlike an open, which leaves a table in use alone, each
+/// statements, as a refusal's hint: unlike an open, which leaves a table in use alone, each
 /// statement waits for its table's lock, which an ordinary autovacuum that holds it gives up, and
 /// every later reader and writer of the table queues behind it as it waits, so it is run under a
 /// short `lock_timeout`, again until it lands.
@@ -243,8 +242,8 @@ fn by_hand(dialect: Postgres, schema: &str, tables: &[&str]) -> String {
 ///
 /// A target an open left without one is refused as retryable: the engine answers a table
 /// writer's failure by opening again, which gives it one where nothing holds it then, and the
-/// refusal gives the statement that waits for the lock. One a user took the identity of is
-/// refused with the statement that gives it one.
+/// refusal's hint gives the statement that waits for the lock. One a user took the identity of is
+/// refused with the statement that gives it one as its hint.
 pub(super) async fn identified(
     tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
@@ -287,31 +286,29 @@ pub(super) async fn identified(
     if publications.is_empty() {
         return Ok(());
     }
-    let publishing = publishing(&publications);
+    let (publishing, dialect, name) = (publishing(&publications), *planner.dialect(), &table.name);
     if pending {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::Transient,
-            format!(
-                "table {}: {publishing} the {changes} a commit makes in it, and it has no replica \
-                 identity yet, so Postgres would refuse the commit: the next open gives it one; {}",
-                table.name,
-                by_hand(*planner.dialect(), schema, &[target.as_str()])
-            ),
-        )
-        .with_code(IDENTITY_PENDING));
+        let message = format!(
+            "table {name}: {publishing} the {changes} a commit makes in it, and it has no replica \
+             identity yet, so Postgres would refuse the commit: the next open gives it one"
+        );
+        return Err(ConnectorError::new(ConnectorErrorKind::Transient, message)
+            .with_code(IDENTITY_PENDING)
+            .with_hint(by_hand(dialect, schema, &[target.as_str()])));
     }
+    let remedy = remedy(dialect, schema, &target);
     Err(ConnectorError::config(format!(
-        "table {}: {publishing} the {changes} a commit makes in it, and it has no replica \
-         identity, so Postgres would refuse the commit: give it one, as {} does, or leave it out \
-         of the publication",
-        table.name,
-        remedy(*planner.dialect(), schema, &target)
+        "table {name}: {publishing} the {changes} a commit makes in it, and it has no replica \
+         identity, so Postgres would refuse the commit"
     ))
-    .with_code(PUBLICATION_NEEDS_IDENTITY))
+    .with_code(PUBLICATION_NEEDS_IDENTITY)
+    .with_hint(format!(
+        "give it one, as {remedy} does, or leave it out of the publication"
+    )))
 }
 
-/// The refusal of `taken`, tables of `schema` whose replica identity a user took, each told the
-/// statement, which `dialect` quotes, that gives it one: `Config`, coded
+/// The refusal of `taken`, tables of `schema` whose replica identity a user took, its hint the
+/// statement, which `dialect` quotes, that gives each one: `Config`, coded
 /// `publication_needs_identity`.
 fn taken_from(dialect: Postgres, schema: &str, taken: &[&Exposed]) -> ConnectorError {
     let mut remedies: Vec<String> = taken
@@ -321,11 +318,11 @@ fn taken_from(dialect: Postgres, schema: &str, taken: &[&Exposed]) -> ConnectorE
     remedies.dedup();
     ConnectorError::config(format!(
         "{}, whose replica identity was taken from them, so Postgres refuses to make those \
-         changes: give each one, as {} does",
+         changes",
         changing(taken),
-        remedies.join("; ")
     ))
     .with_code(PUBLICATION_NEEDS_IDENTITY)
+    .with_hint(format!("give each one, as {} does", remedies.join("; ")))
 }
 
 /// The publications and the tables of `exposed`, by table and then publication, each named once,
@@ -357,8 +354,7 @@ fn remedy(dialect: Postgres, schema: &str, table: &str) -> String {
 /// The publications `names` as the subject of a sentence about what they publish, each named
 /// once.
 fn publishing(names: &[String]) -> String {
-    let quote = |name: &String| nurt_connector::text::quoted(name, QUOTED_BYTES);
-    let mut quoted: Vec<String> = names.iter().map(quote).collect();
+    let mut quoted: Vec<String> = names.iter().map(in_quotes).collect();
     quoted.sort();
     quoted.dedup();
     match &quoted[..] {

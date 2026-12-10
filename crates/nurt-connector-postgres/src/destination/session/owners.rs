@@ -1,14 +1,14 @@
 //! Who owns a destination table, and how the database takes its name: the check every change of
 //! a table starts from, in the transaction that makes the change.
 
-use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::sqlgen::{Owned, SqlDialect as _, SqlPlanner, Standing, Statement};
-use nurt_connector::{ConnectorError, Epoch, PipelineId, Result, TableRef};
+use nurt_connector::{
+    ConnectorError, Epoch, PERMISSION_DENIED, PipelineId, Result, TableRef, in_quotes,
+};
 
 use super::super::database::{Flight, Tx, columns, integer, query, run_all, text};
 use super::super::dialect::{CURRENT_SCHEMA, Postgres};
 use super::commit::fence;
-use crate::connect::PERMISSION_DENIED;
 
 /// How the table `name` stands in `tx`: who owns it and what the database takes its name for.
 pub(super) async fn standing<'t>(
@@ -131,10 +131,10 @@ pub(super) async fn derived(
 /// each catalog table that stands.
 ///
 /// A database that takes the name of one for a relation named otherwise is refused, and so is a
-/// catalog table that stands where the role lacks any of [`CATALOG_GRANTS`] on it, as a `Config`
-/// error coded `permission_denied` that names the table, quoted in `schema`, and the `GRANT`: the
-/// creation of what stands, which checks no privilege, would not, and a run would fail at its
-/// first write to it.
+/// catalog table that stands where the role lacks any of [`CATALOG_GRANTS`] on it, as an `Auth`
+/// error coded `permission_denied` that names the table, quoted in `schema`, its hint the
+/// `GRANT`: the creation of what stands, which checks no privilege, would not, and a run would
+/// fail at its first write to it.
 pub(super) async fn catalog(
     tx: &Tx<'_>,
     planner: &SqlPlanner<Postgres>,
@@ -168,18 +168,20 @@ pub(super) async fn catalog(
         if !lacking.is_empty() {
             let dialect = planner.dialect();
             let table = text(table)?;
-            let quoted = |name: &str| nurt_connector::text::quoted(name, QUOTED_BYTES);
-            return Err(ConnectorError::config(format!(
+            return Err(ConnectorError::auth(format!(
                 "the role the connection logs in as lacks {} on the destination's table {} in \
-                 the schema {}: GRANT {} ON TABLE {}.{} TO it",
+                 the schema {}",
                 lacking.join(", "),
-                quoted(&table),
-                quoted(schema),
+                in_quotes(&table),
+                in_quotes(schema),
+            ))
+            .with_code(PERMISSION_DENIED)
+            .with_hint(format!(
+                "GRANT {} ON TABLE {}.{} TO the role",
                 CATALOG_GRANTS.join(", "),
                 dialect.quote(schema),
                 dialect.quote(&table)
-            ))
-            .with_code(PERMISSION_DENIED));
+            )));
         }
     }
     Ok(standing)

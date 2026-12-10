@@ -1,7 +1,9 @@
 //! What a partition reads, apart from a server: the part its id names, the ids of ranges, which
 //! carry their bounds, and the tag of the ordering every id of a part bounded by one carries.
 
-use nurt_connector::{ConnectorErrorKind, LIMIT_EXCEEDED, Partition, PartitionId, StreamName};
+use nurt_connector::{
+    ConnectorErrorKind, IdError, PARTITION_ID_INVALID, Partition, PartitionId, StreamName,
+};
 
 use super::whole as whole_of;
 use super::{
@@ -269,12 +271,12 @@ const KEY_REORDERED: &str = "it was written under another ordering of the column
     than they stand in now: a column of it was renamed, or its type or collation is not what it \
     was, as where it was retyped or given another collation since, or the key is of other \
     columns, or of its columns in another order; they stand now as \"k\" integer, \"v\" \
-    integer; reset the stream, so a new full read plans it again";
+    integer";
 
 /// An id of a kind the table's partitions take, carrying the tag of another ordering than its
 /// columns stand in, is refused as written under another ordering, naming the columns as they
-/// stand, their types and collations, and how to start over; one of no tag, or of another kind,
-/// is refused as no partition of the table.
+/// stand, their types and collations, its hint how to start over; one of no tag, or of another
+/// kind, is refused as no partition of the table, with no hint.
 #[test]
 fn an_id_of_another_ordering_is_refused_naming_its_columns() {
     let keyed = table(vec![0, 1], None);
@@ -298,10 +300,14 @@ fn an_id_of_another_ordering_is_refused_naming_its_columns() {
     ] {
         let why = reordered(table, &id(&other)).expect("another ordering");
         assert!(why.contains(said), "{why}");
-        assert!(why.contains("reset the stream"), "{why}");
         let error = Part::of(table, &Partition::new(id(&other))).unwrap_err();
         assert_eq!(error.code(), Some(PARTITION_INVALID), "{error}");
         assert!(error.to_string().ends_with(&why), "{error}");
+        assert_eq!(
+            error.hint(),
+            Some("reset the stream, so a new full read plans it again"),
+            "{error}"
+        );
     }
     assert_eq!(
         reordered(&keyed, &id(&format!("r:{stale}:1:"))).unwrap(),
@@ -311,8 +317,7 @@ fn an_id_of_another_ordering_is_refused_naming_its_columns() {
         reordered(&collated, &id(&format!("cursor:{stale}:v"))).unwrap(),
         "it was written under another ordering of its cursor column than it stands in now: the \
          column's type or collation is not what it was, as where it was retyped or given another \
-         collation since; it stands now as \"v\" text COLLATE pg_catalog.\"C\"; reset the \
-         stream, so a new full read plans it again"
+         collation since; it stands now as \"v\" text COLLATE pg_catalog.\"C\""
     );
     // Another cursor column's partition, of whatever tag, is none of the cursor's own, whose
     // refusal names the partition the table is read in.
@@ -390,15 +395,16 @@ fn a_refusal_names_the_default_collation_by_its_provider_and_locale() {
             rules: String::new(),
         });
         let why = reordered(&moved, &id("cursor:0123456789abcdef:v")).expect("another ordering");
-        let stands = format!("it stands now as \"v\" text COLLATE {named}; reset");
-        assert!(why.contains(&stands), "{stands} in {why}");
+        let stands = format!("it stands now as \"v\" text COLLATE {named}");
+        assert!(why.ends_with(&stands), "{stands} in {why}");
     }
 }
 
-/// A cursor column whose name, escaped, takes its id past 256 bytes is refused as `Config`, coded
-/// `limit_exceeded`, naming the table, the column and the limit, where a name of 63 bytes, all
-/// escaped, fits: 7 bytes of `cursor:`, the tag and a `:`, and three for each byte of the name,
-/// 213 bytes in all.
+/// A cursor column whose name, escaped, takes its id past 256 bytes is refused as the SDK refuses
+/// a partition no `PartitionId` takes, `Config` coded `partition_id_invalid`, naming the table and
+/// the column, the id's refusal its cause and a shorter name its hint, where a name of 63 bytes,
+/// all escaped, fits: 7 bytes of `cursor:`, the tag and a `:`, and three for each byte of the
+/// name, 213 bytes in all.
 #[test]
 fn a_cursor_column_whose_name_takes_no_id_is_refused() {
     let mut longest = table(Vec::new(), Some(2));
@@ -414,17 +420,24 @@ fn a_cursor_column_whose_name_takes_no_id_is_refused() {
     past.columns[2].0.name = "\u{2603}".repeat(27);
     let error = cursor(&past).unwrap_err();
     assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
-    assert_eq!(error.code(), Some(LIMIT_EXCEEDED), "{error}");
-    let limit = error.limit().expect("the limit");
+    assert_eq!(error.code(), Some(PARTITION_ID_INVALID), "{error}");
     assert_eq!(
-        (limit.name, limit.limit, limit.actual),
-        ("partition id bytes", 256, 7 + 16 + 1 + 3 * 81)
+        error.hint(),
+        Some("name a cursor column of a shorter name"),
+        "{error}"
     );
+    let refused =
+        std::error::Error::source(&error).and_then(|cause| cause.downcast_ref::<IdError>());
+    let too_long = IdError::TooLong {
+        kind: "partition id",
+        max: ID_BYTES,
+        actual: 7 + 16 + 1 + 3 * 81,
+    };
+    assert_eq!(refused, Some(&too_long), "{error}");
     assert_eq!(
         error.to_string(),
         format!(
-            "the table \"public\".\"t\": the cursor column \"{}\": partition id bytes is 267, \
-             over the limit of 256",
+            "the table \"public\".\"t\": the cursor column \"{}\": no partition takes its name",
             "\u{2603}".repeat(27)
         )
     );

@@ -15,8 +15,7 @@ mod tests;
 
 use std::fmt::Write as _;
 
-use nurt_connector::limits::QUOTED_BYTES;
-use nurt_connector::{ConnectorError, LimitExceeded, Partition, PartitionId, Result, text};
+use nurt_connector::{ConnectorError, Partition, PartitionId, Result, in_quotes};
 
 use super::catalog::{self, Table};
 use crate::types::{CatalogColumn, Collation};
@@ -68,7 +67,7 @@ impl Part {
             }
             format!(
                 "by its cursor column, as the partition {}",
-                text::quoted(&cursor, QUOTED_BYTES)
+                in_quotes(&cursor)
             )
         } else {
             let whole = whole(table)?;
@@ -85,25 +84,26 @@ impl Part {
             } else {
                 ""
             };
-            format!(
-                "whole, as the partition {}{ranges}",
-                text::quoted(&whole, QUOTED_BYTES)
-            )
+            format!("whole, as the partition {}{ranges}", in_quotes(&whole))
         };
         let table_named = catalog::named(&table.schema, &table.name);
-        let message = match reordered(table, id) {
-            Some(why) => format!(
+        let refused = |why: &str| {
+            let message = format!(
                 "the table {table_named} has no partition {}: {why}",
                 named(id)
-            ),
-            None => format!(
-                "the table {table_named} has no partition {}: it is read {read}",
-                named(id)
-            ),
+            );
+            ConnectorError::data(message).with_code(PARTITION_INVALID)
         };
-        Err(ConnectorError::data(message).with_code(PARTITION_INVALID))
+        Err(match reordered(table, id) {
+            Some(why) => refused(&why).with_hint(RESET),
+            None => refused(&format!("it is read {read}")),
+        })
     }
 }
+
+/// How a stream is mended whose state names a partition no plan of its table names, as a
+/// refusal's hint says: its state reset, so the read starts over from none.
+pub(crate) const RESET: &str = "reset the stream, so a new full read plans it again";
 
 /// `id` as a refusal names it: quoted, but a range's, whose bounds are key values, which a refusal
 /// never quotes, as `of a range of its key`.
@@ -111,7 +111,7 @@ pub(crate) fn named(id: &PartitionId) -> String {
     if id.as_str().starts_with("r:") {
         "of a range of its key".to_owned()
     } else {
-        text::quoted(id, QUOTED_BYTES)
+        in_quotes(id)
     }
 }
 
@@ -138,22 +138,14 @@ pub(crate) fn tag(table: &Table) -> Option<String> {
     ordered(table).map(tag::tag)
 }
 
-/// `text` as an id, or a refusal of `table`, whose `what` names the part it would name: `Config`,
-/// coded `limit_exceeded`, with the engine's limit of [`ID_BYTES`], since a column's name takes
-/// an id past it only on a server that allows names longer than 63 bytes.
+/// `text` as an id, or the SDK's refusal of a partition no id takes, `Config` coded
+/// `partition_id_invalid`, naming `table` and `what`, the part it would name, the id's refusal
+/// its cause: past the engine's [`ID_BYTES`], since an id is printable ASCII, which a column's
+/// name takes it past only on a server that allows names longer than 63 bytes.
 fn id(table: &Table, what: &str, text: String) -> Result<PartitionId> {
-    let bytes = text.len();
-    PartitionId::parse(text).map_err(|_| {
-        ConnectorError::config_exceeds(LimitExceeded {
-            name: "partition id bytes",
-            limit: ID_BYTES as u64,
-            actual: bytes as u64,
-        })
-        .context(what)
-        .context(format_args!(
-            "the table {}",
-            catalog::named(&table.schema, &table.name)
-        ))
+    PartitionId::parse(text).map_err(|refused| {
+        let named = catalog::named(&table.schema, &table.name);
+        ConnectorError::partition_id_invalid(format_args!("the table {named}: {what}"), refused)
     })
 }
 
@@ -172,16 +164,18 @@ pub(crate) fn whole(table: &Table) -> Result<PartitionId> {
 /// It carries the column's [`tag`] and its name, escaped as a range's bound is: so state left by a
 /// read by another column, or by the column as it stood before it was retyped or collated
 /// otherwise, names a partition no plan of the table names, and is refused. None for a table with
-/// no cursor column; a `Config` refusal where the column's name, escaped, takes the id past 256
-/// bytes, which a name of 63 bytes never does.
+/// no cursor column; a `Config` refusal, `partition_id_invalid`, where the column's name,
+/// escaped, takes the id past 256 bytes, which a name of 63 bytes never does.
 pub(crate) fn cursor(table: &Table) -> Result<Option<PartitionId>> {
     let (Some(cursor), Some(tag)) = (&table.cursor, tag(table)) else {
         return Ok(None);
     };
     let name = &table.columns[cursor.column].0.name;
     let text = format!("{CURSOR}:{tag}:{}", escaped(name));
-    let what = format!("the cursor column {}", text::quoted(name, QUOTED_BYTES));
-    id(table, &what, text).map(Some)
+    let what = format!("the cursor column {}", in_quotes(name));
+    id(table, &what, text)
+        .map(Some)
+        .map_err(|refused| refused.with_hint("name a cursor column of a shorter name"))
 }
 
 /// The kind of `id` and the tag it carries after it, where it carries one: `r`, `whole` or
@@ -205,7 +199,8 @@ fn tagged(id: &str) -> Option<(&str, &str)> {
 /// columns, or of its columns in another order. The partition of another cursor column is none of
 /// these: its refusal names the partition the table is read in, as any other's. The clause names
 /// the columns, and their types and collations as they stand, the database's default by its
-/// provider and locale, never a value; the tag is a digest, so what they were is not known.
+/// provider and locale, never a value; the tag is a digest, so what they were is not known. A
+/// refusal for it is mended as [`RESET`] says, which its hint gives.
 pub(crate) fn reordered(table: &Table, id: &PartitionId) -> Option<String> {
     let (kind, carried) = tagged(id.as_str())?;
     let ours = tag(table)?;
@@ -232,11 +227,7 @@ pub(crate) fn reordered(table: &Table, id: &PartitionId) -> Option<String> {
                 .as_ref()
                 .map(|collation| format!(" COLLATE {}", collated(collation)))
                 .unwrap_or_default();
-            format!(
-                "{} {}{collation}",
-                text::quoted(&column.name, QUOTED_BYTES),
-                column.declared
-            )
+            format!("{} {}{collation}", in_quotes(&column.name), column.declared)
         })
         .collect();
     let (whose, changed, stands) = if table.cursor.is_some() {
@@ -257,7 +248,7 @@ pub(crate) fn reordered(table: &Table, id: &PartitionId) -> Option<String> {
     };
     Some(format!(
         "it was written under another ordering of {whose} than {stands} in now: {changed}; \
-         {stands} now as {}; reset the stream, so a new full read plans it again",
+         {stands} now as {}",
         stand.join(", ")
     ))
 }

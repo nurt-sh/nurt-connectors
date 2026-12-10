@@ -18,26 +18,22 @@ pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 
-use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::{
-    COLUMN_MISSING, ConnectorError, ConnectorErrorKind, LimitExceeded, Result, StreamName, text,
+    COLUMN_MISSING, ConnectorError, ConnectorErrorKind, LimitExceeded, PERMISSION_DENIED, Result,
+    SCHEMA_MISSING, StreamName, TABLE_MISSING, in_quotes,
 };
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
 
 use super::{PostgresSourceConfig, TableConfig, part};
-use crate::connect::{self, PERMISSION_DENIED, SCHEMA_MISSING};
+use crate::connect;
 use crate::types::{CatalogColumn, Collation, Order, Reading, Tree, Typed, reading};
 use ordering::Ordering;
 use relations::{LeftOut, Relation};
 pub(crate) use standing::{Stood, holds, stands};
 
-/// The code of a table the configuration's `tables` names that discovery did not find.
-pub(crate) const TABLE_MISSING: &str = "table_missing";
 /// The code of a cursor column of a type Postgres does not order.
 pub(crate) const CURSOR_UNORDERED: &str = "cursor_unordered";
-/// The code of a table whose name no stream can take.
-pub(crate) const STREAM_NAME_INVALID: &str = "stream_name_invalid";
 /// The code of a table that changed since the source connected: the source reads it as it was
 /// then, until it is connected again.
 pub(crate) const STREAM_CHANGED: &str = "stream_changed";
@@ -151,9 +147,9 @@ pub(crate) async fn begin(
 
 /// The tables `config` has the source read, by schema and then name as their bytes order them,
 /// read in `tx`, or a `Config` error naming what of `config` the catalog refuses: a schema that is
-/// missing or not the role's to use, a `tables` entry that finds no table or one discovery leaves
-/// out, saying why, or a column it names that is missing, or a cursor of a type Postgres does not
-/// order by operators a statement can name.
+/// missing, a `tables` entry that finds no table or one discovery leaves out, saying why, or a
+/// column it names that is missing, or a cursor of a type Postgres does not order by operators a
+/// statement can name; or an `Auth` error naming a schema that is not the role's to use.
 ///
 /// More tables than `most`, the streams a catalog holds, are refused as `limit_exceeded`, with the
 /// limit, named by `schemas`, which narrows them. A relation dropped since `tx`'s snapshot began
@@ -196,12 +192,10 @@ pub(crate) async fn discover(
     relations.retain(|relation| relation.left_out.is_none());
     if relations.len() > most {
         // Named by the setting that narrows what discovery reads.
-        let exceeded = LimitExceeded {
-            name: "catalog streams",
-            limit: u64::try_from(most).unwrap_or(u64::MAX),
-            actual: u64::try_from(relations.len()).unwrap_or(u64::MAX),
-        };
-        return Err(ConnectorError::config_exceeds(exceeded).context("schemas"));
+        let exceeded = LimitExceeded::new("catalog streams", most, relations.len());
+        return Err(ConnectorError::config_exceeds(exceeded)
+            .context("schemas")
+            .with_hint("list fewer schemas in schemas"));
     }
     described(tx, relations, &config.tables).await
 }
@@ -248,16 +242,18 @@ async fn usable(tx: &Transaction<'_>, schemas: &[String]) -> Result<()> {
         let Some(usage) = usage else {
             return Err(ConnectorError::config(format!(
                 "the schema {} that schemas lists does not exist",
-                text::quoted(&schema, QUOTED_BYTES)
+                in_quotes(&schema)
             ))
             .with_code(SCHEMA_MISSING));
         };
         if !usage {
-            return Err(denied(format!(
-                "the role may not use the schema {}: GRANT USAGE ON SCHEMA {} to it",
-                text::quoted(&schema, QUOTED_BYTES),
-                connect::quoted(&schema)
-            )));
+            return Err(denied(
+                format!("the role may not use the schema {}", in_quotes(&schema)),
+                &format!(
+                    "GRANT USAGE ON SCHEMA {} TO the role",
+                    connect::quoted(&schema)
+                ),
+            ));
         }
     }
     Ok(())
@@ -387,13 +383,10 @@ fn table(
         kind,
         left_out: _,
     } = relation;
-    let stream = StreamName::with_namespace(&schema, &name).map_err(|error| {
-        ConnectorError::config(format!(
-            "the table {} has a name no stream takes, as {error}: rename it, or revoke the role's \
-             SELECT on it",
-            named(&schema, &name)
-        ))
-        .with_code(STREAM_NAME_INVALID)
+    let stream = StreamName::with_namespace(&schema, &name).map_err(|refused| {
+        let table = format!("table {}", named(&schema, &name));
+        ConnectorError::stream_name_invalid(table, refused)
+            .with_hint("rename it, or revoke the role's SELECT on it")
     })?;
     let table = named(&schema, &name);
     let as_text: &[String] = setting.map_or(&[], |setting| &setting.as_text);
@@ -436,7 +429,7 @@ fn index(attributes: &[Attribute], column: &str, as_what: &str, table: &str) -> 
         .ok_or_else(|| {
             ConnectorError::config(format!(
                 "the column {} that tables names {as_what} {table} is not one of its columns",
-                text::quoted(column, QUOTED_BYTES),
+                in_quotes(column),
             ))
             .with_code(COLUMN_MISSING)
         })
@@ -489,12 +482,12 @@ async fn ordered(tx: &Transaction<'_>, table: &Table, cursor: usize) -> Result<(
 /// order, or orders by operators a statement cannot name as they stand.
 fn unordered(table: &Table, cursor: usize) -> ConnectorError {
     ConnectorError::config(format!(
-        "the cursor {} of {} is of a type Postgres does not order by operators a read can name: \
-         name a column of a type with a default btree ordering",
-        text::quoted(&table.columns[cursor].0.name, QUOTED_BYTES),
+        "the cursor {} of {} is of a type Postgres does not order by operators a read can name",
+        in_quotes(&table.columns[cursor].0.name),
         named(&table.schema, &table.name),
     ))
     .with_code(CURSOR_UNORDERED)
+    .with_hint("name a column of a type with a default btree ordering")
 }
 
 /// The refusal of the cursor of `table`, the column at `cursor`, whose type Postgres orders but the
@@ -533,21 +526,22 @@ fn unheld(table: &Table, cursor: usize, order: Order) -> ConnectorError {
         Order::Unknown | Order::Held => "is of a type the source does not know the order of",
     };
     ConnectorError::config(format!(
-        "the cursor {} of {} {why}: name a column of another type",
-        text::quoted(&table.columns[cursor].0.name, QUOTED_BYTES),
+        "the cursor {} of {} {why}",
+        in_quotes(&table.columns[cursor].0.name),
         named(&table.schema, &table.name),
     ))
     .with_code(CURSOR_UNORDERED)
+    .with_hint("name a column of another type")
 }
 
 /// `schema` and `name` as a message names the table: each quoted as the SDK quotes a name.
 pub(super) fn named(schema: &str, name: &str) -> String {
-    let [schema, name] = [schema, name].map(|name| text::quoted(name, QUOTED_BYTES));
+    let [schema, name] = [schema, name].map(in_quotes);
     format!("{schema}.{name}")
 }
 
-/// `schema` and `name` as SQL names the table, in a statement that runs or one a message gives
-/// to run: each a quoted identifier.
+/// `schema` and `name` as SQL names the table, in a statement that runs or one a hint gives to
+/// run: each a quoted identifier.
 pub(super) fn in_sql(schema: &str, name: &str) -> String {
     format!("{}.{}", connect::quoted(schema), connect::quoted(name))
 }
@@ -561,9 +555,12 @@ fn missing(schema: &str, name: &str, why: &str) -> ConnectorError {
     .with_code(TABLE_MISSING)
 }
 
-/// A `Config` error coded `permission_denied`, saying `message`.
-fn denied(message: String) -> ConnectorError {
-    ConnectorError::config(message).with_code(PERMISSION_DENIED)
+/// An `Auth` error coded `permission_denied`, saying `message`, and how to mend it, `hint`: what
+/// the role may not do is its credentials', as the SDK defines the code.
+fn denied(message: String, hint: &str) -> ConnectorError {
+    ConnectorError::auth(message)
+        .with_code(PERMISSION_DENIED)
+        .with_hint(hint)
 }
 
 /// The refusal of `named`, a table or a view, or a column it reads, that vanished while the source
@@ -586,8 +583,10 @@ fn vanished(named: &str) -> ConnectorError {
 /// error: the source must be connected again, as a new run of its pipeline does.
 pub(super) fn changed(named: &str, why: &str) -> ConnectorError {
     ConnectorError::config(format!(
-        "the table {named} changed since the source connected: {why}; connect the source again, \
-         as a new run of its pipeline does, to read it as it stands"
+        "the table {named} changed since the source connected: {why}"
     ))
     .with_code(STREAM_CHANGED)
+    .with_hint(
+        "connect the source again, as a new run of its pipeline does, to read it as it stands",
+    )
 }

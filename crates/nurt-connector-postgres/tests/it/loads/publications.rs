@@ -31,13 +31,16 @@ const PUBLICATION_NEEDS_IDENTITY: &str = "publication_needs_identity";
 /// it.
 const IDENTITY_PENDING: &str = "identity_pending";
 
-/// `outcome`, of a run refused for a publication, whose message names each of `named`.
+/// `outcome`, of a run refused for a publication, which names each of `named`, as
+/// [`for_publication`] says.
 fn refused(outcome: &Outcome, named: &[&str]) {
     assert_eq!(outcome.status(), RunStatus::Failed);
     for_publication(outcome.error.as_ref().expect("the run is refused"), named);
 }
 
-/// `error`, a refusal for a publication, whose message names each of `named`.
+/// `error`, a refusal for a publication, which names each of `named`: a statement that gives a
+/// table its identity in its connector's hint, which says how to mend it, and any other name in
+/// its message.
 fn for_publication(error: &Error, named: &[&str]) {
     assert_eq!(
         (error.kind(), error.connector_code()),
@@ -45,8 +48,15 @@ fn for_publication(error: &Error, named: &[&str]) {
         "{error}"
     );
     let message = chained(error);
+    let hint = error.connector_hint().unwrap_or_default();
+    assert!(hint.contains("REPLICA IDENTITY FULL"), "{message}: {hint}");
     for name in named {
-        assert!(message.contains(name), "{name}: {message}");
+        let said = if name.starts_with("ALTER TABLE") {
+            hint
+        } else {
+            &message
+        };
+        assert!(said.contains(name), "{name}: {message}; its hint: {hint}");
     }
 }
 
@@ -318,13 +328,18 @@ async fn a_table_left_without_an_identity_under_a_publication_is_refused_until_i
         (ConnectorErrorKind::Transient, Some(IDENTITY_PENDING)),
         "{refused}"
     );
-    // Refused by the open itself, before its discard would meet Postgres's refusal, with the
+    // Refused by the open itself, before its discard would meet Postgres's refusal, its hint the
     // statement that gives it one now, which waits for the lock where an open does not.
-    let remedy = "ALTER TABLE \"public\".\"_nurt_staging__events\" REPLICA IDENTITY FULL";
     let later = "a later open gives them one";
-    for named in ["\"every\"", "_nurt_staging__events", later, remedy] {
+    for named in ["\"every\"", "_nurt_staging__events", later] {
         assert!(refused.to_string().contains(named), "{named}: {refused}");
     }
+    let remedy = "ALTER TABLE \"public\".\"_nurt_staging__events\" REPLICA IDENTITY FULL";
+    let hint = refused.hint().unwrap_or_default();
+    assert!(
+        hint.starts_with(&format!("to give one now, run {remedy}")),
+        "{hint}"
+    );
     // What an open gives itself is no refusal of `check`'s.
     within(destination.check())
         .await

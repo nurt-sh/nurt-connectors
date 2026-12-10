@@ -842,7 +842,7 @@ fn a_refused_value_gives_the_read_s_refusal_and_another_failure_its_own() {
     for (kind, code) in [
         (ConnectorErrorKind::Transient, Some("connection_lost")),
         (ConnectorErrorKind::Transient, Some("lock_timeout")),
-        (ConnectorErrorKind::Config, Some("permission_denied")),
+        (ConnectorErrorKind::Auth, Some("permission_denied")),
         (ConnectorErrorKind::Internal, None),
     ] {
         let mut failure = ConnectorError::new(kind, "a failure");

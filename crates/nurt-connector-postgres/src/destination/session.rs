@@ -18,16 +18,18 @@ mod written;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{SqlDialect as _, SqlPlanner, SqlValue, Statement};
-use nurt_connector::{Epoch, GenerationId, MergeKey, PipelineId, SCHEMA_CONFLICT, StateRecord};
+use nurt_connector::{
+    Epoch, GenerationId, MergeKey, PERMISSION_DENIED, PipelineId, SCHEMA_CONFLICT, SCHEMA_MISSING,
+    StateRecord,
+};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, IsolationLevel};
 
 use super::database::{Tx, answered, columns, integer, query, run_all, run_kept, text};
 use super::dialect::Postgres;
-use crate::connect::{PERMISSION_DENIED, Pool, SCHEMA_MISSING, Statements, failed};
+use crate::connect::{Pool, Statements, failed};
 use commit::{committed, fence};
 use owners::{catalog, changed, created, discard, distinct};
 #[cfg(test)]
@@ -219,8 +221,9 @@ pub(super) async fn prepared(
     Ok(exposed)
 }
 
-/// Refuses `schema` where it is missing, or where the role lacks `USAGE` or `CREATE` on it, as a
-/// `Config` error that names the schema and the grant, the schema quoted as `dialect` quotes it.
+/// Refuses `schema` where it is missing, as a `Config` error, or where the role lacks `USAGE` or
+/// `CREATE` on it, as an `Auth` error: each names the schema, and the latter's hint the grant, the
+/// schema quoted as `dialect` quotes it.
 async fn granted(tx: &Tx<'_>, dialect: &Postgres, schema: &str) -> Result<()> {
     let privilege = |privilege: &str| {
         format!(
@@ -238,7 +241,7 @@ async fn granted(tx: &Tx<'_>, dialect: &Postgres, schema: &str) -> Result<()> {
         params: vec![SqlValue::Text(schema.to_owned())],
     };
     let rows = query(tx, &asked).await?;
-    let named = nurt_connector::text::quoted(schema, QUOTED_BYTES);
+    let named = in_quotes(schema);
     let Some(row) = rows.first() else {
         return Err(
             ConnectorError::config(format!("the schema {named} does not exist"))
@@ -252,12 +255,14 @@ async fn granted(tx: &Tx<'_>, dialect: &Postgres, schema: &str) -> Result<()> {
     };
     for (grant, held) in [("USAGE", usage), ("CREATE", create)] {
         if integer(held)? == 0 {
-            return Err(ConnectorError::config(format!(
-                "the role the connection logs in as lacks {grant} on the schema {named}: \
-                 GRANT {grant} ON SCHEMA {} TO it",
-                dialect.quote(schema)
+            return Err(ConnectorError::auth(format!(
+                "the role the connection logs in as lacks {grant} on the schema {named}"
             ))
-            .with_code(PERMISSION_DENIED));
+            .with_code(PERMISSION_DENIED)
+            .with_hint(format!(
+                "GRANT {grant} ON SCHEMA {} TO the role",
+                dialect.quote(schema)
+            )));
         }
     }
     Ok(())

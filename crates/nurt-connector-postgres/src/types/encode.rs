@@ -18,11 +18,9 @@ use nurt_connector::arrow_array::cast::AsArray as _;
 use nurt_connector::arrow_array::{ArrayRef, RecordBatch};
 use nurt_connector::arrow_buffer::NullBuffer;
 use nurt_connector::arrow_schema::Field;
-use nurt_connector::limits::QUOTED_BYTES;
-use nurt_connector::text;
 use nurt_connector::{
     ConnectorError, LimitExceeded, Result, TEXT_UNSTORABLE, TYPE_UNSTORABLE, VALUE_OUT_OF_RANGE,
-    VALUE_UNREPRESENTABLE,
+    VALUE_UNREPRESENTABLE, in_quotes,
 };
 
 use super::{Native, ROW_BYTES};
@@ -68,11 +66,7 @@ fn within(batch: &RecordBatch, columns: &[Native], limit: usize) -> Result<()> {
             };
             *size += column.values.bytes(index);
             if *size > limit {
-                let exceeded = LimitExceeded {
-                    name: ROW_BYTES,
-                    limit: u64::try_from(limit).unwrap_or(u64::MAX),
-                    actual: u64::try_from(*size).unwrap_or(u64::MAX),
-                };
+                let exceeded = LimitExceeded::new(ROW_BYTES, limit, *size);
                 return Err(ConnectorError::exceeds(exceeded).context(subject(column.name, row)));
             }
             column
@@ -181,7 +175,7 @@ fn subject(column: &str, row: usize) -> String {
 
 /// `column`, as a refusal names it.
 fn named(column: &str) -> String {
-    format!("column {}", text::quoted(column, QUOTED_BYTES))
+    format!("column {}", in_quotes(column))
 }
 
 /// A batch's column, as it is written.

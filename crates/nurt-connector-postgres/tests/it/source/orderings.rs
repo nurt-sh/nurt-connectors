@@ -110,7 +110,7 @@ async fn refused(source: &dyn Source, request: ReadRequest, what: &str) -> Conne
 }
 
 /// Holds `error` to the refusal of a carried state written under another ordering of `columns`
-/// of `public`.`table`, each named, as they now stand, `now`.
+/// of `public`.`table`, each named, as they now stand, `now`, its hint to reset the stream.
 fn written_under_another_ordering(
     error: &ConnectorError,
     table: &str,
@@ -127,9 +127,12 @@ fn written_under_another_ordering(
             "{column} in {message}"
         );
     }
-    for said in [now, "reset the stream"] {
-        assert!(message.contains(said), "{said} in {message}");
-    }
+    assert!(message.contains(now), "{now} in {message}");
+    assert_eq!(
+        error.hint(),
+        Some("reset the stream, so a new full read plans it again"),
+        "{message}"
+    );
 }
 
 /// A `text` cursor column whose collation changed since the source connected, as from a

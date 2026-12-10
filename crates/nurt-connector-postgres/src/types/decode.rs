@@ -21,9 +21,9 @@ use std::sync::Arc;
 use bytes::{Buf as _, Bytes, BytesMut};
 use nurt_connector::arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use nurt_connector::arrow_schema::{Field, Schema, SchemaRef};
-use nurt_connector::limits::QUOTED_BYTES;
-use nurt_connector::text;
-use nurt_connector::{ConnectorError, LimitExceeded, Result, VALUE_UNREPRESENTABLE};
+use nurt_connector::{
+    ConnectorError, ContextExt as _, LimitExceeded, Result, VALUE_UNREPRESENTABLE, in_quotes,
+};
 
 use super::read::Special;
 use super::{COPY_HEADER, COPY_TRAILER, Native, ROW_BYTES};
@@ -268,7 +268,7 @@ impl Decoder {
                 return Ok(None);
             };
             let length = i32::from_be_bytes(length.try_into().expect("four bytes"));
-            let size = field(length).map_err(|error| error.context(column(&self.schema, index)))?;
+            let size = field(length).at_with(|| column(&self.schema, index))?;
             if let Some(size) = size
                 && !builder.takes(size)
             {
@@ -298,11 +298,7 @@ impl Decoder {
     /// field `index`'s the most, take `weight` bytes as far as the field whose length starts at
     /// `at`, more than a row may: past the limit, named by that field and the row's key.
     fn too_long(&self, index: usize, weight: usize, at: usize) -> ConnectorError {
-        let exceeded = LimitExceeded {
-            name: ROW_BYTES,
-            limit: u64::try_from(self.limits.row_bytes).unwrap_or(u64::MAX),
-            actual: u64::try_from(weight).unwrap_or(u64::MAX),
-        };
+        let exceeded = LimitExceeded::new(ROW_BYTES, self.limits.row_bytes, weight);
         ConnectorError::exceeds(exceeded).context(place(
             &self.schema,
             &self.key,
@@ -322,12 +318,12 @@ impl Decoder {
             {
                 let field = self.schema.field(index);
                 return Err(ConnectorError::data(format!(
-                    "{} {what}, which `{}` does not hold: list the column in its table's \
-                     `as_text` to read it as its text",
+                    "{} {what}, which `{}` does not hold",
                     place(&self.schema, &self.key, index, &self.pending[..length]),
                     logical(field),
                 ))
-                .with_code(VALUE_UNREPRESENTABLE));
+                .with_code(VALUE_UNREPRESENTABLE)
+                .with_hint("list the column in its table's `as_text` to read it as its text"));
             }
             builder.append(raw).map_err(|error| {
                 ConnectorError::internal(error.to_string()).context(column(&self.schema, index))
@@ -373,7 +369,7 @@ fn place(schema: &Schema, key: &[usize], index: usize, tuple: &[u8]) -> String {
     let mut shown = Vec::with_capacity(key.len());
     for field in key {
         shown.push(match fields.get(*field) {
-            Some(Some(raw)) => text::quoted(String::from_utf8_lossy(raw), QUOTED_BYTES),
+            Some(Some(raw)) => in_quotes(String::from_utf8_lossy(raw)),
             Some(None) => "null".to_owned(),
             None => "?".to_owned(),
         });
@@ -383,10 +379,7 @@ fn place(schema: &Schema, key: &[usize], index: usize, tuple: &[u8]) -> String {
 
 /// Column `index` of `schema`, as an error names it: its name quoted as the SDK quotes a name.
 fn column(schema: &Schema, index: usize) -> String {
-    format!(
-        "column {}",
-        text::quoted(schema.field(index).name(), QUOTED_BYTES)
-    )
+    format!("column {}", in_quotes(schema.field(index).name()))
 }
 
 /// The logical type `field` lands as, as the engine names it, or its Arrow type where it has none.

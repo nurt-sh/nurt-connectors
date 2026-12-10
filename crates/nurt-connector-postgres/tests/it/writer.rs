@@ -692,12 +692,16 @@ async fn a_merged_table_a_publication_takes_without_an_identity_has_no_writer() 
         (ConnectorErrorKind::Transient, Some("identity_pending")),
         "{pending}"
     );
-    // With the statement that gives it one now, which waits for the lock where an open does not.
+    // Its hint the statement that gives it one now, which waits for the lock where an open does
+    // not.
     let remedy = "ALTER TABLE \"public\".\"keyed\" REPLICA IDENTITY FULL";
-    for named in ["\"named\"", remedy] {
-        assert!(pending.to_string().contains(named), "{named}: {pending}");
-    }
-    // One a user took is refused for good, with the statement that gives it one.
+    assert!(pending.to_string().contains("\"named\""), "{pending}");
+    let hint = pending.hint().unwrap_or_default();
+    assert!(
+        hint.starts_with(&format!("to give one now, run {remedy}")),
+        "{hint}"
+    );
+    // One a user took is refused for good, its hint the statement that gives it one.
     admin
         .batch_execute("ALTER TABLE keyed REPLICA IDENTITY NOTHING")
         .await
@@ -713,8 +717,8 @@ async fn a_merged_table_a_publication_takes_without_an_identity_has_no_writer() 
         ),
         "{taken}"
     );
-    let statement = "ALTER TABLE \"public\".\"keyed\" REPLICA IDENTITY FULL";
-    assert!(taken.to_string().contains(statement), "{taken}");
+    let hint = format!("give it one, as {remedy} does, or leave it out of the publication");
+    assert_eq!(taken.hint(), Some(hint.as_str()), "{taken}");
 }
 
 #[tokio::test]

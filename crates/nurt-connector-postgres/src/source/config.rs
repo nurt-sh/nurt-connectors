@@ -7,19 +7,13 @@ mod tests;
 use std::collections::BTreeMap;
 use std::num::{NonZeroU16, NonZeroU32};
 
+use nurt_connector::limits::BATCH_ROWS;
 use nurt_connector::{ConnectorError, LimitExceeded, Result};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::ConnectionConfig;
 use crate::config::{SCHEMA_RESERVED, system};
-
-/// The most rows a batch may hold: the engine's limit, `nurt_wire::limits::BATCH_ROWS`.
-///
-/// It is a copy, which a test holds to the engine's: `nurt_connector` offers it only as the
-/// default of [`Limits`](nurt_connector::Limits), which no constant, such as the configuration's
-/// schema needs, can read, at the engine's commit this workspace builds against.
-pub(crate) const MAX_BATCH_ROWS: u32 = 1_048_576;
 
 /// The code of a configuration whose `schemas` lists no schema.
 pub(crate) const SCHEMAS_EMPTY: &str = "schemas_empty";
@@ -43,9 +37,9 @@ pub struct PostgresSourceConfig {
     /// The most connections reading at once.
     #[serde(default = "four")]
     pub readers: NonZeroU16,
-    /// The most rows a batch holds, at most 1,048,576.
+    /// The most rows a batch holds, at most 1,048,576, the engine's limit.
     #[serde(default = "batch_rows")]
-    #[schemars(range(max = 1_048_576))]
+    #[schemars(range(max = BATCH_ROWS))]
     pub batch_rows: NonZeroU32,
 }
 
@@ -80,20 +74,20 @@ impl PostgresSourceConfig {
     /// a name no Postgres name is, as a `Config` error that quotes no value of the connection.
     pub(crate) fn checked(&self) -> Result<()> {
         self.connection.resolved()?;
-        if self.batch_rows.get() > MAX_BATCH_ROWS {
-            return Err(ConnectorError::config_exceeds(LimitExceeded {
-                name: "batch_rows",
-                limit: u64::from(MAX_BATCH_ROWS),
-                actual: u64::from(self.batch_rows.get()),
-            }));
+        let batch_rows = self.batch_rows.get();
+        if u64::from(batch_rows) > BATCH_ROWS {
+            let exceeded = LimitExceeded::new("batch_rows", BATCH_ROWS, batch_rows);
+            return Err(ConnectorError::config_exceeds(exceeded));
         }
         if let Some(schemas) = &self.schemas {
             if schemas.is_empty() {
                 return Err(ConnectorError::config(
-                    "schemas lists no schema, so the source would read nothing: list one, or \
-                     leave schemas out to read every schema but the system's",
+                    "schemas lists no schema, so the source would read nothing",
                 )
-                .with_code(SCHEMAS_EMPTY));
+                .with_code(SCHEMAS_EMPTY)
+                .with_hint(
+                    "list one, or leave schemas out to read every schema but the system's",
+                ));
             }
             for schema in schemas {
                 named("schemas", schema)?;

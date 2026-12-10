@@ -1158,11 +1158,7 @@ fn a_row_too_long_is_refused_naming_its_largest_value() {
 fn past(error: &ConnectorError, subject: &str, limit: u64, actual: u64) {
     assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
     assert_eq!(error.code(), Some(LIMIT_EXCEEDED), "{error}");
-    let exceeded = LimitExceeded {
-        name: ROW_BYTES,
-        limit,
-        actual,
-    };
+    let exceeded = LimitExceeded::new(ROW_BYTES, limit, actual);
     assert_eq!(error.limit(), Some(exceeded), "{error}");
     assert!(error.to_string().starts_with(subject), "{error}");
 }
@@ -1227,14 +1223,19 @@ fn read_row(
 }
 
 /// Asserts that `error` refuses a value as one its column's type in Arrow does not hold, naming
-/// the column, `v`, the row's key, `7`, what the value is, `what`, and the way out.
+/// the column, `v`, the row's key, `7`, and what the value is, `what`, its hint the way out.
 fn unrepresentable(error: &ConnectorError, what: &str) {
     assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
     assert_eq!(error.code(), Some(VALUE_UNREPRESENTABLE), "{error}");
     let message = error.to_string();
-    for named in ["column \"v\"", "keyed (\"7\")", what, "`as_text`"] {
+    for named in ["column \"v\"", "keyed (\"7\")", what] {
         assert!(message.contains(named), "{message}");
     }
+    assert_eq!(
+        error.hint(),
+        Some("list the column in its table's `as_text` to read it as its text"),
+        "{message}"
+    );
 }
 
 /// What an error says an infinite date or timestamp holds.

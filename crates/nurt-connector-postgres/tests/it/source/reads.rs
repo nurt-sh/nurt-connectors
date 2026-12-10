@@ -4,38 +4,28 @@
 
 use std::num::NonZeroUsize;
 use std::pin::pin;
-use std::sync::Arc;
 use std::time::Duration;
 
 use connectors_testkit::Postgres;
 use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::arrow_array::cast::AsArray;
 use nurt_connector::arrow_array::types::Int32Type;
+use nurt_connector::limits::{MIN_BATCH_ROWS, MIN_FRAME_BYTES};
 use nurt_connector::{
-    Admission, BoxFuture, ConnectorError, ConnectorErrorKind, Exclusion, LIMIT_EXCEEDED,
-    LimitExceeded, Limits, PartitionFeed, PartitionSink, Permit, SourceEvent, StreamState,
-    VALUE_UNREPRESENTABLE, admitted_partition_channel, partition_channel,
+    ConnectorError, ConnectorErrorKind, Exclusion, LIMIT_EXCEEDED, LimitExceeded, Limits,
+    PartitionFeed, PartitionSink, StreamState, VALUE_UNREPRESENTABLE, partition_channel,
 };
 use serde_json::json;
 use tokio::time;
 
 use super::{Sent, connected, drained, given, named_once, names, read, stream, whole};
 
-/// Admits every event at once, within `limits`: a peer's, lowered.
-pub(super) struct Lowered(pub(super) Limits);
-
-impl Admission for Lowered {
-    fn admit(&self, _: &SourceEvent) -> BoxFuture<'_, nurt_connector::Result<Option<Permit>>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn charge(&self, _: u64) -> nurt_connector::Result<Permit> {
-        Ok(Box::new(()))
-    }
-
-    fn limits(&self) -> Limits {
-        self.0
-    }
+/// A channel of sixteen events whose taker takes what `limits` bound: a peer's, lowered, as a
+/// host that agreed lower ones would.
+pub(super) fn lowered(limits: Limits) -> (PartitionSink, PartitionFeed) {
+    let events = NonZeroUsize::new(16).expect("sixteen is not zero");
+    let (sink, feed) = partition_channel(events);
+    (sink.within(limits), feed)
 }
 
 /// Each value of the `integer` column `name` of `batches`, in order; a null as none.
@@ -154,12 +144,10 @@ async fn a_peer_s_fewer_rows_a_batch_bound_each_batch() {
     )
     .await;
     let source = connected(&database, json!({})).await;
-    let lowered = Limits {
-        batch_rows: 1024,
+    let (sink, feed) = lowered(Limits {
+        batch_rows: MIN_BATCH_ROWS,
         ..Limits::default()
-    };
-    let events = NonZeroUsize::new(16).expect("sixteen is not zero");
-    let (sink, feed) = admitted_partition_channel(events, Arc::new(Lowered(lowered)));
+    });
     let sent = Sent::of(
         drained(
             &*source,
@@ -190,12 +178,10 @@ fn data_bytes(batch: &RecordBatch) -> usize {
 
 /// A channel whose taker takes frames of `frame` bytes.
 fn framed(frame: u64) -> (PartitionSink, PartitionFeed) {
-    let lowered = Limits {
+    lowered(Limits {
         frame_bytes: frame,
         ..Limits::default()
-    };
-    let events = NonZeroUsize::new(16).expect("sixteen is not zero");
-    admitted_partition_channel(events, Arc::new(Lowered(lowered)))
+    })
 }
 
 /// A frame smaller than a table's rows take bounds each batch: the read ends a batch at half a
@@ -218,7 +204,7 @@ async fn a_small_frame_reads_in_batches_the_sdk_takes_whole() {
     )
     .await;
     let source = connected(&database, json!({})).await;
-    let frame = 4 << 20;
+    let frame = MIN_FRAME_BYTES;
     let (sink, feed) = framed(frame);
     let batches = drained(
         &*source,
@@ -275,7 +261,7 @@ async fn a_row_as_large_as_a_row_may_be_goes_and_a_larger_one_is_refused() {
         return;
     };
     let database = postgres.database().await;
-    let frame = 4 << 20;
+    let frame = MIN_FRAME_BYTES;
     given(
         &database,
         &format!(

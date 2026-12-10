@@ -4,8 +4,7 @@
 #[cfg(test)]
 mod tests;
 
-use nurt_connector::limits::QUOTED_BYTES;
-use nurt_connector::{ConnectorError, Result, text};
+use nurt_connector::{ConnectorError, Result, in_quotes};
 use serde::{Deserialize, Serialize};
 
 use super::catalog::{self, Table};
@@ -103,20 +102,21 @@ pub(crate) fn unread(table: &Table) -> ConnectorError {
 }
 
 /// The refusal of `table`, read by its cursor column, where that column holds a null, as `Data`
-/// coded `cursor_null`, naming the table and the column and the ways out: a read past a cursor
-/// value never reads a null, so its row would be passed over for good.
+/// coded `cursor_null`, naming the table and the column, the ways out its hint: a read past a
+/// cursor value never reads a null, so its row would be passed over for good.
 pub(crate) fn null(table: &Table) -> ConnectorError {
     let column = table
         .cursor
         .as_ref()
-        .map(|cursor| text::quoted(&table.columns[cursor.column].0.name, QUOTED_BYTES))
+        .map(|cursor| in_quotes(&table.columns[cursor.column].0.name))
         .unwrap_or_default();
     ConnectorError::data(format!(
         "the cursor column {column} of {} holds a null, which a read past a cursor value never \
-         reads: make the column NOT NULL, fill its nulls, or name another cursor column",
+         reads",
         catalog::named(&table.schema, &table.name)
     ))
     .with_code(CURSOR_NULL)
+    .with_hint("make the column NOT NULL, fill its nulls, or name another cursor column")
 }
 
 /// The `Data` error, coded `cursor_invalid`, that says of `table` what `says`.

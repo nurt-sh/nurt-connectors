@@ -218,13 +218,16 @@ async fn check_names_a_missing_grant() {
         .check()
         .await
         .expect_err("a role without CREATE fails");
-    assert_eq!(error.kind(), ConnectorErrorKind::Config);
+    assert_eq!(error.kind(), ConnectorErrorKind::Auth);
     assert_eq!(error.code(), Some("permission_denied"));
     let message = error.to_string();
-    assert!(message.contains("public"), "{message}");
     assert!(
-        message.contains("GRANT CREATE ON SCHEMA \"public\""),
+        message.contains("CREATE on the schema \"public\""),
         "{message}"
+    );
+    assert_eq!(
+        error.hint(),
+        Some("GRANT CREATE ON SCHEMA \"public\" TO the role")
     );
     assert!(!message.contains(&stripped.user), "{message}");
     assert_eq!(kept(&stripped).await, 0);
@@ -256,12 +259,16 @@ async fn check_names_a_missing_usage() {
         .check()
         .await
         .expect_err("a role without USAGE fails");
-    assert_eq!(error.kind(), ConnectorErrorKind::Config);
+    assert_eq!(error.kind(), ConnectorErrorKind::Auth);
     assert_eq!(error.code(), Some("permission_denied"));
     let message = error.to_string();
     assert!(
-        message.contains("GRANT USAGE ON SCHEMA \"locked\""),
+        message.contains("USAGE on the schema \"locked\""),
         "{message}"
+    );
+    assert_eq!(
+        error.hint(),
+        Some("GRANT USAGE ON SCHEMA \"locked\" TO the role")
     );
 }
 
@@ -318,18 +325,28 @@ async fn check_and_open_need_to_read_and_write_a_catalog_another_role_made() {
             .await;
     }
     let checked = destination.check().await.expect_err("refused");
-    assert_eq!(checked.kind(), ConnectorErrorKind::Config, "{checked}");
+    assert_eq!(checked.kind(), ConnectorErrorKind::Auth, "{checked}");
     assert_eq!(checked.code(), Some("permission_denied"), "{checked}");
     let message = checked.to_string();
     assert!(
-        message.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE \"public\"."),
+        message.contains("on the destination's table \"_nurt_"),
         "{message}"
+    );
+    let hint = checked.hint().unwrap_or_default();
+    assert!(
+        hint.starts_with("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE \"public\".")
+            && hint.ends_with(" TO the role"),
+        "{hint}"
     );
     assert!(!message.contains(&database.user), "{message}");
     let Err(opening) = open(&*destination, "second").await else {
         panic!("the open is refused as the check is");
     };
-    assert_eq!(opening.code(), checked.code(), "{opening}");
+    assert_eq!(
+        (opening.kind(), opening.code()),
+        (checked.kind(), checked.code()),
+        "{opening}"
+    );
     // Granted what a run does to the catalog, the role checks and opens on it.
     let tables = CATALOG.join(", ");
     let user = &database.user;
@@ -484,7 +501,10 @@ async fn check_and_open_refuse_a_published_table_a_user_took_the_identity_of() {
             assert_eq!(checked.code(), reopened.code(), "{name}");
             let message = checked.to_string();
             assert!(message.contains("\"p\""), "{name}: {message}");
-            assert!(message.contains(remedy), "{name}: {message}");
+            // The statement that gives the table its identity is the refusal's hint.
+            let hint = checked.hint().unwrap_or_default();
+            assert!(hint.contains(remedy), "{name}: {message}; its hint: {hint}");
+            assert_eq!(checked.hint(), reopened.hint(), "{name}");
         }
     }
 }
@@ -538,7 +558,11 @@ async fn the_guides_grants_are_what_check_needs() {
         .check()
         .await
         .expect_err("a role without the guide's last grant fails");
-    assert_eq!(error.code(), Some("permission_denied"), "{error}");
+    assert_eq!(
+        (error.kind(), error.code()),
+        (ConnectorErrorKind::Auth, Some("permission_denied")),
+        "{error}"
+    );
     database.execute(last).await;
     let destination = connect(configured).await.expect("a destination");
     destination

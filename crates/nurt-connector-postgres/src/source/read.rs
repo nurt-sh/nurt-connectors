@@ -25,8 +25,9 @@ use futures_util::{Stream, StreamExt as _};
 use nurt_connector::arrow_array::cast::AsArray as _;
 use nurt_connector::arrow_array::types::Int64Type;
 use nurt_connector::arrow_array::{Array as _, RecordBatch};
-use nurt_connector::limits::QUOTED_BYTES;
-use nurt_connector::{ConnectorError, Emitter, LimitExceeded, Limits, Result, text};
+use nurt_connector::{
+    ConnectorError, ContextExt as _, Emitter, LimitExceeded, Limits, Result, in_quotes,
+};
 use serde::Serialize;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{CopyOutStream, Transaction};
@@ -97,9 +98,7 @@ pub(crate) async fn read(
     from.starts(table, part)?;
     query::key_kept(table, out.excluded())?;
     let subject = format!("table {}", catalog::named(&table.schema, &table.name));
-    let mut pooled = stoppable(out, source.readers.get())
-        .await
-        .map_err(|error| error.context(&subject))?;
+    let mut pooled = stoppable(out, source.readers.get()).await.at(&subject)?;
     let ticket = pooled.ticket();
     let snapshot::Taken { tx, base, nullable } =
         stoppable(out, snapshot::taken(&mut pooled, table, &subject)).await?;
@@ -133,7 +132,7 @@ pub(crate) async fn read(
     };
     let mut decoder = Decoder::new(query.columns, limits, query.key).hiding(query.hidden);
     let read_any = pushing.copied(out, chunks, &mut decoder).await?;
-    let last = decoder.finish().map_err(|error| error.context(&subject))?;
+    let last = decoder.finish().at(&subject)?;
     if nothing(read_any, last.as_ref()) {
         stoppable(out, resolved(&tx, table, &subject)).await?;
     }
@@ -327,7 +326,7 @@ impl<'a> Pushing<'a> {
             cursor: table
                 .cursor
                 .as_ref()
-                .map(|cursor| text::quoted(&table.columns[cursor.column].0.name, QUOTED_BYTES)),
+                .map(|cursor| in_quotes(&table.columns[cursor.column].0.name)),
             named: catalog::named(&table.schema, &table.name),
             subject,
         }
@@ -373,7 +372,7 @@ impl<'a> Pushing<'a> {
             Some(boundaries) => boundaries.take(batch),
             None => return self.push(out, batch).await,
         };
-        let taken = taken.map_err(|error| error.context(self.subject))?;
+        let taken = taken.at(self.subject)?;
         self.pushed(out, taken, false).await
     }
 
@@ -405,9 +404,7 @@ impl<'a> Pushing<'a> {
             self.push(out, batch).await?;
         }
         if let Some(position) = reached {
-            out.checkpoint(&position)
-                .await
-                .map_err(|error| error.context(self.subject))?;
+            out.checkpoint(&position).await.at(self.subject)?;
         }
         Ok(())
     }
@@ -420,11 +417,7 @@ impl<'a> Pushing<'a> {
         if fits(position, limit) {
             return Ok(());
         }
-        let exceeded = LimitExceeded {
-            name: "cursor bytes",
-            limit,
-            actual: encoded(position),
-        };
+        let exceeded = LimitExceeded::new("cursor bytes", limit, encoded(position));
         let column = self.cursor.as_deref().unwrap_or_default();
         Err(ConnectorError::exceeds(exceeded)
             .context(format_args!("the cursor column {column}"))
@@ -439,13 +432,13 @@ impl<'a> Pushing<'a> {
             Some(boundaries) => boundaries.end(),
             None => return Ok(()),
         };
-        let taken = taken.map_err(|error| error.context(self.subject))?;
+        let taken = taken.at(self.subject)?;
         self.pushed(out, taken, true).await
     }
 
     /// What a push of a chunk to the decoder came to, its error named.
     fn decoded(&self, answered: Result<Option<RecordBatch>>) -> Result<Option<RecordBatch>> {
-        answered.map_err(|error| error.context(self.subject))
+        answered.at(self.subject)
     }
 
     /// Pushes `batch` to `out` with only its visible columns, its error named, after a checkpoint
@@ -466,21 +459,19 @@ impl<'a> Pushing<'a> {
             }
         }
         let reached = match &self.key {
-            Some(key) => Some(last_key(&batch, key).map_err(|error| error.context(self.subject))?),
+            Some(key) => Some(last_key(&batch, key).at(self.subject)?),
             None => None,
         };
         if let Some(position) = self.reached.take()
             && fits(&position, out.limits().cursor_bytes)
         {
-            out.checkpoint(&position)
-                .await
-                .map_err(|error| error.context(self.subject))?;
+            out.checkpoint(&position).await.at(self.subject)?;
         }
         let pushed = match shown(batch, &self.visible) {
             Ok(batch) => out.batch(batch).await,
             Err(error) => Err(error),
         };
-        pushed.map_err(|error| error.context(self.subject))?;
+        pushed.at(self.subject)?;
         self.reached = reached;
         Ok(())
     }
@@ -512,15 +503,13 @@ fn last_key(batch: &RecordBatch, key: &[usize]) -> Result<Position> {
 /// whether a cursor fits, as `Emitter::checkpoint` only refuses one that does not: the engine's
 /// gap D42.
 fn fits(position: &Position, limit: u64) -> bool {
-    encoded(position) <= limit
+    u64::try_from(encoded(position)).is_ok_and(|bytes| bytes <= limit)
 }
 
 /// The bytes of the cursor at `position`, as the SDK encodes it, as [`fits`] measures it: past
 /// any limit where it does not encode.
-fn encoded(position: &Position) -> u64 {
-    serde_json::to_vec(position).map_or(u64::MAX, |cursor| {
-        u64::try_from(cursor.len()).unwrap_or(u64::MAX)
-    })
+fn encoded(position: &Position) -> usize {
+    serde_json::to_vec(position).map_or(usize::MAX, |cursor| cursor.len())
 }
 
 /// What a batch of `columns` columns, as a read pushes it, holds, which `peer`, the limits of

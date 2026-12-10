@@ -27,6 +27,12 @@ fn quotes_none(error: &ConnectorError, secrets: &[&str]) {
     }
 }
 
+/// What the refusal of `value` says of how to mend it.
+fn hint(value: Value) -> Option<String> {
+    let error = config(value).resolved().expect_err("a refusal");
+    error.hint().map(str::to_owned)
+}
+
 const PEM: &str = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
 const KEY: &str = "-----BEGIN PRIVATE KEY-----\nAAAAAAAA\n-----END PRIVATE KEY-----\n";
 
@@ -44,7 +50,15 @@ fn a_dsn_with_fields_is_ambiguous() {
             .as_object_mut()
             .unwrap()
             .extend(field.as_object().unwrap().clone());
-        refused(value, CONNECTION_AMBIGUOUS, &["hunter2", "postgres://"]);
+        refused(
+            value.clone(),
+            CONNECTION_AMBIGUOUS,
+            &["hunter2", "postgres://"],
+        );
+        assert_eq!(
+            hint(value).as_deref(),
+            Some("give it as a dsn or as fields, not both")
+        );
     }
 }
 
@@ -61,10 +75,11 @@ fn no_target_is_missing() {
 #[test]
 fn plaintext_needs_its_allowance() {
     let secrets = ["hunter2"];
-    refused(
-        json!({"host": "h", "password": "hunter2", "tls": {"mode": "disable"}}),
-        PLAINTEXT_REFUSED,
-        &secrets,
+    let plain = json!({"host": "h", "password": "hunter2", "tls": {"mode": "disable"}});
+    refused(plain.clone(), PLAINTEXT_REFUSED, &secrets);
+    assert_eq!(
+        hint(plain).as_deref(),
+        Some("set allow_plaintext to accept it")
     );
     let allowed = config(json!({
         "host": "h", "password": "hunter2", "tls": {"mode": "disable"}, "allow_plaintext": true
@@ -253,7 +268,8 @@ fn a_dsn_may_not_weaken_tls() {
         );
     }
     let weaker = json!({"dsn": "postgres://h/d?sslmode=verify-ca"});
-    refused(weaker, CONNECTION_AMBIGUOUS, &[]);
+    refused(weaker.clone(), CONNECTION_AMBIGUOUS, &[]);
+    assert_eq!(hint(weaker).as_deref(), Some("drop the sslmode"));
 }
 
 fn target(host: &str, port: u16, database: &str, user: &str, password: &str) -> Target {
@@ -642,10 +658,11 @@ fn an_empty_text_is_none_in_fields_and_a_dsn() {
 
 #[test]
 fn a_ca_is_never_silently_unused() {
-    refused(
-        json!({"host": "h", "tls": {"mode": "require", "ca": PEM}}),
-        CONNECTION_AMBIGUOUS,
-        &["AAAA"],
+    let unused = json!({"host": "h", "tls": {"mode": "require", "ca": PEM}});
+    refused(unused.clone(), CONNECTION_AMBIGUOUS, &["AAAA"]);
+    assert_eq!(
+        hint(unused).as_deref(),
+        Some("use verify-ca or verify-full")
     );
     // Where it is used, it is accepted.
     for mode in ["verify-ca", "verify-full"] {
@@ -673,6 +690,7 @@ fn verify_ca_needs_a_ca_of_its_own() {
         .resolved()
         .expect_err("verify-ca without a CA");
     assert!(error.to_string().contains("tls.ca"), "{error}");
+    assert_eq!(error.hint(), Some("set tls.ca, or use verify-full"));
     config(json!({"host": "h", "tls": {"mode": "verify-ca", "ca": PEM}}))
         .resolved()
         .expect("verify-ca with a CA of its own");

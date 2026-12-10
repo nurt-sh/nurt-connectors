@@ -14,8 +14,9 @@
 
 use std::{error::Error as _, io};
 
-use nurt_connector::limits::QUOTED_BYTES;
-use nurt_connector::{ConnectorError, ConnectorErrorKind, text};
+use nurt_connector::{
+    ConnectorError, ConnectorErrorKind, PERMISSION_DENIED, SCHEMA_MISSING, in_quotes,
+};
 use tokio_postgres::Error;
 
 /// The code of a connection that was lost, or never made, or ended by the server.
@@ -49,16 +50,12 @@ pub(crate) const STATEMENT_STALE: &str = "statement_stale";
 pub(crate) const LOGIN_FAILED: &str = "login_failed";
 /// The code of a server that asked for a way of logging in the configuration does not allow.
 pub(crate) const LOGIN_METHOD_REFUSED: &str = "login_method_refused";
-/// The code of a statement the role is not allowed.
-pub(crate) const PERMISSION_DENIED: &str = "permission_denied";
 /// The code of a server whose database stores text in an encoding other than UTF-8.
 pub(crate) const SERVER_ENCODING_UNSUPPORTED: &str = "server_encoding_unsupported";
 /// The code of a session whose bare names reach a schema other than the configured one.
 pub(crate) const SEARCH_PATH_OVERRIDDEN: &str = "search_path_overridden";
 /// The code of a database that does not exist.
 pub(crate) const DATABASE_MISSING: &str = "database_missing";
-/// The code of a schema that does not exist.
-pub(crate) const SCHEMA_MISSING: &str = "schema_missing";
 /// The code of a value the server refused, or a constraint it broke.
 pub(crate) const VALUE_REFUSED: &str = "value_refused";
 /// The code of a server that takes no write, as a standby does until it is promoted.
@@ -270,7 +267,7 @@ fn kind_and_code(sqlstate: &str) -> (ConnectorErrorKind, Option<&'static str>) {
         ("25P02", _) => (Transient, Some(TRANSACTION_ABORTED)),
         ("25006", _) => (Transient, Some(SERVER_READ_ONLY)),
         (_, "28") => (Auth, Some(LOGIN_FAILED)),
-        (INSUFFICIENT_PRIVILEGE, _) => (Config, Some(PERMISSION_DENIED)),
+        (INSUFFICIENT_PRIVILEGE, _) => (Auth, Some(PERMISSION_DENIED)),
         ("3D000", _) => (Config, Some(DATABASE_MISSING)),
         ("3F000", _) => (Config, Some(SCHEMA_MISSING)),
         ("2BP01", _) => (Config, Some(TABLE_HAS_DEPENDENTS)),
@@ -302,9 +299,14 @@ fn condition(sqlstate: &str) -> &'static str {
 /// The error for `what` that `failure` came to.
 pub(super) fn classify(what: &str, failure: Failure<'_>) -> ConnectorError {
     use ConnectorErrorKind::{Internal, Transient};
-    let (kind, code, message) = match failure {
-        Failure::Lost(text) => (Transient, Some(CONNECTION_LOST), format!("{what}: {text}")),
-        Failure::Driver(text) => (Internal, None, format!("{what}: {text}")),
+    let (kind, code, message, hint) = match failure {
+        Failure::Lost(text) => (
+            Transient,
+            Some(CONNECTION_LOST),
+            format!("{what}: {text}"),
+            None,
+        ),
+        Failure::Driver(text) => (Internal, None, format!("{what}: {text}"), None),
         Failure::Server {
             sqlstate,
             message,
@@ -320,25 +322,33 @@ pub(super) fn classify(what: &str, failure: Failure<'_>) -> ConnectorError {
                     named_objects(objects)
                 )
             };
-            (kind, code, text)
+            (kind, code, text, None)
         }
         Failure::Refused(sqlstate) => {
             let (kind, code) = kind_and_code(sqlstate);
             let said = format!("{what}: {sqlstate} {}", condition(sqlstate));
-            let text = if sqlstate == INSUFFICIENT_PRIVILEGE {
-                format!(
-                    "{said}: the role the connection logs in as lacks CONNECT on the database: \
-                     GRANT CONNECT ON DATABASE to it"
+            if sqlstate == INSUFFICIENT_PRIVILEGE {
+                let text = format!(
+                    "{said}: the role the connection logs in as lacks CONNECT on the database"
+                );
+                (
+                    kind,
+                    code,
+                    text,
+                    Some("grant the role CONNECT on the database"),
                 )
             } else {
-                said
-            };
-            (kind, code, text)
+                (kind, code, said, None)
+            }
         }
     };
     let error = ConnectorError::new(kind, message);
-    match code {
+    let error = match code {
         Some(code) => error.with_code(code),
+        None => error,
+    };
+    match hint {
+        Some(hint) => error.with_hint(hint),
         None => error,
     }
 }
@@ -354,9 +364,7 @@ fn named_objects(objects: Objects<'_>) -> String {
         ("data type", objects.datatype),
     ]
     .into_iter()
-    .filter_map(|(what, name)| {
-        name.map(|name| format!("{what} {}", text::quoted(name, QUOTED_BYTES)))
-    })
+    .filter_map(|(what, name)| name.map(|name| format!("{what} {}", in_quotes(name))))
     .collect();
     if named.is_empty() {
         String::new()

@@ -3,8 +3,7 @@
 #[cfg(test)]
 mod tests;
 
-use nurt_connector::limits::QUOTED_BYTES;
-use nurt_connector::{ConnectorError, RESERVED_PREFIX, Result, text};
+use nurt_connector::{ConnectorError, RESERVED_PREFIX, Result, in_quotes};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Row, Transaction};
 
@@ -111,7 +110,7 @@ pub(super) fn kind(relkind: &str) -> Result<TableKind> {
         other => {
             return Err(ConnectorError::internal(format!(
                 "the catalog answered a relation of the kind {}, which discovery does not ask for",
-                text::quoted(other, QUOTED_BYTES)
+                in_quotes(other)
             )));
         }
     })
