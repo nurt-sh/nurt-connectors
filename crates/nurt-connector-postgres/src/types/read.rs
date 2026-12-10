@@ -19,8 +19,7 @@ mod tests;
 
 use std::fmt::Write as _;
 
-use nurt_connector::limits::QUOTED_BYTES;
-use nurt_connector::{Field, LogicalType, text};
+use nurt_connector::{Field, LogicalType, in_quotes};
 
 use super::Native;
 use super::decode::Column;
@@ -123,20 +122,16 @@ impl Collation {
             "b" => ("builtin", &self.locale),
             other => (other, &self.locale),
         };
-        let mut named = format!(
-            "{} ({provider} {}",
-            self.name,
-            text::quoted(locale, QUOTED_BYTES)
-        );
+        let mut named = format!("{} ({provider} {}", self.name, in_quotes(locale));
         if provider == "libc" && self.ctype != self.collate {
-            let ctype = text::quoted(&self.ctype, QUOTED_BYTES);
+            let ctype = in_quotes(&self.ctype);
             write!(named, ", LC_CTYPE {ctype}").expect("writing to a string");
         }
         if !self.deterministic {
             named.push_str(", nondeterministic");
         }
         if !self.rules.is_empty() {
-            let rules = text::quoted(&self.rules, QUOTED_BYTES);
+            let rules = in_quotes(&self.rules);
             write!(named, ", rules {rules}").expect("writing to a string");
         }
         named.push(')');

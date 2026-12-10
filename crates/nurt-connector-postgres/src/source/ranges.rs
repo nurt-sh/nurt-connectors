@@ -15,8 +15,7 @@ pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 
-use nurt_connector::limits::QUOTED_BYTES;
-use nurt_connector::{ConnectorError, Partition, PartitionId, Result, StreamState, text};
+use nurt_connector::{ConnectorError, Partition, PartitionId, Result, StreamState, in_quotes};
 use tokio_postgres::Transaction;
 
 use super::PostgresSource;
@@ -295,7 +294,7 @@ fn unplanned(table: &Table, id: &PartitionId) -> ConnectorError {
     let read = match part::cursor(table).ok().flatten() {
         Some(cursor) => format!(
             ": it is read by its cursor column, as the partition {}",
-            text::quoted(&cursor, QUOTED_BYTES)
+            in_quotes(&cursor)
         ),
         None => String::new(),
     };

@@ -14,8 +14,7 @@
 
 use std::{error::Error as _, io};
 
-use nurt_connector::limits::QUOTED_BYTES;
-use nurt_connector::{ConnectorError, ConnectorErrorKind, text};
+use nurt_connector::{ConnectorError, ConnectorErrorKind, in_quotes};
 use tokio_postgres::Error;
 
 /// The code of a connection that was lost, or never made, or ended by the server.
@@ -354,9 +353,7 @@ fn named_objects(objects: Objects<'_>) -> String {
         ("data type", objects.datatype),
     ]
     .into_iter()
-    .filter_map(|(what, name)| {
-        name.map(|name| format!("{what} {}", text::quoted(name, QUOTED_BYTES)))
-    })
+    .filter_map(|(what, name)| name.map(|name| format!("{what} {}", in_quotes(name))))
     .collect();
     if named.is_empty() {
         String::new()

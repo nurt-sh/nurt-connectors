@@ -25,8 +25,7 @@ use futures_util::{Stream, StreamExt as _};
 use nurt_connector::arrow_array::cast::AsArray as _;
 use nurt_connector::arrow_array::types::Int64Type;
 use nurt_connector::arrow_array::{Array as _, RecordBatch};
-use nurt_connector::limits::QUOTED_BYTES;
-use nurt_connector::{ConnectorError, Emitter, LimitExceeded, Limits, Result, text};
+use nurt_connector::{ConnectorError, Emitter, LimitExceeded, Limits, Result, in_quotes};
 use serde::Serialize;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{CopyOutStream, Transaction};
@@ -327,7 +326,7 @@ impl<'a> Pushing<'a> {
             cursor: table
                 .cursor
                 .as_ref()
-                .map(|cursor| text::quoted(&table.columns[cursor.column].0.name, QUOTED_BYTES)),
+                .map(|cursor| in_quotes(&table.columns[cursor.column].0.name)),
             named: catalog::named(&table.schema, &table.name),
             subject,
         }

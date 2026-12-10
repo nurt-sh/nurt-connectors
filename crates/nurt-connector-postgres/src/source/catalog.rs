@@ -18,9 +18,9 @@ pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 
-use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::{
-    COLUMN_MISSING, ConnectorError, ConnectorErrorKind, LimitExceeded, Result, StreamName, text,
+    COLUMN_MISSING, ConnectorError, ConnectorErrorKind, LimitExceeded, Result, StreamName,
+    in_quotes,
 };
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
@@ -248,14 +248,14 @@ async fn usable(tx: &Transaction<'_>, schemas: &[String]) -> Result<()> {
         let Some(usage) = usage else {
             return Err(ConnectorError::config(format!(
                 "the schema {} that schemas lists does not exist",
-                text::quoted(&schema, QUOTED_BYTES)
+                in_quotes(&schema)
             ))
             .with_code(SCHEMA_MISSING));
         };
         if !usage {
             return Err(denied(format!(
                 "the role may not use the schema {}: GRANT USAGE ON SCHEMA {} to it",
-                text::quoted(&schema, QUOTED_BYTES),
+                in_quotes(&schema),
                 connect::quoted(&schema)
             )));
         }
@@ -436,7 +436,7 @@ fn index(attributes: &[Attribute], column: &str, as_what: &str, table: &str) -> 
         .ok_or_else(|| {
             ConnectorError::config(format!(
                 "the column {} that tables names {as_what} {table} is not one of its columns",
-                text::quoted(column, QUOTED_BYTES),
+                in_quotes(column),
             ))
             .with_code(COLUMN_MISSING)
         })
@@ -491,7 +491,7 @@ fn unordered(table: &Table, cursor: usize) -> ConnectorError {
     ConnectorError::config(format!(
         "the cursor {} of {} is of a type Postgres does not order by operators a read can name: \
          name a column of a type with a default btree ordering",
-        text::quoted(&table.columns[cursor].0.name, QUOTED_BYTES),
+        in_quotes(&table.columns[cursor].0.name),
         named(&table.schema, &table.name),
     ))
     .with_code(CURSOR_UNORDERED)
@@ -534,7 +534,7 @@ fn unheld(table: &Table, cursor: usize, order: Order) -> ConnectorError {
     };
     ConnectorError::config(format!(
         "the cursor {} of {} {why}: name a column of another type",
-        text::quoted(&table.columns[cursor].0.name, QUOTED_BYTES),
+        in_quotes(&table.columns[cursor].0.name),
         named(&table.schema, &table.name),
     ))
     .with_code(CURSOR_UNORDERED)
@@ -542,7 +542,7 @@ fn unheld(table: &Table, cursor: usize, order: Order) -> ConnectorError {
 
 /// `schema` and `name` as a message names the table: each quoted as the SDK quotes a name.
 pub(super) fn named(schema: &str, name: &str) -> String {
-    let [schema, name] = [schema, name].map(|name| text::quoted(name, QUOTED_BYTES));
+    let [schema, name] = [schema, name].map(in_quotes);
     format!("{schema}.{name}")
 }
 

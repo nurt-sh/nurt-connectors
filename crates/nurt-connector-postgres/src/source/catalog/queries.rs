@@ -3,8 +3,7 @@
 //! Each names the catalog's relations, functions and types in `pg_catalog`, as the destination's
 //! reads of its own catalog do, so no schema a session's `search_path` reaches stands in for one.
 
-use nurt_connector::limits::QUOTED_BYTES;
-use nurt_connector::{ConnectorError, Result, text};
+use nurt_connector::{ConnectorError, Result, in_quotes};
 use tokio_postgres::Row;
 
 use super::ordered::Node;
@@ -299,7 +298,7 @@ impl Collated {
                 "the column {} of {} is of the collation {name}, whose provider the catalog of \
                  this server, of Postgres {}, does not hold where the source reads it: the source \
                  reads Postgres 15 to 19",
-                text::quoted(&self.column, QUOTED_BYTES),
+                in_quotes(&self.column),
                 super::named(&self.schema, &self.table),
                 self.major
             )));

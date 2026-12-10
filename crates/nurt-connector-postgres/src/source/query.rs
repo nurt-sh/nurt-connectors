@@ -28,8 +28,7 @@ mod parameters;
 #[cfg(test)]
 mod tests;
 
-use nurt_connector::limits::QUOTED_BYTES;
-use nurt_connector::{ConnectorError, Exclusion, Result, text};
+use nurt_connector::{ConnectorError, Exclusion, Result, in_quotes};
 
 use super::catalog::{self, CursorColumn, Table, TableKind};
 use super::cursor::Position;
@@ -125,7 +124,7 @@ pub(crate) fn key_kept(table: &Table, excluded: &Exclusion) -> Result<()> {
         if excluded.contains(column) {
             return Err(ConnectorError::internal(format!(
                 "the engine excludes the column {} of the key of {}, which a stream's key keeps",
-                text::quoted(column, QUOTED_BYTES),
+                in_quotes(column),
                 catalog::named(&table.schema, &table.name),
             )));
         }

@@ -21,9 +21,7 @@ use std::sync::Arc;
 use bytes::{Buf as _, Bytes, BytesMut};
 use nurt_connector::arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use nurt_connector::arrow_schema::{Field, Schema, SchemaRef};
-use nurt_connector::limits::QUOTED_BYTES;
-use nurt_connector::text;
-use nurt_connector::{ConnectorError, LimitExceeded, Result, VALUE_UNREPRESENTABLE};
+use nurt_connector::{ConnectorError, LimitExceeded, Result, VALUE_UNREPRESENTABLE, in_quotes};
 
 use super::read::Special;
 use super::{COPY_HEADER, COPY_TRAILER, Native, ROW_BYTES};
@@ -373,7 +371,7 @@ fn place(schema: &Schema, key: &[usize], index: usize, tuple: &[u8]) -> String {
     let mut shown = Vec::with_capacity(key.len());
     for field in key {
         shown.push(match fields.get(*field) {
-            Some(Some(raw)) => text::quoted(String::from_utf8_lossy(raw), QUOTED_BYTES),
+            Some(Some(raw)) => in_quotes(String::from_utf8_lossy(raw)),
             Some(None) => "null".to_owned(),
             None => "?".to_owned(),
         });
@@ -383,10 +381,7 @@ fn place(schema: &Schema, key: &[usize], index: usize, tuple: &[u8]) -> String {
 
 /// Column `index` of `schema`, as an error names it: its name quoted as the SDK quotes a name.
 fn column(schema: &Schema, index: usize) -> String {
-    format!(
-        "column {}",
-        text::quoted(schema.field(index).name(), QUOTED_BYTES)
-    )
+    format!("column {}", in_quotes(schema.field(index).name()))
 }
 
 /// The logical type `field` lands as, as the engine names it, or its Arrow type where it has none.

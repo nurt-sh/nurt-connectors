@@ -10,8 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use nurt_connector::limits::QUOTED_BYTES;
-use nurt_connector::{ConnectorError, Result, text};
+use nurt_connector::{ConnectorError, Result, in_quotes};
 use tokio_postgres::Transaction;
 
 use super::relations::{self, LeftOut};
@@ -112,7 +111,7 @@ pub(crate) async fn stands(
 fn unchanged(table: &Table, now: &[Attribute]) -> Result<()> {
     let named = catalog::named(&table.schema, &table.name);
     for (index, (held, _)) in table.columns.iter().enumerate() {
-        let column = text::quoted(&held.name, QUOTED_BYTES);
+        let column = in_quotes(&held.name);
         let standing = now
             .iter()
             .find(|attribute| attribute.column.name == held.name);

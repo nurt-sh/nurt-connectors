@@ -10,12 +10,10 @@ use std::sync::Arc;
 use bytes::{BufMut as _, Bytes, BytesMut};
 use futures_util::{Sink, SinkExt as _};
 use nurt_connector::arrow_array::RecordBatch;
-use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{
     self, BulkStage, Column, Owned, SqlDialect as _, SqlPlanner, SqlValue, Statement,
 };
-use nurt_connector::text;
 use nurt_connector::{COLUMN_MISSING, Epoch, PipelineId, SegmentId, TYPE_UNSTORABLE};
 use tokio_postgres::error::{Severity, SqlState};
 
@@ -358,7 +356,7 @@ fn natives(
 
 /// `table`, as the refusal of a batch of it names it: quoted as the SDK quotes a name.
 fn named(table: &TableRef) -> String {
-    format!("table {}", text::quoted(&table.name, QUOTED_BYTES))
+    format!("table {}", in_quotes(&table.name))
 }
 
 /// The type `column` of `table` is declared as, where the destination writes it.

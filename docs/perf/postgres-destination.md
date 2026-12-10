@@ -69,12 +69,12 @@ What the destination does, as far as it bears on time. The
   - a change stream's commit computes each changed key's row, in one statement that reads the
     table by key, its tombstones and the staged rows and joins nothing it computes with anything
     else it computes, and writes it into staging
-    ([the engine's planner](https://github.com/nurt-sh/nurt/blob/76f46c74a08fbeab60bded84aae23cef43c724d9/crates/nurt-connector/src/sqlgen/publish/changes.rs)).
+    ([the engine's planner](https://github.com/nurt-sh/nurt/blob/0545ad142c58b5cc7dc1a37961e824f9d0284ac8/crates/nurt-connector/src/sqlgen/publish/changes.rs)).
     Where its deletes mark rows, a second statement computes the rows a truncate marks. The
     statements after them move rows.
 
   So every row is written twice: the staging design of the engine's
-  [ADR 0006](https://github.com/nurt-sh/nurt/blob/76f46c74a08fbeab60bded84aae23cef43c724d9/docs/adr/0006-sql-and-file-connectors.md).
+  [ADR 0006](https://github.com/nurt-sh/nurt/blob/0545ad142c58b5cc7dc1a37961e824f9d0284ac8/docs/adr/0006-sql-and-file-connectors.md).
   A commit publishes all its tables in one transaction, on one connection and one backend.
 - **A commit's clear.** Once every table is published, the commit clears each staging of what it
   published, in the order of its table's name
@@ -151,7 +151,7 @@ What the destination does, as far as it bears on time. The
   - the check of a batch's values before it is sent adds each value's bytes to its row's and
     compares them with the row's limit before it judges the value, where `8c14879` judged the
     value first: the same steps in another order;
-  - the engine it pins, `76f46c74a`, whose planner plans these differently from `48f716480`'s:
+  - the engine it pins, `0545ad142`, whose planner plans these differently from `48f716480`'s:
     - an open, and a `check`, create none of what stands of the catalog, where `48f716480`'s
       planned its seven statements again at each, the six tables' `CREATE TABLE IF NOT EXISTS`
       and the index's `CREATE INDEX IF NOT EXISTS` on the segments' table, which waited for
@@ -175,7 +175,7 @@ What the destination does, as far as it bears on time. The
   to each row it hands a destination: `_nurt_load_epoch`, `_nurt_loaded_at`, and `_nurt_seq`
   where the table merges. Batches of 10 000 rows for the appends and 50 000 for the merge, each
   batch a segment, as in the engine's
-  [SQLite record](https://github.com/nurt-sh/nurt/blob/76f46c74a08fbeab60bded84aae23cef43c724d9/docs/perf/sqlite.md).
+  [SQLite record](https://github.com/nurt-sh/nurt/blob/0545ad142c58b5cc7dc1a37961e824f9d0284ac8/docs/perf/sqlite.md).
 - **Cases.**
 
   | Case | What a run times | Baseline |
@@ -297,7 +297,7 @@ the upsert, the same in both rounds; no run saw a checkpoint.
 - **Beside SQLite.** The engine's SQLite destination, whose commits empty a staging that holds
   only their rows, takes 1.74 s and 2.92 s for the two appends, and 8.48 s, in one round, for the
   merge at the code of `48f716480`
-  ([its record](https://github.com/nurt-sh/nurt/blob/76f46c74a08fbeab60bded84aae23cef43c724d9/docs/perf/sqlite.md)),
+  ([its record](https://github.com/nurt-sh/nurt/blob/0545ad142c58b5cc7dc1a37961e824f9d0284ac8/docs/perf/sqlite.md)),
   in the engine's process on the performance cores, where this paper's server runs apart on the
   efficient cores, both at energy preference `balance_performance`. That record holds no change
   stream: nothing of SQLite's stands beside `changes/1000`.
@@ -803,7 +803,7 @@ staging; and the commits.
 - **One partition's writes through one writer.** The engine writes a partition's rows for a table
   through one writer: on its own production path, four partitions through four writers, the most
   one partition spread over four could reach, move 0.98 times what one partition moves
-  ([the engine's ADR 0004](https://github.com/nurt-sh/nurt/blob/76f46c74a08fbeab60bded84aae23cef43c724d9/docs/adr/0004-engine-core.md)).
+  ([the engine's ADR 0004](https://github.com/nurt-sh/nurt/blob/0545ad142c58b5cc7dc1a37961e824f9d0284ac8/docs/adr/0004-engine-core.md)).
   Into this destination, four table writers of one table moved 1.47 times the rows of one, which
   passes this paper's rule for asking the engine to spread them.
 - **Several pipelines are not the documented way to load fast.** Four pipelines moved 1.30 times

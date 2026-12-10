@@ -4,8 +4,7 @@
 #[cfg(test)]
 mod tests;
 
-use nurt_connector::limits::QUOTED_BYTES;
-use nurt_connector::{ConnectorError, Result, text};
+use nurt_connector::{ConnectorError, Result, in_quotes};
 use serde::{Deserialize, Serialize};
 
 use super::catalog::{self, Table};
@@ -109,7 +108,7 @@ pub(crate) fn null(table: &Table) -> ConnectorError {
     let column = table
         .cursor
         .as_ref()
-        .map(|cursor| text::quoted(&table.columns[cursor.column].0.name, QUOTED_BYTES))
+        .map(|cursor| in_quotes(&table.columns[cursor.column].0.name))
         .unwrap_or_default();
     ConnectorError::data(format!(
         "the cursor column {column} of {} holds a null, which a read past a cursor value never \

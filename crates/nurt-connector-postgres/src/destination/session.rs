@@ -18,7 +18,6 @@ mod written;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{SqlDialect as _, SqlPlanner, SqlValue, Statement};
 use nurt_connector::{Epoch, GenerationId, MergeKey, PipelineId, SCHEMA_CONFLICT, StateRecord};
@@ -238,7 +237,7 @@ async fn granted(tx: &Tx<'_>, dialect: &Postgres, schema: &str) -> Result<()> {
         params: vec![SqlValue::Text(schema.to_owned())],
     };
     let rows = query(tx, &asked).await?;
-    let named = nurt_connector::text::quoted(schema, QUOTED_BYTES);
+    let named = in_quotes(schema);
     let Some(row) = rows.first() else {
         return Err(
             ConnectorError::config(format!("the schema {named} does not exist"))

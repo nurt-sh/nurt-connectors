@@ -15,8 +15,7 @@ mod tests;
 
 use std::fmt::Write as _;
 
-use nurt_connector::limits::QUOTED_BYTES;
-use nurt_connector::{ConnectorError, LimitExceeded, Partition, PartitionId, Result, text};
+use nurt_connector::{ConnectorError, LimitExceeded, Partition, PartitionId, Result, in_quotes};
 
 use super::catalog::{self, Table};
 use crate::types::{CatalogColumn, Collation};
@@ -68,7 +67,7 @@ impl Part {
             }
             format!(
                 "by its cursor column, as the partition {}",
-                text::quoted(&cursor, QUOTED_BYTES)
+                in_quotes(&cursor)
             )
         } else {
             let whole = whole(table)?;
@@ -85,10 +84,7 @@ impl Part {
             } else {
                 ""
             };
-            format!(
-                "whole, as the partition {}{ranges}",
-                text::quoted(&whole, QUOTED_BYTES)
-            )
+            format!("whole, as the partition {}{ranges}", in_quotes(&whole))
         };
         let table_named = catalog::named(&table.schema, &table.name);
         let message = match reordered(table, id) {
@@ -111,7 +107,7 @@ pub(crate) fn named(id: &PartitionId) -> String {
     if id.as_str().starts_with("r:") {
         "of a range of its key".to_owned()
     } else {
-        text::quoted(id, QUOTED_BYTES)
+        in_quotes(id)
     }
 }
 
@@ -180,7 +176,7 @@ pub(crate) fn cursor(table: &Table) -> Result<Option<PartitionId>> {
     };
     let name = &table.columns[cursor.column].0.name;
     let text = format!("{CURSOR}:{tag}:{}", escaped(name));
-    let what = format!("the cursor column {}", text::quoted(name, QUOTED_BYTES));
+    let what = format!("the cursor column {}", in_quotes(name));
     id(table, &what, text).map(Some)
 }
 
@@ -232,11 +228,7 @@ pub(crate) fn reordered(table: &Table, id: &PartitionId) -> Option<String> {
                 .as_ref()
                 .map(|collation| format!(" COLLATE {}", collated(collation)))
                 .unwrap_or_default();
-            format!(
-                "{} {}{collation}",
-                text::quoted(&column.name, QUOTED_BYTES),
-                column.declared
-            )
+            format!("{} {}{collation}", in_quotes(&column.name), column.declared)
         })
         .collect();
     let (whose, changed, stands) = if table.cursor.is_some() {
