@@ -18,7 +18,7 @@ use super::relations::{self, LeftOut};
 use super::{Attribute, Table, TableKind, queries};
 use crate::connect;
 use crate::source::catalog;
-use crate::types::CatalogColumn;
+use crate::types::{CatalogColumn, Tree};
 
 /// Refuses the first of `held`, the tables a source found as it connected, that no longer stands
 /// as it found it, or a read could no longer read whole, as [`stands`] finds it.
@@ -101,13 +101,17 @@ pub(crate) async fn stands(
 /// found as it was found, its type resolved through any domain, and its collation, or its primary
 /// key changed.
 ///
+/// What orders a column's type, as a composite's attributes do, is compared only for a column a
+/// read orders by, of the key or the cursor: a composite column that gains an attribute is no
+/// reason to refuse a read that orders by others.
+///
 /// A column's collation orders its values as its type does: a key's bound, or a cursor's value,
 /// written under one is no bound under another. It is compared by what it is, not by its name, as
 /// the tag of an ordering digests it: a collation renamed is the same, one made again with another
 /// locale is not.
 fn unchanged(table: &Table, now: &[Attribute]) -> Result<()> {
     let named = catalog::named(&table.schema, &table.name);
-    for (held, _) in &table.columns {
+    for (index, (held, _)) in table.columns.iter().enumerate() {
         let column = text::quoted(&held.name, QUOTED_BYTES);
         let standing = now
             .iter()
@@ -121,13 +125,7 @@ fn unchanged(table: &Table, now: &[Attribute]) -> Result<()> {
                 &format!("its column {column} is gone"),
             ));
         };
-        let retyped = CatalogColumn {
-            not_null: held.not_null,
-            domain: held.domain,
-            collation: held.collation.clone(),
-            ..standing.clone()
-        } != *held;
-        if retyped {
+        if retyped(table, index, standing) {
             return Err(catalog::changed(
                 &named,
                 &format!("its column {column} changed type"),
@@ -163,6 +161,38 @@ fn unchanged(table: &Table, now: &[Attribute]) -> Result<()> {
         return Err(catalog::changed(&named, "its primary key changed"));
     }
     Ok(())
+}
+
+/// Whether `standing`, the column of `table` at `index` as it stands, is of another type than the
+/// source found, its domains resolved: what orders its type counts only where a read orders by the
+/// column, and whether it holds nulls, whether it is of a domain and its collation not at all.
+fn retyped(table: &Table, index: usize, standing: &CatalogColumn) -> bool {
+    let held = &table.columns[index].0;
+    // What orders a column's type matters only to a read that orders by it.
+    let tree = if ordered_by(table, index) {
+        standing.tree
+    } else {
+        Tree {
+            order: held.tree.order,
+            ..standing.tree
+        }
+    };
+    CatalogColumn {
+        not_null: held.not_null,
+        domain: held.domain,
+        collation: held.collation.clone(),
+        tree,
+        ..standing.clone()
+    } != *held
+}
+
+/// Whether a read of `table` orders by its column at `index`: a column of its key, or its cursor.
+fn ordered_by(table: &Table, index: usize) -> bool {
+    table.key.contains(&index)
+        || table
+            .cursor
+            .as_ref()
+            .is_some_and(|cursor| cursor.column == index)
 }
 
 /// `column`'s collation as a refusal names it: its schema and name, or `none`.

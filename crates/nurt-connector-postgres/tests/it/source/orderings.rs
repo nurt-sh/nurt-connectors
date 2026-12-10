@@ -223,6 +223,54 @@ async fn a_renamed_collation_passes_and_one_made_again_under_its_name_is_refused
     );
 }
 
+/// A composite column's type that gains an attribute since the source connected is no reason to
+/// refuse a read that orders by other columns: the read reads the table as it stands.
+///
+/// A key's composite type that gains one is refused, `stream_changed`, as a key whose type
+/// changed.
+#[tokio::test]
+async fn a_composite_gaining_an_attribute_refuses_a_read_of_its_key_alone() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    given(
+        &database,
+        "CREATE TYPE holder AS (a integer, b integer); \
+         CREATE TYPE duo AS (a integer, b integer); \
+         CREATE TABLE held (n bigint PRIMARY KEY, h holder); \
+         CREATE TABLE keyed (k duo PRIMARY KEY, n bigint NOT NULL); \
+         INSERT INTO held VALUES (1, ROW(1, 1)), (2, ROW(2, 2)); \
+         INSERT INTO keyed VALUES (ROW(1, 1), 1)",
+        &["held", "keyed"],
+    )
+    .await;
+    let source = connected(&database, json!({})).await;
+    let held = only(&*source, "held").await;
+    let keyed = only(&*source, "keyed").await;
+    assert_eq!(rows(&*source, request("held", &held, None)).await, [1, 2]);
+    database
+        .execute(
+            "ALTER TYPE holder ADD ATTRIBUTE e text; \
+             ALTER TYPE duo ADD ATTRIBUTE e text",
+        )
+        .await;
+    assert_eq!(
+        rows(&*source, request("held", &held, None)).await,
+        [1, 2],
+        "the column's type gained an attribute"
+    );
+    let error = refused(
+        &*source,
+        request("keyed", &keyed, None),
+        "the key's type gained an attribute",
+    )
+    .await;
+    assert_eq!(error.code(), Some("stream_changed"), "{error}");
+    named_once(&error, "public", "keyed");
+    assert!(error.to_string().contains("\"k\" changed type"), "{error}");
+}
+
 /// A `text` key whose collation changed since the source connected is refused, `stream_changed`,
 /// for a range resumed past a key: past `a`, `C` would read `c` alone of `a B c D`.
 #[tokio::test]
