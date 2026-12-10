@@ -190,3 +190,18 @@ fn a_collatable_type_is_ordered_by_its_name_and_citext_by_the_default_alone() {
     below.inside = true;
     assert_eq!(order(&[below], true), Order::CollationInside);
 }
+
+/// `citext` of its extension installed in `pg_catalog`, as `CREATE EXTENSION citext SCHEMA
+/// pg_catalog` puts it, is ordered as in any other schema, by its membership before its schema:
+/// where the column is of the database's default collation alone, and not below the top. A
+/// collatable `citext` of `pg_catalog` of no extension is a type the lists do not name.
+#[test]
+fn citext_of_its_extension_in_pg_catalog_is_ordered_as_in_any_schema() {
+    assert_eq!(order(&[citext("pg_catalog")], true), Order::Held);
+    assert_eq!(order(&[citext("pg_catalog")], false), Order::DefaultFolding);
+    let mut below = citext("pg_catalog");
+    below.inside = true;
+    assert_eq!(order(&[below], true), Order::CollationInside);
+    let bare = node("pg_catalog", "citext", b'b', true, false);
+    assert_eq!(order(&[bare], true), Order::Unknown);
+}

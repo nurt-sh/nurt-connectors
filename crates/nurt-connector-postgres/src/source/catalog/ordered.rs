@@ -181,22 +181,25 @@ impl Node {
 
     /// Whether the source orders this collatable type of the tree of a column, of the database's
     /// default collation where `default` says, the type of `pg_catalog` where `catalog` says.
+    ///
+    /// `citext` of its extension is told by its membership before its schema, so that one its
+    /// extension put in `pg_catalog` is ordered as in any other schema.
     fn collated(&self, catalog: bool, default: bool) -> Order {
         let name = self.name.as_str();
         if self.inside {
             Order::CollationInside
-        } else if catalog && COLLATED.contains(&name) {
-            Order::Held
-        } else if catalog && INTERNAL.contains(&name) {
-            Order::Internal
-        } else if catalog {
-            Order::Unknown
         } else if self.extension == CITEXT && name == CITEXT {
             if default {
                 Order::Held
             } else {
                 Order::DefaultFolding
             }
+        } else if catalog && COLLATED.contains(&name) {
+            Order::Held
+        } else if catalog && INTERNAL.contains(&name) {
+            Order::Internal
+        } else if catalog {
+            Order::Unknown
         } else {
             Order::Defined
         }
