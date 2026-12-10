@@ -51,8 +51,9 @@ clear through the testkit's proxy, which reads the protocol. One container serve
 which starts the testkit's binary, `connectors-testkit-postgres`, once. It starts the container
 as `Postgres::shared` would and prints `NURT_TEST_POSTGRES_URL` and `NURT_TEST_POSTGRES_CA`, the
 URL of its superuser and its CA; every test process then reaches that server instead of starting
-one. Each test takes a database and a role of its own from it, `Postgres::database`, the role
-holding only what a destination needs, so tests run in parallel on one server. A test that
+one. Each test takes a database and a role of its own from it, `Postgres::database`, or
+`Postgres::database_in(locale)` for one made in a locale the test names, the role holding only
+what a destination needs, so tests run in parallel on one server. A test that
 restarts a server takes one of its own, `Postgres::dedicated`, which the run's server is not.
 
 **Nothing outlives its run,** which the testkit sees to itself, as a library's reaper would. A
