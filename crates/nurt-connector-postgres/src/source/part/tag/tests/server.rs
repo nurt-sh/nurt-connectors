@@ -287,3 +287,67 @@ async fn a_tag_is_the_same_on_every_major() {
     assert_eq!(tag_of(&client, "public.collated").await, "13fefc91a14f0b09");
     assert_eq!(tag_of(&client, "public.english").await, "8b3683b6d1ff4b58");
 }
+
+/// The fields no other test holds to a literal are held to literal tags on every major that has
+/// them: a key of a nondeterministic ICU collation, whose field 6 is `false`, and on 16 and later,
+/// which hold ICU rules, a key of an ICU collation with rules, whose field 10 holds them.
+///
+/// `k text COLLATE loose_en` digests `k\0pg_catalog\0text\0-1\0i\0false\0\0\0en\0\0`, and
+/// `k text COLLATE ruled` digests `k\0pg_catalog\0text\0-1\0i\0true\0\0\0en\0&b < a\0`.
+#[tokio::test]
+async fn a_tag_holds_a_collation_s_determinism_and_its_rules() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let with_rules = postgres.major() >= 16;
+    let database = postgres.database().await;
+    let (made, tables) = if with_rules {
+        (
+            "CREATE COLLATION ruled (provider = icu, locale = 'en', rules = '&b < a'); \
+             CREATE TABLE ruled (k text COLLATE ruled PRIMARY KEY); ",
+            "loose, ruled",
+        )
+    } else {
+        ("", "loose")
+    };
+    database
+        .execute(&format!(
+            "CREATE COLLATION loose_en (provider = icu, locale = 'en', deterministic = false); \
+             CREATE TABLE loose (k text COLLATE loose_en PRIMARY KEY); {made}\
+             GRANT SELECT ON {tables} TO \"{}\"",
+            database.user
+        ))
+        .await;
+    let client = session(&database, None).await;
+    assert_eq!(tag_of(&client, "public.loose").await, "59b4dfdad809fea3");
+    if with_rules {
+        assert_eq!(tag_of(&client, "public.ruled").await, "c4bd1117fb3a7afd");
+    }
+}
+
+/// A database's default collation is held by its fields too, on every major that has them: the
+/// default of a libc database whose `LC_CTYPE` is not its `LC_COLLATE`, field 8 against field 7;
+/// and on 16 and later, the default of an ICU database with rules, which equals the named
+/// collation of the same locale and rules.
+///
+/// The libc default digests `k\0pg_catalog\0text\0-1\0c\0true\0C\0en_US.utf8\0\0\0`, and the
+/// ICU one `k\0pg_catalog\0text\0-1\0i\0true\0\0\0en\0&b < a\0`.
+#[tokio::test]
+async fn a_tag_holds_a_default_s_lc_ctype_and_its_rules() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let typed = "LC_COLLATE 'C' LC_CTYPE 'en_US.utf8'";
+    assert_eq!(
+        tags_in(&database, "ctype", typed, &["text"]).await,
+        ["7995450f8964ec21"]
+    );
+    if postgres.major() >= 16 {
+        let ruled = "LOCALE_PROVIDER icu ICU_LOCALE 'en' ICU_RULES '&b < a' LOCALE 'C'";
+        assert_eq!(
+            tags_in(&database, "rules", ruled, &["text"]).await,
+            ["c4bd1117fb3a7afd"]
+        );
+    }
+}
