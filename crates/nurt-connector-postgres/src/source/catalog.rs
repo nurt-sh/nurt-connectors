@@ -147,9 +147,9 @@ pub(crate) async fn begin(
 
 /// The tables `config` has the source read, by schema and then name as their bytes order them,
 /// read in `tx`, or a `Config` error naming what of `config` the catalog refuses: a schema that is
-/// missing or not the role's to use, a `tables` entry that finds no table or one discovery leaves
-/// out, saying why, or a column it names that is missing, or a cursor of a type Postgres does not
-/// order by operators a statement can name.
+/// missing, a `tables` entry that finds no table or one discovery leaves out, saying why, or a
+/// column it names that is missing, or a cursor of a type Postgres does not order by operators a
+/// statement can name; or an `Auth` error naming a schema that is not the role's to use.
 ///
 /// More tables than `most`, the streams a catalog holds, are refused as `limit_exceeded`, with the
 /// limit, named by `schemas`, which narrows them. A relation dropped since `tx`'s snapshot began
@@ -557,9 +557,10 @@ fn missing(schema: &str, name: &str, why: &str) -> ConnectorError {
     .with_code(TABLE_MISSING)
 }
 
-/// A `Config` error coded `permission_denied`, saying `message`.
+/// An `Auth` error coded `permission_denied`, saying `message`: what the role may not do is its
+/// credentials', as the SDK defines the code.
 fn denied(message: String) -> ConnectorError {
-    ConnectorError::config(message).with_code(PERMISSION_DENIED)
+    ConnectorError::auth(message).with_code(PERMISSION_DENIED)
 }
 
 /// The refusal of `named`, a table or a view, or a column it reads, that vanished while the source

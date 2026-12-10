@@ -15,8 +15,9 @@ use serde_json::json;
 use tokio::time;
 
 use super::{
-    CHANGED, UNCHANGED, begun, connected, drained, granted, named_once, names, planned_ids, range,
-    read, reader, reader_settings, stream, unreadable, waiting_for_a_lock, whole,
+    CHANGED, UNCHANGED, Unreadable, begun, connected, drained, granted, named_once, names,
+    planned_ids, range, read, reader, reader_settings, stream, unreadable, waiting_for_a_lock,
+    whole,
 };
 
 /// A table changed since the source connected only as [`UNCHANGED`] says is read as `check` lets
@@ -342,18 +343,22 @@ async fn a_relation_the_role_may_no_longer_read_whole_is_refused_as_check_refuse
     let owner = postgres.database().await;
     let grantee = owner.grantee().await;
     granted(&owner, &grantee).await;
-    for (schema, name, change, code, said) in unreadable(&owner, &grantee) {
+    for Unreadable {
+        schema,
+        name,
+        change,
+        kind,
+        code,
+        said,
+    } in unreadable(&owner, &grantee)
+    {
         let source = connected(&grantee, json!({})).await;
         owner.execute(&change).await;
         let error = read(&*source, whole(&*source, schema, name).await)
             .await
             .refused();
         named_once(&error, schema, name);
-        assert_eq!(
-            error.kind(),
-            ConnectorErrorKind::Config,
-            "{change}: {error}"
-        );
+        assert_eq!(error.kind(), kind, "{change}: {error}");
         assert_eq!(error.code(), Some(code), "{change}: {error}");
         let message = error.to_string();
         assert!(message.contains(said), "{change}: {message}");

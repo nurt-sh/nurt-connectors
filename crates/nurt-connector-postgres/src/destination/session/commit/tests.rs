@@ -23,7 +23,7 @@ fn only_a_lock_another_session_holds_lets_a_commit_delete_instead() {
     // The same refusal of another statement of the flight is that statement's.
     assert!(!held_elsewhere(&held, 3));
     // A refusal of the lock but a held lock's ends the commit: a permission's, a cancel's.
-    let denied = refused(4, ConnectorErrorKind::Config, Some(PERMISSION_DENIED));
+    let denied = refused(4, ConnectorErrorKind::Auth, Some(PERMISSION_DENIED));
     assert!(!held_elsewhere(&denied, 4));
     let cancelled = refused(4, ConnectorErrorKind::Transient, Some("statement_timeout"));
     assert!(!held_elsewhere(&cancelled, 4));

@@ -220,7 +220,11 @@ async fn an_open_that_may_not_drop_a_staged_index_fails_and_keeps_it() {
     else {
         panic!("the open is refused");
     };
-    assert_eq!(refused.code(), Some("permission_denied"), "{refused}");
+    assert_eq!(
+        (refused.kind(), refused.code()),
+        (ConnectorErrorKind::Auth, Some("permission_denied")),
+        "{refused}"
+    );
     assert!(indexes(&database, "t").await.contains(&index), "kept");
 }
 

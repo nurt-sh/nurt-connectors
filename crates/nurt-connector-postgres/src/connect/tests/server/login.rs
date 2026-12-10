@@ -62,7 +62,7 @@ async fn a_login_refused_after_the_password_names_no_role_and_no_database() {
         (
             format!("REVOKE CONNECT ON DATABASE \"{name}\" FROM \"{user}\""),
             format!("GRANT CONNECT ON DATABASE \"{name}\" TO \"{user}\""),
-            ConnectorErrorKind::Config,
+            ConnectorErrorKind::Auth,
             "permission_denied",
         ),
         (

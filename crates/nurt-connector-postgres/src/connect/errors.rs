@@ -267,7 +267,7 @@ fn kind_and_code(sqlstate: &str) -> (ConnectorErrorKind, Option<&'static str>) {
         ("25P02", _) => (Transient, Some(TRANSACTION_ABORTED)),
         ("25006", _) => (Transient, Some(SERVER_READ_ONLY)),
         (_, "28") => (Auth, Some(LOGIN_FAILED)),
-        (INSUFFICIENT_PRIVILEGE, _) => (Config, Some(PERMISSION_DENIED)),
+        (INSUFFICIENT_PRIVILEGE, _) => (Auth, Some(PERMISSION_DENIED)),
         ("3D000", _) => (Config, Some(DATABASE_MISSING)),
         ("3F000", _) => (Config, Some(SCHEMA_MISSING)),
         ("2BP01", _) => (Config, Some(TABLE_HAS_DEPENDENTS)),

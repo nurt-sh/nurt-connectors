@@ -131,7 +131,7 @@ pub(super) async fn derived(
 /// each catalog table that stands.
 ///
 /// A database that takes the name of one for a relation named otherwise is refused, and so is a
-/// catalog table that stands where the role lacks any of [`CATALOG_GRANTS`] on it, as a `Config`
+/// catalog table that stands where the role lacks any of [`CATALOG_GRANTS`] on it, as an `Auth`
 /// error coded `permission_denied` that names the table, quoted in `schema`, and the `GRANT`: the
 /// creation of what stands, which checks no privilege, would not, and a run would fail at its
 /// first write to it.
@@ -168,7 +168,7 @@ pub(super) async fn catalog(
         if !lacking.is_empty() {
             let dialect = planner.dialect();
             let table = text(table)?;
-            return Err(ConnectorError::config(format!(
+            return Err(ConnectorError::auth(format!(
                 "the role the connection logs in as lacks {} on the destination's table {} in \
                  the schema {}: GRANT {} ON TABLE {}.{} TO it",
                 lacking.join(", "),

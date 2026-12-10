@@ -38,7 +38,8 @@ fn the_sqlstate_map() {
         ("57014", Transient, Some("statement_timeout")),
         ("28000", Auth, Some("login_failed")),
         ("28P01", Auth, Some("login_failed")),
-        ("42501", Config, Some("permission_denied")),
+        // A privilege the role lacks is its credentials', as the SDK defines the code.
+        ("42501", Auth, Some("permission_denied")),
         ("3D000", Config, Some("database_missing")),
         ("3F000", Config, Some("schema_missing")),
         ("22001", Data, Some("value_refused")),
@@ -244,7 +245,7 @@ fn a_refused_login_is_told_by_its_condition_alone() {
         ),
         (
             "42501",
-            Config,
+            Auth,
             Some("permission_denied"),
             "42501 insufficient_privilege: the role the connection logs in as lacks CONNECT on \
              the database: GRANT CONNECT ON DATABASE to it",

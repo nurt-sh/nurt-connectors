@@ -173,9 +173,10 @@ connected: list fewer schemas in `schemas`.
 
 ### Refused discoveries
 
-A discovery is refused as the source connects, as a `Config` error naming the schema, the table
-or the column, each quoted as the SDK quotes a name, as `"public"."orders"`; a `GRANT` the error
-gives names them as SQL does, to run as it stands. Each code but `cursor_unordered` is the SDK's,
+A discovery is refused as the source connects, as a `Config` error, or an `Auth` error coded
+`permission_denied` for what the role may not do, naming the schema, the table or the column,
+each quoted as the SDK quotes a name, as `"public"."orders"`; a `GRANT` the error gives names them
+as SQL does, to run as it stands. Each code but `cursor_unordered` is the SDK's,
 `nurt_connector`'s, which every connector refuses with alike:
 
 | Code | Where |
@@ -591,7 +592,7 @@ no plan names. `permission_denied`, `schema_missing`, `value_unrepresentable` an
 | Code | Kind | Where |
 |---|---|---|
 | `stream_changed` | `Config` | The table no longer stands as the source found it, or a read could no longer read it whole, as [`check`](#what-check-verifies) says; or a materialized view was dropped as the read ran, whether or not another was made under its name, emptied, or lost a column the read selects; or a column was retyped or given another collation; or an operator of a key's or a cursor's ordering moved to another schema since the source connected, as the catalog, read again, says |
-| `permission_denied` | `Config` | The role may no longer use the table's schema, or select from it, with the `GRANT` that mends it; or row-level security binds the role on it since the source connected, which would have the read hold only the rows a policy lets the role see |
+| `permission_denied` | `Auth` | The role may no longer use the table's schema, or select from it, with the `GRANT` that mends it; or row-level security binds the role on it since the source connected, which would have the read hold only the rows a policy lets the role see |
 | `value_unrepresentable` | `Data` | A value the column's type holds and its logical type does not, as an infinite date, [on the types page](types.md#values-a-read-refuses): list the column in `as_text` |
 | `limit_exceeded` | `Data` | A row whose values take more than a frame less 64 KiB and 768 bytes a column, the key's and the cursor's text left out, which is never cut; or a cursor value a read ends at whose cursor passes the limit of whoever takes the read, naming the cursor column |
 | `cursor_invalid` | `Data` | A cursor no read of the partition sends: a table read whole starts from its start; one read by its key starts there, or past a key of its key's columns that their types read, within the partition's range; one read by its cursor column starts there, or past a value its column's type reads |

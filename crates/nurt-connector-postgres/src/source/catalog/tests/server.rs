@@ -344,10 +344,18 @@ async fn schemas_limit_discovery_and_a_missing_schema_is_refused() {
         "schema_missing",
         &["\"Sales\""],
     );
-    refused(
-        discovered(&database, json!({"schemas": ["closed"]})).await,
-        "permission_denied",
-        &["GRANT USAGE ON SCHEMA \"closed\""],
+    let denied = discovered(&database, json!({"schemas": ["closed"]}))
+        .await
+        .expect_err("a schema the role may not use");
+    assert_eq!(
+        (denied.kind(), denied.code()),
+        (ConnectorErrorKind::Auth, Some("permission_denied")),
+        "{denied}"
+    );
+    let message = denied.to_string();
+    assert!(
+        message.contains("GRANT USAGE ON SCHEMA \"closed\""),
+        "{message}"
     );
 }
 
@@ -998,7 +1006,7 @@ fn probed(schema: &str, name: &str, column: &str) -> Table {
 /// again, and a schema the role may not use is as the server refuses it.
 #[tokio::test]
 async fn an_ordering_refused_otherwise_says_why() {
-    use ConnectorErrorKind::{Config, Transient};
+    use ConnectorErrorKind::{Auth, Transient};
     let Some((_, database)) = database().await else {
         return;
     };
@@ -1014,7 +1022,7 @@ async fn an_ordering_refused_otherwise_says_why() {
     for (schema, name, column, kind, code) in [
         ("public", "gone", "c", Transient, STREAM_CHANGED),
         ("public", "t", "gone", Transient, STREAM_CHANGED),
-        ("closed", "t", "c", Config, "permission_denied"),
+        ("closed", "t", "c", Auth, "permission_denied"),
     ] {
         let tx = begin(&mut client).await.expect("a snapshot");
         let error = ordered(&tx, &probed(schema, name, column), 0)

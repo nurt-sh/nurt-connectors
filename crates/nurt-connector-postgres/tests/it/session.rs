@@ -218,7 +218,7 @@ async fn check_names_a_missing_grant() {
         .check()
         .await
         .expect_err("a role without CREATE fails");
-    assert_eq!(error.kind(), ConnectorErrorKind::Config);
+    assert_eq!(error.kind(), ConnectorErrorKind::Auth);
     assert_eq!(error.code(), Some("permission_denied"));
     let message = error.to_string();
     assert!(message.contains("public"), "{message}");
@@ -256,7 +256,7 @@ async fn check_names_a_missing_usage() {
         .check()
         .await
         .expect_err("a role without USAGE fails");
-    assert_eq!(error.kind(), ConnectorErrorKind::Config);
+    assert_eq!(error.kind(), ConnectorErrorKind::Auth);
     assert_eq!(error.code(), Some("permission_denied"));
     let message = error.to_string();
     assert!(
@@ -318,7 +318,7 @@ async fn check_and_open_need_to_read_and_write_a_catalog_another_role_made() {
             .await;
     }
     let checked = destination.check().await.expect_err("refused");
-    assert_eq!(checked.kind(), ConnectorErrorKind::Config, "{checked}");
+    assert_eq!(checked.kind(), ConnectorErrorKind::Auth, "{checked}");
     assert_eq!(checked.code(), Some("permission_denied"), "{checked}");
     let message = checked.to_string();
     assert!(
@@ -329,7 +329,11 @@ async fn check_and_open_need_to_read_and_write_a_catalog_another_role_made() {
     let Err(opening) = open(&*destination, "second").await else {
         panic!("the open is refused as the check is");
     };
-    assert_eq!(opening.code(), checked.code(), "{opening}");
+    assert_eq!(
+        (opening.kind(), opening.code()),
+        (checked.kind(), checked.code()),
+        "{opening}"
+    );
     // Granted what a run does to the catalog, the role checks and opens on it.
     let tables = CATALOG.join(", ");
     let user = &database.user;
@@ -538,7 +542,11 @@ async fn the_guides_grants_are_what_check_needs() {
         .check()
         .await
         .expect_err("a role without the guide's last grant fails");
-    assert_eq!(error.code(), Some("permission_denied"), "{error}");
+    assert_eq!(
+        (error.kind(), error.code()),
+        (ConnectorErrorKind::Auth, Some("permission_denied")),
+        "{error}"
+    );
     database.execute(last).await;
     let destination = connect(configured).await.expect("a destination");
     destination

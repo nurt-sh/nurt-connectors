@@ -540,8 +540,8 @@ certificate and presents none, or one for another name, is refused as `login_fai
 | Kind | Codes | What the engine does |
 |---|---|---|
 | `Transient` | `connection_lost`, `serialization_failed`, `deadlock`, `lock_timeout`, `statement_timeout`, `transaction_timeout`, `transaction_aborted`, `statement_stale`, `disk_full`, `too_many_connections`, `out_of_resources`, `server_read_only`, `identity_pending` | Sends a commit refused so again on the same session, then retries the run in a new attempt, while its retry policy allows |
-| `Auth` | `login_failed`, `login_method_refused` | Ends the run |
-| `Config` | `database_missing`, `server_encoding_unsupported`, `tls_untrusted`, `tls_unavailable`, `tls_handshake_failed`, `table_name_clash`, `table_has_dependents`, `search_path_overridden`, `publication_needs_identity`, the configuration's codes above; and the SDK's, `nurt_connector`'s, `permission_denied` and `schema_missing` | Ends the run |
+| `Auth` | `login_failed`, `login_method_refused`; and the SDK's, `nurt_connector`'s, `permission_denied`, for what the role may not do | Ends the run |
+| `Config` | `database_missing`, `server_encoding_unsupported`, `tls_untrusted`, `tls_unavailable`, `tls_handshake_failed`, `table_name_clash`, `table_has_dependents`, `search_path_overridden`, `publication_needs_identity`, the configuration's codes above; and the SDK's, `nurt_connector`'s, `schema_missing` | Ends the run |
 | `Data` | `value_refused`; the SDK's, `nurt_connector`'s, `column_missing` and `limit_exceeded`; and its codes of refused values, on the [types](types.md) page | Ends the run |
 | `Internal` | None: a commit whose insert or delete changed another count than its segments recorded, or whose staging of a table that merges holds fewer of its rows than they recorded ([Commits](#commits)), a bug of the destination's, or a change behind it that no other kind tells | Ends the run |
 

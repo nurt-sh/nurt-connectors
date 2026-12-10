@@ -293,7 +293,7 @@ fn a_bound_its_type_refuses_leaves_a_table_unsplit() {
     assert_eq!(ranked(Err(refused)).unwrap(), None);
     for (kind, code) in [
         (ConnectorErrorKind::Transient, Some("connection_lost")),
-        (ConnectorErrorKind::Config, Some("permission_denied")),
+        (ConnectorErrorKind::Auth, Some("permission_denied")),
         (ConnectorErrorKind::Internal, None),
     ] {
         let mut failure = ConnectorError::new(kind, "a failure");
