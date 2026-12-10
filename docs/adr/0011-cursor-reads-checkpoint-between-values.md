@@ -104,16 +104,20 @@ statement can name, as one of no default btree ordering, is refused as the sourc
 
 - `jsonb`, anywhere in its type, which compares its strings by the database's default
   collation, whatever the column's;
+- `citext` of a column of another collation than the database's default, which lower-cases its
+  strings by that default, whatever the column's;
 - a collation inside its type, as of a range over `text` or a composite holding a `text`, never
   the column's own;
 - a type whose own definition orders it, which can change under its name: a composite, an enum,
-  and a range, a multirange or another type outside `pg_catalog` that takes no collation;
+  and a range, a multirange or another type outside `pg_catalog` but `citext`, collatable or not;
+- a type of `pg_catalog`'s own internals, as `pg_node_tree`, whose input takes no value;
 - a type of `pg_catalog` the source does not know the order of.
 
 What orders such a type is none the tag of its partition's id holds, so a value carried to a
 database whose collations order otherwise, or past a change of the type under its name, would be
 read past in another order. A `text[]` takes the column's own collation, which the tag holds, and
-is ordered.
+is ordered, and so is a `citext` of the database's default collation, whose folding and order the
+tag then holds both.
 
 **What a statement splices, and what it never does.** A read's statements hold the catalog's
 identifiers, each quoted: the schema, the table and the columns, and an operator's schema. They
@@ -195,6 +199,10 @@ lifted for it.
 - A cursor column retyped or given another collation between runs, even in a way that keeps its
   order, as `integer` to `bigint`, is refused at the plan of the state the old one left: reset the
   stream after such a change, so a new full read reads the table from its start.
+- A `citext` cursor whose extension comes to lower-case or compare otherwise, in a later version
+  of it, keeps its tag, which holds the type's schema and name alone (ADR 0010): a read resumed
+  past a value written before reads past it in the new order. This is an accepted risk: reset the
+  stream after an upgrade of the extension that changes how it compares.
 - A cursor's collation whose provider comes to order otherwise under the same fields, as after an
   upgrade of ICU or of the C library, or `ALTER COLLATION … REFRESH VERSION`, or after a move to a
   server whose C library or ICU orders otherwise, as from glibc to musl, or to another version of

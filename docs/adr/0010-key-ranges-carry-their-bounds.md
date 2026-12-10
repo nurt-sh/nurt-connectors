@@ -238,8 +238,12 @@ The tree is walked through domains' bases, arrays' elements, ranges' subtypes, m
 and composites' attributes: a domain orders as its base, and an array as its element, by the
 column's own collation. Every other type of the tree is one of these:
 
-- a collatable type at the top of the tree, of any schema, as `text`, `varchar`, `bpchar`, `name`
-  and `citext`: the column's `attcollation`, which the tag holds, orders it;
+- a collatable type of `pg_catalog` at the top of the tree that the list names, `text`,
+  `varchar`, `bpchar` and `name`: the column's `attcollation`, which the tag holds, orders it;
+- `citext`, a member of its extension, at the top of the tree of a column of the database's
+  default collation. It lower-cases its strings by the database's default collation, whatever the
+  column's, and orders them by the column's: the tag holds both only where they are one, the
+  default;
 - a range or a multirange of `pg_catalog`, as `int4range` and `tstzrange`, whose subtype the tree
   holds too;
 - a type of `pg_catalog` the source's list names, whose order hangs on its values alone: `bit`,
@@ -257,13 +261,21 @@ Any other key is read whole, by no ordering, as `whole`:
 - A collatable type below a range, a multirange or a composite, as a range over `text` or a
   composite holding a `text`. Postgres orders it by the range's `rngcollation` or the attribute's
   own `attcollation`, never by the column's, which the tag holds.
-- A composite, an enum, and a range, a multirange or any other type outside `pg_catalog` that takes
-  no collation, as an extension's. Its definition orders it: its attributes, its labels' order, its
-  subtype or its code. That can change under its name, by `ALTER TYPE … ADD ATTRIBUTE` while a
-  column uses it, or by dropping the type and making it again, and the tag holds its name alone.
-- A type of `pg_catalog` the list does not name, as one a later major adds, until it is named. A
-  test on every major the testkit runs lists every type of a default btree ordering, and fails on
-  one the list does not classify.
+- `citext` of a column of another collation, as `citext COLLATE "C"`, a domain over `citext` with
+  a collation of its own, or a `citext[]` of one. Its lowering follows the database's default,
+  which the tag then does not hold: two databases whose defaults fold `É` otherwise order such a
+  key otherwise under one tag.
+- A composite, an enum, and a range, a multirange or any other type outside `pg_catalog` but
+  `citext`, collatable or not, as an extension's or a user's own. Its definition orders it: its
+  attributes, its labels' order, its subtype or its code. That can change under its name, by
+  `ALTER TYPE … ADD ATTRIBUTE` while a column uses it, by `CREATE OR REPLACE` of a function it
+  compares by, or by dropping the type and making it again, and the tag holds its name alone.
+- A collatable type of `pg_catalog`'s own internals, `pg_node_tree`, `pg_ndistinct`,
+  `pg_dependencies`, `pg_mcv_list`, `pg_brin_bloom_summary` and `pg_brin_minmax_multi_summary`,
+  whose input takes no value.
+- A type of `pg_catalog` the lists do not name, as one a later major adds, until it is named. A
+  test on every major the testkit runs lists every type of a default btree ordering, and every
+  collatable type of `pg_catalog`, and fails on one the lists do not classify.
 
 Reading such a key whole is the safe default: it costs a read in parallel, never a row. A key of an
 array is read whole by the rule above, whatever its element: a `text[]` takes the column's own
@@ -292,6 +304,11 @@ it too. Its rows are as of its own snapshot, not one the table's ranges share.
 - A state carried between connections that was written under another ordering is refused, and
   the stream is reset; so is one written before ids carried their ordering. This closes, for this
   source, a key changed between attempts: its columns are named in the tag.
+- `citext`'s comparison is its extension's own code, which the tag does not hold. A version of
+  the extension that lower-cases or compares otherwise would order a `citext` key otherwise under
+  the same tag, and a state carried across its upgrade would be read in the new order. This is an
+  accepted risk, as a provider's version is: reset the stream after an upgrade of the extension
+  that changes how it compares.
 - A collation's provider may come to order otherwise under the same fields: an upgrade of ICU or
   of the C library, which Postgres warns of as a mismatch of the collation's version, or
   `ALTER COLLATION … REFRESH VERSION` after one; or a move to a server whose C library or ICU

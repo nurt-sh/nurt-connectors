@@ -180,7 +180,7 @@ gives names them as SQL does, to run as it stands:
 | `permission_denied` | `schemas` lists a schema the role may not use, with the `GRANT` that is missing |
 | `table_missing` | An entry of `tables` finds no stream: the table does not exist, is no table, view or materialized view of a schema discovery reads, or is one discovery leaves out, and the message says why |
 | `column_missing` | An entry's `cursor` or `as_text` names a column its table does not have |
-| `cursor_unordered` | An entry's `cursor` is of a type Postgres does not order, as `json`, `xml` and `point`, or an array or a composite holding one, are not: one of no default btree ordering, or of one whose operators no statement can name. Or it is of a type the source does not order ([ranges of a key](#ranges-of-a-key)), and the message says why: `jsonb`, which compares its strings by the database's default collation; a collation inside its type, as of a range over `text` or a composite holding a `text`; a type whose own definition orders it, as a composite, an enum, and a range or another type outside `pg_catalog`; or a type of `pg_catalog` the source does not know the order of |
+| `cursor_unordered` | An entry's `cursor` is of a type Postgres does not order, as `json`, `xml` and `point`, or an array or a composite holding one, are not: one of no default btree ordering, or of one whose operators no statement can name. Or it is of a type the source does not order ([ranges of a key](#ranges-of-a-key)), and the message says why: `jsonb`, which compares its strings by the database's default collation; `citext` of another collation than the default, which that default lower-cases; a collation inside its type, as of a range over `text` or a composite holding a `text`; a type whose own definition orders it, as a composite, an enum, and a range or another type outside `pg_catalog` but `citext`; a type of `pg_catalog`'s internals, as `pg_node_tree`; or a type of `pg_catalog` the source does not know the order of |
 | `stream_name_invalid` | A table's name, or its schema's, holds a character no stream's name may, one that acts on a terminal, or reorders or hides text: rename the table, or revoke the role's `SELECT` on it |
 | `limit_exceeded` | More tables than a catalog holds, 65,536: list fewer schemas in `schemas`; or an entry's `cursor` whose name, escaped in its partition's id, takes the id past the engine's 256 bytes, which only a name longer than 63 bytes does, on a server built to allow one |
 
@@ -344,8 +344,8 @@ an ICU collation, or of an ICU database's default, whose locale Postgres 15 stor
 than a language tag, as `en_US`, carried by a dump into 16 or later, which stores the tag, `en-US`;
 and a state written before ids carried their tag. That holds of every key and cursor the source
 orders, since it orders one only by what the tag holds: a key of a type whose order hangs on
-anything else, as `jsonb`'s on the database's default collation, is read whole, and a cursor of one
-is refused (below).
+anything else, as `jsonb`'s on the database's default collation, or a `citext`'s of another
+collation on the default's lower-casing, is read whole, and a cursor of one is refused (below).
 A source that stays connected refuses the change at each read and at `check`, `stream_changed`.
 
 A collation's provider may come to order otherwise under the same fields: an upgrade of ICU or of
@@ -420,8 +420,11 @@ again. A plan takes the table's lock and reads its catalog as a read does, and r
   ordering, as `whole`. The source orders a key by a type only where it knows all that orders it,
   which the tag of an id then holds. That is so where every type of the column's type, through its
   domains, arrays, ranges, multiranges and composites, is one of these:
-  - a collatable type at the top, of any schema, as `text`, `varchar` and `citext`, which the
-    column's collation orders;
+  - a collatable type of `pg_catalog` at the top that the list names, `text`, `varchar`, `bpchar`
+    and `name`, which the column's collation orders;
+  - `citext` at the top of a column of the database's default collation: it lower-cases its
+    strings by the database's default, whatever the column's, and orders them by the column's,
+    which the tag holds both of only where they are one;
   - a range or a multirange of `pg_catalog`, as `int4range`;
   - a type of `pg_catalog` whose order hangs on its values alone, which the source's list names:
     `bit`, `bool`, `bytea`, `char`, `cidr`, `date`, `float4`, `float8`, `inet`, `int2`, `int4`,
@@ -430,11 +433,15 @@ again. A plan takes the table's lock and reads its catalog as a read does, and r
     and `xid8`.
 
   Any other is read whole: `jsonb`, anywhere in the type, which compares its strings by the
-  database's default collation, whatever the column's; a collatable type below a range, a
+  database's default collation, whatever the column's; `citext` of another collation, as
+  `citext COLLATE "C"`, which that default lower-cases; a collatable type below a range, a
   multirange or a composite, as a range over `text`, which a collation inside the type orders; a
-  composite, an enum, and a range or another type outside `pg_catalog` that takes no collation,
-  whose definition orders it and can change under its name; and a type of `pg_catalog` the list
-  does not name, as one a later major adds. Reading whole costs a read in parallel, never a row.
+  composite, an enum, and a range or another type outside `pg_catalog` but `citext`, collatable or
+  not, whose definition orders it and can change under its name; `pg_catalog`'s internal
+  collatable types, as `pg_node_tree`; and a type of `pg_catalog` the lists do not name, as one a
+  later major adds. Reading whole costs a read in parallel, never a row. `citext`'s own comparison
+  is its extension's code: a later version of the extension that compares otherwise orders a key
+  of it otherwise under the same tag, so reset the stream after such an upgrade.
 - **A split point is too long for an id**, over 118 bytes escaped: its neighbours take its rows,
   and a table whose every point is so is read whole.
 - **An attempt reads more than about 512 split tables.** The engine reads at most 16,384
