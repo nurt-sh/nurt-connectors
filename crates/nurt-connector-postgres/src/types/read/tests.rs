@@ -5,7 +5,8 @@ use std::sync::Arc;
 use nurt_connector::{DecimalType, Field, LogicalType, TimeUnit};
 
 use crate::types::{
-    CatalogColumn, Collation, Native, Reading, Selected, Special, Tree, Typed, reading, selected,
+    CatalogColumn, Collation, Native, Order, Reading, Selected, Special, Tree, Typed, reading,
+    selected,
 };
 
 /// A nullable column `c` of `declared`, whose resolved type's `typtype` is `typtype`, neither an
@@ -576,4 +577,12 @@ fn a_collation_is_described_by_all_that_orders_it() {
     ] {
         assert_eq!(described.described(), expected);
     }
+}
+
+/// A tree built without the walk of a column's types, as a synthetic column's, is never ordered:
+/// its order is unknown until the walk says otherwise.
+#[test]
+fn a_tree_built_without_the_walk_is_ordered_by_nothing() {
+    assert_eq!(Order::default(), Order::Unknown);
+    assert_eq!(Tree::default().order, Order::Unknown);
 }

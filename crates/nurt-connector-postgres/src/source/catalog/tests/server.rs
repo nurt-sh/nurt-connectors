@@ -18,7 +18,7 @@ use crate::PostgresSourceConfig;
 use crate::connect::tests::server::connected;
 use crate::connect::{self, Dialer};
 use crate::source::purpose;
-use crate::types::{CatalogColumn, Tree, Typed, reading};
+use crate::types::{CatalogColumn, Order, Tree, Typed, reading};
 
 /// A fresh database of the shared server, and the server; none where no server can run.
 async fn database() -> Option<(&'static Postgres, Database)> {
@@ -922,7 +922,10 @@ fn probed(schema: &str, name: &str, column: &str) -> Table {
         declared: "integer".to_owned(),
         typtype: b'b',
         array: false,
-        tree: Tree::default(),
+        tree: Tree {
+            order: Order::Held,
+            ..Tree::default()
+        },
         not_null: true,
         domain: false,
         collation: None,

@@ -34,7 +34,10 @@ fn table(key: Vec<usize>, cursor: Option<usize>) -> Table {
                 declared: "integer".to_owned(),
                 typtype: b'b',
                 array: false,
-                tree: Tree::default(),
+                tree: Tree {
+                    order: Order::Held,
+                    ..Tree::default()
+                },
                 not_null: true,
                 domain: false,
                 collation: None,

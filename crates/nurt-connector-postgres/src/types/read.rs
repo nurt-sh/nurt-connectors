@@ -192,10 +192,11 @@ pub(crate) struct Tree {
 pub(crate) enum Order {
     /// Ordered: every type in its tree orders by its values alone, and by its own collation where
     /// it is collatable, which the column's collation names and the tag holds.
-    #[default]
     Held,
     /// A type in its tree of `pg_catalog` that the source does not know the order of, as one a
-    /// later major adds.
+    /// later major adds; and a tree built without the walk of the column's types, as a synthetic
+    /// column's, which is so never ordered.
+    #[default]
     Unknown,
     /// A type in its tree of the server's own internals, as `pg_node_tree`, whose input takes no
     /// value.
