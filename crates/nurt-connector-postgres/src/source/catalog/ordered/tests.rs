@@ -3,7 +3,9 @@
 
 mod server;
 
-use super::{COLLATED, DEFAULT_COLLATED, INTERNAL, MONETARY, Node, ORDERED, order};
+use super::{
+    COLLATED, DEFAULT_COLLATED, INTERNAL, MONETARY, MULTIRANGES, Node, ORDERED, RANGES, order,
+};
 use crate::types::Order;
 
 /// A type `name` of `schema`, of the `typtype` `kind`, collatable as `collatable` says, below a
@@ -34,8 +36,8 @@ fn citext(schema: &str) -> Node {
 
 /// A column is ordered where every type of its tree is one the source knows the order of: each
 /// type `ORDERED` names, a collatable type of `pg_catalog` `COLLATED` names at the top, `citext`
-/// of its extension at the top of a column of the database's default collation, and a range or
-/// multirange of `pg_catalog` over an ordered type.
+/// of its extension at the top of a column of the database's default collation, and a range of
+/// `pg_catalog` `RANGES` names or a multirange `MULTIRANGES` names, over an ordered type.
 #[test]
 fn a_column_is_ordered_where_its_tree_holds_known_types_alone() {
     for name in ORDERED {
@@ -44,6 +46,12 @@ fn a_column_is_ordered_where_its_tree_holds_known_types_alone() {
     for name in COLLATED {
         let collated = node("pg_catalog", name, b'b', true, false);
         assert_eq!(order(&[collated], false), Order::Held, "{name}");
+    }
+    for (names, kind) in [(RANGES, b'r'), (MULTIRANGES, b'm')] {
+        for name in names {
+            let ranged = node("pg_catalog", name, kind, false, false);
+            assert_eq!(order(&[ranged], false), Order::Held, "{name}");
+        }
     }
     let held = [
         vec![citext("public")],
@@ -66,7 +74,9 @@ fn a_column_is_ordered_where_its_tree_holds_known_types_alone() {
 /// A column is not ordered where any type of its tree is unknown, internal, defined by its own
 /// definition, collatable below the top, `citext` of a column of another collation than the
 /// default, or ordered by the database's default collation; the cause given last in `Order` wins,
-/// and a tree of no type, which no column has, is unknown.
+/// and a tree of no type, which no column has, is unknown. A range of a listed name outside
+/// `pg_catalog` is defined by its own definition, and a listed range is no more ordered than its
+/// subtype.
 #[test]
 fn a_column_is_not_ordered_where_any_type_of_its_tree_is_not() {
     let jsonb = catalog(DEFAULT_COLLATED[0]);
@@ -78,6 +88,25 @@ fn a_column_is_not_ordered_where_any_type_of_its_tree_is_not() {
         (vec![catalog("regclass")], Order::Unknown),
         (vec![top("pg_catalog", "record", b'p')], Order::Unknown),
         (Vec::new(), Order::Unknown),
+        (
+            vec![
+                top("pg_catalog", "int4range", b'r'),
+                node("pg_catalog", "regclass", b'b', false, true),
+            ],
+            Order::Unknown,
+        ),
+        (
+            vec![top("pg_catalog", "tsrange", b'r'), text.clone()],
+            Order::CollationInside,
+        ),
+        (
+            vec![top("public", "int4range", b'r'), int4.clone()],
+            Order::Defined,
+        ),
+        (
+            vec![top("public", "int4multirange", b'm'), int4.clone()],
+            Order::Defined,
+        ),
         (vec![duo.clone(), int4.clone()], Order::Defined),
         (vec![top("pg_catalog", "pg_class", b'c')], Order::Defined),
         (vec![top("public", "mood", b'e')], Order::Defined),
@@ -102,6 +131,37 @@ fn a_column_is_not_ordered_where_any_type_of_its_tree_is_not() {
     ];
     for (nodes, expected) in cases {
         assert_eq!(order(&nodes, true), expected, "{nodes:?}");
+    }
+}
+
+/// A range or a multirange of `pg_catalog` is ordered by its name and its kind alone, as the
+/// lists name it: one they do not name, as a later major adds, is unknown, whatever its subtype,
+/// until it is named, and so is a listed range's name taken by a multirange, or a listed
+/// multirange's by a range.
+#[test]
+fn a_range_of_pg_catalog_the_lists_do_not_name_is_unknown() {
+    let int4 = node("pg_catalog", "int4", b'b', false, true);
+    let cases = [
+        vec![
+            node("pg_catalog", "laterrange", b'r', false, false),
+            int4.clone(),
+        ],
+        vec![
+            node("pg_catalog", "latermultirange", b'm', false, false),
+            node("pg_catalog", "laterrange", b'r', false, true),
+            int4.clone(),
+        ],
+        vec![
+            node("pg_catalog", "int4range", b'm', false, false),
+            int4.clone(),
+        ],
+        vec![
+            node("pg_catalog", "int4multirange", b'r', false, false),
+            int4,
+        ],
+    ];
+    for nodes in cases {
+        assert_eq!(order(&nodes, true), Order::Unknown, "{nodes:?}");
     }
 }
 

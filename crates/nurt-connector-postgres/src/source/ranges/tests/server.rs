@@ -460,8 +460,9 @@ async fn citext_bounds_round_trip_where_text_orders_by_bytes() {
 
 /// A sample of each type the source's lists order a key by, by its name in the list: the column
 /// type a table is keyed by, beside an `integer`, and three values of it, apart by the type, but
-/// for `bool`, which holds two.
-const SAMPLES: [(&str, &str, &[&str]); 33] = [
+/// for `bool`, which holds two. A range's and a multirange's hold an empty one and an open bound,
+/// and those of timestamps a text a range quotes.
+const SAMPLES: [(&str, &str, &[&str]); 45] = [
     ("bit", "bit(3)", &["B'101'", "B'000'", "B'111'"]),
     ("bool", "boolean", &["true", "false"]),
     ("bytea", "bytea", &["'\\x00'", "'\\x'", "'\\xff00'"]),
@@ -555,17 +556,110 @@ const SAMPLES: [(&str, &str, &[&str]); 33] = [
     ("name", "name", &["'a'", "'B'", "'c'"]),
     ("text", "text", &["'a'", "'B'", "'c'"]),
     ("varchar", "character varying(5)", &["'a'", "'B'", "'c'"]),
+    (
+        "daterange",
+        "daterange",
+        &["'[2026-12-10,2026-12-12]'", "'empty'", "'[-infinity,)'"],
+    ),
+    (
+        "int4range",
+        "int4range",
+        &["'[-2147483648,0)'", "'empty'", "'(0,]'"],
+    ),
+    (
+        "int8range",
+        "int8range",
+        &[
+            "'[-9223372036854775808,0]'",
+            "'empty'",
+            "'(,9223372036854775806]'",
+        ],
+    ),
+    (
+        "numrange",
+        "numrange",
+        &["'[1.5,2.50]'", "'empty'", "'(-0.5,)'"],
+    ),
+    (
+        "tsrange",
+        "tsrange",
+        &[
+            "'[2026-12-10 10:00,2026-12-10 11:00)'",
+            "'empty'",
+            "'[-infinity,infinity]'",
+        ],
+    ),
+    (
+        "tstzrange",
+        "tstzrange",
+        &[
+            "'[2026-12-10 10:00+01,2026-12-10 11:00+01)'",
+            "'empty'",
+            "'(,infinity)'",
+        ],
+    ),
+    (
+        "datemultirange",
+        "datemultirange",
+        &[
+            "'{}'",
+            "'{[2026-12-10,2026-12-11), [2026-12-20,)}'",
+            "'{(,2026-01-01)}'",
+        ],
+    ),
+    (
+        "int4multirange",
+        "int4multirange",
+        &["'{}'", "'{[1,3), [5,7)}'", "'{(,0)}'"],
+    ),
+    (
+        "int8multirange",
+        "int8multirange",
+        &["'{}'", "'{[1,3), [5,7)}'", "'{[-9223372036854775808,0)}'"],
+    ),
+    (
+        "nummultirange",
+        "nummultirange",
+        &["'{}'", "'{[1.5,2.5], (3,)}'", "'{(,-0.5)}'"],
+    ),
+    (
+        "tsmultirange",
+        "tsmultirange",
+        &[
+            "'{}'",
+            "'{[2026-12-10 10:00,2026-12-10 11:00)}'",
+            "'{[-infinity,infinity]}'",
+        ],
+    ),
+    (
+        "tstzmultirange",
+        "tstzmultirange",
+        &[
+            "'{}'",
+            "'{[2026-12-10 10:00+01,2026-12-10 11:00+01)}'",
+            "'{(,infinity)}'",
+        ],
+    ),
 ];
 
 /// The types the source's lists name that a major before some lacks, each with the first major
 /// that has it.
 const LACKED: [(&str, u32); 1] = [("oid8", 19)];
 
+/// Each type the source's lists order a key by, by its name in its list: [`ordered::ORDERED`],
+/// [`ordered::COLLATED`], [`ordered::RANGES`] and [`ordered::MULTIRANGES`].
+fn listed() -> impl Iterator<Item = &'static &'static str> {
+    ordered::ORDERED
+        .iter()
+        .chain(&ordered::COLLATED)
+        .chain(&ordered::RANGES)
+        .chain(&ordered::MULTIRANGES)
+}
+
 /// Every type the source's lists order a key by round-trips its bounds, as
 /// [`bounds_round_trip_by_every_key_type_on_every_kind_of_relation`] holds them: the test draws its
-/// types from the lists themselves, [`ordered::ORDERED`] and [`ordered::COLLATED`], and fails on a
-/// listed type it has no sample of, so each type the source orders by is held to read its bound
-/// back as itself.
+/// types from the lists themselves, [`listed`], and fails on a listed type it has no sample of, so
+/// each type the source orders by is held to read its bound back as itself.
 ///
 /// Each keys a table `(k, n)`, its rows' `n` apart, over each base it may take. Only a type of
 /// [`LACKED`] on a major before its own is passed over; every other sample's column must name its
@@ -578,7 +672,7 @@ async fn every_type_the_source_orders_round_trips_its_bounds() {
     let database = postgres.database().await;
     let admin = database.admin().await;
     let mut made = Vec::new();
-    for name in ordered::ORDERED.iter().chain(&ordered::COLLATED) {
+    for name in listed() {
         let (_, column, values) = SAMPLES
             .iter()
             .find(|(sampled, _, _)| sampled == name)

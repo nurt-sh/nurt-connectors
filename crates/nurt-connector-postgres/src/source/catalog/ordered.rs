@@ -10,16 +10,17 @@
 //! - `citext`, of its extension, at the top of the tree of a column of the database's default
 //!   collation: it lower-cases its strings by that default, and orders them by the column's, so
 //!   the tag holds both only where they are one;
-//! - a range or a multirange of `pg_catalog`, whose subtype the tree holds too;
+//! - a range of `pg_catalog` [`RANGES`] names, or a multirange [`MULTIRANGES`] names, whose
+//!   subtype the tree holds too, which must be ordered itself;
 //! - a type of `pg_catalog` [`ORDERED`] names, whose order hangs on its values alone.
 //!
 //! Any other is read whole as a key, and refused as a cursor, as [`Order`] names why: one of
-//! `pg_catalog` the lists do not name, as a later major adds, until it is named; one of the
-//! server's internals; `jsonb`, which compares its strings by the database's default collation;
-//! `citext` of another collation; `money`, whose text follows the server's `lc_monetary`; a
-//! composite, an enum, and a range, a multirange or any other type outside `pg_catalog`, whose
-//! definition orders it and can change under its name; and a collatable type below a range, a
-//! multirange or a composite, whose collation the column's does not carry.
+//! `pg_catalog` the lists do not name, as a range or another type a later major adds, until it is
+//! named; one of the server's internals; `jsonb`, which compares its strings by the database's
+//! default collation; `citext` of another collation; `money`, whose text follows the server's
+//! `lc_monetary`; a composite, an enum, and a range, a multirange or any other type outside
+//! `pg_catalog`, whose definition orders it and can change under its name; and a collatable type
+//! below a range, a multirange or a composite, whose collation the column's does not carry.
 
 #[cfg(test)]
 mod tests;
@@ -60,6 +61,29 @@ pub(crate) const ORDERED: [&str; 29] = [
     "uuid",
     "varbit",
     "xid8",
+];
+
+/// The ranges of `pg_catalog`, by name: each compares its subtype, a type [`ORDERED`] names, by
+/// that subtype's default btree ordering, under no collation, so that it orders by its values
+/// alone.
+pub(crate) const RANGES: [&str; 6] = [
+    "daterange",
+    "int4range",
+    "int8range",
+    "numrange",
+    "tsrange",
+    "tstzrange",
+];
+
+/// The multiranges of `pg_catalog`, by name: each is of a range [`RANGES`] names, and orders as
+/// its ranges do.
+pub(crate) const MULTIRANGES: [&str; 6] = [
+    "datemultirange",
+    "int4multirange",
+    "int8multirange",
+    "nummultirange",
+    "tsmultirange",
+    "tstzmultirange",
 ];
 
 /// The types of `pg_catalog` that compare their strings by the database's default collation,
@@ -143,12 +167,14 @@ impl Node {
         if self.collatable {
             return self.collated(catalog, default);
         }
+        let name = self.name.as_str();
         match self.kind {
             COMPOSITE | ENUM => Order::Defined,
-            RANGE | MULTIRANGE if catalog => Order::Held,
             _ if !catalog => Order::Defined,
-            _ if MONETARY.contains(&self.name.as_str()) => Order::Monetary,
-            _ if ORDERED.contains(&self.name.as_str()) => Order::Held,
+            RANGE if RANGES.contains(&name) => Order::Held,
+            MULTIRANGE if MULTIRANGES.contains(&name) => Order::Held,
+            _ if MONETARY.contains(&name) => Order::Monetary,
+            _ if ORDERED.contains(&name) => Order::Held,
             _ => Order::Unknown,
         }
     }
