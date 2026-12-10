@@ -26,14 +26,9 @@ use crate::source::purpose;
 use crate::source::query::{Base, SET_BOUNDS, query};
 use crate::types::{BatchLimits, Decoder, reading};
 
-/// A session of the source's own, of `database`.
+/// A session of the source's own, of `database`, as its role.
 pub(crate) async fn session(database: &Database) -> Client {
-    session_of(database, &database.name).await
-}
-
-/// A session of the source's own, of the database `name` of `database`'s server, as its role.
-async fn session_of(database: &Database, name: &str) -> Client {
-    let config = config(database, json!({"database": name}));
+    let config = config(database, json!({}));
     Dialer::new(&config.connection)
         .expect("a dialer")
         .dial(&purpose())
@@ -43,14 +38,8 @@ async fn session_of(database: &Database, name: &str) -> Client {
 
 /// Each relation of `public` in `database` that discovery finds, as it finds it.
 pub(crate) async fn tables(database: &Database) -> Vec<Table> {
-    tables_of(database, &database.name).await
-}
-
-/// Each relation of `public` in the database `name` of `database`'s server that discovery finds,
-/// as it finds it.
-async fn tables_of(database: &Database, name: &str) -> Vec<Table> {
-    let config = config(database, json!({"database": name, "schemas": ["public"]}));
-    let mut client = session_of(database, name).await;
+    let config = config(database, json!({"schemas": ["public"]}));
+    let mut client = session(database).await;
     let tx = begin(&mut client).await.expect("a snapshot");
     discover(&tx, &config, MAX_CATALOG_STREAMS)
         .await
@@ -447,40 +436,26 @@ async fn citext_bounds_round_trip_where_text_orders_by_bytes() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
-    let database = postgres.database().await;
-    let name = format!("{}_c", database.name);
+    let database = postgres.database_in("LOCALE 'C'").await;
     database
-        .execute(&format!(
-            "CREATE DATABASE \"{name}\" TEMPLATE template0 ENCODING 'UTF8' LOCALE 'C'"
-        ))
+        .execute("CREATE EXTENSION citext SCHEMA public")
         .await;
-    database
-        .execute(&format!(
-            "ALTER DATABASE \"{name}\" OWNER TO \"{}\"",
-            database.user
-        ))
-        .await;
-    let mut client = session_of(&database, &name).await;
+    let mut client = session(&database).await;
     let made: Vec<&str> = FOLDED.iter().map(|(_, made, _)| *made).collect();
     client
         .batch_execute(&format!(
-            "START TRANSACTION READ WRITE; SET LOCAL search_path TO public; \
-             CREATE EXTENSION citext; {}; COMMIT",
+            "START TRANSACTION READ WRITE; SET LOCAL search_path TO public; {}; COMMIT",
             made.join("; ")
         ))
         .await
-        .expect("the tables of the database's owner");
-    let found = tables_of(&database, &name).await;
+        .expect("the tables of the database's role");
+    let found = tables(&database).await;
     for (relation, _, key) in FOLDED {
         let table = keyed(&mut client, texted(&found, relation), key).await;
         for base in bases(&table) {
             round_trip(&mut client, relation, (&table, base)).await;
         }
     }
-    drop(client);
-    database
-        .execute(&format!("DROP DATABASE \"{name}\" WITH (FORCE)"))
-        .await;
 }
 
 /// A sample of each type the source's lists order a key by, by its name in the list: the column

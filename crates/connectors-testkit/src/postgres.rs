@@ -203,7 +203,28 @@ impl Postgres {
     ///
     /// Where the server cannot be reached or refuses the setup.
     pub async fn database(&self) -> Database {
-        self.create(None)
+        self.create(None, None)
+            .await
+            .expect("a role the server's default login method asks for is always created")
+    }
+
+    /// Like [`database`](Self::database), made from `template0` in `UTF8` with `locale`, the
+    /// locale clauses of `CREATE DATABASE`, so its default collation, and the order of its text,
+    /// is that locale's rather than the server's.
+    ///
+    /// `locale` is written into the statement as it is, a test's own literal: one clause or
+    /// several, as `LOCALE 'C'`, `LC_COLLATE 'C' LC_CTYPE 'en_US.utf8'`,
+    /// `LOCALE_PROVIDER icu ICU_LOCALE 'en' LOCALE 'C'`, with `ICU_RULES` on 16 and later, or
+    /// `LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C.UTF-8'` on 17 and later. The role holds what
+    /// [`database`](Self::database)'s holds, and no more: an extension a test needs, as `citext`,
+    /// the test makes through [`Database::execute`].
+    ///
+    /// # Panics
+    ///
+    /// Where the server cannot be reached or refuses the setup, as it refuses a locale it does not
+    /// have or a clause its major does not know.
+    pub async fn database_in(&self, locale: &str) -> Database {
+        self.create(None, Some(locale))
             .await
             .expect("a role the server's default login method asks for is always created")
     }
@@ -219,10 +240,16 @@ impl Postgres {
     ///
     /// Where the server cannot be reached or refuses any other part of the setup.
     pub async fn database_with(&self, login: Login) -> Result<Database, Refused> {
-        self.create(Some(login)).await
+        self.create(Some(login), None).await
     }
 
-    async fn create(&self, login: Option<Login>) -> Result<Database, Refused> {
+    /// A database as [`database`](Self::database) makes one, its role logging in as `login`
+    /// says where it is given, made in `locale` where it is given.
+    async fn create(
+        &self,
+        login: Option<Login>,
+        locale: Option<&str>,
+    ) -> Result<Database, Refused> {
         let id = token();
         let (name, user, password) = (format!("nurt_{id}"), format!("nurt_{id}"), token());
         let maintenance = self.superuser_client("postgres").await;
@@ -253,7 +280,7 @@ impl Postgres {
             return Err(Refused::of(&error, &parts));
         }
         let target = &self.target;
-        setup(&maintenance, target, &format!("CREATE DATABASE \"{name}\"")).await;
+        made(&maintenance, target, &name, locale).await;
         let revoke = format!("REVOKE ALL ON DATABASE \"{name}\" FROM PUBLIC");
         setup(&maintenance, target, &revoke).await;
         let grant = format!("GRANT CONNECT ON DATABASE \"{name}\" TO \"{user}\"");
@@ -491,6 +518,29 @@ async fn setup(client: &Client, target: &Target, statement: &str) {
             let mut parts = target.parts("");
             parts.extend(quoted(statement));
             let told = told(&error, &parts);
+            panic!("setting up a test database failed: {told}")
+        });
+}
+
+/// Makes the database `name`, from `template0` in `UTF8` with `locale` where it is given, through
+/// `maintenance`, a superuser's client of the server `target` reaches.
+///
+/// # Panics
+///
+/// Where the server refuses it, as [`setup`] does, leaving out the parts of the target and the
+/// database's name alone: the locale's literals are a test's own, and say what was refused.
+async fn made(maintenance: &Client, target: &Target, name: &str, locale: Option<&str>) {
+    let made = match locale {
+        None => format!("CREATE DATABASE \"{name}\""),
+        Some(locale) => {
+            format!("CREATE DATABASE \"{name}\" TEMPLATE template0 ENCODING 'UTF8' {locale}")
+        }
+    };
+    maintenance
+        .batch_execute(&made)
+        .await
+        .unwrap_or_else(|error| {
+            let told = told(&error, &target.parts(name));
             panic!("setting up a test database failed: {told}")
         });
 }
