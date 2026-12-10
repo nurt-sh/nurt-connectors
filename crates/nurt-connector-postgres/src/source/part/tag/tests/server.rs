@@ -339,11 +339,14 @@ async fn a_tag_is_the_same_on_every_major() {
 }
 
 /// The fields no other test holds to a literal are held to literal tags on every major that has
-/// them: a key of a nondeterministic ICU collation, whose field 6 is `false`, and on 16 and later,
+/// them: a key of a nondeterministic ICU collation, whose field 6 is `false`; a key of a libc
+/// collation whose `LC_CTYPE`, field 8, is not its `LC_COLLATE`, field 7; and on 16 and later,
 /// which hold ICU rules, a key of an ICU collation with rules, whose field 10 holds them.
 ///
-/// `k text COLLATE loose_en` digests `k\0pg_catalog\0text\0-1\0i\0false\0\0\0en\0\0`, and
-/// `k text COLLATE ruled` digests `k\0pg_catalog\0text\0-1\0i\0true\0\0\0en\0&b < a\0`.
+/// `k text COLLATE loose_en` digests `k\0pg_catalog\0text\0-1\0i\0false\0\0\0en\0\0`;
+/// `k text COLLATE typed` `k\0pg_catalog\0text\0-1\0c\0true\0C\0en_US.utf8\0\0\0`, as the
+/// default of a libc database of those locales does; and `k text COLLATE ruled`
+/// `k\0pg_catalog\0text\0-1\0i\0true\0\0\0en\0&b < a\0`.
 #[tokio::test]
 async fn a_tag_holds_a_collation_s_determinism_and_its_rules() {
     let Some(postgres) = Postgres::shared().await else {
@@ -363,13 +366,16 @@ async fn a_tag_holds_a_collation_s_determinism_and_its_rules() {
     database
         .execute(&format!(
             "CREATE COLLATION loose_en (provider = icu, locale = 'en', deterministic = false); \
-             CREATE TABLE loose (k text COLLATE loose_en PRIMARY KEY); {made}\
-             GRANT SELECT ON {tables} TO \"{}\"",
+             CREATE TABLE loose (k text COLLATE loose_en PRIMARY KEY); \
+             CREATE COLLATION typed (provider = libc, lc_collate = 'C', lc_ctype = 'en_US.utf8'); \
+             CREATE TABLE typed (k text COLLATE typed PRIMARY KEY); {made}\
+             GRANT SELECT ON typed, {tables} TO \"{}\"",
             database.user
         ))
         .await;
     let client = session(&database, None).await;
     assert_eq!(tag_of(&client, "public.loose").await, "59b4dfdad809fea3");
+    assert_eq!(tag_of(&client, "public.typed").await, "7995450f8964ec21");
     if with_rules {
         assert_eq!(tag_of(&client, "public.ruled").await, "c4bd1117fb3a7afd");
     }
