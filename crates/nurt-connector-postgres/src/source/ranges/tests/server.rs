@@ -582,13 +582,19 @@ const SAMPLES: [(&str, &str, &[&str]); 33] = [
     ("varchar", "character varying(5)", &["'a'", "'B'", "'c'"]),
 ];
 
+/// The types the source's lists name that a major before some lacks, each with the first major
+/// that has it.
+const LACKED: [(&str, u32); 1] = [("oid8", 19)];
+
 /// Every type the source's lists order a key by round-trips its bounds, as
 /// [`bounds_round_trip_by_every_key_type_on_every_kind_of_relation`] holds them: the test draws its
-/// types from the lists themselves, [`ordered::ORDERED`] and [`ordered::COLLATED`], and fails on a listed type it has no
-/// sample of, so each type the source orders by is held to read its bound back as itself.
+/// types from the lists themselves, [`ordered::ORDERED`] and [`ordered::COLLATED`], and fails on a
+/// listed type it has no sample of, so each type the source orders by is held to read its bound
+/// back as itself.
 ///
-/// Each keys a table `(k, n)`, its rows' `n` apart, over each base it may take. A type the server
-/// does not have, as `oid8` before 19, is passed over.
+/// Each keys a table `(k, n)`, its rows' `n` apart, over each base it may take. Only a type of
+/// [`LACKED`] on a major before its own is passed over; every other sample's column must name its
+/// listed type, by the server's `typname`, so that a sample of another type, or of none, fails.
 #[tokio::test]
 async fn every_type_the_source_orders_round_trips_its_bounds() {
     let Some(postgres) = Postgres::shared().await else {
@@ -602,14 +608,26 @@ async fn every_type_the_source_orders_round_trips_its_bounds() {
             .iter()
             .find(|(sampled, _, _)| sampled == name)
             .unwrap_or_else(|| panic!("no sample of {name}, a type the source orders"));
-        let present: bool = admin
-            .query_one("SELECT pg_catalog.to_regtype($1) IS NOT NULL", &[column])
-            .await
-            .expect("whether the type is the server's")
-            .get(0);
-        if !present {
+        let lacked = LACKED
+            .iter()
+            .any(|(type_name, major)| type_name == name && postgres.major() < *major);
+        if lacked {
             continue;
         }
+        let resolved: Option<String> = admin
+            .query_one(
+                "SELECT t.typname::pg_catalog.text FROM pg_catalog.pg_type AS t \
+                 WHERE t.oid = pg_catalog.to_regtype($1)",
+                &[column],
+            )
+            .await
+            .ok()
+            .map(|row| row.get(0));
+        assert_eq!(
+            resolved.as_deref(),
+            Some(*name),
+            "the sample of {name}: {column}"
+        );
         let rows: Vec<String> = values
             .iter()
             .enumerate()
@@ -627,7 +645,6 @@ async fn every_type_the_source_orders_round_trips_its_bounds() {
             .await;
         made.push(table);
     }
-    assert!(made.len() >= 32, "{made:?}");
     let found = tables(&database).await;
     let mut client = session(&database).await;
     for table in &made {
