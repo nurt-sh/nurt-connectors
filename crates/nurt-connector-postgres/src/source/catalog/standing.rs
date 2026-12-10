@@ -140,9 +140,8 @@ fn unchanged(table: &Table, now: &[Attribute]) -> Result<()> {
             return Err(catalog::changed(
                 &named,
                 &format!(
-                    "its column {column} changed collation, from {} to {}",
-                    collated(held),
-                    collated(standing)
+                    "its column {column} changed collation, from {}",
+                    recollated(held, standing)
                 ),
             ));
         }
@@ -193,6 +192,18 @@ fn ordered_by(table: &Table, index: usize) -> bool {
             .cursor
             .as_ref()
             .is_some_and(|cursor| cursor.column == index)
+}
+
+/// The collations `held` had and `standing` has, as a refusal names them, `… to …`: each by its
+/// schema and name, or `none`, and, where both bear one name, as a collation renamed away and
+/// another made under its name, each with its provider and locale beside it.
+fn recollated(held: &CatalogColumn, standing: &CatalogColumn) -> String {
+    match (&held.collation, &standing.collation) {
+        (Some(held), Some(standing)) if held.name == standing.name => {
+            format!("{} to {}", held.described(), standing.described())
+        }
+        _ => format!("{} to {}", collated(held), collated(standing)),
+    }
 }
 
 /// `column`'s collation as a refusal names it: its schema and name, or `none`.

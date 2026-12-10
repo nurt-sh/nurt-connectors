@@ -17,7 +17,10 @@
 #[cfg(test)]
 mod tests;
 
-use nurt_connector::{Field, LogicalType};
+use std::fmt::Write as _;
+
+use nurt_connector::limits::QUOTED_BYTES;
+use nurt_connector::{Field, LogicalType, text};
 
 use super::Native;
 use super::decode::Column;
@@ -106,6 +109,29 @@ pub(crate) struct Collation {
 }
 
 impl Collation {
+    /// The collation as a message names it with what orders it beside its name: its provider and
+    /// its locale, as `pg_catalog."default" (libc "en_US.utf8")`, and of libc's its `LC_CTYPE` too
+    /// where that is not its `LC_COLLATE`.
+    pub(crate) fn described(&self) -> String {
+        let (provider, locale) = match self.provider.as_str() {
+            "c" => ("libc", &self.collate),
+            "i" => ("icu", &self.locale),
+            "b" => ("builtin", &self.locale),
+            other => (other, &self.locale),
+        };
+        let mut named = format!(
+            "{} ({provider} {}",
+            self.name,
+            text::quoted(locale, QUOTED_BYTES)
+        );
+        if provider == "libc" && self.ctype != self.collate {
+            let ctype = text::quoted(&self.ctype, QUOTED_BYTES);
+            write!(named, ", LC_CTYPE {ctype}").expect("writing to a string");
+        }
+        named.push(')');
+        named
+    }
+
     /// Whether `self` orders values as `other` does, whatever either is named: every field but the
     /// name is the same.
     pub(crate) fn orders_as(&self, other: &Self) -> bool {

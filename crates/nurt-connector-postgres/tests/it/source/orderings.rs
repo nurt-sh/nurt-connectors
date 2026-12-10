@@ -176,7 +176,8 @@ async fn a_cursor_s_collation_changed_since_connect_is_refused() {
 /// A collation renamed since the source connected is the same collation, and a read past a value
 /// of a cursor of it reads on; one renamed away, made again under its old name with another locale
 /// and given to the column, is another, refused `stream_changed`, though it bears the name the
-/// source found: a collation is compared by what it is, never by its name.
+/// source found: a collation is compared by what it is, never by its name, and the refusal names
+/// each one's provider and locale beside the name they share.
 #[tokio::test]
 async fn a_renamed_collation_passes_and_one_made_again_under_its_name_is_refused() {
     let Some(postgres) = Postgres::shared().await else {
@@ -218,7 +219,9 @@ async fn a_renamed_collation_passes_and_one_made_again_under_its_name_is_refused
     assert_eq!(error.code(), Some("stream_changed"), "{error}");
     named_once(&error, "public", "notes");
     assert!(
-        error.to_string().contains("\"c\" changed collation"),
+        error.to_string().contains(
+            "\"c\" changed collation, from public.mine (icu \"en\") to public.mine (libc \"C\")"
+        ),
         "{error}"
     );
 }

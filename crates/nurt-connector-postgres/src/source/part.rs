@@ -266,28 +266,14 @@ pub(crate) fn reordered(table: &Table, id: &PartitionId) -> Option<String> {
 const DEFAULT: &str = "pg_catalog.\"default\"";
 
 /// `collation` as a refusal names it: its name, and beside the database's `default`, whose name
-/// tells nothing of what orders it, its provider and its locale, as `pg_catalog."default" (libc
-/// "en_US.utf8")`, and of libc's its `LC_CTYPE` too where that is not its `LC_COLLATE`.
+/// tells nothing of what orders it, its provider and its locale, as
+/// [`Collation::described`] gives them.
 fn collated(collation: &Collation) -> String {
-    if collation.name != DEFAULT {
-        return collation.name.clone();
+    if collation.name == DEFAULT {
+        collation.described()
+    } else {
+        collation.name.clone()
     }
-    let (provider, locale) = match collation.provider.as_str() {
-        "c" => ("libc", &collation.collate),
-        "i" => ("icu", &collation.locale),
-        "b" => ("builtin", &collation.locale),
-        other => (other, &collation.locale),
-    };
-    let mut named = format!(
-        "{DEFAULT} ({provider} {}",
-        text::quoted(locale, QUOTED_BYTES)
-    );
-    if provider == "libc" && collation.ctype != collation.collate {
-        let ctype = text::quoted(&collation.ctype, QUOTED_BYTES);
-        write!(named, ", LC_CTYPE {ctype}").expect("writing to a string");
-    }
-    named.push(')');
-    named
 }
 
 /// A range of the leading column of a table's key: from `low` (inclusive) to `high` (exclusive),
