@@ -485,7 +485,23 @@ async fn checks_failed(planted: &Planted, host: &Host) -> Vec<Said> {
             .any(|(name, _)| name == "the schema");
         assert!(heard, "{boundary}: the scan hears no log");
     }
+    let locked = said
+        .iter()
+        .filter(|said| said.boundary.contains("may not create in"));
+    for said in locked {
+        assert_hint(said, "GRANT CREATE ON SCHEMA \"locked\" TO the role");
+    }
     said
+}
+
+/// Asserts that the error report of `said` holds `hint`, its connector's: the scan reads a hint as
+/// it reads the rest of a report.
+fn assert_hint(said: &Said, hint: &str) {
+    let report = said.at("error report");
+    let report: Value = serde_json::from_str(report).expect("an error report is JSON");
+    let boundary = &said.boundary;
+    let held = report["connector_hint"].as_str();
+    assert_eq!(held, Some(hint), "{boundary}: the scan reads no hint");
 }
 
 /// A check that fails as the role may not connect to the database, which the server words with
@@ -710,8 +726,10 @@ async fn left_out(planted: &Planted, database: &Database, host: &Host) -> Vec<Sa
 }
 
 /// A read the source refuses, in process and spawned, as each plant configures it: of
-/// [`NULLED`], whose cursor column holds a null, as `cursor_null`, naming the table.
+/// [`NULLED`], whose cursor column holds a null, as `cursor_null`, naming the table, its hint the
+/// ways out.
 async fn refused_read(planted: &Planted, hosts: &[(&str, Host)]) -> Vec<Said> {
+    let hint = "make the column NOT NULL, fill its nulls, or name another cursor column";
     let mut said = Vec::new();
     for (placed, host) in hosts {
         for plant in PLANTS {
@@ -735,6 +753,7 @@ async fn refused_read(planted: &Planted, hosts: &[(&str, Host)]) -> Vec<Said> {
                 let read = said_it.at(place).contains(NULLED);
                 assert!(read, "{boundary}: the scan reads no {place}");
             }
+            assert_hint(&said_it, hint);
             said.push(said_it);
         }
     }
