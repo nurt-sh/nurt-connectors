@@ -712,6 +712,48 @@ async fn a_cursor_whose_order_no_state_holds_is_refused_naming_why() {
     }
 }
 
+/// `citext` installed in `pg_catalog`, as `CREATE EXTENSION citext SCHEMA pg_catalog` puts it on
+/// every major from 15, is ordered as its extension's member is in any other schema: a key of it
+/// of the database's default collation is read by ranges, and a cursor of it is a cursor; and a
+/// cursor of it of another collation is refused as the default lower-cases it, not as of a type of
+/// `pg_catalog` the source does not know the order of.
+#[tokio::test]
+async fn citext_in_pg_catalog_is_ordered_as_its_extension_s_member() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    database
+        .execute(&format!(
+            "CREATE EXTENSION citext SCHEMA pg_catalog; \
+             CREATE TABLE t (k citext PRIMARY KEY, d citext NOT NULL, \
+                 c citext COLLATE \"C\" NOT NULL); \
+             GRANT SELECT ON t TO \"{}\"",
+            database.user
+        ))
+        .await;
+    let tables = discovered(&database, json!({})).await.expect("discovery");
+    let table = found(&tables, "t");
+    assert_eq!(table.columns[0].0.typed.schema, "pg_catalog");
+    assert!(
+        table.ranged(),
+        "a key of citext of pg_catalog is read by ranges"
+    );
+    let cursor = |column: &str| json!({"tables": {"public": {"t": {"cursor": column}}}});
+    let tables = discovered(&database, cursor("d"))
+        .await
+        .unwrap_or_else(|error| panic!("d orders: {error}"));
+    assert!(tables[0].cursor.is_some(), "d");
+    refused(
+        discovered(&database, cursor("c")).await,
+        "cursor_unordered",
+        &[
+            "\"c\"",
+            "\"public\".\"t\"",
+            "lower-cases its strings by the database's default collation",
+        ],
+    );
+}
+
 /// The statements that make a collatable type `name`, stored as `text` is, as `citext` is, with
 /// a default btree ordering by its text whose operators, by strategy from 1, are `operators`, each
 /// a name a schema may qualify.
