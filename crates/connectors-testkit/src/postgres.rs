@@ -245,6 +245,10 @@ impl Postgres {
 
     /// A database as [`database`](Self::database) makes one, its role logging in as `login`
     /// says where it is given, made in `locale` where it is given.
+    ///
+    /// What drops the database is taken as soon as its role is made, so a step that fails after
+    /// it, as the making of the database in a locale the server lacks, drops the role, and the
+    /// database where it was made, as its panic unwinds.
     async fn create(
         &self,
         login: Option<Login>,
@@ -268,7 +272,10 @@ impl Postgres {
                 .await
                 .map_err(|error| Refused::of(&error, &parts))?;
         }
-        let created = maintenance.batch_execute(&create).await;
+        let created = maintenance
+            .batch_execute(&create)
+            .await
+            .map(|()| Dropping::of(&self.target, &name));
         if login == Some(Login::Md5) {
             let reset = maintenance.batch_execute("RESET password_encryption").await;
             reset.unwrap_or_else(|error| {
@@ -276,9 +283,7 @@ impl Postgres {
                 panic!("resetting the password encryption failed: {told}")
             });
         }
-        if let Err(error) = created {
-            return Err(Refused::of(&error, &parts));
-        }
+        let dropping = created.map_err(|error| Refused::of(&error, &parts))?;
         let target = &self.target;
         made(&maintenance, target, &name, locale).await;
         let revoke = format!("REVOKE ALL ON DATABASE \"{name}\" FROM PUBLIC");
@@ -291,7 +296,6 @@ impl Postgres {
         if self.on_tmpfs {
             tmpfs::kept(&maintenance, target, &name, &user).await;
         }
-        let dropping = Dropping::of(&self.target, &name);
         Ok(Database {
             host: self.target.host.clone(),
             port: self.target.port,
