@@ -112,7 +112,7 @@ whole:
 
 - Each refusal names the table, its column and the row's place in its batch, never the value,
   which may be a secret: `table "orders": column "note", row 3: …`, each name quoted as the SDK
-  quotes one, `nurt_connector::text::quoted`, so a quote, a run of spaces or a character that
+  quotes one, `nurt_connector::in_quotes`, so a quote, a run of spaces or a character that
   hides or reorders text within it is written as an escape. A `Data` error ends the run, which
   the engine does not retry: the same batch fails the same way.
 - A row past its bytes is refused with the limit, which the error carries, as the row's bytes
