@@ -3,7 +3,7 @@
 
 mod server;
 
-use super::{COLLATED, DEFAULT_COLLATED, INTERNAL, Node, ORDERED, order};
+use super::{COLLATED, DEFAULT_COLLATED, INTERNAL, MONETARY, Node, ORDERED, order};
 use crate::types::Order;
 
 /// A type `name` of `schema`, of the `typtype` `kind`, collatable as `collatable` says, below a
@@ -89,6 +89,8 @@ fn a_column_is_not_ordered_where_any_type_of_its_tree_is_not() {
         (vec![top("public", "steps", b'm'), int4], Order::Defined),
         (vec![top("public", "hstore", b'b')], Order::Defined),
         (vec![top("public", "jsonb", b'b')], Order::Defined),
+        (vec![catalog(MONETARY[0])], Order::Monetary),
+        (vec![top("public", "money", b'b')], Order::Defined),
         (vec![duo.clone(), text.clone()], Order::CollationInside),
         (
             vec![top("public", "textrange", b'r'), text],

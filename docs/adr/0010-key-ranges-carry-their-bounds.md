@@ -125,17 +125,18 @@ fields the tag digests, so the tag's ordering is the one a read reads under.
 
 **The source's sessions pin what renders text.** Each sets, as it connects and whatever a role or
 the database sets, `quote_all_identifiers` off, `search_path` to `pg_catalog`, `TimeZone` to UTC,
-`DateStyle` to ISO, `IntervalStyle` to `iso_8601`, `extra_float_digits` to 3, `bytea_output` to
-hex, `standard_conforming_strings` on and `client_encoding` to UTF8. A bound's text and a
-cursor's value are a type's output, which the next read's input must read back as the same
-value under the ordering: `TimeZone`, `DateStyle`, `IntervalStyle`, `extra_float_digits` and
-`bytea_output` change that output. `lc_monetary` changes it too, of a `money` key, and the
-source leaves it as the server sets it, on purpose, so a key's text is as the server prints its
-values: the [types guide](../connectors/postgres/types.md#reading-a-table) says how a `money` key
-is read under it. A bare operator is found through `search_path`, and a literal's backslashes
-read through `standard_conforming_strings`. The names the catalog renders, as `format_type`
-renders a type for the type mapping, follow `quote_all_identifiers`, which is set first, since the
-server renders a setting's value as it is set, the search path's among them.
+`DateStyle` to ISO, `IntervalStyle` to `iso_8601`, `extra_float_digits` to 3, `bytea_output` to hex,
+`standard_conforming_strings` on and `client_encoding` to UTF8. A bound's text and a cursor's value
+are a type's output, which the next read's input must read back as the same value under the
+ordering: `TimeZone`, `DateStyle`, `IntervalStyle`, `extra_float_digits` and `bytea_output` change
+that output. `lc_monetary` changes a `money`'s, and the source leaves it as the server sets it, on
+purpose, so a value's text is as the server prints it: so it orders no key or cursor by `money`
+(below), whose text would read back as another amount under another locale of the same symbol, as
+the [types guide](../connectors/postgres/types.md#reading-a-table) says. A bare operator is found
+through `search_path`, and a literal's backslashes read through `standard_conforming_strings`. The
+names the catalog renders, as `format_type` renders a type for the type mapping, follow
+`quote_all_identifiers`, which is set first, since the server renders a setting's value as it is
+set, the search path's among them.
 
 **Statistics decide a plan from empty state, and never one from state.**
 
@@ -248,7 +249,7 @@ column's own collation. Every other type of the tree is one of these:
   holds too;
 - a type of `pg_catalog` the source's list names, whose order hangs on its values alone: `bit`,
   `bool`, `bytea`, `char`, `cidr`, `date`, `float4`, `float8`, `inet`, `int2`, `int4`, `int8`,
-  `interval`, `macaddr`, `macaddr8`, `money`, `numeric`, `oid`, `oid8`, `pg_lsn`, `tid`, `time`,
+  `interval`, `macaddr`, `macaddr8`, `numeric`, `oid`, `oid8`, `pg_lsn`, `tid`, `time`,
   `timestamp`, `timestamptz`, `timetz`, `tsquery`, `tsvector`, `uuid`, `varbit` and `xid8`.
 
 Any other key is read whole, by no ordering, as `whole`:
@@ -270,6 +271,10 @@ Any other key is read whole, by no ordering, as `whole`:
   attributes, its labels' order, its subtype or its code. That can change under its name, by
   `ALTER TYPE … ADD ATTRIBUTE` while a column uses it, by `CREATE OR REPLACE` of a function it
   compares by, or by dropping the type and making it again, and the tag holds its name alone.
+- `money`, whose order is its value's, but whose text, which a range's bounds and a resumed key
+  carry, follows the server's `lc_monetary`, which the source leaves as the server sets it: under
+  another locale of the same symbol and another decimal mark, `$1.50` written under `en_US` reads
+  as `$ 150,00` under `es_AR`, in silence.
 - A collatable type of `pg_catalog`'s own internals, `pg_node_tree`, `pg_ndistinct`,
   `pg_dependencies`, `pg_mcv_list`, `pg_brin_bloom_summary` and `pg_brin_minmax_multi_summary`,
   whose input takes no value.

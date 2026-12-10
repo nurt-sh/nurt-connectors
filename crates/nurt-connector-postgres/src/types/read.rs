@@ -196,6 +196,9 @@ pub(crate) enum Order {
     /// which the tag does not hold: a composite, an enum, a range or a multirange outside
     /// `pg_catalog`, or another type outside `pg_catalog` but `citext`.
     Defined,
+    /// A type in its tree whose text follows the server's `lc_monetary`, which no stream's state
+    /// holds, and under another locale of the same symbol reads back as another value: `money`.
+    Monetary,
     /// A collatable type inside it, below a range's subtype, a multirange's range or a composite's
     /// attribute, as in a range over `text`, whose collation the column's own does not carry.
     CollationInside,

@@ -16,10 +16,10 @@
 //! Any other is read whole as a key, and refused as a cursor, as [`Order`] names why: one of
 //! `pg_catalog` the lists do not name, as a later major adds, until it is named; one of the
 //! server's internals; `jsonb`, which compares its strings by the database's default collation;
-//! `citext` of another collation; a composite, an enum, and a range, a multirange or any other type
-//! outside `pg_catalog`, whose definition orders it and can change under its name; and a
-//! collatable type below a range, a multirange or a composite, whose collation the column's does
-//! not carry.
+//! `citext` of another collation; `money`, whose text follows the server's `lc_monetary`; a
+//! composite, an enum, and a range, a multirange or any other type outside `pg_catalog`, whose
+//! definition orders it and can change under its name; and a collatable type below a range, a
+//! multirange or a composite, whose collation the column's does not carry.
 
 #[cfg(test)]
 mod tests;
@@ -30,7 +30,7 @@ use crate::types::Order;
 const CATALOG: &str = "pg_catalog";
 
 /// The types of `pg_catalog` that take no collation and order by their values alone, by name.
-pub(crate) const ORDERED: [&str; 30] = [
+pub(crate) const ORDERED: [&str; 29] = [
     "bit",
     "bool",
     "bytea",
@@ -46,7 +46,6 @@ pub(crate) const ORDERED: [&str; 30] = [
     "interval",
     "macaddr",
     "macaddr8",
-    "money",
     "numeric",
     "oid",
     "oid8",
@@ -66,6 +65,11 @@ pub(crate) const ORDERED: [&str; 30] = [
 /// The types of `pg_catalog` that compare their strings by the database's default collation,
 /// whatever a column's, by name.
 pub(crate) const DEFAULT_COLLATED: [&str; 1] = ["jsonb"];
+
+/// The types of `pg_catalog` whose text follows the server's `lc_monetary`, which no stream's
+/// state holds, and under another locale reads back as another value, by name: the source orders
+/// none.
+pub(crate) const MONETARY: [&str; 1] = ["money"];
 
 /// The collatable types of `pg_catalog` that order by their collation alone, which a column names,
 /// by name.
@@ -143,6 +147,7 @@ impl Node {
             COMPOSITE | ENUM => Order::Defined,
             RANGE | MULTIRANGE if catalog => Order::Held,
             _ if !catalog => Order::Defined,
+            _ if MONETARY.contains(&self.name.as_str()) => Order::Monetary,
             _ if ORDERED.contains(&self.name.as_str()) => Order::Held,
             _ => Order::Unknown,
         }

@@ -401,11 +401,12 @@ async fn resumed(source: &dyn Source, name: &str, id: &str, sent: &Sent) {
     }
 }
 
-/// A `money` key, which the read selects as its number's text under the key's own name, is read
-/// in the key's order, whole and in a range, and each read resumed from each checkpoint it sent
-/// reads exactly the rows it sent after it.
+/// A `money` key is read whole, by no ordering, as `whole`, its rows pushed with no checkpoint:
+/// its text, which a range's bounds and a resumed key would carry, follows the server's
+/// `lc_monetary`, which no stream's state holds, and under another locale of the same symbol reads
+/// back as another amount.
 #[tokio::test]
-async fn a_money_key_is_read_and_resumed_in_its_own_order() {
+async fn a_money_key_is_read_whole() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
@@ -418,15 +419,13 @@ async fn a_money_key_is_read_and_resumed_in_its_own_order() {
     )
     .await;
     let source = connected(&database, json!({"batch_rows": 3})).await;
+    let ids = planned(&*source, "t", &StreamState::default()).await;
+    assert_eq!(ids, ["whole"]);
     let whole = Sent::of(reading(&*source, "t", "whole", None).await);
-    assert_eq!(whole.numbers(), (1..=40).collect::<Vec<i64>>());
-    resumed(&*source, "t", "whole", &whole).await;
-    // From the key of the sixth row to that of the twenty-seventh.
-    let (low, high) = (&whole.checkpoints[1].1[0], &whole.checkpoints[8].1[0]);
-    let range = range(Some(low), Some(high));
-    let sent = Sent::of(reading(&*source, "t", &range, None).await);
-    assert_eq!(sent.numbers(), (6..27).collect::<Vec<i64>>());
-    resumed(&*source, "t", &range, &sent).await;
+    let mut numbers = whole.numbers();
+    numbers.sort_unstable();
+    assert_eq!(numbers, (1..=40).collect::<Vec<i64>>());
+    assert!(whole.checkpoints.is_empty(), "{:?}", whole.checkpoints);
 }
 
 /// A key column named as the read names one of its outputs, `format` beside a column read by its

@@ -512,6 +512,11 @@ fn unheld(table: &Table, cursor: usize, order: Order) -> ConnectorError {
              whatever the column's, as citext does, which no stream's state of it holds where the \
              column is of another collation"
         }
+        Order::Monetary => {
+            "is of a type whose text follows the server's lc_monetary, as money's does, which no \
+             stream's state of it holds: under another locale of the same symbol it reads back as \
+             another amount"
+        }
         Order::CollationInside => {
             "is ordered by a collation inside its type, as a range over text or a composite \
              holding text is, which no stream's state of it holds"

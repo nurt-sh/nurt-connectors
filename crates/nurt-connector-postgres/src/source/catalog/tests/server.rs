@@ -624,6 +624,29 @@ async fn a_cursor_ordered_by_a_collation_inside_its_type_is_refused() {
     }
 }
 
+/// What makes the table `t`, which `user` may read, of a column of each type the source orders a
+/// cursor by or refuses one of, beside its key `k`.
+fn of_every_order(user: &str) -> String {
+    format!(
+        "CREATE EXTENSION IF NOT EXISTS citext; \
+         CREATE DOMAIN casing AS citext COLLATE \"C\"; \
+         {} \
+         CREATE DOMAIN document AS jsonb; \
+         CREATE TYPE duo AS (a integer, b integer); \
+         CREATE TYPE mood AS ENUM ('sad', 'ok'); \
+         CREATE TYPE step AS RANGE (subtype = integer); \
+         CREATE TABLE t (k integer PRIMARY KEY, \
+             j jsonb NOT NULL, dj document NOT NULL, ja jsonb[] NOT NULL, \
+             d duo NOT NULL, e mood NOT NULL, r step NOT NULL, \
+             u uuid NOT NULL, n numeric NOT NULL, i int4range NOT NULL, \
+             a integer[] NOT NULL, x text NOT NULL, c citext NOT NULL, \
+             cc citext COLLATE \"C\" NOT NULL, dc casing NOT NULL, \
+             ca citext[] COLLATE \"C\" NOT NULL, o tagged NOT NULL, mo money NOT NULL); \
+         GRANT SELECT ON t TO \"{user}\"",
+        ordered_type("tagged", ["~<~", "~<=~", "~=~", "~>=~", "~>~"]),
+    )
+}
+
 /// A cursor of a type whose order hangs on what no stream's state holds is refused,
 /// `cursor_unordered`, naming the cause: `jsonb`, a domain over it and an array of it, which
 /// compare its strings by the database's default collation; and a type whose own definition
@@ -638,27 +661,7 @@ async fn a_cursor_whose_order_no_state_holds_is_refused_naming_why() {
     let Some((_, database)) = database().await else {
         return;
     };
-    database
-        .execute(&format!(
-            "CREATE EXTENSION IF NOT EXISTS citext; \
-             CREATE DOMAIN casing AS citext COLLATE \"C\"; \
-             {} \
-             CREATE DOMAIN document AS jsonb; \
-             CREATE TYPE duo AS (a integer, b integer); \
-             CREATE TYPE mood AS ENUM ('sad', 'ok'); \
-             CREATE TYPE step AS RANGE (subtype = integer); \
-             CREATE TABLE t (k integer PRIMARY KEY, \
-                 j jsonb NOT NULL, dj document NOT NULL, ja jsonb[] NOT NULL, \
-                 d duo NOT NULL, e mood NOT NULL, r step NOT NULL, \
-                 u uuid NOT NULL, n numeric NOT NULL, i int4range NOT NULL, \
-                 a integer[] NOT NULL, x text NOT NULL, c citext NOT NULL, \
-                 cc citext COLLATE \"C\" NOT NULL, dc casing NOT NULL, \
-                 ca citext[] COLLATE \"C\" NOT NULL, o tagged NOT NULL); \
-             GRANT SELECT ON t TO \"{}\"",
-            ordered_type("tagged", ["~<~", "~<=~", "~=~", "~>=~", "~>~"]),
-            database.user
-        ))
-        .await;
+    database.execute(&of_every_order(&database.user)).await;
     let cursor = |column: &str| json!({"tables": {"public": {"t": {"cursor": column}}}});
     for column in ["u", "n", "i", "a", "x", "c"] {
         let tables = discovered(&database, cursor(column))
@@ -669,6 +672,7 @@ async fn a_cursor_whose_order_no_state_holds_is_refused_naming_why() {
     let default = "orders its strings by the database's default collation";
     let defined = "is of a type whose own definition orders it";
     let folded = "lower-cases its strings by the database's default collation";
+    let monetary = "whose text follows the server's lc_monetary";
     let causes = [
         ("j", default),
         ("dj", default),
@@ -680,6 +684,7 @@ async fn a_cursor_whose_order_no_state_holds_is_refused_naming_why() {
         ("cc", folded),
         ("dc", folded),
         ("ca", folded),
+        ("mo", monetary),
     ];
     let mut accepted = Vec::new();
     for (column, _) in causes {
