@@ -2,20 +2,23 @@
 //! and listening over mutual TLS.
 //!
 //! Each binary serves both roles. The destination is certified through the certify binary, which
-//! reads back what it published, and nothing is read back through the shipped one.
+//! reads back what it published, and nothing is read back through the shipped one; the source,
+//! which needs no read-back, through the shipped binary, so what is certified is what ships.
 
 use std::path::Path;
 
 use connectors_testkit::{Database, Postgres, certify};
 use nurt_certify::{
     Outcome, Probe, ReadBackProbe, Report, Target, Unprobed, Verdict, certify_destination,
-    read_back,
+    certify_source, read_back,
 };
 use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::{BoxFuture, Result, TableRef};
 use serde_json::Value;
 
-use super::certify::{assert_inapplicable, drop_column};
+use super::certify::{
+    SOURCE_INAPPLICABLE, assert_inapplicable, drop_column, source_config, source_database,
+};
 use super::config;
 
 /// The id both binaries answer to.
@@ -70,6 +73,15 @@ const DESTINATION_INAPPLICABLE: [(&str, &str); 2] = [
     ("P-ROLE", "the connector serves the source role too"),
     ("P-CREDIT", "a destination grants credit, and spends none"),
 ];
+
+/// What a certification of the source finds does not apply to it, each clause with why, in the
+/// report's order: the binary serves the destination too, and what the source clauses find in
+/// process.
+fn source_inapplicable() -> Vec<(&'static str, &'static str)> {
+    let mut inapplicable = vec![("P-ROLE", "the connector serves the destination role too")];
+    inapplicable.extend(SOURCE_INAPPLICABLE);
+    inapplicable
+}
 
 /// Asserts that every clause of `report` that applies passed, that those of `inapplicable`, and
 /// they alone, do not apply, each for the reason beside it, and that only `kill`, the role's kill
@@ -131,6 +143,33 @@ async fn the_destination_is_certified_listening() {
     let report = certify_destination(&target, config, &probe).await;
     // No process is seen to stop: a host cuts the connections of a connector it cannot kill.
     assert_certified(&report, &DESTINATION_INAPPLICABLE, "K-DESTINATION", "cut");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_source_is_certified_spawned() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    if !certify::spawnable() {
+        return;
+    }
+    let database = source_database(postgres).await;
+    let target = certify::spawned(Path::new(SHIPPED), ID, true);
+    let report = certify_source(&target, source_config(&database)).await;
+    // A process of its own for each connection, which each kill ends outright.
+    assert_certified(&report, &source_inapplicable(), "K-SOURCE", "killed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_source_is_certified_listening() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = source_database(postgres).await;
+    let (target, _listening) = certify::listening(Path::new(SHIPPED), ID).await;
+    let report = certify_source(&target, source_config(&database)).await;
+    // No process is seen to stop: a host cuts the connections of a connector it cannot kill.
+    assert_certified(&report, &source_inapplicable(), "K-SOURCE", "cut");
 }
 
 #[tokio::test(flavor = "multi_thread")]
