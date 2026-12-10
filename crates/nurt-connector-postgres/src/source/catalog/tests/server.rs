@@ -716,7 +716,9 @@ async fn a_cursor_whose_order_no_state_holds_is_refused_naming_why() {
 /// a default btree ordering by its text whose operators, by strategy from 1, are `operators`, each
 /// a name a schema may qualify.
 ///
-/// The source orders such a type, whose collation the column's names, as it orders `citext`.
+/// The source orders no such type: it is a user's own, whose definition orders it, which can change
+/// under its name, so a key of it is read whole and a cursor of it refused. Discovery still finds
+/// its ordering's operators as they are, by strategy, wherever they are named.
 fn ordered_type(name: &str, operators: [&str; 5]) -> String {
     let mut made = format!(
         "CREATE TYPE {name}; \
