@@ -278,7 +278,7 @@ fn a_read_past_a_cursor_value_reads_the_values_after_it_by_its_type() {
     assert!(!past.sql.contains("A\"b"), "{}", past.sql);
     assert_eq!(
         past.bounds.as_deref(),
-        Some(r#"{"from":{"row":{"c":"A\"b"},"texts":["A\"b"]}}"#)
+        Some(r#"{"from":{"row":{"c":"A\"b"}}}"#)
     );
     assert_eq!(
         past.check,
@@ -672,7 +672,7 @@ fn a_range_reads_its_rows_between_its_bounds_by_the_key_s_type() {
     );
     assert_eq!(
         ranged.bounds.as_deref(),
-        Some(r#"{"high":{"row":{"k":"20"},"texts":["20"]},"low":{"row":{"k":"1"},"texts":["1"]}}"#)
+        Some(r#"{"high":{"row":{"k":"20"}},"low":{"row":{"k":"1"}}}"#)
     );
     // An open end bounds nothing.
     let part = Part::Range(range(None, Some("20")));
@@ -681,7 +681,7 @@ fn a_range_reads_its_rows_between_its_bounds_by_the_key_s_type() {
     assert!(!open.sql.contains(">="), "{}", open.sql);
     assert_eq!(
         open.bounds.as_deref(),
-        Some(r#"{"high":{"row":{"k":"20"},"texts":["20"]}}"#)
+        Some(r#"{"high":{"row":{"k":"20"}}}"#)
     );
 }
 
@@ -721,9 +721,7 @@ fn a_read_past_a_key_reads_the_rows_after_it_as_a_row() {
     );
     assert_eq!(
         ranged.bounds.as_deref(),
-        Some(
-            r#"{"from":{"row":{"a":"x\"y","b":"7"},"texts":["7","x\"y"]},"low":{"row":{"b":"5"},"texts":["5"]}}"#
-        )
+        Some(r#"{"from":{"row":{"a":"x\"y","b":"7"}},"low":{"row":{"b":"5"}}}"#)
     );
     assert!(!ranged.sql.contains("x\\\"y"), "{}", ranged.sql);
     // The whole table past a key reads every row after it.
@@ -763,38 +761,6 @@ fn bounds_over_a_row_are_over_the_first_row_by_the_key() {
         )),
         "{}",
         query.sql
-    );
-}
-
-/// A `jsonb` key's value is read by a cast of its text, which a row populated from JSON would
-/// hold as a JSON string, and its JSON `null` as no value: the row its bound populates is given
-/// none of it.
-#[test]
-fn a_jsonb_key_is_read_by_a_cast_of_its_text() {
-    let mut table = table(
-        "public",
-        "j",
-        TableKind::Table,
-        vec![column("k", "jsonb", true), column("n", "integer", true)],
-        &[],
-    );
-    table.key = vec![0, 1];
-    table.compared = vec![Ordering::of("pg_catalog"); 2];
-    let from = Position::Key(vec!["null".to_owned(), "3".to_owned()]);
-    let query = query(&table, &Part::Whole, &from, &nothing(), Base::Null);
-    assert!(
-        query.sql.contains(
-            "(\"public\".\"j\".\"k\", \"public\".\"j\".\"n\") OPERATOR(\"pg_catalog\".>) (SELECT \
-             (pg_catalog.current_setting('nurt.bounds')::\
-             pg_catalog.json -> 'from' -> 'texts' ->> 0)::pg_catalog.jsonb, \
-             (\"nurt_bounds\".\"from\").\"n\" FROM \"nurt_bounds\")"
-        ),
-        "{}",
-        query.sql
-    );
-    assert_eq!(
-        query.bounds.as_deref(),
-        Some(r#"{"from":{"row":{"n":"3"},"texts":["null","3"]}}"#)
     );
 }
 

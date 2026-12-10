@@ -562,7 +562,7 @@ async fn an_unordered_cursor_is_refused() {
     )
     .await;
     let cursor = |column: &str| json!({"tables": {"public": {"t": {"cursor": column}}}});
-    for column in ["k", "v", "e", "d", "n", "i", "a"] {
+    for column in ["k", "v", "d", "n", "i", "a"] {
         let tables = discovered(&database, cursor(column))
             .await
             .unwrap_or_else(|error| panic!("{column} orders: {error}"));
@@ -583,8 +583,7 @@ async fn an_unordered_cursor_is_refused() {
 /// Postgres orders by its `text`'s collation, which the column's own does not carry.
 ///
 /// One whose collation is its own, as a domain's over `text` and an array's of `text`, or whose
-/// type holds no collatable type, as `int4range`, its multirange and a composite of two
-/// `integer`s, is not.
+/// type holds no collatable type, as `int4range` and its multirange, is not.
 #[tokio::test]
 async fn a_cursor_ordered_by_a_collation_inside_its_type_is_refused() {
     let Some((_, database)) = database().await else {
@@ -606,7 +605,7 @@ async fn a_cursor_ordered_by_a_collation_inside_its_type_is_refused() {
     )
     .await;
     let cursor = |column: &str| json!({"tables": {"public": {"t": {"cursor": column}}}});
-    for column in ["i", "im", "d", "l", "ts"] {
+    for column in ["i", "im", "l", "ts"] {
         let tables = discovered(&database, cursor(column))
             .await
             .unwrap_or_else(|error| panic!("{column} orders: {error}"));
@@ -625,14 +624,86 @@ async fn a_cursor_ordered_by_a_collation_inside_its_type_is_refused() {
     }
 }
 
-/// The statements that make a composite type `name` of one `integer`, `v`, with a default btree
-/// ordering by its `v` whose operators, by strategy from 1, are `operators`, each a name a schema
-/// may qualify.
+/// A cursor of a type whose order hangs on what no stream's state holds is refused,
+/// `cursor_unordered`, naming the cause: `jsonb`, a domain over it and an array of it, which
+/// compare its strings by the database's default collation; and a type whose own definition
+/// orders it, which can change under its name: a composite, even of two `integer`s, an enum, and a
+/// range outside `pg_catalog`, even over `integer`.
+///
+/// One of a type of `pg_catalog` that the source knows the order of, as `uuid`, `numeric`,
+/// `int4range` and `integer[]`, or of a collatable type, whose collation the state holds, as
+/// `text` and `citext`, is not.
+#[tokio::test]
+async fn a_cursor_whose_order_no_state_holds_is_refused_naming_why() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    database
+        .execute(&format!(
+            "CREATE EXTENSION IF NOT EXISTS citext; \
+             CREATE DOMAIN document AS jsonb; \
+             CREATE TYPE duo AS (a integer, b integer); \
+             CREATE TYPE mood AS ENUM ('sad', 'ok'); \
+             CREATE TYPE step AS RANGE (subtype = integer); \
+             CREATE TABLE t (k integer PRIMARY KEY, \
+                 j jsonb NOT NULL, dj document NOT NULL, ja jsonb[] NOT NULL, \
+                 d duo NOT NULL, e mood NOT NULL, r step NOT NULL, \
+                 u uuid NOT NULL, n numeric NOT NULL, i int4range NOT NULL, \
+                 a integer[] NOT NULL, x text NOT NULL, c citext NOT NULL); \
+             GRANT SELECT ON t TO \"{}\"",
+            database.user
+        ))
+        .await;
+    let cursor = |column: &str| json!({"tables": {"public": {"t": {"cursor": column}}}});
+    for column in ["u", "n", "i", "a", "x", "c"] {
+        let tables = discovered(&database, cursor(column))
+            .await
+            .unwrap_or_else(|error| panic!("{column} orders: {error}"));
+        assert!(tables[0].cursor.is_some(), "{column}");
+    }
+    let default = "orders its strings by the database's default collation";
+    let defined = "is of a type whose own definition orders it";
+    let causes = [
+        ("j", default),
+        ("dj", default),
+        ("ja", default),
+        ("d", defined),
+        ("e", defined),
+        ("r", defined),
+    ];
+    let mut accepted = Vec::new();
+    for (column, _) in causes {
+        if discovered(&database, cursor(column)).await.is_ok() {
+            accepted.push(column);
+        }
+    }
+    assert!(accepted.is_empty(), "accepted as cursors: {accepted:?}");
+    for (column, why) in causes {
+        refused(
+            discovered(&database, cursor(column)).await,
+            "cursor_unordered",
+            &[&format!("\"{column}\""), "\"public\".\"t\"", why],
+        );
+    }
+}
+
+/// The statements that make a collatable type `name`, stored as `text` is, as `citext` is, with
+/// a default btree ordering by its text whose operators, by strategy from 1, are `operators`, each
+/// a name a schema may qualify.
+///
+/// The source orders such a type, whose collation the column's names, as it orders `citext`.
 fn ordered_type(name: &str, operators: [&str; 5]) -> String {
     let mut made = format!(
-        "CREATE TYPE {name} AS (v integer); \
+        "CREATE TYPE {name}; \
+         CREATE FUNCTION {name}_in(cstring) RETURNS {name} LANGUAGE internal IMMUTABLE STRICT \
+             AS 'textin'; \
+         CREATE FUNCTION {name}_out({name}) RETURNS cstring LANGUAGE internal IMMUTABLE STRICT \
+             AS 'textout'; \
+         CREATE TYPE {name} (INPUT = {name}_in, OUTPUT = {name}_out, LIKE = text, \
+             COLLATABLE = true); \
+         CREATE CAST ({name} AS text) WITHOUT FUNCTION; \
          CREATE FUNCTION {name}_cmp({name}, {name}) RETURNS integer IMMUTABLE LANGUAGE sql \
-             AS 'SELECT pg_catalog.btint4cmp(($1).v, ($2).v)'; "
+             AS 'SELECT pg_catalog.bttextcmp($1::pg_catalog.text, $2::pg_catalog.text)'; "
     );
     let compared = [
         ("lt", "<"),
@@ -645,7 +716,8 @@ fn ordered_type(name: &str, operators: [&str; 5]) -> String {
         write!(
             made,
             "CREATE FUNCTION {name}_{function}({name}, {name}) RETURNS boolean IMMUTABLE \
-                 LANGUAGE sql AS 'SELECT ($1).v {compares} ($2).v'; \
+                 LANGUAGE sql AS 'SELECT $1::pg_catalog.text OPERATOR(pg_catalog.{compares}) \
+                     $2::pg_catalog.text'; \
              CREATE OPERATOR {operator} (LEFTARG = {name}, RIGHTARG = {name}, \
                  FUNCTION = {name}_{function}); "
         )
@@ -711,7 +783,6 @@ async fn a_column_s_operators_are_found_by_strategy() {
         ("f", "public.< public.= public.>= public.>"),
         ("k", "pg_catalog.< pg_catalog.= pg_catalog.>= pg_catalog.>"),
         ("m", "pg_catalog.< pg_catalog.= pg_catalog.>= pg_catalog.>"),
-        ("e", "pg_catalog.< pg_catalog.= pg_catalog.>= pg_catalog.>"),
         ("v", "pg_catalog.< pg_catalog.= pg_catalog.>= pg_catalog.>"),
         ("a", "pg_catalog.< pg_catalog.= pg_catalog.>= pg_catalog.>"),
         ("o", "public.~<~ public.~=~ public.~>=~ public.~>~"),
@@ -724,6 +795,13 @@ async fn a_column_s_operators_are_found_by_strategy() {
         let found = found(&tables, "t").cursor.as_ref().expect("a cursor");
         assert_eq!(operators(&found.ordering), expected, "{column}");
     }
+    // An enum, which the source orders no cursor by, takes `anyenum`'s ordering.
+    assert_eq!(
+        found_orderings(&database, "public.t", &["e"]).await,
+        [Some(
+            "pg_catalog.< pg_catalog.= pg_catalog.>= pg_catalog.>".to_owned()
+        )]
+    );
     let tables = discovered(&database, json!({})).await.expect("discovery");
     let keyed = found(&tables, "keyed");
     let compared: Vec<String> = keyed.compared.iter().map(operators).collect();
@@ -771,7 +849,24 @@ async fn a_type_takes_the_ordering_its_category_prefers_and_none_on_a_tie() {
             like_text("leaning", 'S')
         ))
         .await;
-    let config = config(&database, json!({}));
+    let found = found_orderings(&database, "public.typed", &["t", "l"]).await;
+    assert_eq!(found[0], None, "text's and bpchar's tie");
+    assert_eq!(
+        found[1].as_deref(),
+        Some("pg_catalog.< pg_catalog.= pg_catalog.>= pg_catalog.>"),
+        "text's, which strings prefer"
+    );
+}
+
+/// The operators of the ordering of each of `columns` of the relation `relation` of `database`,
+/// as [`orderings`] finds them in a session of the source's, in turn; none for a column it finds
+/// none of.
+async fn found_orderings(
+    database: &Database,
+    relation: &str,
+    columns: &[&str],
+) -> Vec<Option<String>> {
+    let config = config(database, json!({}));
     let mut client = Dialer::new(&config.connection)
         .expect("a dialer")
         .dial(&purpose())
@@ -780,22 +875,21 @@ async fn a_type_takes_the_ordering_its_category_prefers_and_none_on_a_tie() {
     let tx = begin(&mut client).await.expect("a snapshot");
     let oid: u32 = tx
         .query_one(
-            "SELECT 'public.typed'::pg_catalog.regclass::pg_catalog.oid",
-            &[],
+            "SELECT pg_catalog.to_regclass($1)::pg_catalog.oid",
+            &[&relation],
         )
         .await
-        .expect("the table's oid")
+        .expect("the relation's oid")
         .get(0);
-    let [tied, leaning] = ["t", "l"].map(|name| (oid, name.to_owned()));
-    let found = orderings(&tx, &[tied.clone(), leaning.clone()])
-        .await
-        .expect("the orderings");
-    assert_eq!(found.get(&tied), None, "text's and bpchar's tie");
-    assert_eq!(
-        found.get(&leaning).map(operators).as_deref(),
-        Some("pg_catalog.< pg_catalog.= pg_catalog.>= pg_catalog.>"),
-        "text's, which strings prefer"
-    );
+    let asked: Vec<(u32, String)> = columns
+        .iter()
+        .map(|column| (oid, (*column).to_owned()))
+        .collect();
+    let found = orderings(&tx, &asked).await.expect("the orderings");
+    asked
+        .iter()
+        .map(|column| found.get(column).map(operators))
+        .collect()
 }
 
 /// A table `schema`.`name` of one column, `column`, an `integer` that holds no nulls, as discovery

@@ -132,7 +132,6 @@ async fn copied(client: &mut Client, query: Query) -> Vec<RecordBatch> {
 const MADE: &str = "\
     CREATE EXTENSION IF NOT EXISTS citext; \
     CREATE COLLATION loose (provider = icu, locale = 'und-u-kn-ks-level2', deterministic = false); \
-    CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy'); \
     CREATE DOMAIN posint AS integer CHECK (VALUE > 0); \
     CREATE DOMAIN tag AS text CHECK (VALUE <> ''); \
     CREATE DOMAIN strict_text AS text NOT NULL; \
@@ -149,8 +148,8 @@ const MADE: &str = "\
     CREATE TABLE c_date (n bigint PRIMARY KEY, c date NOT NULL); \
     INSERT INTO c_date VALUES (1, '2026-12-08'), (2, 'infinity'), (3, '2026-12-08'), \
         (4, '-infinity'), (5, '4713-01-01 BC'); \
-    CREATE TABLE c_enum (n bigint PRIMARY KEY, c mood NOT NULL); \
-    INSERT INTO c_enum VALUES (1, 'happy'), (2, 'sad'), (3, 'ok'), (4, 'sad'); \
+    CREATE TABLE c_span (n bigint PRIMARY KEY, c int4range NOT NULL); \
+    INSERT INTO c_span VALUES (1, '[1,3)'), (2, 'empty'), (3, '[1,2]'), (4, '[0,9)'); \
     CREATE TABLE c_domain (n bigint PRIMARY KEY, c posint NOT NULL); \
     INSERT INTO c_domain VALUES (1, 10), (2, 9), (3, 10), (4, 100); \
     CREATE TABLE c_folded (n bigint PRIMARY KEY, c folded NOT NULL); \
@@ -182,7 +181,7 @@ const CURSORED: [(&str, &str, bool, &[&[&str]]); 11] = [
     ("c_loose", "c", true, &[&["1", "2"], &["3"], &["4", "5"]]),
     ("c_tstz", "c", true, &[&["4"], &["1", "2"], &["5"], &["3"]]),
     ("c_date", "c", true, &[&["4"], &["5"], &["1", "3"], &["2"]]),
-    ("c_enum", "c", true, &[&["2", "4"], &["3"], &["1"]]),
+    ("c_span", "c", true, &[&["2"], &["4"], &["1", "3"]]),
     ("c_domain", "c", false, &[&["2"], &["1", "3"], &["4"]]),
     ("c_folded", "c", false, &[&["2", "3"], &["1"]]),
     ("c_strict", "c", false, &[&["2"], &["1", "3"]]),

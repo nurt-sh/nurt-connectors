@@ -10,7 +10,7 @@ use super::{
 };
 use crate::source::catalog::ordering::Ordering;
 use crate::source::catalog::{CursorColumn, Table, TableKind};
-use crate::types::{CatalogColumn, Collation, Collations, Tree, Typed, reading};
+use crate::types::{CatalogColumn, Collation, Order, Tree, Typed, reading};
 
 fn range(low: Option<&str>, high: Option<&str>) -> Range {
     Range {
@@ -191,7 +191,7 @@ fn a_partition_s_id_alone_decides_its_part() {
         );
     }
     // A table with no key, keyed by an array, keyed by a column whose operators cannot be named,
-    // or keyed by a column ordered by a collation inside its type, is read whole by no ordering
+    // or keyed by a column the source does not order, is read whole by no ordering
     // alone, as `whole`, and has no partition of a cursor.
     let keyless = table(Vec::new(), None);
     let mut arrayed = table(vec![0], None);
@@ -199,7 +199,7 @@ fn a_partition_s_id_alone_decides_its_part() {
     let mut unnamed = table(vec![0], None);
     unnamed.compared.clear();
     let mut collated = table(vec![0, 1], None);
-    collated.columns[1].0.tree.collations = Collations::Inside;
+    collated.columns[1].0.tree.order = Order::CollationInside;
     let plain = Partition::new(PartitionId::whole());
     let cursor = Partition::new(id(&format!("{CURSOR}:{AT}:at")));
     for table in [keyless, arrayed, unnamed, collated] {

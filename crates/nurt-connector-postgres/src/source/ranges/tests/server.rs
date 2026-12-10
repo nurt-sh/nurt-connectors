@@ -119,7 +119,7 @@ async fn keys(
 /// Each relation of the round trip, the statements that make it as the superuser, and the
 /// columns of the key it is read by: its primary key, or for a view and a materialized view,
 /// which have none, a column a test reads it by.
-const TYPED: [(&str, &str, &[&str]); 30] = [
+const TYPED: [(&str, &str, &[&str]); 26] = [
     (
         "k_citext",
         "CREATE EXTENSION IF NOT EXISTS citext; \
@@ -200,13 +200,6 @@ const TYPED: [(&str, &str, &[&str]); 30] = [
         &["k"],
     ),
     (
-        "k_enum",
-        "CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy'); \
-         CREATE TABLE k_enum (k mood PRIMARY KEY); \
-         INSERT INTO k_enum VALUES ('sad'), ('happy'), ('ok')",
-        &["k"],
-    ),
-    (
         "k_domain",
         "CREATE DOMAIN posint AS integer CHECK (VALUE > 0); \
          CREATE TABLE k_domain (k posint PRIMARY KEY); \
@@ -225,19 +218,6 @@ const TYPED: [(&str, &str, &[&str]); 30] = [
         "CREATE TYPE holder AS (v strict_text); \
          CREATE TABLE k_nested (k bigint PRIMARY KEY, h holder, l strict_text[]); \
          INSERT INTO k_nested VALUES (1, ROW('a'), '{a}'), (2, NULL, NULL), (3, ROW('c'), '{}')",
-        &["k"],
-    ),
-    (
-        "k_jsonb",
-        "CREATE TABLE k_jsonb (k jsonb PRIMARY KEY); INSERT INTO k_jsonb VALUES ('{\"a\": 1}'), \
-         ('\"str\"'), ('1.000000000000000000001'), ('[1, 2]'), ('null')",
-        &["k"],
-    ),
-    (
-        "k_jsonb_domain",
-        "CREATE DOMAIN document AS jsonb CHECK (VALUE IS NOT NULL); \
-         CREATE TABLE k_jsonb_domain (k document PRIMARY KEY); \
-         INSERT INTO k_jsonb_domain VALUES ('{\"a\": 1}'), ('\"str\"'), ('null'), ('[]')",
         &["k"],
     ),
     (
@@ -268,13 +248,6 @@ const TYPED: [(&str, &str, &[&str]); 30] = [
         "k_timestamp",
         "CREATE TABLE k_timestamp (k timestamp PRIMARY KEY); INSERT INTO k_timestamp VALUES \
          ('2026-12-08 10:00:00.5'), ('infinity'), ('-infinity'), ('4713-01-01 00:00:00 BC')",
-        &["k"],
-    ),
-    (
-        "k_pair",
-        "CREATE TYPE pair AS (a integer, b bytea); \
-         CREATE TABLE k_pair (k pair PRIMARY KEY); INSERT INTO k_pair VALUES \
-         (ROW(1, 'x,\"y')), (ROW(NULL, 'z')), (ROW(1, NULL)), (ROW(2, '(a)'))",
         &["k"],
     ),
     (
@@ -330,7 +303,7 @@ const COLLATED: [(&str, &[&str]); 3] = [
 
 /// The relations of [`TYPED`] that hold a column of a domain, whose bounds a read populates over a
 /// row of their own: every other's it populates over a null.
-const DOMAINED: [&str; 4] = ["k_domain", "k_strict", "k_jsonb_domain", "k_named"];
+const DOMAINED: [&str; 3] = ["k_domain", "k_strict", "k_named"];
 
 /// The bases a read may populate the bounds of `table` over: a row of it, which any table takes,
 /// and a null of its row type, where no column of it is of a domain, as a read then takes.
@@ -370,12 +343,12 @@ async fn keyed(client: &mut Client, mut table: Table, key: &[&str]) -> Table {
     table
 }
 
-/// The bounds a read sets are read back by each key's type exactly, as the statement a read
-/// runs reads them: past each key a read reads exactly the rows after it, and between the
-/// leading values of any two rows exactly the rows from the first to the second, for every type
-/// a key may be of, on a table holding a domain that holds no nulls, a partitioned table, a view
-/// and a materialized view, each over a row of it, and over a null where no column of it is of a
-/// domain; and a range of a table that holds no row reads none, over either base.
+/// The bounds a read sets are read back by each key's type exactly, as the statement a read runs
+/// reads them: past each key a read reads exactly the rows after it, and between the leading values
+/// of any two rows exactly the rows from the first to the second, for every type the source orders
+/// a key by, on a table holding a domain that holds no nulls, a partitioned table, a view and a
+/// materialized view, each over a row of it, and over a null where no column of it is of a domain;
+/// and a range of a table that holds no row reads none, over either base.
 ///
 /// A key of a collation other than the database's default is read in the key's collation, which
 /// takes a bound blind to case for the key it differs from in case alone.
@@ -601,16 +574,11 @@ async fn a_range_is_read_by_the_key_s_index() {
 
 /// The relations the ranking of bounds is held on, each of its key `k`, which the role may read.
 const RANKED_TABLES: &str = "\
-    CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy'); \
     CREATE DOMAIN posint AS integer CHECK (VALUE > 0); \
-    CREATE TYPE pair AS (a integer, b bytea); \
-    CREATE TABLE r_enum (k mood PRIMARY KEY); \
     CREATE TABLE r_text (k text COLLATE \"en-x-icu\" PRIMARY KEY); \
     CREATE TABLE r_domain (k posint PRIMARY KEY); \
-    CREATE TABLE r_jsonb (k jsonb PRIMARY KEY); \
     CREATE TABLE r_numeric (k numeric PRIMARY KEY); \
     CREATE TABLE r_tstz (k timestamptz PRIMARY KEY); \
-    CREATE TABLE r_pair (k pair PRIMARY KEY); \
     CREATE TABLE r_bytea (k bytea PRIMARY KEY); \
     CREATE TABLE r_span (k int4range PRIMARY KEY); \
     CREATE TABLE r_char (k char(3) PRIMARY KEY); \
@@ -620,15 +588,9 @@ const RANKED_TABLES: &str = "\
 
 /// Each relation of [`RANKED_TABLES`], bounds of its key, and the rank of each in the key's
 /// order.
-const RANKED: [(&str, &[&str], &[i64]); 12] = [
-    ("r_enum", &["happy", "sad", "ok"], &[3, 1, 2]),
+const RANKED: [(&str, &[&str], &[i64]); 9] = [
     ("r_text", &["b", "a", "B", "ä", "a"], &[3, 1, 4, 2, 1]),
     ("r_domain", &["10", "9", "100"], &[2, 1, 3]),
-    (
-        "r_jsonb",
-        &["{\"a\": 1}", "\"str\"", "[1, 2]", "null"],
-        &[4, 2, 3, 1],
-    ),
     ("r_numeric", &["1.00", "1.0", "-1", "NaN"], &[2, 2, 1, 3]),
     (
         "r_tstz",
@@ -638,11 +600,6 @@ const RANKED: [(&str, &[&str], &[i64]); 12] = [
             "2026-12-08 11:00:00+01",
         ],
         &[1, 2, 1],
-    ),
-    (
-        "r_pair",
-        &["(2,a)", "(1,\"x,\\\"y\")", "(1,)", "(,z)"],
-        &[3, 1, 2, 4],
     ),
     (
         "r_bytea",
@@ -656,10 +613,9 @@ const RANKED: [(&str, &[&str], &[i64]); 12] = [
 ];
 
 /// Postgres orders a plan's bounds by their column's type, each bound as one array in text, which
-/// its type reads: an enum by its labels' order, text by its collation, an ICU one, `C` and a
-/// nondeterministic one blind to case among them, a domain, `jsonb`, a composite, `bytea`, a range
-/// and `char` as their types, and bounds equal by the type, as `numeric`'s `1.0` and `1.00`, or by
-/// the collation, as `a9` and `A9`, alike.
+/// its type reads: text by its collation, an ICU one, `C` and a nondeterministic one blind to case
+/// among them, a domain, `bytea`, a range and `char` as their types, and bounds equal by the type,
+/// as `numeric`'s `1.0` and `1.00`, or by the collation, as `a9` and `A9`, alike.
 #[tokio::test]
 async fn bounds_are_ranked_in_their_column_s_order() {
     let Some(postgres) = Postgres::shared().await else {

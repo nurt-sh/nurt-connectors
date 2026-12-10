@@ -31,8 +31,8 @@ async fn session(database: &Database, name: Option<&str>) -> Client {
 }
 
 /// The tag of the key of `relation`, a table of one column, as `client`'s session reads its
-/// column from the catalog.
-async fn tag_of(client: &Client, relation: &str) -> String {
+/// column from the catalog; none where the source orders no such key.
+async fn key_tag(client: &Client, relation: &str) -> Option<String> {
     let oid: u32 = client
         .query_one(
             "SELECT pg_catalog.to_regclass($1)::pg_catalog.oid",
@@ -55,7 +55,15 @@ async fn tag_of(client: &Client, relation: &str) -> String {
         compared: vec![Ordering::of("pg_catalog")],
         cursor: None,
     };
-    part::tag(&table).expect("a table read by its key has a tag")
+    part::tag(&table)
+}
+
+/// The tag of the key of `relation`, a table of one column the source orders, as `client`'s
+/// session reads its column from the catalog.
+async fn tag_of(client: &Client, relation: &str) -> String {
+    key_tag(client, relation)
+        .await
+        .expect("a table read by its key has a tag")
 }
 
 /// No setting of the session moves a tag: a role whose sessions quote every identifier, as
@@ -84,10 +92,9 @@ async fn a_tag_moves_with_no_setting_of_the_session() {
     assert_eq!(quoting, plain, "a role that quotes every identifier");
 }
 
-/// The tags of keys of each of `keys`, a column's type and collation, in a database of
-/// `database`'s server made `UTF8` from `template0` with `locale`, its locale's clauses, and
-/// dropped once they are read; the database is named after `database`'s, with `suffix`.
-async fn tags_in(database: &Database, suffix: &str, locale: &str, keys: &[&str]) -> Vec<String> {
+/// A database of `database`'s server made `UTF8` from `template0` with `locale`, its locale's
+/// clauses, and named after `database`'s with `suffix`, and a session of the source's of it.
+async fn made(database: &Database, suffix: &str, locale: &str) -> (String, Client) {
     let name = format!("{}_{suffix}", database.name);
     database
         .execute(&format!(
@@ -95,6 +102,22 @@ async fn tags_in(database: &Database, suffix: &str, locale: &str, keys: &[&str])
         ))
         .await;
     let client = session(database, Some(&name)).await;
+    (name, client)
+}
+
+/// Drops the database `name` of `database`'s server, once `client`, a session of it, is gone.
+async fn dropped(database: &Database, name: &str, client: Client) {
+    drop(client);
+    database
+        .execute(&format!("DROP DATABASE \"{name}\" WITH (FORCE)"))
+        .await;
+}
+
+/// The tags of keys of each of `keys`, a column's type and collation, in a database of
+/// `database`'s server made `UTF8` from `template0` with `locale`, its locale's clauses, and
+/// dropped once they are read; the database is named after `database`'s, with `suffix`.
+async fn tags_in(database: &Database, suffix: &str, locale: &str, keys: &[&str]) -> Vec<String> {
+    let (name, client) = made(database, suffix, locale).await;
     let mut tags = Vec::with_capacity(keys.len());
     for (place, key) in keys.iter().enumerate() {
         client
@@ -108,11 +131,49 @@ async fn tags_in(database: &Database, suffix: &str, locale: &str, keys: &[&str])
             .expect("a table of the session's own");
         tags.push(tag_of(&client, &format!("pg_temp.ordered_{place}")).await);
     }
-    drop(client);
-    database
-        .execute(&format!("DROP DATABASE \"{name}\" WITH (FORCE)"))
-        .await;
+    dropped(database, &name, client).await;
     tags
+}
+
+/// A `jsonb` key carries no tag, so the source orders no such key: `jsonb` compares its strings
+/// by the database's default collation, which no column's collation names, so two databases whose
+/// defaults order `"B"` and `"a"` otherwise would give it one tag.
+#[tokio::test]
+async fn a_jsonb_key_carries_no_tag() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let mut tags = Vec::new();
+    for (suffix, locale, order) in [
+        ("c", "LOCALE 'C'", ["\"B\"", "\"a\""]),
+        ("english", "LOCALE 'en_US.utf8'", ["\"a\"", "\"B\""]),
+    ] {
+        let (name, client) = made(&database, suffix, locale).await;
+        client
+            .batch_execute(
+                "START TRANSACTION READ WRITE; \
+                 CREATE TEMPORARY TABLE documents (k jsonb PRIMARY KEY) ON COMMIT PRESERVE ROWS; \
+                 INSERT INTO pg_temp.documents VALUES ('\"a\"'), ('\"B\"'); \
+                 COMMIT",
+            )
+            .await
+            .expect("a table of the session's own");
+        let read: Vec<String> = client
+            .query(
+                "SELECT k::pg_catalog.text FROM pg_temp.documents ORDER BY k",
+                &[],
+            )
+            .await
+            .expect("the keys")
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        assert_eq!(read, order, "{suffix}");
+        tags.push(key_tag(&client, "pg_temp.documents").await);
+        dropped(&database, &name, client).await;
+    }
+    assert_eq!(tags, [None, None], "C and en_US.utf8");
 }
 
 /// A `text` column of no collation of its own takes its database's, `default`, and the tag tells

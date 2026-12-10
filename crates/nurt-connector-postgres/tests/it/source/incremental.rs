@@ -286,10 +286,10 @@ const SHARED: [(&str, &str); 8] = [
              (4, '2026-12-08'), (5, '2026-12-09'), (6, '2026-12-31')",
     ),
     (
-        "t_enum",
-        "CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy'); \
-         CREATE TABLE t_enum (n bigint PRIMARY KEY, c mood NOT NULL); \
-         INSERT INTO t_enum VALUES (1, 'sad'), (2, 'ok'), (3, 'ok'), (4, 'ok'), (5, 'happy')",
+        "t_span",
+        "CREATE TABLE t_span (n bigint PRIMARY KEY, c int4range NOT NULL); \
+         INSERT INTO t_span VALUES (1, '[1,2)'), (2, '[3,5)'), (3, '[3,4]'), (4, '[3,5)'), \
+             (5, '[7,9)')",
     ),
     (
         "t_domain",
@@ -307,9 +307,9 @@ const SHARED: [(&str, &str); 8] = [
 
 /// Rows that share a value, by the type's own equality, are never split across a resume: for
 /// `numeric`'s `1.0` and `1.00`, `citext`'s `B` and `b`, a nondeterministic collation's `a10` and
-/// `A10`, one instant in three zones, a date, an enum's label and a domain's value, each a run that
-/// straddles batches of two, a read resumed from each checkpoint a full read sent reads exactly
-/// the rows the full read sent after it, none read twice and none passed over.
+/// `A10`, one instant in three zones, a date, a range written two ways and a domain's value, each a
+/// run that straddles batches of two, a read resumed from each checkpoint a full read sent reads
+/// exactly the rows the full read sent after it, none read twice and none passed over.
 #[tokio::test]
 async fn rows_sharing_a_value_are_never_split_across_a_resume() {
     let Some(postgres) = Postgres::shared().await else {
@@ -813,19 +813,19 @@ async fn a_cursor_s_operator_moved_since_connect_is_refused_as_a_change() {
     given(
         &database,
         "CREATE TABLE marks (n bigint PRIMARY KEY, c odd NOT NULL); \
-         INSERT INTO marks VALUES (1, ROW(1)), (2, ROW(2)), (3, ROW(2)), (4, ROW(3))",
+         INSERT INTO marks VALUES (1, 'a'), (2, 'b'), (3, 'b'), (4, 'c')",
         &["marks"],
     )
     .await;
     let source = connected(&database, cursors(10, &[("marks", "c")])).await;
     let full = Polled::of(read(&*source, polled(&*source, "marks", None).await).await);
     assert_eq!(full.numbers(), [1, 2, 3, 4]);
-    let rest = Polled::of(read(&*source, polled(&*source, "marks", Some("(1)")).await).await);
-    assert_eq!(rest.numbers(), [2, 3, 4], "past (1) by the operator ~>~");
+    let rest = Polled::of(read(&*source, polled(&*source, "marks", Some("a")).await).await);
+    assert_eq!(rest.numbers(), [2, 3, 4], "past a by the operator ~>~");
     database
         .execute("ALTER OPERATOR public.~>~ (odd, odd) SET SCHEMA other")
         .await;
-    let error = read(&*source, polled(&*source, "marks", Some("(1)")).await)
+    let error = read(&*source, polled(&*source, "marks", Some("a")).await)
         .await
         .refused();
     assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
@@ -882,7 +882,7 @@ async fn a_read_stopped_while_it_reads_its_orderings_again_ends_cleanly() {
     given(
         &database,
         "CREATE TABLE marks (n bigint PRIMARY KEY, c odd NOT NULL); \
-         INSERT INTO marks VALUES (1, ROW(1)), (2, ROW(2))",
+         INSERT INTO marks VALUES (1, 'a'), (2, 'b')",
         &["marks"],
     )
     .await;
@@ -891,7 +891,7 @@ async fn a_read_stopped_while_it_reads_its_orderings_again_ends_cleanly() {
     let source = connected(&database, config).await;
     let full = Polled::of(read(&*source, polled(&*source, "marks", None).await).await);
     assert_eq!(full.numbers(), [1, 2]);
-    let past = polled(&*source, "marks", Some("(1)")).await;
+    let past = polled(&*source, "marks", Some("a")).await;
     database
         .execute("ALTER OPERATOR public.~>~ (odd, odd) SET SCHEMA other")
         .await;
@@ -917,7 +917,7 @@ async fn a_read_stopped_while_it_reads_its_orderings_again_ends_cleanly() {
         .batch_execute("ROLLBACK")
         .await
         .expect("the lock let go");
-    let error = read(&*source, polled(&*source, "marks", Some("(1)")).await)
+    let error = read(&*source, polled(&*source, "marks", Some("a")).await)
         .await
         .refused();
     assert_eq!(error.code(), Some("stream_changed"), "{error}");

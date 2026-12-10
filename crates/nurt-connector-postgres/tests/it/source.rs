@@ -27,23 +27,29 @@ use tokio::time;
 
 use super::config;
 
-/// What makes the type `odd`, a composite of one `integer`, `v`, and its default btree ordering, by
-/// operators of names no built-in type's ordering holds, `~<~`, `~=~`, `~>=~` and `~>~`; and the
-/// schema `other`, which such an operator may be moved to.
+/// What makes the type `odd`, a collatable type stored as `text` is, as `citext` is, which the
+/// source orders as it orders `citext`, and its default btree ordering by its text, by operators of
+/// names no built-in type's ordering holds, `~<~`, `~=~`, `~>=~` and `~>~`; and the schema `other`,
+/// which such an operator may be moved to.
 const ODD: &str = "CREATE SCHEMA other; \
-     CREATE TYPE odd AS (v integer); \
+     CREATE TYPE odd; \
+     CREATE FUNCTION odd_in(cstring) RETURNS odd LANGUAGE internal IMMUTABLE STRICT AS 'textin'; \
+     CREATE FUNCTION odd_out(odd) RETURNS cstring LANGUAGE internal IMMUTABLE STRICT \
+         AS 'textout'; \
+     CREATE TYPE odd (INPUT = odd_in, OUTPUT = odd_out, LIKE = text, COLLATABLE = true); \
+     CREATE CAST (odd AS text) WITHOUT FUNCTION; \
      CREATE FUNCTION odd_cmp(odd, odd) RETURNS integer IMMUTABLE LANGUAGE sql \
-         AS 'SELECT pg_catalog.btint4cmp(($1).v, ($2).v)'; \
+         AS 'SELECT pg_catalog.bttextcmp($1::pg_catalog.text, $2::pg_catalog.text)'; \
      CREATE FUNCTION odd_lt(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
-         AS 'SELECT ($1).v < ($2).v'; \
+         AS 'SELECT $1::pg_catalog.text OPERATOR(pg_catalog.<) $2::pg_catalog.text'; \
      CREATE FUNCTION odd_le(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
-         AS 'SELECT ($1).v <= ($2).v'; \
+         AS 'SELECT $1::pg_catalog.text OPERATOR(pg_catalog.<=) $2::pg_catalog.text'; \
      CREATE FUNCTION odd_eq(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
-         AS 'SELECT ($1).v = ($2).v'; \
+         AS 'SELECT $1::pg_catalog.text OPERATOR(pg_catalog.=) $2::pg_catalog.text'; \
      CREATE FUNCTION odd_ge(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
-         AS 'SELECT ($1).v >= ($2).v'; \
+         AS 'SELECT $1::pg_catalog.text OPERATOR(pg_catalog.>=) $2::pg_catalog.text'; \
      CREATE FUNCTION odd_gt(odd, odd) RETURNS boolean IMMUTABLE LANGUAGE sql \
-         AS 'SELECT ($1).v > ($2).v'; \
+         AS 'SELECT $1::pg_catalog.text OPERATOR(pg_catalog.>) $2::pg_catalog.text'; \
      CREATE OPERATOR ~<~ (LEFTARG = odd, RIGHTARG = odd, FUNCTION = odd_lt); \
      CREATE OPERATOR ~<=~ (LEFTARG = odd, RIGHTARG = odd, FUNCTION = odd_le); \
      CREATE OPERATOR ~=~ (LEFTARG = odd, RIGHTARG = odd, FUNCTION = odd_eq); \

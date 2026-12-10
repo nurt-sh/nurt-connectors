@@ -7,6 +7,7 @@ use nurt_connector::limits::QUOTED_BYTES;
 use nurt_connector::{ConnectorError, Result, text};
 use tokio_postgres::Row;
 
+use super::ordered::Node;
 use crate::types::Collation;
 
 /// Each schema of `$1`, in its order: its name, and whether the role may use it, null where it
@@ -75,15 +76,17 @@ pub(super) const EXISTS: &str =
 /// in the primary key. Then whether the column's own type is a domain. Then its collation, as
 /// `attcollation` holds it, a domain's where the column names none of its own: its schema and its
 /// name, each quoted where an identifier needs it, or none for a type that takes no collation.
-/// Then the resolved type's schema and name, raw, and its typmod. Last, what the collation is:
+/// Then the resolved type's schema and name, raw, and its typmod. Then what the collation is:
 /// its provider, whether it is deterministic, and its locale's fields, `LC_COLLATE`, `LC_CTYPE`,
 /// the ICU or builtin locale and the ICU rules; for `default`, OID 100, its database's, from
 /// `pg_database`, which is deterministic; for none, nulls. Then what a refusal of the column
-/// names: its table's schema and name, and the server's major version. Last, whether its type is
-/// ordered by a collation inside it: whether a collatable type lies in its tree below a range's
-/// subtype, a multirange's range or a composite's attribute, through domains and arrays too, as in
-/// a range over `text` or a composite holding a `text`, whose collation `attcollation` does not
-/// carry, as it carries a domain's and an array's.
+/// names: its table's schema and name, and the server's major version. Last, each type of its
+/// tree but its domains and arrays, which the walk goes through, as [`super::ordered::Node`] holds
+/// it, in five arrays of one length: their schemas, their names, their `typtype`s, whether each
+/// takes a collation, and whether each lies below a range's subtype, a multirange's range or a
+/// composite's attribute. The tree is walked through domains' bases, arrays' elements, ranges'
+/// subtypes, multiranges' ranges and composites' attributes; none for a type whose tree holds no
+/// type but domains and arrays, which no type's does.
 ///
 /// The locale's columns differ by major: `daticulocale` and `colliculocale` on 15 and 16 are
 /// `datlocale` and `colllocale` from 17, and the ICU rules come in 16. Each row is read as JSON,
@@ -100,9 +103,9 @@ pub(super) const EXISTS: &str =
 ///
 /// The walk of a type's tree starts once at each type the columns have, and keeps each type
 /// below it once with whether it lies below the top, `UNION` and not `UNION ALL`, so it reads a
-/// type once however many columns, or paths of one type, lead to it. The walk of its collations
-/// does so too, through ranges and multiranges besides, apart from the tree's, whose facts tell
-/// how a value is read, which a range's subtype does not change.
+/// type once however many columns, or paths of one type, lead to it. The walk of its order does so
+/// too, through ranges and multiranges besides, apart from the tree's, whose facts tell how a value
+/// is read, which a range's subtype does not change.
 pub(super) const COLUMNS: &str = "\
     WITH RECURSIVE attributes AS ( \
         SELECT a.attrelid, a.attnum, a.attname::pg_catalog.text, a.atttypid, a.atttypmod, \
@@ -160,11 +163,11 @@ pub(super) const COLUMNS: &str = "\
         FROM tree JOIN pg_catalog.pg_type n ON n.oid = tree.type \
         GROUP BY tree.root \
     ), \
-    collated(root, type, inside) AS ( \
+    walked(root, type, inside) AS ( \
         SELECT DISTINCT atttypid, atttypid, false FROM attributes \
         UNION \
-        SELECT collated.root, below.type, collated.inside OR below.inside FROM collated \
-        JOIN pg_catalog.pg_type t ON t.oid = collated.type \
+        SELECT walked.root, below.type, walked.inside OR below.inside FROM walked \
+        JOIN pg_catalog.pg_type t ON t.oid = walked.type \
         CROSS JOIN LATERAL ( \
             SELECT t.typbasetype, false WHERE t.typtype = 'd' \
             UNION ALL \
@@ -179,11 +182,23 @@ pub(super) const COLUMNS: &str = "\
                 AND e.attrelid = t.typrelid AND e.attnum > 0 AND NOT e.attisdropped \
         ) AS below(type, inside) \
     ), \
-    nested_collation AS ( \
-        SELECT collated.root, \
-            pg_catalog.bool_or(collated.inside AND n.typcollation <> 0) AS collates \
-        FROM collated JOIN pg_catalog.pg_type n ON n.oid = collated.type \
-        GROUP BY collated.root \
+    nodes AS ( \
+        SELECT walked.root, \
+            pg_catalog.array_agg(n.nspname::pg_catalog.text ORDER BY walked.type, walked.inside) \
+                AS schemas, \
+            pg_catalog.array_agg(t.typname::pg_catalog.text ORDER BY walked.type, walked.inside) \
+                AS names, \
+            pg_catalog.array_agg(t.typtype::pg_catalog.text ORDER BY walked.type, walked.inside) \
+                AS kinds, \
+            pg_catalog.array_agg(t.typcollation <> 0 ORDER BY walked.type, walked.inside) \
+                AS collatable, \
+            pg_catalog.array_agg(walked.inside ORDER BY walked.type, walked.inside) AS inside \
+        FROM walked \
+        JOIN pg_catalog.pg_type t ON t.oid = walked.type \
+        JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
+        WHERE t.typtype <> 'd' AND NOT (t.typelem <> 0 \
+            AND t.typsubscript = 'pg_catalog.array_subscript_handler'::pg_catalog.regproc) \
+        GROUP BY walked.root \
     ) \
     SELECT c.attrelid, c.attname, pg_catalog.format_type(b.type, b.typmod), \
         t.typtype::pg_catalog.text, t.typelem <> 0 \
@@ -198,7 +213,7 @@ pub(super) const COLUMNS: &str = "\
         coll.provider, coll.deterministic, coll.collate, coll.ctype, coll.locale, coll.rules, \
         rn.nspname::pg_catalog.text, r.relname::pg_catalog.text, \
         pg_catalog.current_setting('server_version_num')::pg_catalog.int4 / 10000, \
-        nc.collates \
+        w.schemas, w.names, w.kinds, w.collatable, w.inside \
     FROM attributes c \
     JOIN pg_catalog.pg_class r ON r.oid = c.attrelid \
     JOIN pg_catalog.pg_namespace rn ON rn.oid = r.relnamespace \
@@ -207,7 +222,7 @@ pub(super) const COLUMNS: &str = "\
     JOIN pg_catalog.pg_namespace tn ON tn.oid = t.typnamespace \
     JOIN pg_catalog.pg_type o ON o.oid = c.atttypid \
     JOIN shape s ON s.root = c.atttypid \
-    JOIN nested_collation nc ON nc.root = c.atttypid \
+    LEFT JOIN nodes w ON w.root = c.atttypid \
     LEFT JOIN LATERAL ( \
         SELECT j ->> 'collprovider' AS provider, j ->> 'collisdeterministic' AS deterministic, \
             j ->> 'collcollate' AS collate, j ->> 'collctype' AS ctype, \
@@ -294,4 +309,31 @@ impl Collated {
             provider,
         }))
     }
+}
+
+/// The types of the tree of the column `row` of [`COLUMNS`] states, but its domains and
+/// arrays: none where the row holds none.
+pub(super) fn nodes(row: &Row) -> Vec<Node> {
+    let schemas: Vec<String> = row.get::<_, Option<_>>(24).unwrap_or_default();
+    let names: Vec<String> = row.get::<_, Option<_>>(25).unwrap_or_default();
+    let kinds: Vec<String> = row.get::<_, Option<_>>(26).unwrap_or_default();
+    let collatable: Vec<bool> = row.get::<_, Option<_>>(27).unwrap_or_default();
+    let inside: Vec<bool> = row.get::<_, Option<_>>(28).unwrap_or_default();
+    let mut nodes = Vec::with_capacity(names.len());
+    for ((((schema, name), kind), collatable), inside) in schemas
+        .into_iter()
+        .zip(names)
+        .zip(kinds)
+        .zip(collatable)
+        .zip(inside)
+    {
+        nodes.push(Node {
+            schema,
+            name,
+            kind: kind.bytes().next().unwrap_or_default(),
+            collatable,
+            inside,
+        });
+    }
+    nodes
 }

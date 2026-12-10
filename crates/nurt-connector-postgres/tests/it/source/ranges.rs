@@ -465,7 +465,7 @@ async fn a_key_named_as_an_output_of_the_read_is_read_in_its_order() {
 /// over `text`, a composite holding a `text`, a domain over either and a multirange over such a
 /// range.
 ///
-/// A key of a range or a composite that holds no collatable type, or of a domain over `text`,
+/// A key of a range of `pg_catalog` over a type of no collation, or of a domain over `text`,
 /// whose collation is its own, is still read by its key.
 #[tokio::test]
 async fn a_key_ordered_by_a_collation_inside_its_type_is_read_whole() {
@@ -474,12 +474,11 @@ async fn a_key_ordered_by_a_collation_inside_its_type_is_read_whole() {
     };
     let database = postgres.database().await;
     let unordered = ["spans", "pairs", "boxed", "couples", "multis"];
-    let ordered = ["ints", "duos", "labels"];
+    let ordered = ["ints", "labels"];
     given(
         &database,
         "CREATE TYPE textrange AS RANGE (subtype = text); \
          CREATE TYPE named AS (a integer, b text); \
-         CREATE TYPE duo AS (a integer, b integer); \
          CREATE DOMAIN span AS textrange; \
          CREATE DOMAIN couple AS named; \
          CREATE DOMAIN label AS text; \
@@ -489,7 +488,6 @@ async fn a_key_ordered_by_a_collation_inside_its_type_is_read_whole() {
          CREATE TABLE couples (k couple PRIMARY KEY, n bigint NOT NULL); \
          CREATE TABLE multis (k textmultirange PRIMARY KEY, n bigint NOT NULL); \
          CREATE TABLE ints (k int4range PRIMARY KEY, n bigint NOT NULL); \
-         CREATE TABLE duos (k duo PRIMARY KEY, n bigint NOT NULL); \
          CREATE TABLE labels (k label PRIMARY KEY, n bigint NOT NULL); \
          INSERT INTO pairs VALUES (ROW(1, 'a'), 1), (ROW(1, 'B'), 2), (ROW(2, 'c'), 3)",
         &[unordered.as_slice(), ordered.as_slice()].concat(),
@@ -508,6 +506,77 @@ async fn a_key_ordered_by_a_collation_inside_its_type_is_read_whole() {
         );
     }
     let sent = Sent::of(reading(&*source, "pairs", "whole", None).await);
+    let mut numbers = sent.numbers();
+    numbers.sort_unstable();
+    assert_eq!(numbers, [1, 2, 3]);
+    assert!(sent.checkpoints.is_empty(), "{:?}", sent.checkpoints);
+}
+
+/// A key of a type whose order hangs on what no partition's id holds is read whole, by no
+/// ordering, as `whole`: `jsonb`, which compares its strings by the database's default collation,
+/// a domain over it and a range over it; and a type whose own definition orders it, which can
+/// change under its name: a composite, even of two `integer`s, an enum, and a range outside
+/// `pg_catalog`, even over `integer`.
+///
+/// A key of a type of `pg_catalog` that the source knows the order of, as `uuid` and
+/// `int4range`, and of a collatable type, whose collation the id holds, as `text` and `citext`,
+/// is read by its key; an `integer[]` is read whole, as every array key is.
+#[tokio::test]
+async fn a_key_whose_order_no_id_holds_is_read_whole() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let unordered = [
+        "documents",
+        "filed",
+        "spanned",
+        "duos",
+        "moods",
+        "steps",
+        "lists",
+    ];
+    let ordered = ["ids", "ints", "notes", "folded"];
+    given(
+        &database,
+        "CREATE EXTENSION IF NOT EXISTS citext; \
+         CREATE DOMAIN document AS jsonb; \
+         CREATE TYPE jsonspan AS RANGE (subtype = jsonb); \
+         CREATE TYPE duo AS (a integer, b integer); \
+         CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy'); \
+         CREATE TYPE step AS RANGE (subtype = integer); \
+         CREATE TABLE documents (k jsonb PRIMARY KEY, n bigint NOT NULL); \
+         CREATE TABLE filed (k document PRIMARY KEY, n bigint NOT NULL); \
+         CREATE TABLE spanned (k jsonspan PRIMARY KEY, n bigint NOT NULL); \
+         CREATE TABLE duos (k duo PRIMARY KEY, n bigint NOT NULL); \
+         CREATE TABLE moods (k mood PRIMARY KEY, n bigint NOT NULL); \
+         CREATE TABLE steps (k step PRIMARY KEY, n bigint NOT NULL); \
+         CREATE TABLE lists (k integer[] PRIMARY KEY, n bigint NOT NULL); \
+         CREATE TABLE ids (k uuid PRIMARY KEY, n bigint NOT NULL); \
+         CREATE TABLE ints (k int4range PRIMARY KEY, n bigint NOT NULL); \
+         CREATE TABLE notes (k text PRIMARY KEY, n bigint NOT NULL); \
+         CREATE TABLE folded (k citext PRIMARY KEY, n bigint NOT NULL); \
+         INSERT INTO documents VALUES ('\"a\"', 1), ('\"B\"', 2), ('\"c\"', 3)",
+        &[unordered.as_slice(), ordered.as_slice()].concat(),
+    )
+    .await;
+    let source = connected(&database, json!({"batch_rows": 1})).await;
+    let mut tagged = Vec::new();
+    for name in unordered {
+        let ids = planned(&*source, name, &StreamState::default()).await;
+        if ids != ["whole"] {
+            tagged.push((name, ids));
+        }
+    }
+    assert!(tagged.is_empty(), "planned under a tag: {tagged:?}");
+    for name in ordered {
+        let ids = planned(&*source, name, &StreamState::default()).await;
+        assert!(
+            matches!(ids.as_slice(), [id] if id.starts_with("whole:")),
+            "{name}: {ids:?}"
+        );
+    }
+    let sent = Sent::of(reading(&*source, "documents", "whole", None).await);
     let mut numbers = sent.numbers();
     numbers.sort_unstable();
     assert_eq!(numbers, [1, 2, 3]);
@@ -903,15 +972,15 @@ async fn a_key_s_operator_moved_since_connect_is_refused_as_a_change() {
     given(
         &database,
         "CREATE TABLE marks (k odd PRIMARY KEY, n bigint NOT NULL); \
-         INSERT INTO marks VALUES (ROW(1), 1), (ROW(2), 2), (ROW(3), 3), (ROW(4), 4)",
+         INSERT INTO marks VALUES ('a', 1), ('b', 2), ('c', 3), ('d', 4)",
         &["marks"],
     )
     .await;
     let source = connected(&database, json!({})).await;
-    let id = range(Some("(1)"), Some("(9)"));
-    let past = json!({"key": ["(2)"]});
+    let id = range(Some("a"), Some("z"));
+    let past = json!({"key": ["b"]});
     let rest = Sent::of(reading(&*source, "marks", &id, Some(&past)).await);
-    assert_eq!(rest.numbers(), [3, 4], "past (2) by the operator ~>~");
+    assert_eq!(rest.numbers(), [3, 4], "past b by the operator ~>~");
     database
         .execute("ALTER OPERATOR public.~>=~ (odd, odd) SET SCHEMA other")
         .await;

@@ -179,16 +179,12 @@ pub(super) fn bounded(table: &Table, bounds: &[Bound<'_>], from_table: &str, bas
         let mut orderings = Vec::with_capacity(bound.columns.len());
         let mut fields = Vec::with_capacity(bound.columns.len());
         let mut row = Map::new();
-        let mut texts = Vec::with_capacity(bound.columns.len());
-        for (place, &(index, ordering, value)) in bound.columns.iter().enumerate() {
+        for &(index, ordering, value) in &bound.columns {
             let column = &table.columns[index].0;
             keys.push(qualified(table, index));
             orderings.push(ordering);
-            fields.push(field(column, name, place));
-            if !cast(column) {
-                row.insert(column.name.clone(), Value::from(value));
-            }
-            texts.push(Value::from(value));
+            fields.push(field(column, name));
+            row.insert(column.name.clone(), Value::from(value));
         }
         conditions.push(condition(bound.compared, &keys, &orderings, &fields));
         if name == "from" {
@@ -196,7 +192,6 @@ pub(super) fn bounded(table: &Table, bounds: &[Bound<'_>], from_table: &str, bas
         }
         let mut entry = Map::new();
         entry.insert("row".to_owned(), Value::Object(row));
-        entry.insert("texts".to_owned(), Value::Array(texts));
         object.insert(name.to_owned(), Value::Object(entry));
     }
     let populated = populated.join(", ");
@@ -246,24 +241,11 @@ fn over(table: &Table, from_table: &str, base: Base) -> (String, String) {
     }
 }
 
-/// The value of `column`, the `place`th the bound `name` holds, as the `COPY` reads it from the
-/// bounds: the field of the row the bound populated, read by its type's input; or, where
-/// [`cast`] says, its text cast to `jsonb`.
-fn field(column: &CatalogColumn, name: &str, place: usize) -> String {
-    if cast(column) {
-        format!("({SETTING} -> '{name}' -> 'texts' ->> {place})::pg_catalog.jsonb")
-    } else {
-        format!(
-            "(\"nurt_bounds\".\"{name}\").{}",
-            connect::quoted(&column.name)
-        )
-    }
-}
-
-/// Whether a bound's value of `column` is read by a cast of its text to `jsonb`, not through the
-/// row it populates: a column of `jsonb`, or of a domain over it, which a row populated from JSON
-/// holds as the JSON value it is given, so its text would be a JSON string, and its JSON `null`
-/// no value at all.
-fn cast(column: &CatalogColumn) -> bool {
-    column.declared == "jsonb"
+/// The value of `column` the bound `name` holds, as the `COPY` reads it from the bounds: the field
+/// of the row the bound populated, read by its type's input.
+fn field(column: &CatalogColumn, name: &str) -> String {
+    format!(
+        "(\"nurt_bounds\".\"{name}\").{}",
+        connect::quoted(&column.name)
+    )
 }

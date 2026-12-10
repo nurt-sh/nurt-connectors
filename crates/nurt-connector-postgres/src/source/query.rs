@@ -15,7 +15,7 @@
 //! reads each back as its column's own type: through the table's row type, populated over a null
 //! of it, or over the table's first row by its key, or by its cursor column where it has no key,
 //! where a column of the table is of a domain as the read finds it, by each type's input
-//! function, and a `jsonb`'s by a cast of its text.
+//! function.
 //!
 //! A key's values and a cursor column's are compared by the operators of their type's default
 //! btree ordering, named with their schema, `OPERATOR("s".>)`: a bare operator is found through

@@ -128,7 +128,8 @@ impl Collation {
 }
 
 /// What a column's type holds, found by walking its tree: a domain's base, an array's element
-/// and a composite's attributes, each in turn, however deep.
+/// and a composite's attributes, each in turn, however deep; and, for its order, a range's subtype
+/// and a multirange's range too.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Tree {
     /// Whether an array lies below the top of the type: in a composite's attribute, as an
@@ -141,21 +142,34 @@ pub(crate) struct Tree {
     /// type, as `int2vector` and `oidvector` do: each counts from 0, which `to_json` drops and
     /// its text never shows.
     pub nests_vector: bool,
-    /// Where the collations that order the type are.
-    pub collations: Collations,
+    /// Whether the source orders the column by its type, or why not.
+    pub order: Order,
 }
 
-/// Where the collations that order a column's type are.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Collations {
-    /// In the column's own collation, or nowhere: the type takes none, or it is collatable
-    /// itself, or through a domain or as an array's element, whose collation the column's carries.
+/// Whether the source orders a column by its type, which a partition's id then holds the tag of,
+/// or why not.
+///
+/// Where the types of its tree give several causes, it takes the cause given last here. A key the
+/// source does not order is read whole, and a cursor it does not order is refused.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Order {
+    /// Ordered: every type in its tree orders by its values alone, and by its own collation where
+    /// it is collatable, which the column's collation names and the tag holds.
     #[default]
-    Own,
-    /// Inside the type, where the column's own collation does not carry them: a collatable type
-    /// lies below a range's subtype, a multirange's range or a composite's attribute, as in a
-    /// range over `text` or a composite holding a `text`.
-    Inside,
+    Held,
+    /// A type in its tree of `pg_catalog` that the source does not know the order of, as one a
+    /// later major adds.
+    Unknown,
+    /// A type in its tree whose own definition orders it, which can change under its name and
+    /// which the tag does not hold: a composite, an enum, a range or a multirange outside
+    /// `pg_catalog`, or another type outside `pg_catalog` that takes no collation.
+    Defined,
+    /// A collatable type inside it, below a range's subtype, a multirange's range or a composite's
+    /// attribute, as in a range over `text`, whose collation the column's own does not carry.
+    CollationInside,
+    /// A type in its tree that compares its strings by the database's default collation, whatever
+    /// the column's, which no column's collation names: `jsonb`.
+    DefaultCollation,
 }
 
 /// How a column is read and what it lands as.

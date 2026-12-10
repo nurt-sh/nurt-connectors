@@ -12,7 +12,7 @@ use nurt_connector::{
 
 use crate::destination::capabilities;
 use crate::types::{
-    self, CatalogColumn, Collations, JsonColumn, Native, Selected, Special, Tree, Typed, reading,
+    self, CatalogColumn, JsonColumn, Native, Order, Selected, Special, Tree, Typed, reading,
 };
 
 /// The guide's page of types, from the crate's directory.
@@ -304,7 +304,7 @@ const HOLDING_AN_ARRAY: Tree = Tree {
     nests_array: true,
     casts_to_json: false,
     nests_vector: false,
-    collations: Collations::Own,
+    order: Order::Held,
 };
 
 /// The tree of a type holding a type with a function cast to JSON.
@@ -312,7 +312,7 @@ const HOLDING_A_CAST: Tree = Tree {
     nests_array: false,
     casts_to_json: true,
     nests_vector: false,
-    collations: Collations::Own,
+    order: Order::Held,
 };
 
 /// The tree of a type holding an `int2vector` or an `oidvector` below its top.
@@ -320,7 +320,7 @@ const HOLDING_A_VECTOR: Tree = Tree {
     nests_array: false,
     casts_to_json: false,
     nests_vector: true,
-    collations: Collations::Own,
+    order: Order::Held,
 };
 
 /// The columns the guide shows the read direction of after the base types, each as the guide
