@@ -280,21 +280,7 @@ impl Postgres {
             return Err(Refused::of(&error, &parts));
         }
         let target = &self.target;
-        let made = match locale {
-            None => format!("CREATE DATABASE \"{name}\""),
-            Some(locale) => {
-                format!("CREATE DATABASE \"{name}\" TEMPLATE template0 ENCODING 'UTF8' {locale}")
-            }
-        };
-        // A refusal leaves out the server's parts and the database's name, and says the locale's
-        // literals, a test's own, which `setup` would leave out as it leaves out each it quotes.
-        maintenance
-            .batch_execute(&made)
-            .await
-            .unwrap_or_else(|error| {
-                let told = told(&error, &target.parts(&name));
-                panic!("setting up a test database failed: {told}")
-            });
+        made(&maintenance, target, &name, locale).await;
         let revoke = format!("REVOKE ALL ON DATABASE \"{name}\" FROM PUBLIC");
         setup(&maintenance, target, &revoke).await;
         let grant = format!("GRANT CONNECT ON DATABASE \"{name}\" TO \"{user}\"");
@@ -532,6 +518,29 @@ async fn setup(client: &Client, target: &Target, statement: &str) {
             let mut parts = target.parts("");
             parts.extend(quoted(statement));
             let told = told(&error, &parts);
+            panic!("setting up a test database failed: {told}")
+        });
+}
+
+/// Makes the database `name`, from `template0` in `UTF8` with `locale` where it is given, through
+/// `maintenance`, a superuser's client of the server `target` reaches.
+///
+/// # Panics
+///
+/// Where the server refuses it, as [`setup`] does, leaving out the parts of the target and the
+/// database's name alone: the locale's literals are a test's own, and say what was refused.
+async fn made(maintenance: &Client, target: &Target, name: &str, locale: Option<&str>) {
+    let made = match locale {
+        None => format!("CREATE DATABASE \"{name}\""),
+        Some(locale) => {
+            format!("CREATE DATABASE \"{name}\" TEMPLATE template0 ENCODING 'UTF8' {locale}")
+        }
+    };
+    maintenance
+        .batch_execute(&made)
+        .await
+        .unwrap_or_else(|error| {
+            let told = told(&error, &target.parts(name));
             panic!("setting up a test database failed: {told}")
         });
 }

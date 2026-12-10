@@ -152,8 +152,10 @@ async fn a_databases_roles_are_dropped_with_it() {
 
 /// A database made in a locale has it for its default collation, whatever the server's own, so
 /// its text orders by it: `B` before `a` in `C`, which orders by bytes, and after it in
-/// `en_US.utf8`. Its role makes and reads a table in it, over TLS its CA verifies, and holds no
-/// more than the role of a database [`Postgres::database`] makes.
+/// `en_US.utf8`.
+///
+/// Its role makes and reads a table in it, over TLS its CA verifies, and holds no more than the
+/// role of a database [`Postgres::database`] makes.
 #[tokio::test]
 async fn a_database_in_a_locale_orders_its_text_by_it() {
     let Some(postgres) = Postgres::shared().await else {
