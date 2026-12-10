@@ -16,6 +16,7 @@ use tokio_postgres::{Client, IsolationLevel};
 
 use super::super::{rank, split};
 use crate::connect::Dialer;
+use crate::source::catalog::ordered;
 use crate::source::catalog::ordering::orderings;
 use crate::source::catalog::tests::server::config;
 use crate::source::catalog::{Table, begin, discover};
@@ -405,6 +406,161 @@ async fn bounds_round_trip_by_every_key_type_on_every_kind_of_relation() {
         for base in bases(&empty) {
             let read = keys(&mut client, (&empty, base), &ranged, &resumed).await;
             assert!(read.is_empty(), "{name} over {base:?}: {read:?}");
+        }
+    }
+}
+
+/// A sample of each type the source's lists order a key by, by its name in the list: the column
+/// type a table is keyed by, beside an `integer`, and three values of it, apart by the type, but
+/// for `bool`, which holds two.
+const SAMPLES: [(&str, &str, &[&str]); 33] = [
+    ("bit", "bit(3)", &["B'101'", "B'000'", "B'111'"]),
+    ("bool", "boolean", &["true", "false"]),
+    ("bytea", "bytea", &["'\\x00'", "'\\x'", "'\\xff00'"]),
+    ("char", "\"char\"", &["'a'", "'B'", "'c'"]),
+    (
+        "cidr",
+        "cidr",
+        &["'10.0.0.0/8'", "'192.168.0.0/16'", "'::1/128'"],
+    ),
+    (
+        "date",
+        "date",
+        &["'2026-12-10'", "'infinity'", "'-infinity'"],
+    ),
+    ("float4", "real", &["0.1", "'-0'", "'NaN'", "'-Infinity'"]),
+    ("float8", "double precision", &["0.1", "'NaN'", "1e308"]),
+    ("inet", "inet", &["'10.1.2.3'", "'10.1.2.3/8'", "'::1'"]),
+    ("int2", "smallint", &["-32768", "0", "32767"]),
+    ("int4", "integer", &["-2147483648", "0", "2147483647"]),
+    (
+        "int8",
+        "bigint",
+        &["-9223372036854775808", "0", "9223372036854775807"],
+    ),
+    (
+        "interval",
+        "interval",
+        &["'1 day'", "'25 hours'", "'-1 mon'"],
+    ),
+    (
+        "macaddr",
+        "macaddr",
+        &[
+            "'08:00:2b:01:02:03'",
+            "'00:00:00:00:00:00'",
+            "'ff:ff:ff:ff:ff:ff'",
+        ],
+    ),
+    (
+        "macaddr8",
+        "macaddr8",
+        &[
+            "'08:00:2b:01:02:03:04:05'",
+            "'00:00:00:00:00:00:00:00'",
+            "'ff:ff:ff:ff:ff:ff:ff:ff'",
+        ],
+    ),
+    ("numeric", "numeric", &["1.0", "'NaN'", "-0.5"]),
+    ("oid", "oid", &["0", "1", "4294967295"]),
+    ("oid8", "oid8", &["'0'", "'1'", "'18446744073709551615'"]),
+    (
+        "pg_lsn",
+        "pg_lsn",
+        &["'0/0'", "'16/B374D848'", "'FFFFFFFF/FFFFFFFF'"],
+    ),
+    (
+        "tid",
+        "tid",
+        &["'(0,1)'", "'(0,2)'", "'(4294967295,65535)'"],
+    ),
+    ("time", "time", &["'00:00'", "'12:34:56.789'", "'24:00:00'"]),
+    (
+        "timestamp",
+        "timestamp",
+        &["'2026-12-10 10:00'", "'infinity'", "'-infinity'"],
+    ),
+    (
+        "timestamptz",
+        "timestamptz",
+        &["'2026-12-10 10:00+01'", "'infinity'", "'-infinity'"],
+    ),
+    (
+        "timetz",
+        "timetz",
+        &["'04:05:06.789+02'", "'04:05:06.789-03'", "'00:00+00'"],
+    ),
+    ("tsquery", "tsquery", &["'a & b'", "'a | b'", "'!a'"]),
+    ("tsvector", "tsvector", &["'a b'", "'a:1 b:2'", "'c'"]),
+    (
+        "uuid",
+        "uuid",
+        &[
+            "'00000000-0000-0000-0000-000000000000'",
+            "'ffffffff-ffff-ffff-ffff-ffffffffffff'",
+            "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'",
+        ],
+    ),
+    ("varbit", "varbit", &["B''", "B'1'", "B'10'"]),
+    ("xid8", "xid8", &["'0'", "'1'", "'18446744073709551615'"]),
+    ("bpchar", "character(3)", &["'a'", "'b '", "'c'"]),
+    ("name", "name", &["'a'", "'B'", "'c'"]),
+    ("text", "text", &["'a'", "'B'", "'c'"]),
+    ("varchar", "character varying(5)", &["'a'", "'B'", "'c'"]),
+];
+
+/// Every type the source's lists order a key by round-trips its bounds, as
+/// [`bounds_round_trip_by_every_key_type_on_every_kind_of_relation`] holds them: the test draws its
+/// types from the lists themselves, [`ordered::ORDERED`] and [`ordered::COLLATED`], and fails on a listed type it has no
+/// sample of, so each type the source orders by is held to read its bound back as itself.
+///
+/// Each keys a table `(k, n)`, its rows' `n` apart, over each base it may take. A type the server
+/// does not have, as `oid8` before 19, is passed over.
+#[tokio::test]
+async fn every_type_the_source_orders_round_trips_its_bounds() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let admin = database.admin().await;
+    let mut made = Vec::new();
+    for name in ordered::ORDERED.iter().chain(&ordered::COLLATED) {
+        let (_, column, values) = SAMPLES
+            .iter()
+            .find(|(sampled, _, _)| sampled == name)
+            .unwrap_or_else(|| panic!("no sample of {name}, a type the source orders"));
+        let present: bool = admin
+            .query_one("SELECT pg_catalog.to_regtype($1) IS NOT NULL", &[column])
+            .await
+            .expect("whether the type is the server's")
+            .get(0);
+        if !present {
+            continue;
+        }
+        let rows: Vec<String> = values
+            .iter()
+            .enumerate()
+            .flat_map(|(n, value)| [format!("({value}, {n})"), format!("({value}, {})", n + 10)])
+            .collect();
+        let table = format!("s_{name}");
+        database
+            .execute(&format!(
+                "CREATE TABLE {table} (k {column}, n integer, PRIMARY KEY (k, n)); \
+                 INSERT INTO {table} VALUES {}; \
+                 GRANT SELECT ON {table} TO \"{}\"",
+                rows.join(", "),
+                database.user
+            ))
+            .await;
+        made.push(table);
+    }
+    assert!(made.len() >= 32, "{made:?}");
+    let found = tables(&database).await;
+    let mut client = session(&database).await;
+    for table in &made {
+        let keyed = keyed(&mut client, texted(&found, table), &["k", "n"]).await;
+        for base in bases(&keyed) {
+            round_trip(&mut client, table, (&keyed, base)).await;
         }
     }
 }

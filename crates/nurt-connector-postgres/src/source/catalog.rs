@@ -8,7 +8,7 @@
 //! entry of the configuration's `tables` must find its table, and each column an entry names must
 //! be one of its table's.
 
-mod ordered;
+pub(crate) mod ordered;
 pub(crate) mod ordering;
 mod queries;
 mod relations;
