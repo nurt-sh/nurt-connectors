@@ -145,10 +145,11 @@ fn unsound(row: &Row) -> Vec<String> {
 
 /// Every range of `pg_catalog` the server holds is one [`RANGES`] names, and its multirange one
 /// [`MULTIRANGES`] names, and every one they name is the server's, on every major the testkit
-/// runs, none of which lacks one. Each compares its subtype, a type of `pg_catalog` [`ORDERED`]
-/// names, by that subtype's default btree ordering and under no collation, so it orders by its
-/// values alone, and the source orders a column of its multirange, whose tree holds it and its
-/// subtype ([`unsound`]).
+/// runs, none of which lacks one.
+///
+/// Each compares its subtype, a type of `pg_catalog` [`ORDERED`] names, by that subtype's default
+/// btree ordering and under no collation, so it orders by its values alone, and the source orders
+/// a column of its multirange, whose tree holds it and its subtype ([`unsound`]).
 ///
 /// A range's ordering is `anyrange`'s, so [`every_type_of_a_default_btree_ordering_is_classified`]
 /// finds none: a range a later major adds fails this until it is named, and is read whole

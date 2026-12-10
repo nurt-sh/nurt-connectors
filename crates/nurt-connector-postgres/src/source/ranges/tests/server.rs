@@ -460,8 +460,10 @@ async fn citext_bounds_round_trip_where_text_orders_by_bytes() {
 
 /// A sample of each type the source's lists order a key by, by its name in the list: the column
 /// type a table is keyed by, beside an `integer`, and three values of it, apart by the type, but
-/// for `bool`, which holds two. A range's and a multirange's hold an empty one and an open bound,
-/// and those of timestamps a text a range quotes.
+/// for `bool`, which holds two.
+///
+/// A range's and a multirange's hold an empty one and an open bound, and those of timestamps a
+/// text a range quotes.
 const SAMPLES: [(&str, &str, &[&str]); 45] = [
     ("bit", "bit(3)", &["B'101'", "B'000'", "B'111'"]),
     ("bool", "boolean", &["true", "false"]),

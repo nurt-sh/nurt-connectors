@@ -74,9 +74,10 @@ fn a_column_is_ordered_where_its_tree_holds_known_types_alone() {
 /// A column is not ordered where any type of its tree is unknown, internal, defined by its own
 /// definition, collatable below the top, `citext` of a column of another collation than the
 /// default, or ordered by the database's default collation; the cause given last in `Order` wins,
-/// and a tree of no type, which no column has, is unknown. A range of a listed name outside
-/// `pg_catalog` is defined by its own definition, and a listed range is no more ordered than its
-/// subtype.
+/// and a tree of no type, which no column has, is unknown.
+///
+/// A range of a listed name outside `pg_catalog` is defined by its own definition, and a listed
+/// range is no more ordered than its subtype.
 #[test]
 fn a_column_is_not_ordered_where_any_type_of_its_tree_is_not() {
     let jsonb = catalog(DEFAULT_COLLATED[0]);
@@ -191,10 +192,12 @@ fn a_collatable_type_is_ordered_by_its_name_and_citext_by_the_default_alone() {
     assert_eq!(order(&[below], true), Order::CollationInside);
 }
 
-/// `citext` of its extension installed in `pg_catalog`, as `CREATE EXTENSION citext SCHEMA
-/// pg_catalog` puts it, is ordered as in any other schema, by its membership before its schema:
-/// where the column is of the database's default collation alone, and not below the top. A
-/// collatable `citext` of `pg_catalog` of no extension is a type the lists do not name.
+/// `citext` of its extension installed in `pg_catalog` is ordered as in any other schema, by its
+/// membership before its schema: where the column is of the database's default collation alone,
+/// and not below the top.
+///
+/// `CREATE EXTENSION citext SCHEMA pg_catalog` puts it there. A collatable `citext` of
+/// `pg_catalog` of no extension is a type the lists do not name.
 #[test]
 fn citext_of_its_extension_in_pg_catalog_is_ordered_as_in_any_schema() {
     assert_eq!(order(&[citext("pg_catalog")], true), Order::Held);
