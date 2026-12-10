@@ -150,6 +150,99 @@ async fn a_databases_roles_are_dropped_with_it() {
     assert_eq!(counted().await, 0, "{roles:?}");
 }
 
+/// A database made in a locale has it for its default collation, whatever the server's own, so
+/// its text orders by it: `B` before `a` in `C`, which orders by bytes, and after it in
+/// `en_US.utf8`. Its role makes and reads a table in it, over TLS its CA verifies, and holds no
+/// more than the role of a database [`Postgres::database`] makes.
+#[tokio::test]
+async fn a_database_in_a_locale_orders_its_text_by_it() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    for (locale, collation, order) in [
+        ("LOCALE 'C'", "C", ["B", "a"]),
+        ("LOCALE 'en_US.utf8'", "en_US.utf8", ["a", "B"]),
+    ] {
+        let database = postgres.database_in(locale).await;
+        let made = database
+            .admin()
+            .await
+            .query_one(
+                "SELECT datcollate, datctype, pg_encoding_to_char(encoding)::text \
+                 FROM pg_database WHERE datname = current_database()",
+                &[],
+            )
+            .await
+            .expect("the database's locale");
+        let made: [String; 3] = [made.get(0), made.get(1), made.get(2)];
+        assert_eq!(made, [collation, collation, "UTF8"], "{locale}");
+        let ca = std::fs::read(&database.ca).unwrap();
+        let client = connect_tls(&database, &ca).await.unwrap();
+        client
+            .batch_execute("CREATE TABLE t (k text); INSERT INTO t VALUES ('a'), ('B')")
+            .await
+            .unwrap();
+        let read: Vec<String> = client
+            .query("SELECT k FROM t ORDER BY k", &[])
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        assert_eq!(read, order, "{locale}");
+        let refused = client.batch_execute("CREATE SCHEMA s").await.unwrap_err();
+        assert_eq!(
+            refused.code(),
+            Some(&SqlState::INSUFFICIENT_PRIVILEGE),
+            "{locale}"
+        );
+    }
+}
+
+/// A database made in a locale, and its role, are dropped as its last clone is, as a database
+/// [`Postgres::database`] makes is, where that clone goes as its test panics: a clone a test's
+/// future holds is dropped as the panic unwinds it, ending the test's connections first.
+#[tokio::test]
+async fn a_database_in_a_locale_is_dropped_with_its_role_as_its_test_panics() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let looking = postgres.database().await;
+    let admin = looking.admin().await;
+    let database = postgres.database_in("LOCALE 'C'").await;
+    let (name, user) = (database.name.clone(), database.user.clone());
+    let counted = async || -> (i64, i64) {
+        let row = admin
+            .query_one(
+                "SELECT (SELECT count(*) FROM pg_database WHERE datname = $1), \
+                 (SELECT count(*) FROM pg_roles WHERE rolname = $2)",
+                &[&name, &user],
+            )
+            .await
+            .expect("the database and its role are counted");
+        (row.get(0), row.get(1))
+    };
+    let clone = database.clone();
+    drop(database);
+    assert_eq!(
+        counted().await,
+        (1, 1),
+        "a clone holds the database and its role"
+    );
+    let failing = tokio::spawn(async move {
+        let connected = connect_plain(&clone).await;
+        connected.simple_query("SELECT 1").await.expect("an answer");
+        panic!("the test fails, holding the last clone and a connection");
+    });
+    let ended = failing.await.expect_err("the test panics");
+    assert!(ended.is_panic(), "the test panics");
+    assert_eq!(
+        counted().await,
+        (0, 0),
+        "the panic dropped the database and its role"
+    );
+}
+
 #[tokio::test]
 async fn a_database_is_its_own() {
     let Some(postgres) = Postgres::shared().await else {
