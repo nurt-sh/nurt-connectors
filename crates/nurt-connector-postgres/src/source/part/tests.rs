@@ -275,8 +275,7 @@ const KEY_REORDERED: &str = "it was written under another ordering of the column
 
 /// An id of a kind the table's partitions take, carrying the tag of another ordering than its
 /// columns stand in, is refused as written under another ordering, naming the columns as they
-/// stand, their types and collations, its hint how to start over; one of no tag, or of another
-/// kind, is refused as no partition of the table, with no hint.
+/// stand, their types and collations, its hint how to start over.
 #[test]
 fn an_id_of_another_ordering_is_refused_naming_its_columns() {
     let keyed = table(vec![0, 1], None);
@@ -324,19 +323,33 @@ fn an_id_of_another_ordering_is_refused_naming_its_columns() {
     for other in [format!("cursor:{stale}:k"), format!("cursor:{stale}:v%20")] {
         assert_eq!(reordered(&collated, &id(&other)), None, "{other}");
     }
-    // The table's own ids, ids of no tag, a tag that is no tag, and another kind's, are none.
+}
+
+/// An id of no tag, or of another kind, is of no other ordering, as the table's own ids are not,
+/// and is refused as no partition of the table, with no hint.
+#[test]
+fn an_id_of_no_tag_or_of_another_kind_is_refused_with_no_hint() {
+    let keyed = table(vec![0, 1], None);
+    let stale = "0123456789abcdef";
+    // The table's own ids, ids of no tag, a tag that is no tag, and another kind's, are none; each
+    // but the table's own is refused as no partition of the table, with no hint.
     let own = tag(&keyed).unwrap();
-    for text in [
-        format!("r:{own}:1:"),
-        format!("whole:{own}"),
+    let owned = [format!("r:{own}:1:"), format!("whole:{own}")];
+    let others = [
         "whole".to_owned(),
         "r:1:".to_owned(),
         format!("cursor:{stale}:v"),
         "r:0123456789ABCDEF:1:".to_owned(),
         "r:0123456789abcde:1:".to_owned(),
         "r:0123456789abcdefg:".to_owned(),
-    ] {
-        assert_eq!(reordered(&keyed, &id(&text)), None, "{text}");
+    ];
+    for text in owned.iter().chain(&others) {
+        assert_eq!(reordered(&keyed, &id(text)), None, "{text}");
+    }
+    for text in &others {
+        let error = Part::of(&keyed, &Partition::new(id(text))).unwrap_err();
+        assert_eq!(error.code(), Some(PARTITION_INVALID), "{error}");
+        assert_eq!(error.hint(), None, "{error}");
     }
     assert_eq!(
         reordered(&table(Vec::new(), None), &id(&format!("r:{stale}::"))),
