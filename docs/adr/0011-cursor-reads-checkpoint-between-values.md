@@ -99,11 +99,21 @@ strategies 1 (`<`), 3 (`=`), 4 (`>=`) and 5 (`>`), each one's schema and name fr
 never "the operator named `>` in the schema the class is in". A read past a value compares by the
 strategy 5 operator, `OPERATOR("x".>)`. A cursor whose type takes no class whose operators a
 statement can name, as one of no default btree ordering, is refused as the source connects,
-`cursor_unordered`. So is a cursor ordered by a collation inside its type, as a range over `text`,
-a composite holding a `text`, a domain over either, an array of either and a multirange over such
-a range are: the tag of its partition's id holds the column's own collation, which is none for
-such a type, never the collation inside it, so a value carried to a database whose collations
-order otherwise would be read past in the other order (ADR 0010).
+`cursor_unordered`, and that is said first. So is a cursor of a type the source does not order
+(ADR 0010), naming why:
+
+- `jsonb`, anywhere in its type, which compares its strings by the database's default
+  collation, whatever the column's;
+- a collation inside its type, as of a range over `text` or a composite holding a `text`, never
+  the column's own;
+- a type whose own definition orders it, which can change under its name: a composite, an enum,
+  and a range, a multirange or another type outside `pg_catalog` that takes no collation;
+- a type of `pg_catalog` the source does not know the order of.
+
+What orders such a type is none the tag of its partition's id holds, so a value carried to a
+database whose collations order otherwise, or past a change of the type under its name, would be
+read past in another order. A `text[]` takes the column's own collation, which the tag holds, and
+is ordered.
 
 **What a statement splices, and what it never does.** A read's statements hold the catalog's
 identifiers, each quoted: the schema, the table and the columns, and an operator's schema. They
@@ -160,7 +170,7 @@ lifted for it.
 
 - Rows sharing a value are never split across a resume, read twice or passed over. The round trip
   of `numeric`, `citext` and a domain over it, a nondeterministic collation, `timestamptz`, `date`,
-  an enum and a domain, over each base a table may take, is a test of the statement a read runs,
+  `int4range` and a domain, over each base a table may take, is a test of the statement a read runs,
   on every major; a resume from every checkpoint of each is a test through the facade.
 - A run of equal values longer than a batch is checkpointed only once it ends, so a failure in it
   reads all of it again, and the read holds up to a batch of its rows meanwhile.

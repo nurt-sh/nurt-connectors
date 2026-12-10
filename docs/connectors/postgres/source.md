@@ -178,7 +178,7 @@ gives names them as SQL does, to run as it stands:
 | `permission_denied` | `schemas` lists a schema the role may not use, with the `GRANT` that is missing |
 | `table_missing` | An entry of `tables` finds no stream: the table does not exist, is no table, view or materialized view of a schema discovery reads, or is one discovery leaves out, and the message says why |
 | `column_missing` | An entry's `cursor` or `as_text` names a column its table does not have |
-| `cursor_unordered` | An entry's `cursor` is of a type Postgres does not order, as `json`, `xml` and `point`, or an array or a composite holding one, are not: one of no default btree ordering, or of one whose operators no statement can name. Or it is ordered by a collation inside its type, as a range over `text`, a composite holding a `text`, a domain over either, an array of either and a multirange over such a range are, which no stream's state holds ([ranges of a key](#ranges-of-a-key)) |
+| `cursor_unordered` | An entry's `cursor` is of a type Postgres does not order, as `json`, `xml` and `point`, or an array or a composite holding one, are not: one of no default btree ordering, or of one whose operators no statement can name. Or it is of a type the source does not order ([ranges of a key](#ranges-of-a-key)), and the message says why: `jsonb`, which compares its strings by the database's default collation; a collation inside its type, as of a range over `text` or a composite holding a `text`; a type whose own definition orders it, as a composite, an enum, and a range or another type outside `pg_catalog`; or a type of `pg_catalog` the source does not know the order of |
 | `stream_name_invalid` | A table's name, or its schema's, holds a character no stream's name may, one that acts on a terminal, or reorders or hides text: rename the table, or revoke the role's `SELECT` on it |
 | `limit_exceeded` | More tables than a catalog holds, 65,536: list fewer schemas in `schemas`; or an entry's `cursor` whose name, escaped in its partition's id, takes the id past the engine's 256 bytes, which only a name longer than 63 bytes does, on a server built to allow one |
 
@@ -230,13 +230,13 @@ A plan of a stream names partitions that each end, which the engine reads in par
   ([a cursor column](#a-cursor-column)).
 - **A table read whole:** any other table with no primary key, a view, a materialized view, a table
   a column of whose key is an array, one a column of whose key is of a type whose ordering's
-  operators no statement can name, and one a column of whose key is ordered by a collation inside
-  its type, as a range over `text` or a composite holding a `text` is, is one partition, `whole`.
-  Its read reads the relation from its start, in no order, and pushes the rows with no checkpoint,
-  so the engine records the partition done as the read ends. A read cut short, by a stop or a fault,
-  leaves no position behind: the next read of the partition reads the relation from its start again.
-  A key's array would be bound as an element of an array of its type, which Postgres reads as one
-  array of more dimensions.
+  operators no statement can name, and one a column of whose key is of a type the source does not
+  order ([below](#ranges-of-a-key)), as `jsonb`, an enum or a composite, is one partition,
+  `whole`. Its read reads the relation from its start, in no order, and pushes the rows with no
+  checkpoint, so the engine records the partition done as the read ends. A read cut short, by a
+  stop or a fault, leaves no position behind: the next read of the partition reads the relation
+  from its start again. A key's array would be bound as an element of an array of its type, which
+  Postgres reads as one array of more dimensions.
 - **A table read by its key:** any other table with a primary key is read in
   [ranges of its key](#ranges-of-a-key), or as one partition, `whole:<tag>`, where it is not split.
   Each partition's read reads its rows in the key's order, and checkpoints at the key of the last
@@ -340,7 +340,10 @@ as libc's `C` and `POSIX`, `ucs_basic` and `pg_c_utf8`; a state of a `ucs_basic`
 across an upgrade that made the collation another provider's, as from Postgres 15 to 19; a state of
 an ICU collation, or of an ICU database's default, whose locale Postgres 15 stored in another form
 than a language tag, as `en_US`, carried by a dump into 16 or later, which stores the tag, `en-US`;
-and a state written before ids carried their tag.
+and a state written before ids carried their tag. That holds of every key and cursor the source
+orders, since it orders one only by what the tag holds: a key of a type whose order hangs on
+anything else, as `jsonb`'s on the database's default collation, is read whole, and a cursor of one
+is refused (below).
 A source that stays connected refuses the change at each read and at `check`, `stream_changed`.
 
 A collation's provider may come to order otherwise under the same fields: an upgrade of ICU or of
@@ -411,12 +414,25 @@ again. A plan takes the table's lock and reads its catalog as a read does, and r
   `NOT VALID` over rows that break it, and `ANALYZE` took one of those rows' values: it is read
   whole.
 - **A column of its key is an array**: it is read whole, as a table with no key is.
-- **A column of its key is ordered by a collation inside its type**: a range over `text`, a
-  composite holding a `text`, a domain over either, an array of either or a multirange over such
-  a range. Postgres orders it by the collation of the `text` inside, which the tag of an id does
-  not hold, so it is read whole, by no ordering, as `whole`. A domain over `text`, or a `text[]`,
-  takes the column's own collation, which the tag holds, and a range or a composite of no
-  collatable type, as `int4range` or one of two `integer`s, is ordered as any key is.
+- **A column of its key is of a type the source does not order**: it is read whole, by no
+  ordering, as `whole`. The source orders a key by a type only where it knows all that orders it,
+  which the tag of an id then holds. That is so where every type of the column's type, through its
+  domains, arrays, ranges, multiranges and composites, is one of these:
+  - a collatable type at the top, of any schema, as `text`, `varchar` and `citext`, which the
+    column's collation orders;
+  - a range or a multirange of `pg_catalog`, as `int4range`;
+  - a type of `pg_catalog` whose order hangs on its values alone, which the source's list names:
+    `bit`, `bool`, `bytea`, `char`, `cidr`, `date`, `float4`, `float8`, `inet`, `int2`, `int4`,
+    `int8`, `interval`, `macaddr`, `macaddr8`, `money`, `numeric`, `oid`, `oid8`, `pg_lsn`,
+    `tid`, `time`, `timestamp`, `timestamptz`, `timetz`, `tsquery`, `tsvector`, `uuid`, `varbit`
+    and `xid8`.
+
+  Any other is read whole: `jsonb`, anywhere in the type, which compares its strings by the
+  database's default collation, whatever the column's; a collatable type below a range, a
+  multirange or a composite, as a range over `text`, which a collation inside the type orders; a
+  composite, an enum, and a range or another type outside `pg_catalog` that takes no collation,
+  whose definition orders it and can change under its name; and a type of `pg_catalog` the list
+  does not name, as one a later major adds. Reading whole costs a read in parallel, never a row.
 - **A split point is too long for an id**, over 118 bytes escaped: its neighbours take its rows,
   and a table whose every point is so is read whole.
 - **An attempt reads more than about 512 split tables.** The engine reads at most 16,384
@@ -442,17 +458,16 @@ the characters an operator's name may hold; it never holds a value, which reache
 bounds or as a parameter. A key of a column whose ordering's operators a statement cannot name is
 read whole.
 
-A `COPY` takes no
-parameters, so the read sets its bounds, a JSON object of each value's text, as `nurt.bounds`
-for its transaction alone, and the `COPY` reads them back once, each by its column's type: through
-the table's row type, populated by each type's input function, and a `jsonb`'s by a cast of its
-text. The row type is populated over a null of it, which reads no row of the table, where no
-column of the table is of a domain. A domain's input may refuse the null each column a bound does
-not name is read as, so a table with a column of a domain is populated over a row of its own: its
-first by its key, which the key's index finds, each of its values stored out of line fetched, a
-column the stream excludes among them, once for each bounded read. A read finds which columns
-are of a domain as the table stands under its lock, so a domain added since the source
-connected, or retyped away, takes the base it needs.
+A `COPY` takes no parameters, so the read sets its bounds, a JSON object of each value's text, as
+`nurt.bounds` for its transaction alone, and the `COPY` reads them back once, each by its column's
+type: through the table's row type, populated by each type's input function. The row type is
+populated over a null of it, which reads no row of the table, where no column of the table is of a
+domain. A domain's input may refuse the null each column a bound does not name is read as, so a
+table with a column of a domain is populated over a row of its own: its first by its key, which the
+key's index finds, each of its values stored out of line fetched, a column the stream excludes among
+them, once for each bounded read. A read finds which columns are of a domain as the table stands
+under its lock, so a domain added since the source connected, or retyped away, takes the base it
+needs.
 
 A key a read resumes past is refused before any row, `cursor_invalid`, where it is of another
 count of columns than the key, or its columns' types do not read it, or it lies outside the range.

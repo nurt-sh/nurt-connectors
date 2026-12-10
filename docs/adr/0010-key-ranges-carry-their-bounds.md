@@ -197,7 +197,7 @@ the planner takes the range's bounds, a row comparison and the leading `>=` of a
 by column as index conditions, and filters the rest, which only the rows of the leading column's
 bound reach; reading such a key whole would read it unsplit. A key a column of which takes no
 class whose operators a statement can name is read whole, by no ordering, as `whole`, unread in
-any order and never checkpointed, and so is a key ordered by a collation inside its type (below).
+any order and never checkpointed, and so is a key of a type the source does not order (below).
 
 **What a statement splices, and what it never does.** A read's statements, and a plan's, hold the
 catalog's identifiers, each quoted: the schema, the table, the columns and an operator's schema.
@@ -220,9 +220,6 @@ reach a statement as the setting, or as parameters.
   or from one, or a column of a domain added, since the source connected, moves the base of the
   reads after it, and neither `check` nor a read refuses it, since the type a domain resolves to,
   and so the ordering, is the same.
-- A `jsonb` column, or one of a domain over it, is read by a cast of its text to `jsonb`, not
-  through the row: populated from JSON, a `jsonb` field holds the JSON value it is given, so its
-  text would land as a JSON string, and the value `null` as no value at all.
 - A plan's bounds, and a resumed key's check, are statements of their own, not a `COPY`: their
   texts are bound as parameters in text, each the text of an array, typed by the column through
   `CASE WHEN false THEN ARRAY[(SELECT k FROM t LIMIT 0)] ELSE $n END`, so each is read by its
@@ -235,19 +232,43 @@ reach a statement as the setting, or as parameters.
 bound as an element of an array of the column's type, and an array of arrays is one array of more
 dimensions, whose elements are no arrays.
 
-**A key ordered by a collation inside its type is read whole**, by no ordering, as `whole`: a
-range over `text`, a composite holding a `text`, a domain over either, an array of either and a
-multirange over such a range. Postgres orders a range by its subtype's collation,
-`pg_range.rngcollation`, and a composite by each attribute's own `attcollation`, while the
-column's `attcollation`, which the tag holds, is none for either. So a state carried to a database
-whose default collation orders otherwise would keep its ids, and its bounds and resumed keys would
-cut the rows elsewhere. Discovery walks each column's type, through domains' bases, arrays'
-elements, ranges' subtypes, multiranges' ranges and composites' attributes, and a type below a
-range, a multirange or a composite that is collatable, its `typcollation` not 0, makes the column
-ordered by a collation inside its type. A domain over `text`, and an array of `text`, take the
-column's own collation, which the tag holds, and are ordered; so is a range or a composite that
-holds no collatable type, as `int4range` or one of two `integer`s. A cursor of such a type is
-refused (ADR 0011).
+**The source orders a key only by types whose order it knows.** A key is read by ranges, and
+checkpointed, only where every type of each of its columns' trees orders by what the tag holds.
+The tree is walked through domains' bases, arrays' elements, ranges' subtypes, multiranges' ranges
+and composites' attributes: a domain orders as its base, and an array as its element, by the
+column's own collation. Every other type of the tree is one of these:
+
+- a collatable type at the top of the tree, of any schema, as `text`, `varchar`, `bpchar`, `name`
+  and `citext`: the column's `attcollation`, which the tag holds, orders it;
+- a range or a multirange of `pg_catalog`, as `int4range` and `tstzrange`, whose subtype the tree
+  holds too;
+- a type of `pg_catalog` the source's list names, whose order hangs on its values alone: `bit`,
+  `bool`, `bytea`, `char`, `cidr`, `date`, `float4`, `float8`, `inet`, `int2`, `int4`, `int8`,
+  `interval`, `macaddr`, `macaddr8`, `money`, `numeric`, `oid`, `oid8`, `pg_lsn`, `tid`, `time`,
+  `timestamp`, `timestamptz`, `timetz`, `tsquery`, `tsvector`, `uuid`, `varbit` and `xid8`.
+
+Any other key is read whole, by no ordering, as `whole`:
+
+- `jsonb`, anywhere in the tree, as a domain over it, or an array, a range or a composite of it.
+  Postgres compares its strings by the database's default collation, whatever the column's, which
+  is none for `jsonb`: so the tag holds no collation of it, and a state carried to a database
+  whose default orders otherwise would keep its ids, and its bounds and resumed keys would cut the
+  rows elsewhere.
+- A collatable type below a range, a multirange or a composite, as a range over `text` or a
+  composite holding a `text`. Postgres orders it by the range's `rngcollation` or the attribute's
+  own `attcollation`, never by the column's, which the tag holds.
+- A composite, an enum, and a range, a multirange or any other type outside `pg_catalog` that takes
+  no collation, as an extension's. Its definition orders it: its attributes, its labels' order, its
+  subtype or its code. That can change under its name, by `ALTER TYPE … ADD ATTRIBUTE` while a
+  column uses it, or by dropping the type and making it again, and the tag holds its name alone.
+- A type of `pg_catalog` the list does not name, as one a later major adds, until it is named. A
+  test on every major the testkit runs lists every type of a default btree ordering, and fails on
+  one the list does not classify.
+
+Reading such a key whole is the safe default: it costs a read in parallel, never a row. A key of an
+array is read whole by the rule above, whatever its element: a `text[]` takes the column's own
+collation, which the tag holds, so a cursor of it is ordered (ADR 0011), but a key of it is read
+whole as any array is. A cursor of a type the source does not order is refused (ADR 0011).
 
 **Each range is read as a whole table is read.** Its read is one `REPEATABLE READ` transaction
 that locks the table and refuses it where `check` would, before any row. A plan locks and checks
@@ -257,9 +278,6 @@ it too. Its rows are as of its own snapshot, not one the table's ranges share.
 
 - A null base would refuse every bounded read of a table holding a column of a domain that
   refuses nulls, `23502`: so such a table takes a row of its own as its base.
-- A `jsonb` field populated from JSON holds the JSON value it is given, whatever the base, so a
-  `jsonb` key's text would come back a JSON string, none of its rows exactly: so a `jsonb` key is
-  cast from its text.
 - The round trip of every key type, over each base a table may take, `citext`, a key of an
   `integer` and a `citext` and one of a `citext` and a `bigint` among them, is a test of the
   statement a read runs, on every major.
@@ -307,6 +325,6 @@ it too. Its rows are as of its own snapshot, not one the table's ranges share.
   such tables at once before the engine's 16,384 partitions refuse its plan, `plan_invalid`.
 - A table that `ANALYZE` never reached, or a partitioned table none of whose leaves it reached,
   is read whole, by one connection, in its key's order, however large it is.
-- A table keyed by a range over `text`, a composite holding a `text`, or another type ordered by a
-  collation inside it, is read whole, by one connection, in no order and with no checkpoint, so a
-  read cut short reads it again from its start.
+- A table keyed by a type the source does not order, as `jsonb`, an enum, a composite or a type
+  of an extension other than `citext`, is read whole, by one connection, in no order and with no
+  checkpoint, so a read cut short reads it again from its start.
