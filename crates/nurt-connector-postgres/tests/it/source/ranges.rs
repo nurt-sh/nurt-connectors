@@ -16,8 +16,7 @@ use serde_json::{Value, json};
 
 use super::reads::Lowered;
 use super::{
-    MOVABLE, ODD, Read, Sent, connected, drained, dropped, given, named_once, of_c, range, read,
-    stream, tagged,
+    MOVABLE, ODD, Read, Sent, connected, drained, given, named_once, range, read, stream, tagged,
 };
 
 /// A request to read the partition `id` of `public`.`name` from `cursor`, `id` written bare, as
@@ -896,23 +895,21 @@ async fn a_citext_key_is_read_and_resumed_in_its_own_order() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
-    let database = postgres.database().await;
-    let (name, client) = of_c(&database).await;
-    client
-        .batch_execute(
-            "CREATE TABLE t (k citext PRIMARY KEY, n bigint NOT NULL); \
+    let database = postgres.database_in("LOCALE 'C'").await;
+    given(
+        &database,
+        "CREATE EXTENSION citext SCHEMA public; \
+         CREATE TABLE t (k citext PRIMARY KEY, n bigint NOT NULL); \
          INSERT INTO t VALUES ('a', 1), ('B', 2), ('c', 3), ('D', 4), ('e', 5); \
-         CREATE TABLE pair (a integer, b citext, n bigint NOT NULL, \
-             PRIMARY KEY (a, b)); \
+         CREATE TABLE pair (a integer, b citext, n bigint NOT NULL, PRIMARY KEY (a, b)); \
          INSERT INTO pair VALUES (1, 'a', 1), (1, 'B', 2), (1, 'c', 3), (2, 'a', 4), \
              (2, 'B', 5); \
-         CREATE TABLE ci (b citext, k integer, n bigint NOT NULL, \
-             PRIMARY KEY (b, k)); \
+         CREATE TABLE ci (b citext, k integer, n bigint NOT NULL, PRIMARY KEY (b, k)); \
          INSERT INTO ci VALUES ('a', 1, 1), ('A', 2, 2), ('B', 1, 3), ('c', 1, 4)",
-        )
-        .await
-        .expect("the tables");
-    let source = connected(&database, json!({"database": name, "batch_rows": 1})).await;
+        &["t", "pair", "ci"],
+    )
+    .await;
+    let source = connected(&database, json!({"batch_rows": 1})).await;
     for (table, rows) in [("t", 5), ("pair", 5), ("ci", 4)] {
         let whole = Sent::of(reading(&*source, table, "whole", None).await);
         assert_eq!(whole.numbers(), (1..=rows).collect::<Vec<i64>>(), "{table}");
@@ -923,8 +920,6 @@ async fn a_citext_key_is_read_and_resumed_in_its_own_order() {
         );
         resumed(&*source, table, "whole", &whole).await;
     }
-    drop(source);
-    dropped(&database, &name, client).await;
 }
 
 /// A `citext` key, lower case in its first half and upper case in its second, is split into ranges
@@ -940,11 +935,11 @@ async fn a_citext_key_splits_into_ranges_that_hold_every_row_once() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
-    let database = postgres.database().await;
-    let (name, client) = of_c(&database).await;
-    client
-        .batch_execute(
-            "CREATE TABLE t (k citext PRIMARY KEY, n bigint NOT NULL, pad text) \
+    let database = postgres.database_in("LOCALE 'C'").await;
+    given(
+        &database,
+        "CREATE EXTENSION citext SCHEMA public; \
+         CREATE TABLE t (k citext PRIMARY KEY, n bigint NOT NULL, pad text) \
              WITH (autovacuum_enabled = false); \
          INSERT INTO t SELECT CASE WHEN i <= 150000 THEN 'x' ELSE 'X' END \
              || pg_catalog.lpad(i::text, 7, '0'), i, repeat('p', 250) \
@@ -954,10 +949,10 @@ async fn a_citext_key_splits_into_ranges_that_hold_every_row_once() {
          INSERT INTO pair SELECT i / 2, CASE WHEN i % 2 = 0 THEN 'B' ELSE 'a' END, i, \
              repeat('p', 250) FROM generate_series(1, 300000) AS i; \
          ANALYZE t, pair",
-        )
-        .await
-        .expect("the tables");
-    let source = connected(&database, json!({"database": name, "batch_rows": 100_000})).await;
+        &["t", "pair"],
+    )
+    .await;
+    let source = connected(&database, json!({"batch_rows": 100_000})).await;
     for table in ["t", "pair"] {
         let ids = planned(&*source, table, &StreamState::default()).await;
         assert!(ids.len() >= 2, "{table}: {ids:?}");
@@ -972,15 +967,13 @@ async fn a_citext_key_splits_into_ranges_that_hold_every_row_once() {
             "{table}: each row once"
         );
     }
-    let resumable = connected(&database, json!({"database": name, "batch_rows": 3})).await;
+    let resumable = connected(&database, json!({"batch_rows": 3})).await;
     let small = range(Some("10"), Some("20"));
     let sent = Sent::of(read(&*resumable, request(&*source, "pair", &small, None).await).await);
     // From the key (10, 'a'), the row 21, to (19, 'B'), the row 38: `a` sorts before `B`.
     let order: Vec<i64> = (10..20).flat_map(|a| [2 * a + 1, 2 * a]).collect();
     assert_eq!(sent.numbers(), order);
     resumed(&*resumable, "pair", &small, &sent).await;
-    drop((source, resumable));
-    dropped(&database, &name, client).await;
 }
 
 /// An operator of a key's ordering moved to another schema since the source connected, which no

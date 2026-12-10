@@ -15,14 +15,9 @@ use crate::source::part;
 use crate::source::purpose;
 use crate::types::reading;
 
-/// A session of the source's, as its role, of `database`, or of the database `name` on its
-/// server where one is given.
-async fn session(database: &Database, name: Option<&str>) -> Client {
-    let settings = match name {
-        Some(name) => json!({ "database": name }),
-        None => json!({}),
-    };
-    let config = config(database, settings);
+/// A session of the source's, as its role, of `database`.
+async fn session(database: &Database) -> Client {
+    let config = config(database, json!({}));
     Dialer::new(&config.connection)
         .expect("a dialer")
         .dial(&purpose())
@@ -81,57 +76,35 @@ async fn a_tag_moves_with_no_setting_of_the_session() {
             database.user
         ))
         .await;
-    let plain = tag_of(&session(&database, None).await, "public.quoted").await;
+    let plain = tag_of(&session(&database).await, "public.quoted").await;
     database
         .execute(&format!(
             "ALTER ROLE \"{}\" SET quote_all_identifiers = on",
             database.user
         ))
         .await;
-    let quoting = tag_of(&session(&database, None).await, "public.quoted").await;
+    let quoting = tag_of(&session(&database).await, "public.quoted").await;
     assert_eq!(quoting, plain, "a role that quotes every identifier");
 }
 
-/// A database of `database`'s server made `UTF8` from `template0` with `locale`, its locale's
-/// clauses, and named after `database`'s with `suffix`, and a session of the source's of it.
-async fn made(database: &Database, suffix: &str, locale: &str) -> (String, Client) {
-    let name = format!("{}_{suffix}", database.name);
-    database
-        .execute(&format!(
-            "CREATE DATABASE \"{name}\" TEMPLATE template0 ENCODING 'UTF8' {locale}"
-        ))
-        .await;
-    let client = session(database, Some(&name)).await;
-    (name, client)
-}
-
-/// Drops the database `name` of `database`'s server, once `client`, a session of it, is gone.
-async fn dropped(database: &Database, name: &str, client: Client) {
-    drop(client);
-    database
-        .execute(&format!("DROP DATABASE \"{name}\" WITH (FORCE)"))
-        .await;
-}
-
 /// The tags of keys of each of `keys`, a column's type and collation, in a database of
-/// `database`'s server made `UTF8` from `template0` with `locale`, its locale's clauses, and
-/// dropped once they are read; the database is named after `database`'s, with `suffix`.
-async fn tags_in(database: &Database, suffix: &str, locale: &str, keys: &[&str]) -> Vec<String> {
-    let (name, client) = made(database, suffix, locale).await;
+/// `postgres` made in `locale`, its locale's clauses as [`Postgres::database_in`] takes them,
+/// which is dropped once they are read.
+async fn tags_in(postgres: &Postgres, locale: &str, keys: &[&str]) -> Vec<String> {
+    let database = postgres.database_in(locale).await;
+    let client = session(&database).await;
     let mut tags = Vec::with_capacity(keys.len());
     for (place, key) in keys.iter().enumerate() {
         client
             .batch_execute(&format!(
                 "START TRANSACTION READ WRITE; \
-                 CREATE TEMPORARY TABLE ordered_{place} (k {key} PRIMARY KEY) \
-                     ON COMMIT PRESERVE ROWS; \
+                 CREATE TABLE public.ordered_{place} (k {key} PRIMARY KEY); \
                  COMMIT"
             ))
             .await
-            .expect("a table of the session's own");
-        tags.push(tag_of(&client, &format!("pg_temp.ordered_{place}")).await);
+            .expect("a table of the role's");
+        tags.push(tag_of(&client, &format!("public.ordered_{place}")).await);
     }
-    dropped(database, &name, client).await;
     tags
 }
 
@@ -143,25 +116,25 @@ async fn a_jsonb_key_carries_no_tag() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
-    let database = postgres.database().await;
     let mut tags = Vec::new();
-    for (suffix, locale, order) in [
-        ("c", "LOCALE 'C'", ["\"B\"", "\"a\""]),
-        ("english", "LOCALE 'en_US.utf8'", ["\"a\"", "\"B\""]),
+    for (locale, order) in [
+        ("LOCALE 'C'", ["\"B\"", "\"a\""]),
+        ("LOCALE 'en_US.utf8'", ["\"a\"", "\"B\""]),
     ] {
-        let (name, client) = made(&database, suffix, locale).await;
+        let database = postgres.database_in(locale).await;
+        let client = session(&database).await;
         client
             .batch_execute(
                 "START TRANSACTION READ WRITE; \
-                 CREATE TEMPORARY TABLE documents (k jsonb PRIMARY KEY) ON COMMIT PRESERVE ROWS; \
-                 INSERT INTO pg_temp.documents VALUES ('\"a\"'), ('\"B\"'); \
+                 CREATE TABLE public.documents (k jsonb PRIMARY KEY); \
+                 INSERT INTO public.documents VALUES ('\"a\"'), ('\"B\"'); \
                  COMMIT",
             )
             .await
-            .expect("a table of the session's own");
+            .expect("a table of the role's");
         let read: Vec<String> = client
             .query(
-                "SELECT d.k::pg_catalog.text FROM pg_temp.documents AS d ORDER BY d.k",
+                "SELECT d.k::pg_catalog.text FROM public.documents AS d ORDER BY d.k",
                 &[],
             )
             .await
@@ -169,9 +142,8 @@ async fn a_jsonb_key_carries_no_tag() {
             .iter()
             .map(|row| row.get(0))
             .collect();
-        assert_eq!(read, order, "{suffix}");
-        tags.push(key_tag(&client, "pg_temp.documents").await);
-        dropped(&database, &name, client).await;
+        assert_eq!(read, order, "{locale}");
+        tags.push(key_tag(&client, "public.documents").await);
     }
     assert_eq!(tags, [None, None], "C and en_US.utf8");
 }
@@ -185,33 +157,28 @@ async fn a_citext_key_of_another_collation_carries_no_tag() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
-    let database = postgres.database().await;
     let mut tags = Vec::new();
-    for (suffix, locale, order) in [
-        ("c", "LOCALE 'C'", ["f", "Éb", "éa"]),
-        ("english", "LOCALE 'en_US.utf8'", ["f", "éa", "Éb"]),
+    for (locale, order) in [
+        ("LOCALE 'C'", ["f", "Éb", "éa"]),
+        ("LOCALE 'en_US.utf8'", ["f", "éa", "Éb"]),
     ] {
-        let (name, client) = made(&database, suffix, locale).await;
+        let database = postgres.database_in(locale).await;
         database
-            .execute(&format!(
-                "ALTER DATABASE \"{name}\" OWNER TO \"{}\"",
-                database.user
-            ))
+            .execute("CREATE EXTENSION citext SCHEMA public")
             .await;
+        let client = session(&database).await;
         client
             .batch_execute(
                 "START TRANSACTION READ WRITE; \
-                 CREATE EXTENSION IF NOT EXISTS citext SCHEMA public; \
-                 CREATE TEMPORARY TABLE folded (k public.citext COLLATE \"C\" PRIMARY KEY) \
-                     ON COMMIT PRESERVE ROWS; \
-                 INSERT INTO pg_temp.folded VALUES ('Éb'), ('éa'), ('f'); \
+                 CREATE TABLE public.folded (k public.citext COLLATE \"C\" PRIMARY KEY); \
+                 INSERT INTO public.folded VALUES ('Éb'), ('éa'), ('f'); \
                  COMMIT",
             )
             .await
-            .expect("a table of the session's own");
+            .expect("a table of the role's");
         let read: Vec<String> = client
             .query(
-                "SELECT f.k::pg_catalog.text FROM pg_temp.folded AS f ORDER BY f.k",
+                "SELECT f.k::pg_catalog.text FROM public.folded AS f ORDER BY f.k",
                 &[],
             )
             .await
@@ -219,9 +186,8 @@ async fn a_citext_key_of_another_collation_carries_no_tag() {
             .iter()
             .map(|row| row.get(0))
             .collect();
-        assert_eq!(read, order, "{suffix}");
-        tags.push(key_tag(&client, "pg_temp.folded").await);
-        dropped(&database, &name, client).await;
+        assert_eq!(read, order, "{locale}");
+        tags.push(key_tag(&client, "public.folded").await);
     }
     assert_eq!(tags, [None, None], "C and en_US.utf8");
 }
@@ -238,16 +204,15 @@ async fn a_tag_tells_the_order_of_a_database_s_default_collation() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
-    let database = postgres.database().await;
     let made = [
-        ("c", "LOCALE 'C'"),
-        ("again", "LOCALE 'C'"),
-        ("english", "LOCALE 'en_US.utf8'"),
-        ("icu", "LOCALE_PROVIDER icu ICU_LOCALE 'en' LOCALE 'C'"),
+        "LOCALE 'C'",
+        "LOCALE 'C'",
+        "LOCALE 'en_US.utf8'",
+        "LOCALE_PROVIDER icu ICU_LOCALE 'en' LOCALE 'C'",
     ];
     let mut tags = Vec::with_capacity(made.len());
-    for (suffix, locale) in made {
-        tags.extend(tags_in(&database, suffix, locale, &["text"]).await);
+    for locale in made {
+        tags.extend(tags_in(postgres, locale, &["text"]).await);
     }
     assert_eq!(tags[0], tags[1], "two databases made alike");
     assert_ne!(tags[0], tags[2], "C and en_US.utf8");
@@ -265,17 +230,10 @@ async fn a_tag_of_an_icu_default_holds_no_libc_locale() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
-    let database = postgres.database().await;
     let keys = ["text", "text COLLATE \"en-x-icu\""];
     let icu = "LOCALE_PROVIDER icu ICU_LOCALE 'en'";
-    let under_c = tags_in(&database, "icu_c", &format!("{icu} LOCALE 'C'"), &keys).await;
-    let under_english = tags_in(
-        &database,
-        "icu_english",
-        &format!("{icu} LOCALE 'en_US.utf8'"),
-        &keys,
-    )
-    .await;
+    let under_c = tags_in(postgres, &format!("{icu} LOCALE 'C'"), &keys).await;
+    let under_english = tags_in(postgres, &format!("{icu} LOCALE 'en_US.utf8'"), &keys).await;
     assert_eq!(under_c[0], under_english[0], "ICU en over C and en_US.utf8");
     assert_eq!(under_c[0], under_c[1], "ICU en's default and en-x-icu");
 }
@@ -291,18 +249,10 @@ async fn a_tag_of_a_builtin_default_holds_no_libc_locale() {
     if postgres.major() < 17 {
         return;
     }
-    let database = postgres.database().await;
     let builtin = "LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C.UTF-8'";
-    let under_c = tags_in(
-        &database,
-        "builtin_c",
-        &format!("{builtin} LOCALE 'C'"),
-        &["text"],
-    )
-    .await;
+    let under_c = tags_in(postgres, &format!("{builtin} LOCALE 'C'"), &["text"]).await;
     let under_english = tags_in(
-        &database,
-        "builtin_english",
+        postgres,
         &format!("{builtin} LOCALE 'en_US.utf8'"),
         &["text"],
     )
@@ -332,7 +282,7 @@ async fn a_tag_is_the_same_on_every_major() {
             database.user
         ))
         .await;
-    let client = session(&database, None).await;
+    let client = session(&database).await;
     assert_eq!(tag_of(&client, "public.counted").await, "0b951a851022f304");
     assert_eq!(tag_of(&client, "public.collated").await, "13fefc91a14f0b09");
     assert_eq!(tag_of(&client, "public.english").await, "8b3683b6d1ff4b58");
@@ -373,7 +323,7 @@ async fn a_tag_holds_a_collation_s_determinism_and_its_rules() {
             database.user
         ))
         .await;
-    let client = session(&database, None).await;
+    let client = session(&database).await;
     assert_eq!(tag_of(&client, "public.loose").await, "59b4dfdad809fea3");
     assert_eq!(tag_of(&client, "public.typed").await, "7995450f8964ec21");
     if with_rules {
@@ -393,16 +343,15 @@ async fn a_tag_holds_a_default_s_lc_ctype_and_its_rules() {
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
-    let database = postgres.database().await;
     let typed = "LC_COLLATE 'C' LC_CTYPE 'en_US.utf8'";
     assert_eq!(
-        tags_in(&database, "ctype", typed, &["text"]).await,
+        tags_in(postgres, typed, &["text"]).await,
         ["7995450f8964ec21"]
     );
     if postgres.major() >= 16 {
         let ruled = "LOCALE_PROVIDER icu ICU_LOCALE 'en' ICU_RULES '&b < a' LOCALE 'C'";
         assert_eq!(
-            tags_in(&database, "rules", ruled, &["text"]).await,
+            tags_in(postgres, ruled, &["text"]).await,
             ["c4bd1117fb3a7afd"]
         );
     }

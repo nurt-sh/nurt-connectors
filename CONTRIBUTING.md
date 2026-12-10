@@ -69,10 +69,12 @@ at that commit, and applies here as it does there. This file holds what is this 
   major. Each server the testkit starts has a memory limit of 6 GiB, swap included, so a runaway
   statement is killed in its container, with the size of its tmpfs on top for a server on one;
   `NURT_TEST_POSTGRES_MEMORY`, such as `8g`, stands in for the 6 GiB. Its `/dev/shm` holds
-  1 GiB, or a quarter of the limit where that is less, and each test's database is dropped as
-  the test ends, so a server one long run reuses does not fill it. A backend killed at the
-  limit while its server runs on shows as a lost connection, of every session of the server at
-  once; the testkit names the limit only where a server ends, or does not answer, as it starts.
+  1 GiB, or a quarter of the limit where that is less, and each test's database, in the server's
+  locale or one the test names, is dropped with its role as the test returns or panics, so a
+  server one long run reuses does not fill it; a test killed, as at nextest's timeout, leaves
+  its own. A backend killed at the limit while its server runs on shows as a lost connection, of
+  every session of the server at once; the testkit names the limit only where a server ends, or
+  does not answer, as it starts.
   `docker inspect`'s `State.OOMKilled`, or the `oom_kill` count in the `memory.events` of the
   container's cgroup, says whether a process was killed.
   `NURT_SOAK_SECONDS` is how long `just soak` loads, a minute where it is unset; the suite

@@ -24,7 +24,6 @@ use nurt_connector::{
 use nurt_connector_postgres::PostgresSource;
 use serde_json::{Value, json};
 use tokio::time;
-use tokio_postgres::{Client, NoTls};
 
 use super::config;
 
@@ -304,55 +303,6 @@ fn configured(database: &Database, settings: Value) -> Value {
     };
     value.extend(settings);
     Value::Object(value.clone())
-}
-
-/// A database of `database`'s server made `UTF8` from `template0` with the locale `C`, named
-/// after `database`'s and owned by its role, with `citext` made in it, and a session of the
-/// role's of it, in the clear, as the testkit's own sessions are; the source reads it where its
-/// settings name it, `{"database": name}`.
-///
-/// Its default collation orders `text` by bytes, `B` before `a`, and `citext` of that default
-/// lower-cases its strings before it orders them, `a` before `B`: so a read that compared a
-/// `citext` as `text` would read its rows in another order, where under `en_US.utf8` the two
-/// orders agree.
-async fn of_c(database: &Database) -> (String, Client) {
-    let name = format!("{}_c", database.name);
-    database
-        .execute(&format!(
-            "CREATE DATABASE \"{name}\" TEMPLATE template0 ENCODING 'UTF8' LOCALE 'C'"
-        ))
-        .await;
-    database
-        .execute(&format!(
-            "ALTER DATABASE \"{name}\" OWNER TO \"{}\"",
-            database.user
-        ))
-        .await;
-    let (client, connection) = tokio_postgres::Config::new()
-        .host(&database.host)
-        .port(database.port)
-        .user(&database.user)
-        .password(&database.password)
-        .dbname(&name)
-        .connect(NoTls)
-        .await
-        .unwrap_or_else(|error| panic!("a session of the role's: {}", database.said(&error)));
-    tokio::spawn(async move {
-        connection.await.ok();
-    });
-    client
-        .batch_execute("CREATE EXTENSION citext")
-        .await
-        .unwrap_or_else(|error| panic!("citext: {}", database.said(&error)));
-    (name, client)
-}
-
-/// Drops the database `name` of `database`'s server, once `client`, a session of it, is gone.
-async fn dropped(database: &Database, name: &str, client: Client) {
-    drop(client);
-    database
-        .execute(&format!("DROP DATABASE \"{name}\" WITH (FORCE)"))
-        .await;
 }
 
 /// Runs `sql` in `database` as its role, made by the superuser and then given to the role.
