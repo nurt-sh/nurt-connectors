@@ -501,7 +501,10 @@ async fn check_and_open_refuse_a_published_table_a_user_took_the_identity_of() {
             assert_eq!(checked.code(), reopened.code(), "{name}");
             let message = checked.to_string();
             assert!(message.contains("\"p\""), "{name}: {message}");
-            assert!(message.contains(remedy), "{name}: {message}");
+            // The statement that gives the table its identity is the refusal's hint.
+            let hint = checked.hint().unwrap_or_default();
+            assert!(hint.contains(remedy), "{name}: {message}; its hint: {hint}");
+            assert_eq!(checked.hint(), reopened.hint(), "{name}");
         }
     }
 }
