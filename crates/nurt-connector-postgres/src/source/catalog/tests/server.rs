@@ -798,7 +798,7 @@ async fn citext_in_pg_catalog_is_ordered_as_its_extension_s_member() {
         .await
         .unwrap_or_else(|error| panic!("d orders: {error}"));
     assert!(tables[0].cursor.is_some(), "d");
-    refused(
+    let error = refused(
         discovered(&database, cursor("c")).await,
         "cursor_unordered",
         &[
@@ -807,6 +807,7 @@ async fn citext_in_pg_catalog_is_ordered_as_its_extension_s_member() {
             "lower-cases its strings by the database's default collation",
         ],
     );
+    assert_eq!(error.hint(), Some("name a column of another type"));
 }
 
 /// The statements that make a collatable type `name`, stored as `text` is, as `citext` is, with
