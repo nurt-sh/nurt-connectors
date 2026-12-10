@@ -542,3 +542,38 @@ fn a_collation_orders_as_another_by_what_it_is_never_by_its_name() {
         assert!(!other.orders_as(&icu), "{other:?}");
     }
 }
+
+/// A collation is named in a refusal with what orders it beside its name: its provider and
+/// locale, libc's `LC_CTYPE` where it is not its `LC_COLLATE`, and, where they are not the
+/// default, that it is nondeterministic and its ICU rules; so two collations of one name that
+/// differ in any of these are named apart.
+#[test]
+fn a_collation_is_described_by_all_that_orders_it() {
+    let collation = |provider: &str, deterministic: bool, rules: &str| Collation {
+        name: "public.mine".to_owned(),
+        provider: provider.to_owned(),
+        deterministic,
+        collate: "C".to_owned(),
+        ctype: "C".to_owned(),
+        locale: "en".to_owned(),
+        rules: rules.to_owned(),
+    };
+    for (described, expected) in [
+        (collation("c", true, ""), r#"public.mine (libc "C")"#),
+        (collation("i", true, ""), r#"public.mine (icu "en")"#),
+        (
+            collation("i", false, ""),
+            r#"public.mine (icu "en", nondeterministic)"#,
+        ),
+        (
+            collation("i", true, "&b < a"),
+            r#"public.mine (icu "en", rules "&b < a")"#,
+        ),
+        (
+            collation("i", false, "&b < a"),
+            r#"public.mine (icu "en", nondeterministic, rules "&b < a")"#,
+        ),
+    ] {
+        assert_eq!(described.described(), expected);
+    }
+}

@@ -113,8 +113,9 @@ impl Collation {
     pub(crate) const DEFAULT: &str = "pg_catalog.\"default\"";
 
     /// The collation as a message names it with what orders it beside its name: its provider and
-    /// its locale, as `pg_catalog."default" (libc "en_US.utf8")`, and of libc's its `LC_CTYPE` too
-    /// where that is not its `LC_COLLATE`.
+    /// its locale, as `pg_catalog."default" (libc "en_US.utf8")`; of libc's its `LC_CTYPE` too
+    /// where that is not its `LC_COLLATE`; and, where they are not the default, that it is
+    /// nondeterministic and its ICU rules.
     pub(crate) fn described(&self) -> String {
         let (provider, locale) = match self.provider.as_str() {
             "c" => ("libc", &self.collate),
@@ -130,6 +131,13 @@ impl Collation {
         if provider == "libc" && self.ctype != self.collate {
             let ctype = text::quoted(&self.ctype, QUOTED_BYTES);
             write!(named, ", LC_CTYPE {ctype}").expect("writing to a string");
+        }
+        if !self.deterministic {
+            named.push_str(", nondeterministic");
+        }
+        if !self.rules.is_empty() {
+            let rules = text::quoted(&self.rules, QUOTED_BYTES);
+            write!(named, ", rules {rules}").expect("writing to a string");
         }
         named.push(')');
         named
