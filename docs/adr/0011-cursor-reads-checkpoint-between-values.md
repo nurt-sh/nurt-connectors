@@ -106,6 +106,8 @@ statement can name, as one of no default btree ordering, is refused as the sourc
   collation, whatever the column's;
 - `citext` of a column of another collation than the database's default, which lower-cases its
   strings by that default, whatever the column's;
+- `money`, whose order is its value's, but whose text, which a resumed value carries, follows the
+  server's `lc_monetary` (ADR 0010);
 - a collation inside its type, as of a range over `text` or a composite holding a `text`, never
   the column's own;
 - a type whose own definition orders it, which can change under its name: a composite, an enum,
@@ -113,11 +115,12 @@ statement can name, as one of no default btree ordering, is refused as the sourc
 - a type of `pg_catalog`'s own internals, as `pg_node_tree`, whose input takes no value;
 - a type of `pg_catalog` the source does not know the order of.
 
-What orders such a type is none the tag of its partition's id holds, so a value carried to a
-database whose collations order otherwise, or past a change of the type under its name, would be
-read past in another order. A `text[]` takes the column's own collation, which the tag holds, and
-is ordered, and so is a `citext` of the database's default collation, whose folding and order the
-tag then holds both.
+What orders such a type is none the tag of its partition's id holds, or its text is none a
+stream's state holds as it reads back, so a value carried to a database whose collations order
+otherwise, past a change of the type under its name, or to a server of another `lc_monetary`,
+would be read past in another order, or as another value. A `text[]` takes the column's own
+collation, which the tag holds, and is ordered, and so is a `citext` of the database's default
+collation, whose folding and order the tag then holds both.
 
 **What a statement splices, and what it never does.** A read's statements hold the catalog's
 identifiers, each quoted: the schema, the table and the columns, and an operator's schema. They
