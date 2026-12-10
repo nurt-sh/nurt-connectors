@@ -524,11 +524,13 @@ a table's columns ([limits](#limits)).
 
 An error's kind tells the engine what to do, and its code tells an operator what happened. Where
 the operator can mend it, its hint says how, apart from its message: the `GRANT` a role lacks,
-the statement that gives a table its identity, the setting that accepts what was refused. The
-engine's report and the command line carry the hint as the destination's own words. Postgres's
-own message is kept only where its class names schema objects and conditions; any other is
-described by its `SQLSTATE` and the name of its condition, since Postgres's text may quote a
-value. No error, nor its hint, holds a secret or any part of a connection string.
+which names the schema or the table as SQL does and leaves the role for the operator to name, as
+it ends `TO the role`; the statement that gives a table its identity; the setting that accepts
+what was refused. The engine's report and the command line carry the hint as the destination's
+own words. Postgres's own message is kept only where its class names schema objects and
+conditions; any other is described by its `SQLSTATE` and the name of its condition, since
+Postgres's text may quote a value. No error, nor its hint, holds a secret or any part of a
+connection string.
 
 A server words its refusal of a login with the role or the database the connection logs in as,
 which are parts of a connection string, so a refused login is never told in the server's words:

@@ -178,9 +178,9 @@ connected: list fewer schemas in `schemas`.
 A discovery is refused as the source connects, as a `Config` error, or an `Auth` error coded
 `permission_denied` for what the role may not do, naming the schema, the table or the column,
 each quoted as the SDK quotes a name, as `"public"."orders"`. Where the user can mend it, its hint
-says how, apart from its message; a `GRANT` the hint gives names them as SQL does, to run as it
-stands. Each code but `cursor_unordered` is the SDK's, `nurt_connector`'s, which every connector
-refuses with alike:
+says how, apart from its message; a `GRANT` the hint gives names the schema or the table as SQL
+does, and leaves the role for the user to name: it ends `TO the role`. Each code but
+`cursor_unordered` is the SDK's, `nurt_connector`'s, which every connector refuses with alike:
 
 | Code | Where |
 |---|---|
