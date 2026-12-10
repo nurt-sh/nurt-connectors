@@ -68,9 +68,11 @@ TLS, the login and the database's encoding, then in one snapshot of the catalog:
   `stream_changed`, whether or not `tables` names the column. A collation is compared by what it
   is, its provider, whether it is deterministic, and its locale, never by its name. A column added
   since, which a read of the columns found never meets, one made `NOT NULL`, one retyped to a
-  domain over its type, or from one, and one whose collation was renamed, pass; so does a column
-  of a composite type that gained or lost an attribute, unless the column is of the key or the
-  cursor, which a read orders by;
+  domain over its type, or from one, and one whose collation was renamed, pass. A column of the
+  key or the cursor, which a read orders by, is refused where what orders its type changes, as
+  where a key's composite type gains a collatable attribute. Any other column is refused only
+  where how its values are read changes, as where its composite type gains an array below its
+  top, and passes where it gains or loses another attribute;
 - the role may still use each table's schema and select from each table, and row-level security
   does not bind it, or `permission_denied`, with the `GRANT` that is missing where one mends it;
 - the server still runs each view's query, each materialized view still holds data, and no table
