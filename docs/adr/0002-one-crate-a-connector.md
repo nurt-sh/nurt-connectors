@@ -41,12 +41,12 @@ The source, when it comes, is a `source` module beside `destination`, on the sam
 `connect` and `types`.
 
 **Two binaries.** `nurt-connector-postgres`, which a host spawns or reaches, serves the
-connector and nothing else: its `main` is one call to `Served::serve`. The other,
-`nurt-connector-postgres-certify`, is built only with the `certify` feature and serves the
-destination with its read-back, for certification over the wire. The engine's check of what
-ships, which `just shipped` runs on the binaries and the features of its own that the crate
-declares, fails where a build of the shipped binary alone holds any surface of a test or of
-certification, and a test builds it as a release builds it.
+connector, its source and its destination, and nothing else: its `main` is one call to
+`Served::serve`. The other, `nurt-connector-postgres-certify`, is built only with the `certify`
+feature and serves both roles too, the destination with its read-back, for certification over
+the wire. The engine's check of what ships, which `just shipped` runs on the binaries and the
+features of its own that the crate declares, fails where a build of the shipped binary alone
+holds any surface of a test or of certification, and a test builds it as a release builds it.
 
 **Tests where they can reach what they test.** `tests/it` holds the tests through the public
 surface: the destination through the SDK's factory, pipelines through the facade, and the

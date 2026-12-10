@@ -630,6 +630,7 @@ The destination runs wherever the engine places a connector:
   `nurt-connector-postgres --listen 0.0.0.0:7443 --tls-cert … --tls-key … --tls-client-ca …
   --tls-allow-host …`, as the engine's README says of every listening connector.
 
-The destination is certified in process, spawned and listening: every destination and protocol
-clause passes but `P-CREDIT`, which does not apply to a destination, since it grants credit and
-spends none.
+The destination is certified in process, spawned and listening: every destination clause passes,
+and over the wire `K-DESTINATION` and every protocol clause but two, which do not apply:
+`P-ROLE`, since the binary serves the source too, and `P-CREDIT`, since a destination grants
+credit and spends none.
