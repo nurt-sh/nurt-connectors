@@ -14,7 +14,9 @@
 
 use std::{error::Error as _, io};
 
-use nurt_connector::{ConnectorError, ConnectorErrorKind, in_quotes};
+use nurt_connector::{
+    ConnectorError, ConnectorErrorKind, PERMISSION_DENIED, SCHEMA_MISSING, in_quotes,
+};
 use tokio_postgres::Error;
 
 /// The code of a connection that was lost, or never made, or ended by the server.
@@ -48,16 +50,12 @@ pub(crate) const STATEMENT_STALE: &str = "statement_stale";
 pub(crate) const LOGIN_FAILED: &str = "login_failed";
 /// The code of a server that asked for a way of logging in the configuration does not allow.
 pub(crate) const LOGIN_METHOD_REFUSED: &str = "login_method_refused";
-/// The code of a statement the role is not allowed.
-pub(crate) const PERMISSION_DENIED: &str = "permission_denied";
 /// The code of a server whose database stores text in an encoding other than UTF-8.
 pub(crate) const SERVER_ENCODING_UNSUPPORTED: &str = "server_encoding_unsupported";
 /// The code of a session whose bare names reach a schema other than the configured one.
 pub(crate) const SEARCH_PATH_OVERRIDDEN: &str = "search_path_overridden";
 /// The code of a database that does not exist.
 pub(crate) const DATABASE_MISSING: &str = "database_missing";
-/// The code of a schema that does not exist.
-pub(crate) const SCHEMA_MISSING: &str = "schema_missing";
 /// The code of a value the server refused, or a constraint it broke.
 pub(crate) const VALUE_REFUSED: &str = "value_refused";
 /// The code of a server that takes no write, as a standby does until it is promoted.

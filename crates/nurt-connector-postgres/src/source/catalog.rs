@@ -19,25 +19,21 @@ pub(crate) mod tests;
 use std::collections::BTreeMap;
 
 use nurt_connector::{
-    COLUMN_MISSING, ConnectorError, ConnectorErrorKind, LimitExceeded, Result, StreamName,
-    in_quotes,
+    COLUMN_MISSING, ConnectorError, ConnectorErrorKind, LimitExceeded, PERMISSION_DENIED, Result,
+    SCHEMA_MISSING, STREAM_NAME_INVALID, StreamName, TABLE_MISSING, in_quotes,
 };
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
 
 use super::{PostgresSourceConfig, TableConfig, part};
-use crate::connect::{self, PERMISSION_DENIED, SCHEMA_MISSING};
+use crate::connect;
 use crate::types::{CatalogColumn, Collation, Order, Reading, Tree, Typed, reading};
 use ordering::Ordering;
 use relations::{LeftOut, Relation};
 pub(crate) use standing::{Stood, holds, stands};
 
-/// The code of a table the configuration's `tables` names that discovery did not find.
-pub(crate) const TABLE_MISSING: &str = "table_missing";
 /// The code of a cursor column of a type Postgres does not order.
 pub(crate) const CURSOR_UNORDERED: &str = "cursor_unordered";
-/// The code of a table whose name no stream can take.
-pub(crate) const STREAM_NAME_INVALID: &str = "stream_name_invalid";
 /// The code of a table that changed since the source connected: the source reads it as it was
 /// then, until it is connected again.
 pub(crate) const STREAM_CHANGED: &str = "stream_changed";

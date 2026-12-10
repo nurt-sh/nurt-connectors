@@ -1,11 +1,11 @@
 mod server;
 
 use nurt_connector::sqlgen::SqlValue;
-use nurt_connector::{ConnectorError, ConnectorErrorKind, GenerationId};
+use nurt_connector::{ConnectorError, ConnectorErrorKind, GenerationId, PERMISSION_DENIED};
 
 use super::clear::{Cleared, EMPTIES_FROM, empties, held_elsewhere};
 use super::staged_segment;
-use crate::connect::{LOCK_TIMEOUT, PERMISSION_DENIED};
+use crate::connect::LOCK_TIMEOUT;
 use crate::destination::database::Refused;
 
 #[test]

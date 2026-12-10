@@ -20,13 +20,16 @@ use std::sync::Arc;
 
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{SqlDialect as _, SqlPlanner, SqlValue, Statement};
-use nurt_connector::{Epoch, GenerationId, MergeKey, PipelineId, SCHEMA_CONFLICT, StateRecord};
+use nurt_connector::{
+    Epoch, GenerationId, MergeKey, PERMISSION_DENIED, PipelineId, SCHEMA_CONFLICT, SCHEMA_MISSING,
+    StateRecord,
+};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, IsolationLevel};
 
 use super::database::{Tx, answered, columns, integer, query, run_all, run_kept, text};
 use super::dialect::Postgres;
-use crate::connect::{PERMISSION_DENIED, Pool, SCHEMA_MISSING, Statements, failed};
+use crate::connect::{Pool, Statements, failed};
 use commit::{committed, fence};
 use owners::{catalog, changed, created, discard, distinct};
 #[cfg(test)]

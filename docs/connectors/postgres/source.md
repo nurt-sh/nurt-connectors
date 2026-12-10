@@ -175,7 +175,8 @@ connected: list fewer schemas in `schemas`.
 
 A discovery is refused as the source connects, as a `Config` error naming the schema, the table
 or the column, each quoted as the SDK quotes a name, as `"public"."orders"`; a `GRANT` the error
-gives names them as SQL does, to run as it stands:
+gives names them as SQL does, to run as it stands. Each code but `cursor_unordered` is the SDK's,
+`nurt_connector`'s, which every connector refuses with alike:
 
 | Code | Where |
 |---|---|
@@ -584,7 +585,8 @@ read by without a word.
 
 Each refusal of a read, or of a plan, names its table, quoted as the SDK quotes a name, as
 `"public"."orders"`, and quotes no value but the key of a refused row, and the id of a partition
-no plan names.
+no plan names. `permission_denied`, `schema_missing`, `value_unrepresentable` and
+`limit_exceeded` are the SDK's codes, `nurt_connector`'s; the rest are the source's own.
 
 | Code | Kind | Where |
 |---|---|---|

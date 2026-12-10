@@ -39,8 +39,7 @@ use crate::{
     config::{CONNECTION_MISSING, Target},
 };
 pub(crate) use errors::{
-    LOCK_TIMEOUT, PERMISSION_DENIED, SCHEMA_MISSING, VALUE_REFUSED, failed, failed_on,
-    failed_stale, stale, transient,
+    LOCK_TIMEOUT, VALUE_REFUSED, failed, failed_on, failed_stale, stale, transient,
 };
 pub(crate) use pool::{Pool, commit};
 pub(crate) use statements::Statements;
