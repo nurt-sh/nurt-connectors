@@ -1,0 +1,249 @@
+//! The source's statements and its split by a range size a bench names, against a server, the
+//! testkit's, which these skip where none can run: what a bench's bare baseline sends, read back
+//! as the server answers it, one message a row, and the plans the bench's factory makes.
+
+use std::num::NonZeroU64;
+use std::pin::pin;
+use std::slice;
+
+use bytes::Bytes;
+use connectors_testkit::{Database, Postgres};
+use futures_util::StreamExt as _;
+use nurt_connector::{ConnectContext, PartitionId, SourceFactory, StreamName, StreamState};
+use serde_json::{Value, json};
+use tokio_postgres::{Client, NoTls};
+
+use super::super::{RANGE_BYTES, Read, SET_BOUNDS, Statements, source_factory, statements};
+use crate::PostgresSource;
+use crate::types::{COPY_HEADER, COPY_TRAILER};
+
+/// The rows of the table the tests read, keyed from 1.
+const ROWS: i64 = 30_000;
+
+/// The source's configuration of `database`, in the clear as its role, as a bench reaches it,
+/// reading `public` alone.
+fn config(database: &Database) -> Value {
+    json!({
+        "host": database.host,
+        "port": database.port,
+        "database": database.name,
+        "user": database.user,
+        "password": database.password,
+        "tls": { "mode": "disable" },
+        "allow_plaintext": true,
+        "schemas": ["public"],
+    })
+}
+
+/// A client of `database` as its role, in the clear, which sets nothing of its session.
+async fn bare(database: &Database) -> Client {
+    let (client, connection) = tokio_postgres::Config::new()
+        .host(&database.host)
+        .port(database.port)
+        .dbname(&database.name)
+        .user(&database.user)
+        .password(&database.password)
+        .connect(NoTls)
+        .await
+        .expect("the role connects");
+    tokio::spawn(connection);
+    client
+}
+
+/// Makes `t` in `database` through `client`, its [`ROWS`] rows keyed by `k` from 1, analysed:
+/// its bytes, as `pg_table_size` counts them.
+async fn table(client: &Client) -> u64 {
+    client
+        .batch_execute(
+            "CREATE TABLE t (k bigint PRIMARY KEY, pad text); \
+             INSERT INTO t SELECT i, repeat('x', 100) FROM generate_series(1, 30000) AS i; \
+             ANALYZE t",
+        )
+        .await
+        .expect("the table");
+    let size: i64 = client
+        .query_one("SELECT pg_table_size('t')", &[])
+        .await
+        .expect("its size")
+        .get(0);
+    u64::try_from(size).expect("a size")
+}
+
+/// The ids of the partitions a plan of `stream` from empty state names, of the source `factory`
+/// connects to `database`.
+async fn planned(
+    factory: Box<dyn SourceFactory>,
+    database: &Database,
+    stream: &StreamName,
+) -> Vec<PartitionId> {
+    let source = factory
+        .connect(config(database), ConnectContext::new())
+        .await
+        .expect("the source connects");
+    let plan = source
+        .plan(stream, &StreamState::default())
+        .await
+        .expect("a plan");
+    plan.partitions
+        .iter()
+        .map(|partition| partition.id().clone())
+        .collect()
+}
+
+/// The messages of `read`'s `COPY`, run bare through `client`: its bounds set, where it has some,
+/// in a transaction of its own.
+async fn copied(client: &mut Client, read: &Read) -> Vec<Bytes> {
+    let tx = client.transaction().await.expect("a transaction");
+    if let Some(bounds) = &read.bounds {
+        tx.execute(SET_BOUNDS, &[bounds]).await.expect("the bounds");
+    }
+    let messages = tx.copy_out(read.copy.as_str()).await.expect("the copy");
+    let mut messages = pin!(messages);
+    let mut taken = Vec::new();
+    while let Some(message) = messages.next().await {
+        taken.push(message.expect("a message"));
+    }
+    tx.commit().await.expect("the read ends");
+    taken
+}
+
+/// What `messages`, one binary `COPY`'s, hold: the first field of each tuple, which the source
+/// selects as its key's text, and how many tuples each message holds; the first opens with the
+/// header, which must be there, and a message that holds the trailer holds nothing after it.
+fn held(messages: &[Bytes]) -> (Vec<String>, Vec<usize>) {
+    let mut keys = Vec::new();
+    let mut tuples = Vec::with_capacity(messages.len());
+    for (place, message) in messages.iter().enumerate() {
+        let mut rest: &[u8] = message;
+        if place == 0 {
+            rest = rest
+                .strip_prefix(COPY_HEADER)
+                .expect("the first message opens with the header");
+        }
+        let mut counted = 0;
+        while let Some((fields, after)) = rest.split_first_chunk::<2>() {
+            rest = after;
+            let fields = i16::from_be_bytes(*fields);
+            if fields == -1 {
+                assert!(rest.is_empty(), "nothing follows the trailer");
+                break;
+            }
+            for field in 0..fields {
+                let (length, after) = rest.split_first_chunk::<4>().expect("a field's length");
+                let length = usize::try_from(i32::from_be_bytes(*length)).expect("no null");
+                let (value, after) = after.split_at(length);
+                if field == 0 {
+                    keys.push(String::from_utf8(value.to_vec()).expect("a key's text"));
+                }
+                rest = after;
+            }
+            counted += 1;
+        }
+        tuples.push(counted);
+    }
+    (keys, tuples)
+}
+
+/// Runs each of `sent`'s reads bare through `client`, after its session's settings, holding the
+/// server to one message a row, the header in the first and the trailer alone in the last: the
+/// keys they read, in order.
+async fn read_bare(client: &mut Client, sent: &Statements) -> Vec<String> {
+    client
+        .batch_execute(&sent.session)
+        .await
+        .expect("the source's session");
+    let jit: String = client
+        .query_one("SHOW jit", &[])
+        .await
+        .expect("a setting")
+        .get(0);
+    assert_eq!(jit, "off", "the session is the source's");
+    let mut keys = Vec::new();
+    for read in &sent.reads {
+        let messages = copied(client, read).await;
+        let (read_keys, tuples) = held(&messages);
+        assert_eq!(
+            messages.last().map(AsRef::as_ref),
+            Some(COPY_TRAILER),
+            "the last message is the trailer alone"
+        );
+        let (last, rows) = tuples.split_last().expect("a message");
+        assert_eq!(*last, 0, "the trailer's message holds no row");
+        assert!(rows.iter().all(|held| *held == 1), "a message a row");
+        assert_eq!(messages.len(), read_keys.len() + 1, "{}", read.partition);
+        keys.extend(read_keys);
+    }
+    keys
+}
+
+/// Every key of `t`, in order, as the source reads its text.
+fn every_key() -> Vec<String> {
+    (1..=ROWS).map(|key| key.to_string()).collect()
+}
+
+#[tokio::test]
+async fn a_plan_s_statements_run_bare_read_every_row_once_a_message_a_row() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let mut client = bare(&database).await;
+    let size = table(&client).await;
+    let range_bytes = NonZeroU64::new(size.div_ceil(3)).expect("a table of some bytes");
+    let sent = statements(&config(&database), range_bytes)
+        .await
+        .expect("the statements");
+    assert_eq!(sent.reads.len(), 3, "{:?}", sent.reads);
+    for read in &sent.reads {
+        assert!(read.partition.as_str().starts_with("r:"), "{read:?}");
+        assert!(read.bounds.is_some(), "{read:?}");
+    }
+    assert_eq!(read_bare(&mut client, &sent).await, every_key());
+    let named: Vec<PartitionId> = sent
+        .reads
+        .iter()
+        .map(|read| read.partition.clone())
+        .collect();
+    let stream = &sent.reads[0].stream;
+    assert_eq!(
+        planned(source_factory(range_bytes), &database, stream).await,
+        named,
+        "the factory's source reads the ranges the statements read"
+    );
+}
+
+#[tokio::test]
+async fn a_range_of_a_table_s_bytes_or_more_reads_it_whole_as_the_default_reads_a_small_one() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let mut client = bare(&database).await;
+    let size = table(&client).await;
+    assert!(size < RANGE_BYTES.get(), "a table the default reads whole");
+    let whole = statements(
+        &config(&database),
+        NonZeroU64::new(size).expect("some bytes"),
+    )
+    .await
+    .expect("the statements");
+    let [read] = whole.reads.as_slice() else {
+        panic!("one read: {:?}", whole.reads);
+    };
+    assert!(read.partition.as_str().starts_with("whole:"), "{read:?}");
+    assert_eq!(read.bounds, None);
+    assert!(!read.copy.contains("nurt_bounds"), "{}", read.copy);
+    let default = statements(&config(&database), RANGE_BYTES)
+        .await
+        .expect("the statements");
+    assert_eq!(default, whole);
+    assert_eq!(read_bare(&mut client, &whole).await, every_key());
+    let factories = [
+        source_factory(NonZeroU64::MAX),
+        nurt_connector::source_factory::<PostgresSource>(),
+    ];
+    for factory in factories {
+        let plan = planned(factory, &database, &read.stream).await;
+        assert_eq!(plan, slice::from_ref(&read.partition));
+    }
+}

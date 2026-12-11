@@ -36,8 +36,10 @@ mutants = 8
 fuzz = ["postgres_copy_decode", "postgres_config", "postgres_login"]
 
 [features]
-# What the benches reach: rows as one binary COPY in the destination's encoding, which their bare
-# baselines send, through `bench`. A build without it holds none of that.
+# What the benches reach, through `bench`: rows as one binary COPY in the destination's encoding,
+# which their bare baselines send and the source's bench loads its table with; the source split one
+# range a size the bench names; and the statements the source sends, which the source's bare
+# baselines send alone. A build without it holds none of that.
 bench = []
 # What the fuzz targets in `fuzz/` reach: the COPY decoder and the configuration's resolution,
 # through `fuzzing`. A build without it holds none of that.

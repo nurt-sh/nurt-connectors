@@ -14,7 +14,7 @@ use nurt_connector::limits::MAX_CATALOG_STREAMS;
 use serde_json::json;
 use tokio_postgres::{Client, IsolationLevel};
 
-use super::super::{rank, split};
+use super::super::{RANGE_BYTES, rank, split};
 use crate::connect::Dialer;
 use crate::source::catalog::ordered;
 use crate::source::catalog::ordering::orderings;
@@ -1006,12 +1006,14 @@ async fn a_split_reads_the_histogram_and_the_size_of_the_table() {
     for name in ["s_small", "s_large", "s_root"] {
         let tx = client.transaction().await.expect("a transaction");
         let table = texted(&found, name);
-        let ranges = split(&tx, &table, name).await.expect("a split");
+        let ranges = split(&tx, &table, RANGE_BYTES, name)
+            .await
+            .expect("a split");
         assert!(ranges.is_empty(), "{name} never analysed: {ranges:?}");
     }
     database.execute("ANALYZE s_one, s_two").await;
     let tx = client.transaction().await.expect("a transaction");
-    let ranges = split(&tx, &texted(&found, "s_root"), "s_root")
+    let ranges = split(&tx, &texted(&found, "s_root"), RANGE_BYTES, "s_root")
         .await
         .expect("a split");
     assert!(ranges.len() >= 2, "s_root by its leaves: {ranges:?}");
@@ -1021,7 +1023,9 @@ async fn a_split_reads_the_histogram_and_the_size_of_the_table() {
     for (name, least) in [("s_small", 0), ("s_large", 2), ("s_root", 2)] {
         let tx = client.transaction().await.expect("a transaction");
         let table = texted(&found, name);
-        let ranges = split(&tx, &table, name).await.expect("a split");
+        let ranges = split(&tx, &table, RANGE_BYTES, name)
+            .await
+            .expect("a split");
         assert!(ranges.len() >= least, "{name}: {ranges:?}");
         if least == 0 {
             assert!(

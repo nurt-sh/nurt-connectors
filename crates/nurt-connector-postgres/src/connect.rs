@@ -99,6 +99,13 @@ impl Dialer {
         self.timeouts.connect
     }
 
+    /// The settings a connection of `purpose` runs as it opens, one batch of statements, as
+    /// [`dial`](Self::dial) runs them: what a bench's bare baseline sets its own sessions with.
+    #[cfg(feature = "bench")]
+    pub(crate) fn session(&self, purpose: &Purpose) -> String {
+        settings(purpose, &self.timeouts)
+    }
+
     /// A connection whose driver task is spawned and ends with it.
     pub(crate) async fn dial(&self, purpose: &Purpose) -> Result<Client> {
         let dialed = async {

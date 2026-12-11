@@ -3,6 +3,8 @@
 
 pub(crate) mod server;
 
+use std::num::NonZeroU64;
+
 use nurt_connector::{ConnectorError, ConnectorErrorKind};
 
 use super::{
@@ -19,18 +21,25 @@ fn range(low: Option<&str>, high: Option<&str>) -> Range {
     }
 }
 
-/// A table is read in one range a `RANGE_BYTES` of its size, at least one and at most
-/// `MAX_RANGES`.
+/// A table is read in one range a range's bytes of its size, `RANGE_BYTES` or any other a bench
+/// gives the source, at least one and at most `MAX_RANGES`.
 #[test]
 fn a_table_s_size_asks_for_a_range_a_range_s_bytes() {
-    assert_eq!(count(0), 1);
-    assert_eq!(count(1), 1);
-    assert_eq!(count(RANGE_BYTES), 1);
-    assert_eq!(count(RANGE_BYTES + 1), 2);
-    assert_eq!(count(3 * RANGE_BYTES), 3);
-    let most = u64::try_from(MAX_RANGES).unwrap();
-    assert_eq!(count(most * RANGE_BYTES), MAX_RANGES);
-    assert_eq!(count(u64::MAX), MAX_RANGES);
+    let sixteen = NonZeroU64::new(16 << 20).unwrap();
+    for range_bytes in [RANGE_BYTES, sixteen, NonZeroU64::MIN] {
+        let bytes = range_bytes.get();
+        assert_eq!(count(0, range_bytes), 1);
+        assert_eq!(count(1, range_bytes), 1);
+        assert_eq!(count(bytes, range_bytes), 1);
+        assert_eq!(count(bytes + 1, range_bytes), 2);
+        assert_eq!(count(3 * bytes, range_bytes), 3);
+        let most = u64::try_from(MAX_RANGES).unwrap();
+        assert_eq!(count(most * bytes, range_bytes), MAX_RANGES);
+        assert_eq!(count(u64::MAX, range_bytes), MAX_RANGES);
+    }
+    // A size a range of the default reads whole is two ranges of half its bytes.
+    assert_eq!(count(RANGE_BYTES.get(), sixteen), 2);
+    assert_eq!(count(RANGE_BYTES.get(), NonZeroU64::MAX), 1);
 }
 
 fn texts(bounds: &[&str]) -> Vec<String> {

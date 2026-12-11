@@ -4,8 +4,8 @@
 //!
 //! A plan from empty state splits the table afresh, from `pg_stats`' histogram of the leading
 //! column, or of a partitioned table's leaves where it keeps none of the table's own, one range a
-//! [`RANGE_BYTES`] of the table's size. State is empty exactly where no
-//! position of the stream's full read has landed. A plan from state that is not empty names the
+//! [`RANGE_BYTES`] of the table's size, or a range of the size a bench gives the source. State is
+//! empty exactly where no position of the stream's full read has landed. A plan from state that is not empty names the
 //! ranges its ids carry, and covers each stretch of the key they leave out with a range of its
 //! own: it never splits again from statistics, which may have moved since. Postgres orders every
 //! bound, by the column's own type. A table whose split is one range is one partition, `whole`.
@@ -14,6 +14,7 @@
 pub(crate) mod tests;
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU64;
 
 use nurt_connector::{
     ConnectorError, ContextExt as _, Partition, PartitionId, Result, StreamState, Unsigned as _,
@@ -29,8 +30,8 @@ use super::snapshot;
 use crate::connect::{VALUE_REFUSED, commit, failed_on};
 
 /// The bytes of a table a range reads, about: a split reads a table in one range a `RANGE_BYTES`
-/// of its size, as `pg_table_size` counts it.
-const RANGE_BYTES: u64 = 32 << 20;
+/// of its size, as `pg_table_size` counts it, where no bench gives the source another size.
+pub(crate) const RANGE_BYTES: NonZeroU64 = NonZeroU64::new(32 << 20).expect("32 MiB is not zero");
 
 /// The most ranges a split reads a table in.
 ///
@@ -38,10 +39,10 @@ const RANGE_BYTES: u64 = 32 << 20;
 /// [`MAX_PLAN_PARTITIONS`](nurt_connector::limits::MAX_PLAN_PARTITIONS), so a table takes few.
 const MAX_RANGES: usize = 32;
 
-/// How many ranges a split reads a table of `size` bytes in: one a [`RANGE_BYTES`], at least one
-/// and at most [`MAX_RANGES`].
-fn count(size: u64) -> usize {
-    let ranges: usize = size.div_ceil(RANGE_BYTES).saturating_into();
+/// How many ranges a split reads a table of `size` bytes in: one a `range_bytes`, at least one and
+/// at most [`MAX_RANGES`].
+fn count(size: u64, range_bytes: NonZeroU64) -> usize {
+    let ranges: usize = size.div_ceil(range_bytes.get()).saturating_into();
     ranges.clamp(1, MAX_RANGES)
 }
 
@@ -249,7 +250,7 @@ pub(crate) async fn planned(
     let snapshot::Taken { tx, .. } = snapshot::taken(&mut pooled, table, &subject).await?;
     let fresh = carried.is_empty();
     let ranges = if fresh {
-        split(&tx, table, &subject).await?
+        split(&tx, table, source.range_bytes, &subject).await?
     } else {
         replanned(&tx, table, carried, &subject).await?
     };
@@ -342,7 +343,7 @@ const LEAVES: &str = "\
     ORDER BY p.relid";
 
 /// The ranges a plan of `table` from empty state reads, in `tx`: from `pg_stats`' histogram of
-/// the leading column of its key, one range a [`RANGE_BYTES`] of its size, at most
+/// the leading column of its key, one range a `range_bytes` of its size, at most
 /// [`MAX_RANGES`]; none where the split is one range, as of a table never analysed, or whose
 /// histogram parts nothing.
 ///
@@ -352,7 +353,12 @@ const LEAVES: &str = "\
 /// and the ranges cover the key whatever their points. Postgres places every bound in the
 /// column's order, and of bounds equal by it a split takes one; a bound the column's type now
 /// refuses leaves the table unsplit, as [`ranked`] says. A failure is named by `subject`.
-async fn split(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<Vec<Range>> {
+async fn split(
+    tx: &Transaction<'_>,
+    table: &Table,
+    range_bytes: NonZeroU64,
+    subject: &str,
+) -> Result<Vec<Range>> {
     let lead = &table.columns[table.key[0]].0.name;
     let inherited = table.kind == TableKind::Partitioned;
     let row = tx
@@ -365,7 +371,7 @@ async fn split(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<Vec
     let (histogram, size): (Option<Vec<String>>, i64) = (row.get(0), row.get(1));
     let bytes = u64::try_from(size).unwrap_or_default();
     // A table too small for two ranges is read whole, whatever its leaves hold.
-    let ranges = count(bytes);
+    let ranges = count(bytes, range_bytes);
     if ranges < 2 {
         return Ok(Vec::new());
     }
