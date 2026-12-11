@@ -359,7 +359,7 @@ const VALUE_UNREPRESENTABLE: &str = "value_unrepresentable";
 
 /// Makes the table of every type, `shop.every`, keyed by `k` from 1, a row for each value of the
 /// column with the most and one of nulls after them, each column's values in its first rows and
-/// nulls below; and the tables of [`REFUSALS`]. Each is the role's.
+/// nulls below; and the tables of [`REFUSALS`]; all of them the role's.
 async fn tables(database: &Database) {
     database.schema(SHOP).await;
     database.schema(REFUSED).await;

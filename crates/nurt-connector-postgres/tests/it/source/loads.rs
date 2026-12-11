@@ -5,7 +5,7 @@
 //! The source reads two tables of the schema `shop`: `items`, keyed, which a plan reads in two
 //! ranges of its key, and `ticks`, which its cursor column, `changed`, reads, four rows to each of
 //! its values. A full read loads both into each write mode; an incremental read, and a continuous
-//! one (`followed`), load `ticks`, the one a cursor column reads incrementally. The Postgres
+//! one (`followed`), load `ticks`, since only a cursor column reads incrementally. The Postgres
 //! destination lands in a schema of its own beside `shop`, which the source does not read, and
 //! the SQLite destination in a file of its own.
 //!
@@ -111,7 +111,8 @@ fn host() -> Host {
 }
 
 /// Asserts that a plan of `items` from empty state reads it in two ranges of its key at least, and
-/// one of `ticks` in the one partition its cursor column reads, so each read shape is loaded.
+/// one of `ticks` in a single partition, which its cursor column reads, so each read shape is
+/// loaded.
 async fn planned_as_each_shape(database: &Database) {
     let source = connect(configured(database, settings()))
         .await
@@ -335,7 +336,7 @@ impl Landing<'_> {
     }
 }
 
-/// The one text column every row `sql` selects in `connection` holds.
+/// The text of the single column `sql` selects in `connection`, of each row it selects.
 fn sqlite_column(connection: &rusqlite::Connection, sql: &str) -> Vec<String> {
     let mut statement = connection
         .prepare(sql)
@@ -347,7 +348,7 @@ fn sqlite_column(connection: &rusqlite::Connection, sql: &str) -> Vec<String> {
         .unwrap_or_else(|error| panic!("{sql}: {error}"))
 }
 
-/// Of `names`, the tables a destination made, the one the stream of `table` landed in: named as
+/// The table of `names`, those a destination made, that the stream of `table` landed in: named as
 /// the stream is, its schema, a dot and its name, in one identifier.
 fn landed(names: &[String], table: Table) -> String {
     let stream = format!("{SHOP}.{}", table.name);

@@ -143,8 +143,9 @@ async fn landed_any(admin: &Client) -> bool {
 
 /// Holds every byte through `proxy` back, and returns, still holding them, once a read's `COPY`
 /// of `source` waits to send its rows, held behind the proxy, and `landing`'s table holds rows a
-/// commit landed: the backend of the read. Stalls, lets what the servers show settle, and looks,
-/// until it finds both.
+/// commit landed: the backend of the read.
+///
+/// It stalls, lets what the servers show settle, and looks, until it finds both.
 async fn held_mid_read(
     proxy: &Proxy,
     (source, landing): (&Database, &Database),
