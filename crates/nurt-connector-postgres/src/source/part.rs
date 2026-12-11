@@ -15,6 +15,7 @@ mod tests;
 
 use std::fmt::Write as _;
 
+use nurt_connector::limits::MAX_PARTITION_ID_BYTES;
 use nurt_connector::{ConnectorError, Partition, PartitionId, Result, in_quotes};
 
 use super::catalog::{self, Table};
@@ -24,14 +25,11 @@ pub(crate) use tag::TAG_BYTES;
 /// The code of a partition no plan of its stream names.
 pub(crate) const PARTITION_INVALID: &str = "partition_invalid";
 
-/// The most bytes a partition id holds: the engine's limit, which `PartitionId::parse` holds an
-/// id to, a test holds this copy to, and no constant names until the SDK names it: the engine's
-/// gap D43.
-const ID_BYTES: usize = 256;
-
 /// The most bytes one bound takes in an id, escaped: any two such bounds make an id beside its
-/// kind, its tag and the `:` between them, `r:<tag>:<low>:<high>`.
-pub(super) const BOUND_BYTES: usize = (ID_BYTES - "r:".len() - TAG_BYTES - "::".len()) / 2;
+/// kind, its tag and the `:` between them, `r:<tag>:<low>:<high>`, within the SDK's
+/// [`MAX_PARTITION_ID_BYTES`].
+pub(super) const BOUND_BYTES: usize =
+    (MAX_PARTITION_ID_BYTES - "r:".len() - TAG_BYTES - "::".len()) / 2;
 
 /// The kind of the id of the partition a table read by its cursor column is read in.
 pub(crate) const CURSOR: &str = "cursor";
@@ -140,8 +138,9 @@ pub(crate) fn tag(table: &Table) -> Option<String> {
 
 /// `text` as an id, or the SDK's refusal of a partition no id takes, `Config` coded
 /// `partition_id_invalid`, naming `table` and `what`, the part it would name, the id's refusal
-/// its cause: past the engine's [`ID_BYTES`], since an id is printable ASCII, which a column's
-/// name takes it past only on a server that allows names longer than 63 bytes.
+/// its cause and its limit: past the SDK's [`MAX_PARTITION_ID_BYTES`], since an id is printable
+/// ASCII, which a column's name takes it past only on a server that allows names longer than 63
+/// bytes.
 fn id(table: &Table, what: &str, text: String) -> Result<PartitionId> {
     PartitionId::parse(text).map_err(|refused| {
         let named = catalog::named(&table.schema, &table.name);
@@ -286,7 +285,7 @@ impl Range {
             None => Some(String::new()),
         });
         let id = format!("{RANGE}:{tag}:{}:{}", low?, high?);
-        if id.len() > ID_BYTES {
+        if id.len() > MAX_PARTITION_ID_BYTES {
             return None;
         }
         PartitionId::parse(id).ok()
