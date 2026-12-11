@@ -209,6 +209,13 @@ Every table the destination creates is in the configured schema, and every name 
 its own starts with `_nurt_`, a prefix no pipeline's table may take. A name it derives that
 would pass Postgres's 63 bytes is written as `_nurt_fit_` and a hash of the whole.
 
+A stream's table is named as the engine names it, after the stream, and the destination's
+identifiers take any character. A stream of a namespace, as each of the Postgres source's is,
+lands in a table named by its namespace, a dot and its name, as one identifier: the stream
+`sales.orders` lands as `"sales.orders"` in the configured schema, which a query quotes, as
+`SELECT * FROM loads."sales.orders"`. Unquoted, `sales.orders` names the table `orders` of a
+schema `sales`, as the source's own table is named where both are in one database.
+
 ### The catalog
 
 | Table | What it holds |

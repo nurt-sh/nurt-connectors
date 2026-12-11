@@ -152,9 +152,10 @@ table that inherits from it is a stream of its own.
 
 Each is a stream named by its schema and its name, the schema its namespace, ordered by schema
 and then name as their bytes order them. A pipeline selects it by both, a dot between, as
-`sales.orders`, and the destination lands it in a table of that name, dot and all, as one
-identifier: `"sales.orders"` in the Postgres destination's schema, which a query quotes. Every
-stream is read in full, and one whose table
+`sales.orders`. A destination whose identifiers take any character, as the Postgres destination's
+and the engine's SQLite destination's do, lands it in a table of that name, dot and all, as one
+identifier, as [the destination's guide](destination.md#what-it-keeps-in-the-database) says:
+`"sales.orders"`, which a query quotes. Every stream is read in full, and one whose table
 `tables` gives a cursor column is read incrementally too: a run that asks to read any other stream
 incrementally is refused as it starts, as the engine's `read_mode_unsupported`. A stream can be
 read again from any of its cursors, and checkpoints where its read chooses.
@@ -654,19 +655,21 @@ Beside certification, the source's tests run it in pipelines, through the engine
 into the destination and into the engine's reference SQLite destination, and hold each table a
 run leaves to the source's:
 
-- **Every read mode into every write mode.** A table read in ranges of its key and one read by
-  its cursor column, read in full twice, rows updated, deleted and added between, into `append`,
-  `replace`, `merge` and `history`; the cursor's table read incrementally into `append`, `merge`
-  and `history`, each row landing once and a merge holding its latest version; a full read
-  between incremental ones, which reads every row again, the incremental read after it reading
-  on from where it ended; a run that follows the table past the engine's next plan of it, every
-  60 s, reading the rows added while it runs; and a table of 200,000 rows that fill 46 MiB of
-  pages, which a plan splits by their bytes into two ranges, read in full.
+- **Each read mode into each write mode it feeds.** A table read in ranges of its key and one
+  read by its cursor column, read in full twice, rows updated, deleted and added between, into
+  `append`, `replace`, `merge` and `history`; the cursor's table read incrementally into
+  `append`, `merge` and `history`, each row landing once and a merge holding its latest version;
+  a full read between incremental ones, which reads every row again, the incremental read after
+  it reading the rows added and updated since and none the full read read; a run that follows
+  the table past the engine's next plan of it, every 60 s, landing the rows added while it runs
+  in a commit after that plan; and a table of 200,000 rows that fill 46 MiB of pages, which a
+  plan splits by their bytes into two ranges, read in full.
 - **Every type through both roles.** A column of each row of [the read
   table](types.md#reading-a-table), at the edges of its type, read by the source and loaded by
-  the destination, equals the original in Postgres, compared on the text of each value; each value
-  a read refuses fails its run with the code that table gives. A row too large for a frame,
-  `limit_exceeded`, is the read's own refusal, tested by the source's reads.
+  the destination, equals the original in Postgres, compared on the text of each value; a value of
+  each kind a read refuses fails its run with the code that table gives, and no attempt tries it
+  again. A row too large for a frame, `limit_exceeded`, is the read's own refusal, tested by the
+  source's reads.
 - **Reads through faults.** That table of 200,000 rows, in its two ranges, appended while a
   fault falls in the middle of a read's `COPY`, after a commit of rows already read: the read's
   backend ended by `pg_terminate_backend`, the shipped binary serving the source killed where it
