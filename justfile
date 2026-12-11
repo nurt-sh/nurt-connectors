@@ -290,12 +290,14 @@ soak *args: soak-build
     done
 
 # Certify the connectors named, or each that declares its certification (`certify`, the nextest
-# arguments that select it), in their three placements. The Postgres destination's: in process,
-# read back through its own read-back; and its certify binary spawned for each connection,
-# sandboxed where a sandbox can be made (NURT_REQUIRE_SANDBOX=1 fails where none can), and
-# listening over mutual TLS, read back through the binary itself, beside the shipped binary
-# spawned, which reads back nothing. Against one server for the whole run as `test` has it:
-# NURT_POSTGRES_VERSION picks its major. The arguments after the packages go to nextest
+# arguments that select it), in their three placements. The Postgres source's and destination's:
+# each in process, the destination read back through its own read-back; then over the wire, each
+# binary spawned for each connection, sandboxed where a sandbox can be made
+# (NURT_REQUIRE_SANDBOX=1 fails where none can), and listening over mutual TLS: the source
+# through the shipped binary, and the destination through its certify binary, read back through
+# the binary itself, beside the shipped binary spawned, which reads back nothing. Against one
+# server for the whole run as `test` has it: NURT_POSTGRES_VERSION picks its major. The arguments
+# after the packages go to nextest
 [positional-arguments]
 certify *args:
     #!/usr/bin/env bash

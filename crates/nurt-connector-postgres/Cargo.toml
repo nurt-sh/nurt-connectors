@@ -108,12 +108,12 @@ criterion.workspace = true # times the benches, and runs each once as a test
 nurt-connector = { workspace = true, features = [
   "strategy",
   "testing",
-] } # draws the logical types the type table is tested over, and certifies the destination
+] } # draws the logical types the type table is tested over, and certifies the source and the destination in process
 nurt = { workspace = true, features = [
   "remote",
-] } # runs pipelines into the destination, in process, spawned and listening, as an embedder does
-nurt-certify.workspace = true # certifies the binaries spawned and listening, reading back through them
-nurt-connector-reference.workspace = true # the sources the pipelines load from, and the SQLite destination the differential test holds the dialect to
+] } # runs pipelines from the source and into the destination, in process, spawned and listening, as an embedder does
+nurt-certify.workspace = true # certifies the binaries spawned and listening, as the source and as the destination, reading back through the certify binary
+nurt-connector-reference.workspace = true # the sources the pipelines load from, the memory destination the secret scan's reads of the source load into, and the SQLite destination the differential test holds the dialect to
 nurt-host.workspace = true # whether the sandbox a host spawns the binary in can be made here
 nurt-testkit.workspace = true # drawn batches of every type and encoding, what their values mean, and a listening binary's certificates
 proptest.workspace = true # the type table's and the differential test's properties

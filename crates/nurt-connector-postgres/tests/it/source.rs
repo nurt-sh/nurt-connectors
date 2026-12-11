@@ -175,7 +175,7 @@ async fn waiting_for_a_lock(database: &Database) {
 }
 
 /// Asserts that `error` names the table `schema`.`name` once, quoted as the SDK quotes a name: a
-/// `GRANT` its hint gives to run names it as SQL does.
+/// `GRANT` its hint gives names it as SQL does, and leaves the role for the user to name.
 fn named_once(error: &ConnectorError, schema: &str, name: &str) {
     let message = error.to_string();
     let table = format!("\"{schema}\".\"{name}\"");

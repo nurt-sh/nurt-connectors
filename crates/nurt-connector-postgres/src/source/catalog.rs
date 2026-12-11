@@ -540,8 +540,8 @@ pub(super) fn named(schema: &str, name: &str) -> String {
     format!("{schema}.{name}")
 }
 
-/// `schema` and `name` as SQL names the table, in a statement that runs or one a hint gives to
-/// run: each a quoted identifier.
+/// `schema` and `name` as SQL names the table, in a statement that runs or in a `GRANT` a hint
+/// gives, which leaves the role for the user to name: each a quoted identifier.
 pub(super) fn in_sql(schema: &str, name: &str) -> String {
     format!("{}.{}", connect::quoted(schema), connect::quoted(name))
 }

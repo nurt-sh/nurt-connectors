@@ -35,18 +35,19 @@ design. For Postgres, under `crates/nurt-connector-postgres/src`:
 | `connect` | One way to open a connection: TLS, a watch over the login that refuses the ways the configuration does not allow, the session's settings, the pool, and the map of Postgres's errors to the engine's kinds |
 | `types` | The native type table, and values both ways across binary `COPY`: `encode` writes a batch's rows, `decode` reads tuples into batches, `numeric` converts Postgres's `numeric` exactly |
 | `destination` | The destination: what it declares, its `dialect` of `sqlgen`, `database`, which runs the planner's statements, its `session`, with the commit, the owner checks and the table `writer`, and `read_back`, behind the `certify` feature |
+| `source` | The source: its `config`, its `catalog`, which discovers a database's tables as streams and checks that they still stand as found, each table's `stream`, the `part` and key `ranges` a plan reads it in, the `query` and the `read` of a partition by binary `COPY` in a `snapshot`, and the `cursor` and `boundary` of a read by a cursor column |
 | `fuzzing` | What the fuzz targets reach, behind the `fuzzing` feature |
 
-The source, when it comes, is a `source` module beside `destination`, on the same `config`,
-`connect` and `types`.
+The source is the `source` module beside `destination`, on the same `config`, `connect` and
+`types`.
 
 **Two binaries.** `nurt-connector-postgres`, which a host spawns or reaches, serves the
-connector and nothing else: its `main` is one call to `Served::serve`. The other,
-`nurt-connector-postgres-certify`, is built only with the `certify` feature and serves the
-destination with its read-back, for certification over the wire. The engine's check of what
-ships, which `just shipped` runs on the binaries and the features of its own that the crate
-declares, fails where a build of the shipped binary alone holds any surface of a test or of
-certification, and a test builds it as a release builds it.
+connector, its source and its destination, and nothing else: its `main` is one call to
+`Served::serve`. The other, `nurt-connector-postgres-certify`, is built only with the `certify`
+feature and serves both roles too, the destination with its read-back, for certification over
+the wire. The engine's check of what ships, which `just shipped` runs on the binaries and the
+features of its own that the crate declares, fails where a build of the shipped binary alone
+holds any surface of a test or of certification, and a test builds it as a release builds it.
 
 **Tests where they can reach what they test.** `tests/it` holds the tests through the public
 surface: the destination through the SDK's factory, pipelines through the facade, and the

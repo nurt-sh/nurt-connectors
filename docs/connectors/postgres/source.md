@@ -8,8 +8,9 @@ found then.
 The source discovers, checks, and [reads each table](#reading-a-table): whole, or, a table with a
 primary key, in ranges of its key read in parallel, each in a transaction of its own; and a table
 its configuration gives a cursor column incrementally, each read past the last value the one
-before it read. The connector's binary serves the destination alone, so the source is reached as a
-library, through `nurt_connector_postgres::PostgresSource`.
+before it read. The connector's binary serves the source beside the destination, so a host places
+it as it places the destination ([Placement](#placement)), and a program embeds it as
+`nurt_connector_postgres::PostgresSource`.
 
 It supports Postgres 15 to 19, as the PostgreSQL project builds them, on Linux and macOS.
 
@@ -177,9 +178,9 @@ connected: list fewer schemas in `schemas`.
 A discovery is refused as the source connects, as a `Config` error, or an `Auth` error coded
 `permission_denied` for what the role may not do, naming the schema, the table or the column,
 each quoted as the SDK quotes a name, as `"public"."orders"`. Where the user can mend it, its hint
-says how, apart from its message; a `GRANT` the hint gives names them as SQL does, to run as it
-stands. Each code but `cursor_unordered` is the SDK's, `nurt_connector`'s, which every connector
-refuses with alike:
+says how, apart from its message; a `GRANT` the hint gives names the schema or the table as SQL
+does, and leaves the role for the user to name: it ends `TO the role`. Each code but
+`cursor_unordered` is the SDK's, `nurt_connector`'s, which every connector refuses with alike:
 
 | Code | Where |
 |---|---|
@@ -380,9 +381,12 @@ of it, as `pg_table_size` counts it, its partitions' for a partitioned table, at
 bounds of the histogram at equal shares of its buckets, in the column's order. A table never
 analysed has no histogram, and is one partition, `whole:<tag>`, read by one connection whatever its
 size: autovacuum analyses a table once enough of it has changed, and `ANALYZE` analyses it at
-once. So is a table of less than two ranges' bytes, or whose histogram parts nothing. An id holds
-at most 256 bytes, so a bound longer than 118 of them, escaped, is none a split takes, and its
-neighbours take its rows.
+once. So is a table of 32 MiB or less: the ranges a split reads a table in are its bytes divided
+by 32 MiB, 33,554,432 bytes, rounded up, and at most 32, so a table of 32 MiB and a byte is read
+in two ranges, and one of 1 GiB or more in 32. So too is a table whose histogram parts nothing, as
+one of fewer than three bounds, since a split takes neither the first bound nor the last. An id
+holds at most 256 bytes, so a bound longer than 118 of them, escaped, is none a split takes, and
+its neighbours take its rows.
 
 A partitioned table's own histogram, of all its rows, is kept by an `ANALYZE` of the partitioned
 table alone, which autovacuum never runs, though it analyses each partition. Where it has none, the
@@ -608,3 +612,35 @@ lock not had within `timeouts.lock`, as where a change of the table holds a stro
 `lock_timeout`; a transaction past a `transaction_timeout` a role or a database sets, which the
 read lifts only once it has its lock and has read the catalog, is `transaction_timeout`; and a
 connection lost is `connection_lost`.
+
+## Placement
+
+The source runs wherever the engine places a connector, as [the
+destination](destination.md#placement) does, from the same binary, `nurt-connector-postgres`:
+in process, compiled into the embedding program; spawned, where on Linux the host spawns it in its
+sandbox, and it reaches the server only with the network grant: `access: { network: true }` on
+the source, which the host allows with `--allow-network` or `Host::allow_network`, and which
+shares the host's whole network namespace with it, as the destination's page says; trusted,
+spawned with the host's own access, where the host trusts its binaries; and remote, its binary
+listening over mutual TLS.
+
+## Certification
+
+The source is certified in process, spawned and listening, the binary it is certified through
+the shipped one. The database it is certified on holds five tables: three with a primary key, the
+largest analysed and filled to a tenth of each page, so that its size, as `pg_table_size` counts
+it, has a plan read it in two ranges of its key or more; one read by its cursor column; and one
+with no key, which no read checkpoints; read in batches of 1,000 rows, so each partition of a
+table read by its key checkpoints before its end.
+
+Every source clause passes but two, which do not apply:
+
+- `S-BARRIER`, as no stream checkpoints on demand: a read checkpoints where it chooses, after each
+  batch of a table read by its key and between values of a cursor column, and answers no barrier.
+- `S-ACK`, as the source does not tell where it stands: it keeps no position of its own outside
+  the engine, which reads each partition from the cursor it committed.
+
+Over the wire, `K-SOURCE` passes, the source killed where it is spawned and its connections cut
+where it listens, at random points of a load, the engine converging on the rows a load never
+killed publishes; and every protocol clause passes but `P-ROLE`, which does not apply, as the
+binary serves the destination too.

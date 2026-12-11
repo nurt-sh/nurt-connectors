@@ -1,8 +1,15 @@
 //! The secret scan: a password, a whole `dsn` and a client key planted at every boundary the
-//! destination fails or reports at, and where the source leaves out a view whose query the server
-//! refuses with the three in its words, and none of them, nor the `dsn`'s user, host or database,
-//! in anything the connector or the engine says there, in any form the engine's own scan looks
-//! for.
+//! destination fails, stops or reports at, and at five of the source's, its failed login, a read
+//! it refuses as `cursor_null`, a read stopped while it waits, its certification report, and where
+//! it leaves out a view whose query the server refuses with the three in its words; and none of
+//! them, nor the `dsn`'s user, host or database, in anything the connector or the engine says
+//! there, in any form the engine's own scan looks for.
+//!
+//! The source's other boundaries say what the code the destination's scanned ones reach says: the
+//! SDK reads a configuration and `ConnectionConfig::resolved` refuses one, `Dialer` dials, logs in
+//! and handshakes TLS, and `connect::failed` words each refusal of the server, for both roles
+//! alike. What the source words itself names schemas, tables, columns and partitions, and it
+//! reads its connection's configuration through `resolved` and `Dialer` alone.
 //!
 //! The forms are the engine's: `nurt_testkit::secrets::{forms, leaks}`, public, reused as they
 //! are. Each value is planted twice: by a reference the host resolves, as an operator plants a
@@ -23,17 +30,18 @@ mod sink;
 use std::env;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::pin::pin;
+use std::time::{Duration, Instant};
 
 use connectors_testkit::{Cut, Database, Postgres, Proxy};
 use nurt::{
     Commit, Connector, Event, EventKind, Host, Outcome, Pipeline, PipelineBuilder, Retry,
-    RunStatus, Side, Stream, WriteMode,
+    RunStatus, Side, StopMode, Stream, WriteMode,
 };
 use nurt_certify::{Target, Unprobed, Verdict};
 use nurt_connector::{ConnectorId, Role};
 use nurt_connector_postgres::{PostgresDestination, PostgresSource};
-use nurt_connector_reference::GeneratorSource;
+use nurt_connector_reference::{GeneratorSource, MemoryDestination, forget};
 use nurt_testkit::secrets::{forms, leaks};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -72,6 +80,20 @@ const SCHEMA: &str = "canary_schema_5e2b";
 /// A view of text found nowhere else, whose query the server refuses, which the source names on
 /// purpose as it leaves it out: the scan must hear its warning, so it is seen to look there.
 const VIEW: &str = "canary_view_8d3a";
+
+/// The schema the source reads, which the scan makes for it alone.
+const SOURCED: &str = "sourced";
+
+/// A table of text found nowhere else, whose cursor column holds a null, which the source names on
+/// purpose as it refuses to read it: the scan must find it where it is said, so it is seen to look
+/// there.
+const NULLED: &str = "canary_nulled_2a7e";
+
+/// The memory destination's id, which the source's reads load into.
+const MEMORY: &str = "sh.nurt.memory";
+
+/// The store of the memory destination the source's reads load into.
+const STORE: &str = "secret-scan";
 
 /// The pipeline's name, of text found nowhere else, which every event of a run and the engine's
 /// span of a run name on purpose: the scan must find it where it is said, so it is seen to look
@@ -129,8 +151,9 @@ fn run_texts(outcome: &Outcome, told: &[Event]) -> Vec<(&'static str, String)> {
     texts
 }
 
-/// A host running the generator, the source and the destination in process, the destination with
-/// a panic injected beside it, resolving references from the planted store.
+/// A host running the generator, the source, the destination and the memory destination in
+/// process, the destination with a panic injected beside it, resolving references from the
+/// planted store.
 fn in_process(planted: &Planted) -> Host {
     Host::new()
         .source::<GeneratorSource>()
@@ -138,6 +161,7 @@ fn in_process(planted: &Planted) -> Host {
         .destination::<PostgresDestination>()
         .destination::<Panicking>()
         .destination::<Telling>()
+        .destination::<MemoryDestination>()
         .secret_store(planted.vault())
 }
 
@@ -189,11 +213,12 @@ async fn after_every_boundary(directories: &[&Path]) -> Said {
     }
 }
 
-/// A host running the generator in process and spawning a binary from `found`, trusted,
-/// resolving references from the planted store.
+/// A host running the generator and the memory destination in process and spawning a binary from
+/// `found`, trusted, resolving references from the planted store.
 fn spawning(planted: &Planted, found: &Path) -> Host {
     Host::new()
         .source::<GeneratorSource>()
+        .destination::<MemoryDestination>()
         .trust_binaries()
         .connectors(found)
         .secret_store(planted.vault())
@@ -206,10 +231,29 @@ fn merging(id: &str, config: Value, rows: u64) -> PipelineBuilder {
         .stream(Stream::new("events").write(WriteMode::merge(["id"])))
 }
 
-/// Builds a pipeline into `config` on `host`, which fails, coded `code`, as its destination is
-/// placed or checked: what it said.
-async fn failed(host: &Host, boundary: String, config: Value, code: &str) -> Said {
-    let (built, heard) = sink::hearing(within(merging(ID, config, 10).build(host))).await;
+/// A pipeline of the source configured by `config`, reading the stream `name` of the scan's
+/// schema into the memory destination, once.
+fn reading(config: Value, name: &str) -> PipelineBuilder {
+    let source = Side::new(Connector::new(ID)).config(config);
+    let destination = Side::new(Connector::new(MEMORY)).config(json!({ "store": STORE }));
+    Pipeline::builder(PIPELINE, source, destination)
+        .stream(Stream::new(format!("{SOURCED}.{name}")))
+        .retry(Retry::new().max_attempts(1))
+}
+
+/// The source's configuration by the planted `dsn`, its values planted as `plant` puts them: it
+/// discovers the scan's schema alone, and reads [`NULLED`] by its cursor column, `c`.
+fn sourced(planted: &Planted, plant: Plant) -> Value {
+    let mut config = planted.by_dsn("dsn", plant);
+    config["schemas"] = json!([SOURCED]);
+    config["tables"] = json!({ SOURCED: { NULLED: { "cursor": "c" } } });
+    config
+}
+
+/// Builds `builder` on `host`, which fails, coded `code`, as its source or destination is placed
+/// or checked: what it said.
+async fn failed(host: &Host, boundary: String, builder: PipelineBuilder, code: &str) -> Said {
+    let (built, heard) = sink::hearing(within(builder.build(host))).await;
     let Err(error) = built else {
         panic!("{boundary}: the pipeline builds");
     };
@@ -372,7 +416,7 @@ async fn refused(planted: &Planted, hosts: &[(&str, Host)]) -> Vec<Said> {
             let all = refusals(planted, plant).into_iter();
             for (refusal, code, config) in all.chain(misread(planted, plant)) {
                 let boundary = format!("a configuration refused, {refusal}, {placed}, {plant:?}");
-                said.push(failed(host, boundary, config, code).await);
+                said.push(failed(host, boundary, merging(ID, config, 10), code).await);
             }
         }
     }
@@ -380,7 +424,7 @@ async fn refused(planted: &Planted, hosts: &[(&str, Host)]) -> Vec<Said> {
 }
 
 /// The login the server refuses, the role's password not the planted one: by the `dsn` and by
-/// fields, in process and spawned.
+/// fields, of the destination and of the source, in process and spawned.
 async fn login_failed(planted: &Planted, hosts: &[(&str, Host)]) -> Vec<Said> {
     let mut said = Vec::new();
     for (placed, host) in hosts {
@@ -390,7 +434,11 @@ async fn login_failed(planted: &Planted, hosts: &[(&str, Host)]) -> Vec<Said> {
                 ("by fields", planted.by_fields(plant)),
             ] {
                 let boundary = format!("a failed login {by}, {placed}, {plant:?}");
-                said.push(failed(host, boundary, config, "login_failed").await);
+                let loading = merging(ID, config.clone(), 10);
+                said.push(failed(host, boundary, loading, "login_failed").await);
+                let boundary = format!("a failed login of the source {by}, {placed}, {plant:?}");
+                let read = reading(config, "slow");
+                said.push(failed(host, boundary, read, "login_failed").await);
             }
         }
     }
@@ -424,12 +472,15 @@ async fn checks_failed(planted: &Planted, host: &Host) -> Vec<Said> {
             ),
         ] {
             let boundary = format!("{boundary}, in process, {plant:?}");
-            said.push(failed(host, boundary, config, code).await);
+            said.push(failed(host, boundary, merging(ID, config, 10), code).await);
         }
     }
-    let missing = said
+    // Each control finds its boundary, once a plant, so a boundary renamed fails it.
+    let missing: Vec<&Said> = said
         .iter()
-        .filter(|said| said.boundary.contains("missing schema"));
+        .filter(|said| said.boundary.contains("missing schema"))
+        .collect();
+    assert_eq!(missing.len(), PLANTS.len(), "a missing schema's boundaries");
     for said in missing {
         let boundary = &said.boundary;
         for place in ["error", "error report"] {
@@ -445,7 +496,25 @@ async fn checks_failed(planted: &Planted, host: &Host) -> Vec<Said> {
             .any(|(name, _)| name == "the schema");
         assert!(heard, "{boundary}: the scan hears no log");
     }
+    let locked: Vec<&Said> = said
+        .iter()
+        .filter(|said| said.boundary.contains("may not create in"))
+        .collect();
+    assert_eq!(locked.len(), PLANTS.len(), "a locked schema's boundaries");
+    for said in locked {
+        assert_hint(said, "GRANT CREATE ON SCHEMA \"locked\" TO the role");
+    }
     said
+}
+
+/// Asserts that the error report of `said` holds `hint`, its connector's, word for word, so a
+/// hint missing or reworded fails it: the scan reads a hint as it reads the rest of a report.
+fn assert_hint(said: &Said, hint: &str) {
+    let report = said.at("error report");
+    let report: Value = serde_json::from_str(report).expect("an error report is JSON");
+    let boundary = &said.boundary;
+    let held = report["connector_hint"].as_str();
+    assert_eq!(held, Some(hint), "{boundary}: the scan reads no hint");
 }
 
 /// A check that fails as the role may not connect to the database, which the server words with
@@ -455,7 +524,7 @@ async fn unconnectable(planted: &Planted, host: &Host) -> Vec<Said> {
     for plant in PLANTS {
         let boundary = format!("a check of a database the role may not connect to, {plant:?}");
         let config = planted.by_dsn("dsn", plant);
-        said.push(failed(host, boundary, config, "permission_denied").await);
+        said.push(failed(host, boundary, merging(ID, config, 10), "permission_denied").await);
     }
     said
 }
@@ -467,30 +536,49 @@ async fn limited(planted: &Planted, host: &Host) -> Vec<Said> {
     for plant in PLANTS {
         let boundary = format!("a check of a role at its connection limit, in process, {plant:?}");
         let config = planted.by_dsn("dsn", plant);
-        said.push(failed(host, boundary, config, "too_many_connections").await);
+        said.push(
+            failed(
+                host,
+                boundary,
+                merging(ID, config, 10),
+                "too_many_connections",
+            )
+            .await,
+        );
     }
     said
 }
 
-/// A certification of the shipped binary at `shipped`, spawned trusted, whose every clause fails
-/// as the role holds as many connections as it may: its report, plain and in JSON.
+/// A certification of the shipped binary at `shipped` as `role`, spawned trusted, whose every
+/// clause fails as the role holds as many connections as it may: its report, plain and in JSON.
 ///
 /// A certification sends its configuration as it is given, resolving no reference: the values
 /// are written out.
-async fn certified(planted: &Planted, shipped: &Path) -> Said {
+async fn certified(planted: &Planted, shipped: &Path, role: Role) -> Said {
     let id = ConnectorId::parse(ID).expect("a connector id");
     let target = Target::trusted_binary(id, shipped);
     let config = planted.by_dsn("dsn", Plant::WrittenOut);
-    let certifying = nurt_certify::certify_destination(&target, config, &Unprobed);
+    let certifying = async {
+        match role {
+            Role::Source => nurt_certify::certify_source(&target, config).await,
+            Role::Destination => {
+                nurt_certify::certify_destination(&target, config, &Unprobed).await
+            }
+        }
+    };
+    let named = match role {
+        Role::Source => "the source",
+        Role::Destination => "the destination",
+    };
     let (report, heard) = sink::hearing(within(certifying)).await;
     assert_eq!(report.verdict(), Verdict::Failed, "{report}");
-    let held = target.held(Role::Destination);
+    let held = target.held(role);
     let plain = nurt_certify::plain(&report, &held);
     // Failed by the connector, at the server: not refused before it was reached.
     assert!(plain.contains("too_many_connections"), "{plain}");
     let json = nurt_certify::json(&report, &held).to_string();
     Said {
-        boundary: "a certification report, spawned, WrittenOut".to_owned(),
+        boundary: format!("a certification report of {named}, spawned, WrittenOut"),
         texts: vec![
             ("certification report", plain),
             ("certification report in JSON", json),
@@ -606,14 +694,14 @@ async fn left_out(planted: &Planted, database: &Database, host: &Host) -> Vec<Sa
     planted.refused_view(database, VIEW).await;
     let mut said = Vec::new();
     for plant in PLANTS {
-        let reading = |tables: Value| {
+        let discovering = |tables: Value| {
             let mut config = planted.by_dsn("dsn", plant);
             config["tables"] = tables;
             let source = Side::new(Connector::new(ID)).config(config);
             let destination = Side::new(Connector::new(ID)).config(planted.by_dsn("dsn", plant));
             Pipeline::builder(PIPELINE, source, destination)
         };
-        let (found, heard) = sink::hearing(within(reading(json!({})).discover(host))).await;
+        let (found, heard) = sink::hearing(within(discovering(json!({})).discover(host))).await;
         let boundary = format!("discovery leaving out a refused view, in process, {plant:?}");
         let catalog = format!("{:?}", found.expect("the source discovers"));
         assert!(!catalog.contains(VIEW), "{boundary}: the view is found");
@@ -623,7 +711,7 @@ async fn left_out(planted: &Planted, database: &Database, host: &Host) -> Vec<Sa
             heard,
         });
         let entry = json!({ "public": { VIEW: {} } });
-        let (found, heard) = sink::hearing(within(reading(entry).discover(host))).await;
+        let (found, heard) = sink::hearing(within(discovering(entry).discover(host))).await;
         let boundary = format!("a tables entry naming a refused view, in process, {plant:?}");
         let Err(error) = found else {
             panic!("{boundary}: the view is found");
@@ -648,6 +736,184 @@ async fn left_out(planted: &Planted, database: &Database, host: &Host) -> Vec<Sa
         assert!(warned, "{boundary}: the scan hears no warning");
     }
     said
+}
+
+/// A read the source refuses, in process and spawned, as each plant configures it: of
+/// [`NULLED`], whose cursor column holds a null, as `cursor_null`, naming the table, its hint the
+/// ways out.
+async fn refused_read(planted: &Planted, hosts: &[(&str, Host)]) -> Vec<Said> {
+    let hint = "make the column NOT NULL, fill its nulls, or name another cursor column";
+    let mut said = Vec::new();
+    for (placed, host) in hosts {
+        for plant in PLANTS {
+            let builder = reading(sourced(planted, plant), NULLED);
+            let ((outcome, told), heard) = sink::hearing(ran(host, builder, |_| {})).await;
+            let boundary = format!("a read the source refuses, {placed}, {plant:?}");
+            assert_eq!(outcome.status(), RunStatus::Failed, "{boundary}");
+            let error = outcome.error.as_ref().expect("a failed run has an error");
+            assert_eq!(
+                error.connector_code(),
+                Some("cursor_null"),
+                "{boundary}: {error}"
+            );
+            let said_it = Said {
+                boundary,
+                texts: run_texts(&outcome, &told),
+                heard,
+            };
+            for place in ["error", "error report"] {
+                let boundary = &said_it.boundary;
+                let read = said_it.at(place).contains(NULLED);
+                assert!(read, "{boundary}: the scan reads no {place}");
+            }
+            assert_hint(&said_it, hint);
+            said.push(said_it);
+        }
+    }
+    said
+}
+
+/// A read the run stops while it waits for rows, in process and spawned, as each plant configures
+/// it: of the view `slow`, whose rows come a minute after they are asked for, stopped once the
+/// server sleeps on its query, and so ending well within that minute.
+async fn stopped_read(planted: &Planted, database: &Database, hosts: &[(&str, Host)]) -> Vec<Said> {
+    let mut said = Vec::new();
+    for (placed, host) in hosts {
+        for plant in PLANTS {
+            let builder = reading(sourced(planted, plant), "slow");
+            let stopping = stopped(host, builder, database);
+            let (stopped, heard) = sink::hearing(stopping).await;
+            let StoppedRun {
+                outcome,
+                told,
+                ended_in,
+            } = stopped;
+            let boundary = format!("a read stopped, {placed}, {plant:?}");
+            let status = outcome.status();
+            let Some(ended_in) = ended_in else {
+                let error = &outcome.error;
+                panic!("{boundary}: the run ended {status:?} before its read slept: {error:?}");
+            };
+            assert_eq!(
+                status,
+                RunStatus::Stopped,
+                "{boundary}: {:?}",
+                outcome.error
+            );
+            assert!(
+                ended_in < STOPPED_WITHIN,
+                "{boundary}: the run ended {ended_in:?} after its stop, as its rows came"
+            );
+            let said_it = Said {
+                boundary,
+                texts: run_texts(&outcome, &told),
+                heard,
+            };
+            let events = said_it.at("events");
+            let boundary = &said_it.boundary;
+            assert!(
+                events.contains(PIPELINE),
+                "{boundary}: the scan reads no event"
+            );
+            said.push(said_it);
+        }
+    }
+    forget(STORE);
+    said
+}
+
+/// How soon a run stopped while its read waits for the view `slow`'s rows ends, at most: well
+/// within the minute the rows take to come, so a run that ends sooner was stopped as it waited.
+const STOPPED_WITHIN: Duration = Duration::from_secs(20);
+
+/// What a run stopped while its read waits came to: how it ended, every event it told, and how
+/// long it took to end once stopped, none where it ended before any read slept.
+struct StoppedRun {
+    outcome: Outcome,
+    told: Vec<Event>,
+    ended_in: Option<Duration>,
+}
+
+/// Builds `builder` on `host` and runs it to its end, stopping it once a session of `database`
+/// sleeps, as a read of the view `slow` does while it waits for its rows; a run that ends first,
+/// as one whose read fails before it sleeps, is answered as it ended.
+///
+/// Each session that sleeps is ended once the run is, so the next run's wait for a sleeper finds
+/// its own: a stopped read drops its connection, and the server ends the session it leaves only
+/// when it next checks its client, which the source's sessions ask of it every 5 seconds.
+async fn stopped(host: &Host, builder: PipelineBuilder, database: &Database) -> StoppedRun {
+    let pipeline = within(builder.build(host))
+        .await
+        .expect("the pipeline builds");
+    let running = pipeline.start();
+    let control = running.control();
+    let mut events = running.events();
+    let telling = async {
+        let mut all = Vec::new();
+        while let Some(event) = events.next().await {
+            all.push(event.expect("no event is missed"));
+        }
+        all
+    };
+    let mut ran = pin!(async { tokio::join!(within(running), telling) });
+    let stopped_at = tokio::select! {
+        biased;
+        (outcome, told) = &mut ran => {
+            woken(database).await;
+            return StoppedRun { outcome, told, ended_in: None };
+        }
+        () = asleep(database) => {
+            control.stop(StopMode::AfterCommit);
+            Instant::now()
+        }
+    };
+    let (outcome, told) = ran.await;
+    let ended_in = Some(stopped_at.elapsed());
+    woken(database).await;
+    StoppedRun {
+        outcome,
+        told,
+        ended_in,
+    }
+}
+
+/// The statement that lists the sessions of a database that sleep, by their process ids.
+const SLEEPERS: &str = "SELECT pid FROM pg_catalog.pg_stat_activity \
+    WHERE datname = pg_catalog.current_database() AND wait_event = 'PgSleep'";
+
+/// Waits, 30 seconds at most, until a session of `database` sleeps.
+async fn asleep(database: &Database) {
+    let admin = database.admin().await;
+    for _ in 0..600 {
+        let sleepers = admin.query(SLEEPERS, &[]).await;
+        if !sleepers.expect("the sessions are listed").is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no session of the database slept within 30 seconds");
+}
+
+/// Ends each session of `database` that sleeps, and waits, 30 seconds at most, until none does.
+async fn woken(database: &Database) {
+    let admin = database.admin().await;
+    for _ in 0..600 {
+        let sleepers = admin.query(SLEEPERS, &[]).await;
+        let sleepers = sleepers.expect("the sessions are listed");
+        if sleepers.is_empty() {
+            return;
+        }
+        for sleeper in sleepers {
+            let pid: i32 = sleeper.get(0);
+            let ended = "SELECT pg_catalog.pg_terminate_backend($1)";
+            admin
+                .execute(ended, &[&pid])
+                .await
+                .expect("a session is ended");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("a session of the database slept on for 30 seconds");
 }
 
 /// A run whose destination, configured by fields, panics once its session is open, saying all it
@@ -940,11 +1206,15 @@ async fn boundaries(
     planted.connect(database, true).await;
     planted.role(database, 0).await;
     said.extend(limited(planted, in_process).await);
-    said.push(certified(planted, shipped).await);
+    said.push(certified(planted, shipped, Role::Destination).await);
+    said.push(certified(planted, shipped, Role::Source).await);
     planted.role(database, -1).await;
     said.extend(cut(planted, proxy, in_process).await);
     said.extend(staled(planted, database, in_process).await);
     said.extend(left_out(planted, database, in_process).await);
+    planted.readable(database, SOURCED, NULLED).await;
+    said.extend(refused_read(planted, hosts).await);
+    said.extend(stopped_read(planted, database, hosts).await);
     said.extend(panicked(planted, in_process).await);
     said.push(told_its_password(planted, in_process).await);
     said.extend(spawned_load(planted, spawned).await);
