@@ -439,7 +439,9 @@ bench $name $cores="" $filter="" $server="":
 # Measure line and branch coverage of the code that ships of each package named, or of each that
 # declares its floors (`coverage`), with its integration tests among those that run, its tests,
 # its benches, the fixtures they build on and every other package's code left out (the testkit is
-# test infrastructure, which the shared server leaves its start-up unrun in), print both totals
+# test infrastructure, which the shared server leaves its start-up unrun in), each matched below
+# the workspace's root alone, so a checkout whose own path holds a directory of such a name, as
+# `bench-…`, still measures the code below it, print both totals
 # into `target/coverage/<package>.json` and apply the engine's gate with the package's floors.
 # Postgres's are the spec's, 97 for lines and 94 for branches, which the totals measured when they
 # were set cleared (97.82 and 98.90): a floor is a limit to hold, not the last total. A run in which
@@ -453,11 +455,13 @@ coverage *packages:
     start_servers
     rustup toolchain install {{ nightly }} --profile minimal --component llvm-tools-preview
     mkdir -p target/coverage
+    root=$(pwd -P | sed 's/[][\.*^$()+?{}|]/\\&/g')
     for package in "${packages[@]}"; do
         floors=$(xtask coverage "$package")
         read -r lines branches others <<< "$floors"
+        ignored="^$root/(.*/)?(tests?(\.rs|/)|bench|fixtures(\.rs|/)|generated/)${others:+|^$root($others)}"
         rm -f "target/coverage/$package.json"
-        cargo +{{ nightly }} llvm-cov nextest --failure-mode all --branch -p "$package" --all-features --no-tests pass --json --summary-only --output-path "target/coverage/$package.json" --ignore-filename-regex "/tests?(\.rs|/)|/bench|/fixtures(\.rs|/)|/generated/${others:+|$others}"
+        cargo +{{ nightly }} llvm-cov nextest --failure-mode all --branch -p "$package" --all-features --no-tests pass --json --summary-only --output-path "target/coverage/$package.json" --ignore-filename-regex "$ignored"
         just engine coverage-gate "target/coverage/$package.json" --lines "$lines" --branches "$branches"
     done
 
