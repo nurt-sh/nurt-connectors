@@ -685,8 +685,9 @@ run leaves to the source's:
   again. A row too large for a frame, `limit_exceeded`, is the read's own refusal, tested by the
   source's reads.
 - **Reads through faults.** That table of 200,000 rows, in its two ranges, appended while a
-  fault falls in the middle of a read's `COPY`, after a commit of rows already read: the read's
-  backend ended by `pg_terminate_backend`, the shipped binary serving the source killed where it
-  is spawned, and the server restarted. The run after each, or the engine's next attempt,
+  fault falls on a read held unfinished at its `COPY`, from its prepare to its `COMMIT`, after a
+  commit of rows already read, of either range: the read's backend ended by
+  `pg_terminate_backend`, the shipped binary serving the source killed where it is spawned, and
+  the server restarted. The run after each, or the engine's next attempt,
   resumes from what the engine committed, and the table holds every row once, none missing, none
   twice.
