@@ -92,7 +92,8 @@ where it needs to:
   `crates/nurt-connector-postgres/tests/bin/panicking.rs`, the binary that panics for the secret
   scan: a connector with such a binary excludes its own. `.config/nextest.toml` names the crate in
   the filters of its overrides, the soak's, the shipped check's and the longest tests' limits,
-  and in the `mutants` profile's `default-filter`, which leaves the fault tests out; its `server`
+  and in the `mutants` profile's `default-filter`, which leaves the fault tests out, and the
+  source's continuous run, which waits on the engine's plan of its streams every 60 s; its `server`
   group runs at most 24 tests at once, sized to the one server's 500 connections at some twenty
   a test, which a connector whose tests hold more lowers. `deny.toml`, `mise.toml` and
   `rust-toolchain.toml` name no connector.
