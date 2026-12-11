@@ -80,8 +80,8 @@ const LANDED: &str = "public.shop__items";
 /// let on, and the next hold finds it landed at once.
 const COMMIT_WAIT: Duration = Duration::from_secs(2);
 
-/// How long the proxy lets the reads on, where it held none unfinished, or no commit landed
-/// while it held one.
+/// How long the proxy lets the reads on, where the aim finds no unfinished read, where no commit
+/// lands while it holds one, or where the read it holds has left its `COPY` by its second look.
 const LET_ON: Duration = Duration::from_millis(5);
 
 /// How long after the proxy begins to hold every byte the aim first looks for an unfinished read:
@@ -282,13 +282,14 @@ impl<'a> Watching<'a> {
 }
 
 /// What a fault's aim saw of a run that ended before the fault fell: how many times it held every
-/// byte and looked for an unfinished read; how many of those it held one that no commit of rows
-/// the run read before the hold followed within [`COMMIT_WAIT`]; and how many it let go as the
-/// read had left its `COPY` by its second look, as one whose `COMMIT` passed the proxy just before
-/// it held.
+/// byte and looked for an unfinished read; how many of those it found none; how many it held one
+/// that no commit of rows the run read before the hold followed within [`COMMIT_WAIT`]; and how
+/// many it let go as the read had left its `COPY` by its second look, as one whose `COMMIT`
+/// passed the proxy just before it held.
 #[derive(Debug, Default)]
 struct Missed {
     looked: u32,
+    unseen: u32,
     held: u32,
     left: u32,
 }
@@ -330,6 +331,8 @@ async fn held_mid_read(
             } else {
                 missed.held += 1;
             }
+        } else {
+            missed.unseen += 1;
         }
         proxy.stall(false);
         tokio::time::sleep(LET_ON).await;
@@ -340,9 +343,17 @@ async fn held_mid_read(
 /// where the run ended first.
 fn fell<T>(fault: Result<T, Missed>, outcome: &Outcome) -> T {
     fault.unwrap_or_else(|missed| {
+        let Missed {
+            looked,
+            unseen,
+            held,
+            left,
+        } = missed;
         panic!(
             "the run ended, {:?}, before the fault fell on an unfinished read once a commit of \
-             rows the run read landed, the aim having seen {missed:?}: {:?}",
+             rows the run read landed: of the aim's {looked} looks, {unseen} found no unfinished \
+             read, {held} held one that no commit followed, and {left} one that had left its \
+             `COPY` by the second look: {:?}",
             outcome.status(),
             outcome.error
         )

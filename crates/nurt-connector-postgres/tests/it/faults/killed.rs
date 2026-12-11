@@ -55,7 +55,7 @@ async fn the_connector_is_killed_during_a_run() {
     assert_eq!(killed.fault, 1);
     assert!(
         kills.landed() >= 1,
-        "the host saw no connection the kill was to end end"
+        "the host saw no connection the kill was to end"
     );
     let outcome = killed.outcome;
     assert_eq!(outcome.status(), RunStatus::Failed);
