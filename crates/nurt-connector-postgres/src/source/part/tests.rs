@@ -1,14 +1,15 @@
 //! What a partition reads, apart from a server: the part its id names, the ids of ranges, which
 //! carry their bounds, and the tag of the ordering every id of a part bounded by one carries.
 
+use nurt_connector::limits::MAX_PARTITION_ID_BYTES;
 use nurt_connector::{
-    ConnectorErrorKind, IdError, PARTITION_ID_INVALID, Partition, PartitionId, StreamName,
+    ConnectorErrorKind, IdError, LimitExceeded, PARTITION_ID_INVALID, Partition, PartitionId,
+    StreamName,
 };
 
 use super::whole as whole_of;
 use super::{
-    BOUND_BYTES, CURSOR, ID_BYTES, PARTITION_INVALID, Part, Range, TAG_BYTES, cursor, reordered,
-    tag,
+    BOUND_BYTES, CURSOR, PARTITION_INVALID, Part, Range, TAG_BYTES, cursor, reordered, tag,
 };
 use crate::source::catalog::ordering::Ordering;
 use crate::source::catalog::{CursorColumn, Table, TableKind};
@@ -100,18 +101,21 @@ fn a_range_id_round_trips_and_escapes_its_bounds() {
     }
 }
 
-/// An id holds at most the engine's 256 bytes, so a range whose escaped bounds pass them beside
-/// its tag has none; and an empty bound, which its id could not tell from an open end, has none
+/// An id holds at most the SDK's 256 bytes, so a range whose escaped bounds pass them beside its
+/// tag has none; and an empty bound, which its id could not tell from an open end, has none
 /// either.
 #[test]
 fn bounds_too_long_for_an_id_answer_none() {
     // "r:", the tag and two ":" take 20 bytes, and each bound up to half the rest fits beside any
     // other: 118 bytes.
-    assert_eq!(BOUND_BYTES, (ID_BYTES - 4 - TAG_BYTES) / 2);
+    assert_eq!(BOUND_BYTES, (MAX_PARTITION_ID_BYTES - 4 - TAG_BYTES) / 2);
     assert_eq!(BOUND_BYTES, 118);
-    let most = "x".repeat(ID_BYTES - 4 - TAG_BYTES);
+    let most = "x".repeat(MAX_PARTITION_ID_BYTES - 4 - TAG_BYTES);
     let fits = range(Some(&most[..most.len() - 1]), Some("y"));
-    assert_eq!(fits.id(K).map(|id| id.as_str().len()), Some(ID_BYTES));
+    assert_eq!(
+        fits.id(K).map(|id| id.as_str().len()),
+        Some(MAX_PARTITION_ID_BYTES)
+    );
     assert_eq!(range(Some(&most), Some("y")).id(K), None);
     let bound = "x".repeat(BOUND_BYTES);
     assert!(Range::fits(&bound));
@@ -125,13 +129,6 @@ fn bounds_too_long_for_an_id_answer_none() {
     assert_eq!(range(Some(""), Some("x")).id(K), None);
     assert_eq!(range(None, Some("")).id(K), None);
     assert!(!Range::fits(""));
-}
-
-/// The engine holds a partition id to 256 bytes: the copy here is the engine's.
-#[test]
-fn an_id_holds_the_engine_s_bytes() {
-    assert!(PartitionId::parse("x".repeat(ID_BYTES)).is_ok());
-    assert!(PartitionId::parse("x".repeat(ID_BYTES + 1)).is_err());
 }
 
 /// An id that is not one a range makes under the tag is no range: `whole`, another kind, an id of
@@ -415,9 +412,9 @@ fn a_refusal_names_the_default_collation_by_its_provider_and_locale() {
 
 /// A cursor column whose name, escaped, takes its id past 256 bytes is refused as the SDK refuses
 /// a partition no `PartitionId` takes, `Config` coded `partition_id_invalid`, naming the table and
-/// the column, the id's refusal its cause and a shorter name its hint, where a name of 63 bytes,
-/// all escaped, fits: 7 bytes of `cursor:`, the tag and a `:`, and three for each byte of the
-/// name, 213 bytes in all.
+/// the column, the id's refusal its cause, the SDK's limit its limit and a shorter name its hint,
+/// where a name of 63 bytes, all escaped, fits: 7 bytes of `cursor:`, the tag and a `:`, and three
+/// for each byte of the name, 213 bytes in all.
 #[test]
 fn a_cursor_column_whose_name_takes_no_id_is_refused() {
     let mut longest = table(Vec::new(), Some(2));
@@ -439,18 +436,20 @@ fn a_cursor_column_whose_name_takes_no_id_is_refused() {
         Some("name a cursor column of a shorter name"),
         "{error}"
     );
+    let limit = LimitExceeded::new(
+        "partition id bytes",
+        MAX_PARTITION_ID_BYTES,
+        7_usize + 16 + 1 + 3 * 81,
+    );
+    assert_eq!(error.limit(), Some(limit), "{error}");
     let refused =
         std::error::Error::source(&error).and_then(|cause| cause.downcast_ref::<IdError>());
-    let too_long = IdError::TooLong {
-        kind: "partition id",
-        max: ID_BYTES,
-        actual: 7 + 16 + 1 + 3 * 81,
-    };
-    assert_eq!(refused, Some(&too_long), "{error}");
+    assert_eq!(refused.and_then(IdError::limit), Some(limit), "{error}");
     assert_eq!(
         error.to_string(),
         format!(
-            "the table \"public\".\"t\": the cursor column \"{}\": no partition takes its name",
+            "the table \"public\".\"t\": the cursor column \"{}\": no partition takes its name: \
+             partition id is 267 bytes; the limit is 256",
             "\u{2603}".repeat(27)
         )
     );

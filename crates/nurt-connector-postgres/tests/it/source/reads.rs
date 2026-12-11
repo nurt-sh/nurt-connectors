@@ -11,21 +11,24 @@ use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::arrow_array::cast::AsArray;
 use nurt_connector::arrow_array::types::Int32Type;
 use nurt_connector::limits::{MIN_BATCH_ROWS, MIN_FRAME_BYTES};
+use nurt_connector::testing::Drain;
 use nurt_connector::{
-    ConnectorError, ConnectorErrorKind, Exclusion, LIMIT_EXCEEDED, LimitExceeded, Limits,
-    PartitionFeed, PartitionSink, StreamState, VALUE_UNREPRESENTABLE, partition_channel,
+    ConnectorError, ConnectorErrorKind, Exclusion, LIMIT_EXCEEDED, LimitExceeded, Limits, Push,
+    SourceEvent, StreamState, VALUE_UNREPRESENTABLE, partition_channel,
 };
 use serde_json::json;
 use tokio::time;
 
-use super::{Sent, connected, drained, given, named_once, names, read, stream, whole};
+use super::{batches, connected, given, keyed, keys, named_once, names, stream, whole};
 
-/// A channel of sixteen events whose taker takes what `limits` bound: a peer's, lowered, as a
-/// host that agreed lower ones would.
-pub(super) fn lowered(limits: Limits) -> (PartitionSink, PartitionFeed) {
-    let events = NonZeroUsize::new(16).expect("sixteen is not zero");
-    let (sink, feed) = partition_channel(events);
-    (sink.within(limits), feed)
+/// The batches of `events`, which a read that ended well sent through a channel of the test's
+/// own, in order: pushes alone, as a read of a table with no key sends.
+fn pushed(events: Vec<SourceEvent>) -> Vec<RecordBatch> {
+    let batches = events.into_iter().map(|event| match event {
+        SourceEvent::Push(Push::Arrow(batch)) => batch,
+        other => panic!("a read of a table with no key sends batches alone: {other:?}"),
+    });
+    batches.collect()
 }
 
 /// Each value of the `integer` column `name` of `batches`, in order; a null as none.
@@ -88,11 +91,7 @@ async fn a_keyless_table_is_read_whole_in_one_transaction_with_no_checkpoint() {
     };
     let (ended, events) = tokio::join!(reading, held);
     ended.expect("a whole read");
-    let batches = super::Read {
-        ended: Ok(()),
-        events,
-    }
-    .batches();
+    let batches = pushed(events);
     assert_eq!(batches.len(), 3, "one row a batch");
     assert_eq!(integers(&batches, "i"), [Some(1), Some(2), None]);
     assert_eq!(names(&batches[0]), ["i", "said"]);
@@ -115,17 +114,18 @@ async fn rows_land_as_batches_of_at_most_batch_rows() {
     )
     .await;
     let source = connected(&database, json!({"batch_rows": 100})).await;
-    let sent = Sent::of(read(&*source, whole(&*source, "public", "kept").await).await);
-    let batches = &sent.batches;
+    let request = whole(&*source, "public", "kept").await;
+    let sent = keyed(&Drain::new(request).run(&*source).await);
+    let batches: Vec<RecordBatch> = sent.batches().cloned().collect();
     assert_eq!(batches.len(), 11);
     assert!(batches.iter().all(|batch| batch.num_rows() <= 100));
     assert_eq!(names(&batches[0]), ["k", "v"]);
-    let keys: Vec<i32> = integers(batches, "k").into_iter().flatten().collect();
-    assert_eq!(keys, (1..=1050).collect::<Vec<i32>>());
+    let read_keys: Vec<i32> = integers(&batches, "k").into_iter().flatten().collect();
+    assert_eq!(read_keys, (1..=1050).collect::<Vec<i32>>());
     let checkpoints: Vec<(usize, Vec<String>)> = (1..=10)
         .map(|after| (after, vec![(after * 100).to_string()]))
         .collect();
-    assert_eq!(sent.checkpoints, checkpoints);
+    assert_eq!(keys(&sent), checkpoints);
 }
 
 /// A peer that takes fewer rows a batch than the source's `batch_rows` gets batches of no more:
@@ -144,20 +144,13 @@ async fn a_peer_s_fewer_rows_a_batch_bound_each_batch() {
     )
     .await;
     let source = connected(&database, json!({})).await;
-    let (sink, feed) = lowered(Limits {
+    let fewer = Limits {
         batch_rows: MIN_BATCH_ROWS,
         ..Limits::default()
-    });
-    let sent = Sent::of(
-        drained(
-            &*source,
-            whole(&*source, "public", "kept").await,
-            sink,
-            feed,
-        )
-        .await,
-    );
-    let rows: Vec<usize> = sent.batches.iter().map(RecordBatch::num_rows).collect();
+    };
+    let request = whole(&*source, "public", "kept").await;
+    let sent = keyed(&Drain::new(request).within(fewer).run(&*source).await);
+    let rows: Vec<usize> = sent.batches().map(RecordBatch::num_rows).collect();
     assert_eq!(rows, [1024, 1024, 952]);
 }
 
@@ -176,12 +169,12 @@ fn data_bytes(batch: &RecordBatch) -> usize {
         .sum()
 }
 
-/// A channel whose taker takes frames of `frame` bytes.
-fn framed(frame: u64) -> (PartitionSink, PartitionFeed) {
-    lowered(Limits {
+/// The limits of a taker of frames of `frame` bytes.
+fn framed(frame: u64) -> Limits {
+    Limits {
         frame_bytes: frame,
         ..Limits::default()
-    })
+    }
 }
 
 /// A frame smaller than a table's rows take bounds each batch: the read ends a batch at half a
@@ -205,15 +198,13 @@ async fn a_small_frame_reads_in_batches_the_sdk_takes_whole() {
     .await;
     let source = connected(&database, json!({})).await;
     let frame = MIN_FRAME_BYTES;
-    let (sink, feed) = framed(frame);
-    let batches = drained(
-        &*source,
-        whole(&*source, "public", "counted").await,
-        sink,
-        feed,
-    )
-    .await
-    .batches();
+    let request = whole(&*source, "public", "counted").await;
+    let batches = batches(
+        &Drain::new(request)
+            .within(framed(frame))
+            .run(&*source)
+            .await,
+    );
     let rows: Vec<usize> = batches.iter().map(RecordBatch::num_rows).collect();
     // Five batches of half a frame each but the last, and none cut: a piece the SDK cut a batch
     // into would hold another count of rows.
@@ -273,8 +264,8 @@ async fn a_row_as_large_as_a_row_may_be_goes_and_a_larger_one_is_refused() {
     .await;
     let source = connected(&database, json!({})).await;
     let notes = whole(&*source, "public", "notes").await;
-    let (sink, feed) = framed(frame);
-    let limit = too_long(&drained(&*source, notes.clone(), sink, feed).await.refused());
+    let framing = |request| Drain::new(request).within(framed(frame));
+    let limit = too_long(&framing(notes.clone()).run(&*source).await.refused());
     assert!(limit.limit < frame, "{limit:?}");
 
     // The row's pushed values take its note's bytes and eight more, the key's and the note's
@@ -283,8 +274,7 @@ async fn a_row_as_large_as_a_row_may_be_goes_and_a_larger_one_is_refused() {
     database
         .execute(&format!("UPDATE notes SET note = repeat('x', {most})"))
         .await;
-    let (sink, feed) = framed(frame);
-    let batches = drained(&*source, notes.clone(), sink, feed).await.batches();
+    let batches = batches(&framing(notes.clone()).run(&*source).await);
     let [batch] = &batches[..] else {
         panic!("one batch, not {}", batches.len());
     };
@@ -301,8 +291,7 @@ async fn a_row_as_large_as_a_row_may_be_goes_and_a_larger_one_is_refused() {
             most + 1
         ))
         .await;
-    let (sink, feed) = framed(frame);
-    let past = too_long(&drained(&*source, notes.clone(), sink, feed).await.refused());
+    let past = too_long(&framing(notes).run(&*source).await.refused());
     assert_eq!((past.limit, past.actual), (limit.limit, limit.limit + 1));
 }
 
@@ -324,9 +313,8 @@ async fn excluded_columns_are_not_read() {
     )
     .await;
     let source = connected(&database, json!({})).await;
-    let error = read(&*source, whole(&*source, "public", "dated").await)
-        .await
-        .refused();
+    let dated = whole(&*source, "public", "dated").await;
+    let error = Drain::new(dated.clone()).run(&*source).await.refused();
     named_once(&error, "public", "dated");
     assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
     assert_eq!(error.code(), Some(VALUE_UNREPRESENTABLE), "{error}");
@@ -335,29 +323,14 @@ async fn excluded_columns_are_not_read() {
         assert!(message.contains(part), "{part} in {message}");
     }
 
-    let excluding = |columns: &[&str]| {
-        let (sink, feed) = partition_channel(NonZeroUsize::new(16).unwrap());
-        (
-            sink.excluding(Exclusion::new(columns.iter().copied())),
-            feed,
-        )
-    };
-    let (sink, feed) = excluding(&["d"]);
-    let batches = drained(
-        &*source,
-        whole(&*source, "public", "dated").await,
-        sink,
-        feed,
-    )
-    .await
-    .batches();
-    assert_eq!(names(&batches[0]), ["k", "note"]);
-    assert_eq!(integers(&batches, "k"), [Some(7), Some(8)]);
+    let excluded = dated.excluding(Exclusion::new(["d"]));
+    let read_out = batches(&Drain::new(excluded).run(&*source).await);
+    assert_eq!(names(&read_out[0]), ["k", "note"]);
+    assert_eq!(integers(&read_out, "k"), [Some(7), Some(8)]);
 
-    let (sink, feed) = excluding(&["said"]);
-    let batches = drained(&*source, whole(&*source, "public", "log").await, sink, feed)
-        .await
-        .batches();
+    let log = whole(&*source, "public", "log").await;
+    let excluded = log.excluding(Exclusion::new(["said"]));
+    let batches = batches(&Drain::new(excluded).run(&*source).await);
     let rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
     assert_eq!(rows, 3);
     assert!(batches.iter().all(|batch| batch.num_columns() == 0));
@@ -380,9 +353,8 @@ async fn an_empty_table_of_a_quoted_name_reads_no_batch() {
     )
     .await;
     let source = connected(&database, json!({})).await;
-    let batches = read(&*source, whole(&*source, "a.b", "Quoted \"Name\"").await)
-        .await
-        .batches();
+    let request = whole(&*source, "a.b", "Quoted \"Name\"").await;
+    let batches = batches(&Drain::new(request).run(&*source).await);
     assert!(batches.is_empty(), "{batches:?}");
 }
 
@@ -402,13 +374,11 @@ async fn a_table_is_read_without_the_tables_that_inherit_from_it() {
     )
     .await;
     let source = connected(&database, json!({})).await;
-    let parent = read(&*source, whole(&*source, "public", "parent").await)
-        .await
-        .batches();
+    let parent = whole(&*source, "public", "parent").await;
+    let parent = batches(&Drain::new(parent).run(&*source).await);
     assert_eq!(integers(&parent, "i"), [Some(1)]);
-    let child = read(&*source, whole(&*source, "public", "child").await)
-        .await
-        .batches();
+    let child = whole(&*source, "public", "child").await;
+    let child = batches(&Drain::new(child).run(&*source).await);
     assert_eq!(integers(&child, "i"), [Some(2), Some(3)]);
 }
 
@@ -437,10 +407,8 @@ async fn a_partitioned_table_a_view_and_a_materialized_view_are_read_whole() {
         ("seen", vec![Some(11)]),
         ("kept", vec![Some(1), Some(11)]),
     ] {
-        let batches = read(&*source, whole(&*source, "public", name).await)
-            .await
-            .batches();
-        let mut read = integers(&batches, "i");
+        let request = whole(&*source, "public", name).await;
+        let mut read = integers(&batches(&Drain::new(request).run(&*source).await), "i");
         read.sort_unstable();
         assert_eq!(read, values, "{name}");
     }
@@ -462,9 +430,8 @@ async fn a_long_read_is_not_cut_by_the_statement_timeout() {
     )
     .await;
     let source = connected(&database, json!({"timeouts": {"statement": "1s"}})).await;
-    let batches = read(&*source, whole(&*source, "public", "slow").await)
-        .await
-        .batches();
+    let request = whole(&*source, "public", "slow").await;
+    let batches = batches(&Drain::new(request).run(&*source).await);
     assert_eq!(
         integers(&batches, "i"),
         [Some(1), Some(2), Some(3), Some(4)]
@@ -502,8 +469,8 @@ async fn a_read_waiting_on_the_engine_outlasts_the_idle_timeout() {
         source.read(whole(&*source, "public", "kept").await, sink),
         slow
     );
-    let batches = super::Read { ended, events }.batches();
-    assert_eq!(integers(&batches, "i"), [Some(1), Some(2), Some(3)]);
+    ended.expect("a read that waited on the engine");
+    assert_eq!(integers(&pushed(events), "i"), [Some(1), Some(2), Some(3)]);
 }
 
 /// A read runs as long as its rows take, whatever a timeout of a whole transaction a role is
@@ -531,9 +498,8 @@ async fn a_long_read_is_not_cut_by_a_transaction_timeout() {
         ))
         .await;
     let source = connected(&database, json!({})).await;
-    let batches = read(&*source, whole(&*source, "public", "slow").await)
-        .await
-        .batches();
+    let request = whole(&*source, "public", "slow").await;
+    let batches = batches(&Drain::new(request).run(&*source).await);
     assert_eq!(
         integers(&batches, "i"),
         [Some(1), Some(2), Some(3), Some(4)]
@@ -607,9 +573,6 @@ async fn a_stopped_read_ends_cleanly_while_it_waits_for_a_connection_and_while_i
     .expect("the stopped read ends");
     ended.expect("a read stopped while it waits to push ends cleanly");
 
-    let batches = time::timeout(bound, read(&*source, kept.clone()))
-        .await
-        .expect("a read after the stops")
-        .batches();
+    let batches = batches(&Drain::new(kept).with_timeout(bound).run(&*source).await);
     assert_eq!(integers(&batches, "i").len(), 10);
 }

@@ -211,10 +211,13 @@ would pass Postgres's 63 bytes is written as `_nurt_fit_` and a hash of the whol
 
 A stream's table is named as the engine names it, after the stream, and the destination's
 identifiers take any character. A stream of a namespace, as each of the Postgres source's is,
-lands in a table named by its namespace, a dot and its name, as one identifier: the stream
-`sales.orders` lands as `"sales.orders"` in the configured schema, which a query quotes, as
-`SELECT * FROM loads."sales.orders"`. Unquoted, `sales.orders` names the table `orders` of a
-schema `sales`, as the source's own table is named where both are in one database.
+lands in a table named by its namespace and its name joined by `__`: the stream `sales.orders`
+lands as `sales__orders` in the configured schema, queried unquoted, as
+`SELECT * FROM loads.sales__orders`. A `__` within the namespace or the name is written `_x5f_`,
+and a stream of no namespace keeps its name as it is. Postgres's 63 bytes hold the namespace and
+the name together, and a longer name is cut to them. Of two streams that ask for one name, as
+`sales.orders` and a stream of no namespace named `sales__orders` do, or whose names are cut
+alike, the later takes a hash.
 
 ### The catalog
 
@@ -222,7 +225,7 @@ schema `sales`, as the source's own table is named where both are in one databas
 |---|---|
 | `_nurt_epochs` | Each pipeline's fence row: its epoch, and the receipt of the commit that landed last |
 | `_nurt_state` | Each pipeline's committed state: its cursors, schemas and names |
-| `_nurt_tables` | The tables each pipeline writes, by the path of its stream |
+| `_nurt_tables` | The tables each pipeline writes, by the path of its stream, its namespace among it: `["orders"]` for a stream of none, `{"namespace":"sales","segments":["orders"]}` for `sales.orders` |
 | `_nurt_owners` | The pipeline that created each table, the only one that writes it |
 | `_nurt_generations` | A replaced table's generation still being filled |
 | `_nurt_segments` | What each session staged, by segment, until a commit publishes or a newer session discards it |
@@ -396,7 +399,7 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
   a merge replaces, a change stream deletes or a history closes; the children a nested merge
   replaces; and the rows emptying a replaced table deletes.
   Deleting a million rows of about 100 bytes logged about 62 MB more and took 0.2 to 0.3 s more
-  on Postgres 18 ([the engine's ADR 0028](https://github.com/nurt-sh/nurt/blob/0545ad142c58b5cc7dc1a37961e824f9d0284ac8/docs/adr/0028-portable-sqlgen.md)). A key the destination added instead would cost
+  on Postgres 18 ([the engine's ADR 0028](https://github.com/nurt-sh/nurt/blob/646d751d20540140b6e3c90752f3e46d1d0bab1c/docs/adr/0028-portable-sqlgen.md)). A key the destination added instead would cost
   every load at every `wal_level`.
 - **A table without its identity is given it at the next open.** A table of the destination's
   with the default identity and no primary key has none until a session of its pipeline opens.
@@ -531,8 +534,9 @@ a table's columns ([limits](#limits)).
 
 An error's kind tells the engine what to do, and its code tells an operator what happened. Where
 the operator can mend it, its hint says how, apart from its message: the `GRANT` a role lacks,
-which names the schema or the table as SQL does and leaves the role for the operator to name, as
-it ends `TO the role`; the statement that gives a table its identity; the setting that accepts
+which names the schema or the table as SQL does and leaves the role, a part of the credentials,
+for the operator to name, as it ends `TO <role>`, the SDK's placeholder; the statement that gives
+a table its identity; the setting that accepts
 what was refused. The engine's report and the command line carry the hint as the destination's
 own words. Postgres's own message is kept only where its class names schema objects and
 conditions; any other is described by its `SQLSTATE` and the name of its condition, since

@@ -296,10 +296,7 @@ fn a_bound_its_type_refuses_leaves_a_table_unsplit() {
         (ConnectorErrorKind::Auth, Some("permission_denied")),
         (ConnectorErrorKind::Internal, None),
     ] {
-        let mut failure = ConnectorError::new(kind, "a failure");
-        if let Some(code) = code {
-            failure = failure.with_code(code);
-        }
+        let failure = ConnectorError::new(kind, "a failure").with_code(code);
         let failed = ranked(Err(failure)).unwrap_err();
         assert_eq!((failed.kind(), failed.code()), (kind, code));
     }

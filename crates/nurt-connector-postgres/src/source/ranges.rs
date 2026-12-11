@@ -16,7 +16,8 @@ pub(crate) mod tests;
 use std::collections::BTreeMap;
 
 use nurt_connector::{
-    ConnectorError, ContextExt as _, Partition, PartitionId, Result, StreamState, in_quotes,
+    ConnectorError, ContextExt as _, Partition, PartitionId, Result, StreamState, Unsigned as _,
+    in_quotes,
 };
 use tokio_postgres::Transaction;
 
@@ -40,7 +41,7 @@ const MAX_RANGES: usize = 32;
 /// How many ranges a split reads a table of `size` bytes in: one a [`RANGE_BYTES`], at least one
 /// and at most [`MAX_RANGES`].
 fn count(size: u64) -> usize {
-    let ranges = usize::try_from(size.div_ceil(RANGE_BYTES)).unwrap_or(usize::MAX);
+    let ranges: usize = size.div_ceil(RANGE_BYTES).saturating_into();
     ranges.clamp(1, MAX_RANGES)
 }
 
@@ -69,7 +70,7 @@ fn weighed(histograms: &[Histogram], ranks: &[i64]) -> Vec<(String, u128)> {
     let mut ranked: BTreeMap<i64, (String, u128)> = BTreeMap::new();
     let mut ranks = ranks.iter();
     for histogram in histograms {
-        let buckets = u64::try_from(histogram.bounds.len().saturating_sub(1)).unwrap_or(u64::MAX);
+        let buckets: u64 = histogram.bounds.len().saturating_sub(1).saturating_into();
         let weight = (u128::from(histogram.bytes) << SCALE)
             .checked_div(u128::from(buckets))
             .unwrap_or_default();
@@ -95,7 +96,7 @@ fn points(bounds: &[(String, u128)], ranges: usize) -> Vec<String> {
     let Some((first, _)) = bounds.split_first() else {
         return Vec::new();
     };
-    let shares = u128::try_from(ranges).unwrap_or(u128::MAX);
+    let shares: u128 = ranges.saturating_into();
     let whole = bounds
         .iter()
         .fold(0, |whole: u128, (_, weight)| whole.saturating_add(*weight));

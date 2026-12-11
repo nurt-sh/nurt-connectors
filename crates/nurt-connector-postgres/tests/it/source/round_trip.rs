@@ -462,7 +462,7 @@ async fn differing(
         text(case.column, case.form)
     );
     let landed = format!(
-        "SELECT t.k, {} FROM {LANDED}.\"shop.every\" t",
+        "SELECT t.k, {} FROM {LANDED}.shop__every t",
         text(case.column, Form::Output)
     );
     let mut differing = [Vec::new(), Vec::new()];

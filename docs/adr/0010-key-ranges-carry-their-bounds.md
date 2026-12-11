@@ -113,12 +113,14 @@ ordering keeps `whole`.
 - A retype that keeps the order, as `integer` to `bigint` or `varchar(10)` to `varchar(20)`, is
   refused too: it changes the tag. Reset the stream after it, so a new full read plans the table
   from empty state.
-- An id holds 256 bytes. A range's kind, its tag and its three `:` take 20, so each bound takes at
-  most 118 bytes escaped, and any two make an id. A cursor's id of a 63-byte name, all escaped,
-  takes `cursor:`, the tag, a `:` and 189 bytes, 213 in all. An id past 256 bytes, as of a name a
-  server built with a longer `NAMEDATALEN` allows, is refused as the source connects, as the SDK
-  refuses a partition no id takes, `Config` coded `partition_id_invalid`, naming the table and
-  the column, the id's refusal its cause.
+- An id holds 256 bytes, the SDK's `limits::MAX_PARTITION_ID_BYTES`. A range's kind, its tag and
+  its three `:` take 20, so each bound takes at most 118 bytes escaped, and any two make an id. A
+  cursor's id of a 63-byte name, all escaped, takes `cursor:`, the tag, a `:` and 189 bytes, 213
+  in all. An id past 256 bytes, as of a name a server built with a longer `NAMEDATALEN` allows, is
+  refused as the source connects, as the SDK refuses a partition no id takes, `Config` coded
+  `partition_id_invalid`, naming the table and the column, the id's refusal its cause and, in
+  process, the SDK's limit its limit: over the wire, whose protocol names no limit of a
+  partition id's bytes, the refusal comes without one.
 
 Within one connected source, `holds` refuses a column whose type or collation changed as
 `stream_changed`, under each read's lock, as `check` does, the collation compared by the same

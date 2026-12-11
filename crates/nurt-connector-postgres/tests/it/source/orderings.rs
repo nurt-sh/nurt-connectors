@@ -8,14 +8,14 @@
 use std::collections::BTreeMap;
 
 use connectors_testkit::Postgres;
-use nurt_connector::arrow_array::RecordBatch;
+use nurt_connector::testing::{Drain, Drained};
 use nurt_connector::{
-    ConnectorError, ConnectorErrorKind, Cursor, Partition, PartitionId, PartitionState, Push,
-    ReadRequest, Source, SourceEvent, StreamState,
+    ConnectorError, ConnectorErrorKind, Cursor, Partition, PartitionId, PartitionState,
+    ReadRequest, Source, StreamState,
 };
 use serde_json::{Value, json};
 
-use super::{Read, connected, given, named_once, numbers, range, read, stream};
+use super::{arrow_and_checkpoints, connected, given, named_once, numbers, range, stream};
 
 /// The ids a plan of `public`.`name` from `state` names, or its refusal.
 async fn plan(
@@ -75,37 +75,22 @@ fn carried(id: &str, position: Option<&Value>) -> StreamState {
     }
 }
 
-/// The `n` of the rows `read` pushed, its checkpoints left out.
-fn pushed(read: &Read) -> Vec<i64> {
-    let batches: Vec<RecordBatch> = read
-        .events
-        .iter()
-        .filter_map(|event| match event {
-            SourceEvent::Push(Push::Arrow(batch)) => Some(batch.clone()),
-            _ => None,
-        })
-        .collect();
-    numbers(&batches)
-}
-
-/// The rows `request` reads, by `source`, which reads them all.
+/// The rows `request` reads, by `source`, which reads them all, in Arrow batches and checkpoints
+/// alone.
 async fn rows(source: &dyn Source, request: ReadRequest) -> Vec<i64> {
-    let read = read(source, request).await;
-    if let Err(error) = &read.ended {
-        panic!("the read failed: {error}");
-    }
-    pushed(&read)
+    let read = Drain::new(request).run(source).await;
+    arrow_and_checkpoints(&read);
+    numbers(read.emitted::<Value>(1).batches())
 }
 
 /// The refusal of `request`, read by `source` after `what` changed, before any push; where the
 /// read reads instead, the test fails naming the rows it read, which the refusal holds off.
 async fn refused(source: &dyn Source, request: ReadRequest, what: &str) -> ConnectorError {
-    let read = read(source, request).await;
-    assert!(
-        read.ended.is_err(),
-        "{what}, a read resumed and read {:?}",
-        pushed(&read)
-    );
+    let read: Drained = Drain::new(request).run(source).await;
+    if read.ended.is_ok() {
+        let read_out = numbers(read.emitted::<Value>(1).batches());
+        panic!("{what}, a read resumed and read {read_out:?}");
+    }
     read.refused()
 }
 

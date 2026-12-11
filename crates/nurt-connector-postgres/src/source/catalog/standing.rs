@@ -220,14 +220,14 @@ fn refused(table: &Table, left_out: &LeftOut) -> ConnectorError {
         LeftOut::Schema => catalog::denied(
             format!("the role may no longer use the schema of {named}"),
             &format!(
-                "GRANT USAGE ON SCHEMA {} TO the role",
+                "GRANT USAGE ON SCHEMA {} TO <role>",
                 connect::quoted(&table.schema)
             ),
         ),
         LeftOut::Select => catalog::denied(
             format!("the role may no longer select from {named}"),
             &format!(
-                "GRANT SELECT ON TABLE {} TO the role",
+                "GRANT SELECT ON TABLE {} TO <role>",
                 catalog::in_sql(&table.schema, &table.name)
             ),
         ),

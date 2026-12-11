@@ -363,7 +363,7 @@ async fn schemas_limit_discovery_and_a_missing_schema_is_refused() {
     );
     assert_eq!(
         denied.hint(),
-        Some("GRANT USAGE ON SCHEMA \"closed\" TO the role")
+        Some("GRANT USAGE ON SCHEMA \"closed\" TO <role>")
     );
 }
 
@@ -428,7 +428,8 @@ async fn names_are_found_exactly() {
 
 /// A name a stream cannot take, as one holding a character that reorders text, refuses
 /// discovery as the SDK refuses one, `stream_name_invalid`: naming the table as the SDK quotes a
-/// name, which escapes the character, the name's refusal its cause, and how to mend it its hint.
+/// name, which escapes the character, and saying why, the name's refusal its cause, and how to
+/// mend it its hint.
 #[tokio::test]
 async fn a_name_no_stream_can_take_is_refused() {
     let Some((_, database)) = database().await else {
@@ -445,7 +446,10 @@ async fn a_name_no_stream_can_take_is_refused() {
     );
     assert_eq!(
         error.to_string(),
-        r#"table "public"."left\u{202e}right": no stream takes its name"#
+        concat!(
+            r#"table "public"."left\u{202e}right": no stream takes its name: "#,
+            r#"stream name contains "\u{202e}", which is not allowed"#,
+        )
     );
     assert_eq!(
         error.hint(),

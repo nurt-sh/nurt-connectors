@@ -4,7 +4,7 @@
 
 use connectors_testkit::certify::ReadingProbe;
 use connectors_testkit::{Database, Postgres};
-use nurt_connector::testing::{Outcome, Report, certify_destination, certify_source};
+use nurt_connector::testing::{Inapplicable, Outcome, Report, certify_destination, certify_source};
 use nurt_connector::{
     BoxFuture, ConnectContext, ConnectorError, Result, StreamName, StreamState, TableRef,
     source_factory,
@@ -59,14 +59,9 @@ async fn the_destination_is_certified_in_process() {
     for _ in 0..2 {
         let report = certify_destination::<PostgresDestination>(config(&database), &probe).await;
         report.assert_passed();
-        let not_passed: Vec<_> = report
-            .results
-            .iter()
-            .filter(|result| !matches!(result.outcome, Outcome::Passed))
-            .map(|result| result.clause.id)
-            .collect();
+        let not_passed = report.ids(|outcome| *outcome != Outcome::Passed);
         assert_eq!(not_passed, [] as [&str; 0], "{report}");
-        assert_eq!(report.note("D-TABLES"), None, "{report}");
+        assert_eq!(report.noted(), [] as [&str; 0], "{report}");
     }
 }
 
@@ -76,19 +71,22 @@ async fn the_destination_is_certified_in_process() {
 /// `orders`, keyed; and `ticks`, keyless and read by its cursor column, `at`, four rows holding
 /// each value.
 ///
-/// A plan splits a table by its size, as `pg_table_size` counts it, a range for each 32 MiB of it,
-/// and certification holds 64 MiB of all of a clause's reads together: `S-RESUME` reads each
-/// partition whole and again from five of its checkpoints, about 3.4 times its bytes, so a table
-/// of more than 32 MiB of rows leaves it not observed. `events` is split by sparse pages, as bloat
-/// splits a table, rather than by bytes of rows: filled to a tenth of each page, two of its wide
-/// rows a page, its 10,000 rows take about 40 MB of pages, and a read of them under 4 MB. Each row
-/// stays inline and uncompressed, as it is under the 2 KB or so past which Postgres compresses a
-/// row's values or moves them out of line.
+/// A plan splits a table by its size, as `pg_table_size` counts it, a range for each 32 MiB of it.
+/// `events` holds 85,000 rows of an 8-byte key and 352 bytes of text, about 20 rows a page: about
+/// 33 MiB of pages, which a plan reads in two ranges of about 14.7 MiB of rows each, and about
+/// 31 MB, 29.7 MiB, of text rendered. Each row stays inline and uncompressed, as it is under the 2 KB or so
+/// past which Postgres compresses a row's values or moves them out of line.
+///
+/// In process each source clause holds the SDK's default 64 MiB at once: `S-RESUME` two ranges,
+/// and `S-PARTITION` the stream's text. Over the wire `K-SOURCE` loads the whole source, 97,020
+/// rows, twice and renders both loads, about 63 MB, 60.4 MiB, of text, within a few percent of
+/// what the default allows, 100,000 rows and 64 MiB: the wire's targets let each clause hold
+/// twice it.
 const TABLES: &str = "\
     CREATE TABLE accounts (id bigint PRIMARY KEY, name text NOT NULL); \
     INSERT INTO accounts SELECT i, md5(i::text) FROM generate_series(1, 4000) AS i; \
-    CREATE TABLE events (id bigint PRIMARY KEY, body text NOT NULL) WITH (fillfactor = 10); \
-    INSERT INTO events SELECT i, repeat(md5(i::text), 11) FROM generate_series(1, 10000) AS i; \
+    CREATE TABLE events (id bigint PRIMARY KEY, body text NOT NULL); \
+    INSERT INTO events SELECT i, repeat(md5(i::text), 11) FROM generate_series(1, 85000) AS i; \
     CREATE TABLE notes (said text NOT NULL); \
     INSERT INTO notes SELECT 'note ' || i FROM generate_series(1, 20) AS i; \
     CREATE TABLE orders (id integer PRIMARY KEY, account bigint NOT NULL, \
@@ -151,32 +149,28 @@ async fn assert_split(database: &Database, config: Value) {
     );
 }
 
-/// The ids of the clauses of `report` that passed, in order.
-fn passed_ids(report: &Report) -> Vec<&'static str> {
-    report
-        .results
-        .iter()
-        .filter(|result| result.outcome == Outcome::Passed)
-        .map(|result| result.clause.id)
-        .collect()
-}
-
 /// Asserts that the clauses of `report` with the ids of `inapplicable` do not apply, each for the
 /// reason beside it.
-pub(super) fn assert_inapplicable(report: &Report, inapplicable: &[(&str, &str)]) {
+pub(super) fn assert_inapplicable(report: &Report, inapplicable: &[(&str, Inapplicable)]) {
     for (clause, reason) in inapplicable {
-        let outcome = report.outcome(clause);
-        let stated = matches!(outcome, Some(Outcome::Inapplicable(why)) if why.as_str() == *reason);
-        assert!(stated, "{clause} does not apply, as {reason}: {report}");
+        let stated = Outcome::Inapplicable(reason.clone());
+        assert_eq!(report.outcome(clause), Some(&stated), "{clause}: {report}");
     }
 }
 
 /// Why `S-BARRIER` and `S-ACK` do not apply to the source: each stream checkpoints where its read
 /// chooses, and the source keeps no position outside the engine.
-pub(super) const SOURCE_INAPPLICABLE: [(&str, &str); 2] = [
-    ("S-BARRIER", "no stream checkpoints on demand"),
-    ("S-ACK", "the source does not tell where it stands"),
+pub(super) const SOURCE_INAPPLICABLE: [(&str, Inapplicable); 2] = [
+    ("S-BARRIER", Inapplicable::NoStreamOnDemand),
+    ("S-ACK", Inapplicable::NoAcknowledgedPositions),
 ];
+
+/// Asserts that `S-STOP` of `report` passed with no following read asked to stop, as no stream
+/// plans a partition that never ends, as its note says.
+pub(super) fn assert_unfollowed(report: &Report) {
+    let note = report.note("S-STOP").expect("S-STOP is noted");
+    assert!(note.starts_with("unfollowed: "), "{report}");
+}
 
 #[tokio::test]
 async fn the_source_is_certified_in_process() {
@@ -188,7 +182,7 @@ async fn the_source_is_certified_in_process() {
     assert_split(&database, config.clone()).await;
     let report = certify_source::<PostgresSource>(config).await;
     report.assert_passed();
-    let passed = passed_ids(&report);
+    let passed = report.ids(|outcome| *outcome == Outcome::Passed);
     let read = [
         "S-CHECK",
         "S-DISCOVER",
@@ -199,4 +193,6 @@ async fn the_source_is_certified_in_process() {
     ];
     assert_eq!(passed, read, "{report}");
     assert_inapplicable(&report, &SOURCE_INAPPLICABLE);
+    assert_eq!(report.noted(), ["S-STOP"], "{report}");
+    assert_unfollowed(&report);
 }

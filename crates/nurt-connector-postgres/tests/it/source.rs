@@ -15,20 +15,20 @@ mod refused;
 mod round_trip;
 
 use std::fmt::Write as _;
-use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use connectors_testkit::{Database, Postgres};
 use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::arrow_array::cast::AsArray as _;
 use nurt_connector::arrow_array::types::Int64Type;
+use nurt_connector::testing::{Drained, Emitted, PartitionEnd};
 use nurt_connector::{
     Catalog, Checkpointing, ColumnPath, ConnectContext, ConnectorError, ConnectorErrorKind,
-    DecimalType, Field, LogicalType, Partition, PartitionFeed, PartitionId, PartitionSink, Push,
-    ReadMode, ReadRequest, Source, SourceEvent, StreamName, StreamState, TableSchema, TimeUnit,
-    partition_channel, source_factory,
+    DecimalType, Field, LogicalType, Partition, PartitionId, Push, ReadMode, ReadRequest, Source,
+    SourceEvent, StreamName, StreamState, TableSchema, TimeUnit, source_factory,
 };
 use nurt_connector_postgres::PostgresSource;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time;
 
@@ -117,54 +117,65 @@ async fn whole(source: &dyn Source, schema: &str, name: &str) -> ReadRequest {
     )
 }
 
-/// What a read came to, and each event it sent, in order.
-struct Read {
-    ended: Result<(), ConnectorError>,
-    events: Vec<SourceEvent>,
+/// Where a read of a table by its key checkpoints: past the texts of the key of a batch's last
+/// row, in the key's order.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct PastKey {
+    key: Vec<String>,
 }
 
-impl Read {
-    /// The batches the read pushed, which ended well, and sent nothing else.
-    fn batches(self) -> Vec<RecordBatch> {
-        if let Err(error) = self.ended {
-            panic!("the read failed: {error}");
-        }
-        self.events
-            .into_iter()
-            .map(|event| match event {
-                SourceEvent::Push(Push::Arrow(batch)) => batch,
-                other => panic!("a read sends batches alone: {other:?}"),
-            })
-            .collect()
-    }
-
-    /// The error the read failed with, having sent nothing.
-    fn refused(self) -> ConnectorError {
-        assert!(
-            self.events.is_empty(),
-            "sent before refused: {:?}",
-            self.events
-        );
-        self.ended.expect_err("the read is refused")
-    }
+/// Asserts that `drained`, a read of the source's, sent Arrow batches and checkpoints alone, as
+/// every read of a queried table does: no JSON or change push, no signal to plan again and no
+/// lag, which `Drained::emitted` passes over or counts as batches.
+#[track_caller]
+fn arrow_and_checkpoints(drained: &Drained) {
+    let other = drained.events.iter().find(|event| {
+        !matches!(
+            event,
+            SourceEvent::Push(Push::Arrow(_)) | SourceEvent::Checkpoint { .. }
+        )
+    });
+    assert!(
+        other.is_none(),
+        "a read sends Arrow batches and checkpoints alone, not {other:?}"
+    );
 }
 
-/// What `request`, read by `source` into `sink`, came to and sent to `feed`, its channel's end.
-async fn drained(
-    source: &dyn Source,
-    request: ReadRequest,
-    sink: PartitionSink,
-    mut feed: PartitionFeed,
-) -> Read {
-    let events = async move {
-        let mut events = Vec::new();
-        while let Some(event) = feed.recv().await {
-            events.push(event);
-        }
-        events
-    };
-    let (ended, events) = tokio::join!(source.read(request, sink), events);
-    Read { ended, events }
+/// What a read of a table by its key emitted, which ended well, each checkpoint past a key: none
+/// after its last batch, so the engine records its partition done; Arrow batches and checkpoints
+/// alone.
+#[track_caller]
+fn keyed(drained: &Drained) -> Emitted<PastKey> {
+    arrow_and_checkpoints(drained);
+    let emitted = drained.emitted(1);
+    assert_ne!(
+        emitted.end(),
+        PartitionEnd::AtCheckpoint,
+        "a checkpoint after the last batch"
+    );
+    emitted
+}
+
+/// The keys of the checkpoints of `emitted`, each after how many of its batches it came.
+fn keys(emitted: &Emitted<PastKey>) -> Vec<(usize, Vec<String>)> {
+    let checkpoints = emitted.checkpoints.iter();
+    checkpoints
+        .map(|checkpoint| (checkpoint.after, checkpoint.cursor.key.clone()))
+        .collect()
+}
+
+/// The batches a read pushed, which ended well, in order, and sent no checkpoint: a read of a
+/// table with no key, or of one batch or none; Arrow batches alone.
+#[track_caller]
+fn batches(drained: &Drained) -> Vec<RecordBatch> {
+    arrow_and_checkpoints(drained);
+    let emitted = drained.emitted::<Value>(1);
+    let checkpoints = &emitted.checkpoints;
+    assert!(
+        checkpoints.is_empty(),
+        "a read sends batches alone: {checkpoints:?}"
+    );
+    emitted.batches().cloned().collect()
 }
 
 /// Waits until a session of `database` waits for a lock another holds, as a read does for a lock
@@ -185,7 +196,7 @@ async fn waiting_for_a_lock(database: &Database) {
 }
 
 /// Asserts that `error` names the table `schema`.`name` once, quoted as the SDK quotes a name: a
-/// `GRANT` its hint gives names it as SQL does, and leaves the role for the user to name.
+/// `GRANT` its hint gives names it as SQL does, and leaves the role a placeholder, `<role>`.
 fn named_once(error: &ConnectorError, schema: &str, name: &str) {
     let message = error.to_string();
     let table = format!("\"{schema}\".\"{name}\"");
@@ -202,58 +213,8 @@ fn names(batch: &RecordBatch) -> Vec<String> {
         .collect()
 }
 
-/// What a read sent, which ended well: its batches, in order, and each checkpoint, after how many
-/// of them it came and the key it names.
-///
-/// No checkpoint follows the last batch.
-struct Sent {
-    batches: Vec<RecordBatch>,
-    checkpoints: Vec<(usize, Vec<String>)>,
-}
-
-impl Sent {
-    fn of(read: Read) -> Self {
-        if let Err(error) = read.ended {
-            panic!("the read failed: {error}");
-        }
-        let mut batches = Vec::new();
-        let mut checkpoints = Vec::new();
-        for event in read.events {
-            match event {
-                SourceEvent::Push(Push::Arrow(batch)) => batches.push(batch),
-                SourceEvent::Checkpoint { cursor, .. } => {
-                    let position: Value = cursor.decode(1).expect("a position");
-                    let key = position["key"]
-                        .as_array()
-                        .unwrap_or_else(|| panic!("a checkpoint past a key: {position}"))
-                        .iter()
-                        .map(|text| text.as_str().expect("a key's text").to_owned())
-                        .collect();
-                    checkpoints.push((batches.len(), key));
-                }
-                other => panic!("a read sends batches and checkpoints alone: {other:?}"),
-            }
-        }
-        if let Some((after, key)) = checkpoints.last() {
-            assert!(
-                *after < batches.len(),
-                "a checkpoint at {key:?} after the last batch"
-            );
-        }
-        Self {
-            batches,
-            checkpoints,
-        }
-    }
-
-    /// The `bigint` column `n` of the rows sent, in order.
-    fn numbers(&self) -> Vec<i64> {
-        numbers(&self.batches)
-    }
-}
-
 /// The `bigint` column `n` of `batches`, in order.
-fn numbers(batches: &[RecordBatch]) -> Vec<i64> {
+fn numbers<'a>(batches: impl IntoIterator<Item = &'a RecordBatch>) -> Vec<i64> {
     let mut numbers = Vec::new();
     for batch in batches {
         let column = batch
@@ -283,12 +244,6 @@ fn range(low: Option<&str>, high: Option<&str>) -> String {
         }
     }
     id
-}
-
-/// What `request`, read by `source` within the engine's own limits, came to and sent.
-async fn read(source: &dyn Source, request: ReadRequest) -> Read {
-    let (sink, feed) = partition_channel(NonZeroUsize::new(16).expect("sixteen is not zero"));
-    drained(source, request, sink, feed).await
 }
 
 async fn connect(config: Value) -> Result<Box<dyn Source>, ConnectorError> {
@@ -652,14 +607,14 @@ fn denied(grantee: &Database) -> Vec<Unreadable> {
             "lost",
             format!("REVOKE SELECT ON lost FROM \"{role}\""),
             "may no longer select from \"public\".\"lost\"",
-            "GRANT SELECT ON TABLE \"public\".\"lost\" TO the role",
+            "GRANT SELECT ON TABLE \"public\".\"lost\" TO <role>",
         ),
         denied(
             "sales",
             "orders",
             format!("REVOKE USAGE ON SCHEMA sales FROM \"{role}\""),
             "may no longer use the schema of \"sales\".\"orders\"",
-            "GRANT USAGE ON SCHEMA \"sales\" TO the role",
+            "GRANT USAGE ON SCHEMA \"sales\" TO <role>",
         ),
     ]
 }
@@ -751,7 +706,7 @@ async fn check_fails_where_the_role_lost_select() {
     );
     assert_eq!(
         error.hint(),
-        Some("GRANT SELECT ON TABLE \"public\".\"other\" TO the role")
+        Some("GRANT SELECT ON TABLE \"public\".\"other\" TO <role>")
     );
     database
         .execute(&format!("GRANT SELECT ON other TO \"{role}\""))
@@ -774,7 +729,7 @@ async fn check_fails_where_the_role_lost_select() {
     );
     assert_eq!(
         error.hint(),
-        Some("GRANT USAGE ON SCHEMA \"sales\" TO the role")
+        Some("GRANT USAGE ON SCHEMA \"sales\" TO <role>")
     );
     database
         .execute(&format!("GRANT USAGE ON SCHEMA sales TO \"{role}\""))
@@ -809,7 +764,7 @@ async fn check_fails_where_the_role_lost_select_on_a_view() {
     );
     assert_eq!(
         error.hint(),
-        Some("GRANT SELECT ON TABLE \"public\".\"glance\" TO the role"),
+        Some("GRANT SELECT ON TABLE \"public\".\"glance\" TO <role>"),
         "{error}"
     );
 }

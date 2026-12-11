@@ -9,15 +9,17 @@ use std::path::Path;
 
 use connectors_testkit::{Database, Postgres, certify};
 use nurt_certify::{
-    Outcome, Probe, ReadBackProbe, Report, Target, Unprobed, Verdict, certify_destination,
-    certify_source, read_back,
+    Inapplicable, Outcome, Probe, ReadBackProbe, Report, Target, Unprobed, Verdict,
+    certify_destination, certify_source, read_back,
 };
 use nurt_connector::arrow_array::RecordBatch;
-use nurt_connector::{BoxFuture, Result, TableRef};
+use nurt_connector::testing::HELD_BYTES;
+use nurt_connector::{BoxFuture, Result, Role, TableRef};
 use serde_json::Value;
 
 use super::certify::{
-    SOURCE_INAPPLICABLE, assert_inapplicable, drop_column, source_config, source_database,
+    SOURCE_INAPPLICABLE, assert_inapplicable, assert_unfollowed, drop_column, source_config,
+    source_database,
 };
 use super::config;
 
@@ -69,44 +71,52 @@ async fn dropping<'a>(target: &'a Target, config: &Value, database: &Database) -
 
 /// What a certification of the destination finds does not apply to it, each clause with why: the
 /// binary serves the source too, and a destination grants credit, and spends none.
-const DESTINATION_INAPPLICABLE: [(&str, &str); 2] = [
-    ("P-ROLE", "the connector serves the source role too"),
-    ("P-CREDIT", "a destination grants credit, and spends none"),
+const DESTINATION_INAPPLICABLE: [(&str, Inapplicable); 2] = [
+    ("P-ROLE", Inapplicable::AlsoServes(Role::Source)),
+    ("P-CREDIT", Inapplicable::GrantsCredit),
 ];
 
 /// What a certification of the source finds does not apply to it, each clause with why, in the
 /// report's order: the binary serves the destination too, and what the source clauses find in
 /// process.
-fn source_inapplicable() -> Vec<(&'static str, &'static str)> {
-    let mut inapplicable = vec![("P-ROLE", "the connector serves the destination role too")];
+fn source_inapplicable() -> Vec<(&'static str, Inapplicable)> {
+    let mut inapplicable = vec![("P-ROLE", Inapplicable::AlsoServes(Role::Destination))];
     inapplicable.extend(SOURCE_INAPPLICABLE);
     inapplicable
 }
 
 /// Asserts that every clause of `report` that applies passed, that those of `inapplicable`, and
-/// they alone, do not apply, each for the reason beside it, and that only `kill`, the role's kill
-/// clause, is noted, as passed on loads that were `ended`: `killed` or `cut`.
-fn assert_certified(report: &Report, inapplicable: &[(&str, &str)], kill: &str, ended: &str) {
+/// they alone, do not apply, each for the reason beside it, and that those of `noted`, and they
+/// alone, are noted: the role's kill clause, `kill`, among them, as passed on loads that were
+/// `ended`, `killed` or `cut`.
+fn assert_certified(
+    report: &Report,
+    inapplicable: &[(&str, Inapplicable)],
+    noted: &[&str],
+    kill: &str,
+    ended: &str,
+) {
     report.assert_passed();
-    let not_passed: Vec<_> = report
-        .results
-        .iter()
-        .filter(|result| result.outcome != Outcome::Passed)
-        .map(|result| result.clause.id)
-        .collect();
+    let not_passed = report.ids(|outcome| *outcome != Outcome::Passed);
     let expected: Vec<&str> = inapplicable.iter().map(|(clause, _)| *clause).collect();
     assert_eq!(not_passed, expected, "{report}");
     assert_inapplicable(report, inapplicable);
-    let noted: Vec<_> = report
-        .results
-        .iter()
-        .filter(|result| result.note.is_some())
-        .map(|result| result.clause.id)
-        .collect();
-    assert_eq!(noted, [kill], "{report}");
+    assert_eq!(report.noted(), noted, "{report}");
     let note = report.note(kill).expect("the kill clause is noted");
     assert!(note.starts_with(&format!("{ended}: ")), "{report}");
 }
+
+/// What each source clause holds at once over the wire: twice the SDK's default, as `K-SOURCE`
+/// loads the whole source twice and renders both loads, within a few percent of what the default
+/// allows, as the tables the source is certified on say.
+const CLAUSE_MEMORY: usize = 2 * HELD_BYTES;
+
+/// What a certification of the destination notes: its kill clause alone.
+const DESTINATION_NOTED: [&str; 1] = ["K-DESTINATION"];
+
+/// What a certification of the source notes: `S-STOP`, which passes with no read followed, as
+/// no stream plans an unbounded partition, and its kill clause.
+const SOURCE_NOTED: [&str; 2] = ["S-STOP", "K-SOURCE"];
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_destination_is_certified_spawned() {
@@ -126,6 +136,7 @@ async fn the_destination_is_certified_spawned() {
     assert_certified(
         &report,
         &DESTINATION_INAPPLICABLE,
+        &DESTINATION_NOTED,
         "K-DESTINATION",
         "killed",
     );
@@ -142,7 +153,13 @@ async fn the_destination_is_certified_listening() {
     let probe = dropping(&target, &config, &database).await;
     let report = certify_destination(&target, config, &probe).await;
     // No process is seen to stop: a host cuts the connections of a connector it cannot kill.
-    assert_certified(&report, &DESTINATION_INAPPLICABLE, "K-DESTINATION", "cut");
+    assert_certified(
+        &report,
+        &DESTINATION_INAPPLICABLE,
+        &DESTINATION_NOTED,
+        "K-DESTINATION",
+        "cut",
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -154,10 +171,17 @@ async fn the_source_is_certified_spawned() {
         return;
     }
     let database = source_database(postgres).await;
-    let target = certify::spawned(Path::new(SHIPPED), ID, true);
+    let target = certify::spawned(Path::new(SHIPPED), ID, true).clause_memory(CLAUSE_MEMORY);
     let report = certify_source(&target, source_config(&database)).await;
     // A process of its own for each connection, which each kill ends outright.
-    assert_certified(&report, &source_inapplicable(), "K-SOURCE", "killed");
+    assert_certified(
+        &report,
+        &source_inapplicable(),
+        &SOURCE_NOTED,
+        "K-SOURCE",
+        "killed",
+    );
+    assert_unfollowed(&report);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -167,9 +191,20 @@ async fn the_source_is_certified_listening() {
     };
     let database = source_database(postgres).await;
     let (target, _listening) = certify::listening(Path::new(SHIPPED), ID).await;
-    let report = certify_source(&target, source_config(&database)).await;
+    let report = certify_source(
+        &target.clause_memory(CLAUSE_MEMORY),
+        source_config(&database),
+    )
+    .await;
     // No process is seen to stop: a host cuts the connections of a connector it cannot kill.
-    assert_certified(&report, &source_inapplicable(), "K-SOURCE", "cut");
+    assert_certified(
+        &report,
+        &source_inapplicable(),
+        &SOURCE_NOTED,
+        "K-SOURCE",
+        "cut",
+    );
+    assert_unfollowed(&report);
 }
 
 #[tokio::test(flavor = "multi_thread")]

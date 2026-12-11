@@ -152,13 +152,13 @@ table that inherits from it is a stream of its own.
 
 Each is a stream named by its schema and its name, the schema its namespace, ordered by schema
 and then name as their bytes order them. A pipeline selects it by both, a dot between, as
-`sales.orders`. A destination whose identifiers take any character, as the Postgres destination's
-and the engine's SQLite destination's do, lands it in a table of that name, dot and all, as one
-identifier, as [the destination's guide](destination.md#what-it-keeps-in-the-database) says:
-`"sales.orders"`, which a query quotes. Every stream is read in full, and one whose table
-`tables` gives a cursor column is read incrementally too: a run that asks to read any other stream
-incrementally is refused as it starts, as the engine's `read_mode_unsupported`. A stream can be
-read again from any of its cursors, and checkpoints where its read chooses.
+`sales.orders`. A destination lands it in a table named by its schema and its name joined by
+`__`, as the engine names a stream of a namespace's table, and as [the destination's
+guide](destination.md#what-it-keeps-in-the-database) says: `sales__orders`, which a query names
+unquoted. Every stream is read in full, and one whose table `tables` gives a cursor column is
+read incrementally too: a run that asks to read any other stream incrementally is refused as it
+starts, as the engine's `read_mode_unsupported`. A stream can be read again from any of its
+cursors, and checkpoints where its read chooses.
 
 A column lands nullable unless the catalog says it holds no nulls: one declared `NOT NULL`, or a
 primary key's. A not-null constraint added `NOT VALID`, which Postgres 18 and later allow, leaves
@@ -183,7 +183,8 @@ A discovery is refused as the source connects, as a `Config` error, or an `Auth`
 `permission_denied` for what the role may not do, naming the schema, the table or the column,
 each quoted as the SDK quotes a name, as `"public"."orders"`. Where the user can mend it, its hint
 says how, apart from its message; a `GRANT` the hint gives names the schema or the table as SQL
-does, and leaves the role for the user to name: it ends `TO the role`. Each code but
+does, and leaves the role, a part of the credentials, for the user to name: it ends `TO <role>`,
+the SDK's placeholder. Each code but
 `cursor_unordered` is the SDK's, `nurt_connector`'s, which every connector refuses with alike:
 
 | Code | Where |
@@ -193,8 +194,8 @@ does, and leaves the role for the user to name: it ends `TO the role`. Each code
 | `table_missing` | An entry of `tables` finds no stream: the table does not exist, is no table, view or materialized view of a schema discovery reads, or is one discovery leaves out, and the message says why |
 | `column_missing` | An entry's `cursor` or `as_text` names a column its table does not have |
 | `cursor_unordered` | An entry's `cursor` is of a type Postgres does not order, as `json`, `xml` and `point`, or an array or a composite holding one, are not: one of no default btree ordering, or of one whose operators no statement can name. Or it is of a type the source does not order ([ranges of a key](#ranges-of-a-key)), and the message says why: `jsonb`, which compares its strings by the database's default collation; `citext` of another collation than the default, which that default lower-cases; `money`, whose text follows the server's `lc_monetary`; a collation inside its type, as of a range over `text` or a composite holding a `text`; a type whose own definition orders it, as a composite, an enum, and a range or another type outside `pg_catalog` but `citext`; a type of `pg_catalog`'s internals, as `pg_node_tree`; or a type of `pg_catalog` the source does not know the order of, as a range a later major adds. Its hint: name a column of a type with a default btree ordering, or, of one the source does not order, of another type |
-| `stream_name_invalid` | A table's name, or its schema's, holds a character no stream's name may, one that acts on a terminal, or reorders or hides text, refused as the SDK refuses such a name, `table "public"."orders": no stream takes its name`, the name's refusal its cause; its hint: rename it, or revoke the role's `SELECT` on it |
-| `partition_id_invalid` | An entry's `cursor` whose name, escaped in its partition's id, takes the id past the engine's 256 bytes, which only a name longer than 63 bytes does, on a server built to allow one, refused as the SDK refuses a partition no id takes; its hint: name a cursor column of a shorter name |
+| `stream_name_invalid` | A table's name, or its schema's, holds a character no stream's name may, one that acts on a terminal, or reorders or hides text, refused as the SDK refuses such a name, `table "public"."left\u{202e}right": no stream takes its name: stream name contains "\u{202e}", which is not allowed`, the name's refusal its cause; its hint: rename it, or revoke the role's `SELECT` on it |
+| `partition_id_invalid` | An entry's `cursor` whose name, escaped in its partition's id, takes the id past the SDK's 256 bytes, `limits::MAX_PARTITION_ID_BYTES`, which only a name longer than 63 bytes does, on a server built to allow one, refused as the SDK refuses a partition no id takes, carrying that limit in process; over the wire, whose protocol names no limit of a partition id's bytes, the error comes without it; its hint: name a cursor column of a shorter name |
 | `limit_exceeded` | More tables than a catalog holds, 65,536; its hint: list fewer schemas in `schemas` |
 
 The source runs each view for no row as it discovers, and leaves out a view the server refuses to
@@ -632,10 +633,18 @@ listening over mutual TLS.
 
 The source is certified in process, spawned and listening, the binary it is certified through
 the shipped one. The database it is certified on holds five tables: three with a primary key, the
-largest analysed and filled to a tenth of each page, so that its size, as `pg_table_size` counts
-it, has a plan read it in two ranges of its key or more; one read by its cursor column; and one
-with no key, which no read checkpoints; read in batches of 1,000 rows, so each partition of a
-table read by its key checkpoints before its end.
+largest analysed, 85,000 rows of 352 bytes of text in about 33 MiB of pages, which a plan reads
+in two ranges of its key; one read by its cursor column; and one with no key, which no read
+checkpoints; read in batches of 1,000 rows, so each partition of a table read by its key
+checkpoints before its end.
+
+In process, each source clause holds the engine's default of what the source sends at once,
+64 MiB. Over the wire it holds twice that, `Target::clause_memory` (`nurt certify
+--clause-memory 128`): `K-SOURCE` loads the whole source twice and renders both loads, and the
+default leaves a few percent beside these tables. A table of ranges of more than about half the
+clause memory, a source whose rows render as more than about all of it, or one of more than
+100,000 rows for each 64 MiB of it, the most rows `K-SOURCE` loads, wants more: over the wire,
+twice that.
 
 Every source clause passes but two, which do not apply:
 
@@ -643,6 +652,11 @@ Every source clause passes but two, which do not apply:
   batch of a table read by its key and between values of a cursor column, and answers no barrier.
 - `S-ACK`, as the source does not tell where it stands: it keeps no position of its own outside
   the engine, which reads each partition from the cursor it committed.
+
+`S-STOP` passes noted `unfollowed`: no stream plans a partition that never ends, so the clause
+has no following read to stop as it waits for data, and checks that each read asked to stop ends
+promptly and cleanly. The source's own tests stop a read while it waits for a connection and
+while it reads.
 
 Over the wire, `K-SOURCE` passes, the source killed where it is spawned and its connections cut
 where it listens, at random points of a load, the engine converging on the rows a load never

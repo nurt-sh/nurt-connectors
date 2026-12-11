@@ -314,6 +314,17 @@ impl Landing<'_> {
                     .unwrap_or_else(|error| panic!("the catalog: {}", database.said(&error)));
                 let names: Vec<String> = names.iter().map(|row| row.get(0)).collect();
                 let landed = landed(&names, table);
+                // Postgres finds no relation of the stream's name as it is shown, of any kind.
+                let dotted = format!("{SHOP}.{}", table.name);
+                let found = admin
+                    .query_one(
+                        "SELECT pg_catalog.to_regclass(pg_catalog.quote_ident($1) || '.' || \
+                         pg_catalog.quote_ident($2))::text",
+                        &[schema, &dotted],
+                    )
+                    .await
+                    .unwrap_or_else(|error| panic!("the dotted name: {}", database.said(&error)));
+                assert_eq!(found.get::<_, Option<String>>(0), None, "{schema}.{dotted}");
                 let sql = format!("SELECT {select} FROM \"{schema}\".\"{landed}\"");
                 let rows = admin.query(&sql, &[]).await;
                 let rows = rows.unwrap_or_else(|error| panic!("{sql}: {}", database.said(&error)));
@@ -349,15 +360,22 @@ fn sqlite_column(connection: &rusqlite::Connection, sql: &str) -> Vec<String> {
         .unwrap_or_else(|error| panic!("{sql}: {error}"))
 }
 
-/// The table of `names`, those a destination made, that the stream of `table` landed in: named as
-/// the stream is, its schema, a dot and its name, in one identifier.
+/// The table of `names`, those a destination made, that the stream of `table` landed in: its
+/// namespace, the schema, and its name joined by `__`, never the stream as it is shown, a dot
+/// between them, in one identifier.
 fn landed(names: &[String], table: Table) -> String {
-    let stream = format!("{SHOP}.{}", table.name);
+    let landed = format!("{SHOP}__{}", table.name);
     assert!(
-        names.contains(&stream),
-        "no table of {names:?} is named after the stream {stream}"
+        names.contains(&landed),
+        "no table of {names:?} is named {landed}, after the stream {SHOP}.{}",
+        table.name
     );
-    stream
+    let dotted = format!("{SHOP}.{}", table.name);
+    assert!(
+        !names.contains(&dotted),
+        "a table of {names:?} is named {dotted}"
+    );
+    landed
 }
 
 /// Asserts that `held`, the rows a landing holds, are `expected`, each as many times, naming what

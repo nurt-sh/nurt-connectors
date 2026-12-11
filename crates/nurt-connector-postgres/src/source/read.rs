@@ -26,7 +26,7 @@ use nurt_connector::arrow_array::cast::AsArray as _;
 use nurt_connector::arrow_array::types::Int64Type;
 use nurt_connector::arrow_array::{Array as _, RecordBatch};
 use nurt_connector::{
-    ConnectorError, ContextExt as _, Emitter, LimitExceeded, Limits, Result, in_quotes,
+    ConnectorError, ContextExt as _, Emitter, Limits, Result, Unsigned as _, in_quotes,
 };
 use serde::Serialize;
 use tokio_postgres::types::ToSql;
@@ -378,50 +378,41 @@ impl<'a> Pushing<'a> {
 
     /// Pushes `taken`'s batches, then checkpoints where it says the read stands after them.
     ///
-    /// A value too long for a cursor has its checkpoint passed over, as a key's is, where the
-    /// read goes on, since the checkpoint of a later run stands for the rows before it; at the
-    /// read's end, `last`, which no checkpoint follows, it is refused before the rows go, as
-    /// [`held_to`](Self::held_to) says.
+    /// A value too long for a cursor of whoever takes the read has its checkpoint passed over, as
+    /// a key's is, where the read goes on, since the checkpoint of a later run stands for the rows
+    /// before it. At the read's end, `last`, which no checkpoint follows, it is refused before the
+    /// rows go, as the SDK refuses a cursor too long, `Data` coded `limit_exceeded`, naming the
+    /// table and the column and no value: a read by a cursor column must end at a checkpoint, or
+    /// the engine records its partition done, and no read reads it again.
     async fn pushed(
         &mut self,
         out: &mut Emitter<Position>,
         taken: Taken,
         last: bool,
     ) -> Result<()> {
-        let Taken {
-            pushed,
-            mut reached,
-        } = taken;
-        let limit = out.limits().cursor_bytes;
-        if let Some(position) = &reached {
-            if last {
-                self.held_to(position, limit)?;
-            } else if !fits(position, limit) {
-                reached = None;
-            }
+        let Taken { pushed, reached } = taken;
+        if last && let Some(position) = &reached {
+            let column = self.cursor.as_deref().unwrap_or_default();
+            out.check_cursor(position)
+                .at_with(|| format!("the cursor column {column}"))
+                .at(self.subject)?;
         }
         for batch in pushed {
             self.push(out, batch).await?;
         }
-        if let Some(position) = reached {
-            out.checkpoint(&position).await.at(self.subject)?;
-        }
-        Ok(())
-    }
-
-    /// Refuses `position`, the cursor value a read by a cursor column would end at, where its
-    /// cursor passes `limit` bytes, as the SDK encodes it, as `Data` coded `limit_exceeded`,
-    /// naming the table and the column and no value: a read by a cursor column must end at a
-    /// checkpoint, or the engine records its partition done, and no read reads it again.
-    fn held_to(&self, position: &Position, limit: u64) -> Result<()> {
-        if fits(position, limit) {
+        let Some(position) = reached else {
             return Ok(());
+        };
+        if last {
+            // Its cursor checked to fit, a last checkpoint that did not land would leave the
+            // partition done: it fails the read instead.
+            out.checkpoint(&position).await.at(self.subject)
+        } else {
+            out.try_checkpoint(&position)
+                .await
+                .at(self.subject)
+                .map(drop)
         }
-        let exceeded = LimitExceeded::new("cursor bytes", limit, encoded(position));
-        let column = self.cursor.as_deref().unwrap_or_default();
-        Err(ConnectorError::exceeds(exceeded)
-            .context(format_args!("the cursor column {column}"))
-            .context(self.subject))
     }
 
     /// Pushes what a read by a cursor column holds as the read ends, the rows of its last run,
@@ -462,10 +453,8 @@ impl<'a> Pushing<'a> {
             Some(key) => Some(last_key(&batch, key).at(self.subject)?),
             None => None,
         };
-        if let Some(position) = self.reached.take()
-            && fits(&position, out.limits().cursor_bytes)
-        {
-            out.checkpoint(&position).await.at(self.subject)?;
+        if let Some(position) = self.reached.take() {
+            out.try_checkpoint(&position).await.at(self.subject)?;
         }
         let pushed = match shown(batch, &self.visible) {
             Ok(batch) => out.batch(batch).await,
@@ -495,23 +484,6 @@ fn last_key(batch: &RecordBatch, key: &[usize]) -> Result<Position> {
     Ok(Position::Key(texts))
 }
 
-/// Whether a checkpoint at `position` fits a cursor of whoever takes it, of at most `limit`
-/// bytes, as the SDK encodes it: one that does not is passed over, never cut, and the read's next
-/// checkpoint, or its end, stands for it.
-///
-/// It measures the cursor as `Cursor::encode` does, which a test holds it to, until the SDK says
-/// whether a cursor fits, as `Emitter::checkpoint` only refuses one that does not: the engine's
-/// gap D42.
-fn fits(position: &Position, limit: u64) -> bool {
-    u64::try_from(encoded(position)).is_ok_and(|bytes| bytes <= limit)
-}
-
-/// The bytes of the cursor at `position`, as the SDK encodes it, as [`fits`] measures it: past
-/// any limit where it does not encode.
-fn encoded(position: &Position) -> usize {
-    serde_json::to_vec(position).map_or(usize::MAX, |cursor| cursor.len())
-}
-
 /// What a batch of `columns` columns, as a read pushes it, holds, which `peer`, the limits of
 /// whoever takes it, take whole.
 ///
@@ -523,17 +495,16 @@ fn encoded(position: &Position) -> usize {
 /// every row the read takes the SDK takes too, and a row past it is refused by the read, naming
 /// its column and its key.
 fn batch_limits(batch_rows: NonZeroU32, peer: &Limits, columns: usize) -> BatchLimits {
-    let columns = u64::try_from(columns).unwrap_or(u64::MAX);
+    let columns: u64 = columns.saturating_into();
     let mut rows = u64::from(batch_rows.get()).min(peer.batch_rows);
     if let Some(values) = peer.batch_values.checked_div(columns) {
         rows = rows.min(values);
     }
     let beside = FRAME_BESIDE.saturating_add(COLUMN_BESIDE.saturating_mul(columns));
-    let bytes = |bytes: u64| usize::try_from(bytes).unwrap_or(usize::MAX);
     BatchLimits {
-        rows: bytes(rows),
-        aim: bytes(peer.frame_bytes / 2),
-        row_bytes: bytes(peer.frame_bytes.saturating_sub(beside)),
+        rows: rows.saturating_into(),
+        aim: (peer.frame_bytes / 2).saturating_into(),
+        row_bytes: peer.frame_bytes.saturating_sub(beside).saturating_into(),
     }
 }
 
