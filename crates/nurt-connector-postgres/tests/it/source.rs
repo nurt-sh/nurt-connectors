@@ -34,6 +34,9 @@ use tokio::time;
 
 use super::config;
 
+/// The schema the loads and the round trip make the tables the source reads in.
+const SHOP: &str = "shop";
+
 /// What makes the type `odd`, a collatable type stored as `text` is, as `citext` is, and its
 /// default btree ordering by its text, by operators of names no built-in type's ordering holds,
 /// `~<~`, `~=~`, `~>=~` and `~>~`; and the schema `other`.

@@ -19,15 +19,9 @@ use nurt::{Connector, ErrorKind, Pipeline, Retry, RunStatus, Side, Stream, Write
 use nurt_connector_postgres::{PostgresDestination, PostgresSource};
 use serde_json::json;
 
-use super::configured;
-use crate::config;
+use super::{SHOP, configured};
 use crate::loads::{run, succeeded};
-
-/// The id the source and the destination answer to.
-const ID: &str = "sh.nurt.postgres";
-
-/// The schema of the table of every type.
-const SHOP: &str = "shop";
+use crate::{ID, config};
 
 /// The schema of the tables of a value the source refuses, one a table.
 const REFUSED: &str = "refused";
@@ -56,8 +50,8 @@ struct Case {
     form: Form,
 }
 
-/// What the types of [`CASES`] need, which the superuser makes: the extensions, an enum, a
-/// composite, a composite that holds an array, and a domain.
+/// What the types of [`CASES`] and [`REFUSALS`] need, which the superuser makes: the extensions,
+/// an enum, a composite, two composites that hold an array, one beside text, and a domain.
 const TYPES: &str = "\
     CREATE EXTENSION citext SCHEMA shop; \
     CREATE EXTENSION hstore SCHEMA shop; \
@@ -65,6 +59,7 @@ const TYPES: &str = "\
     CREATE TYPE shop.mood AS ENUM ('happy', 'sad'); \
     CREATE TYPE shop.pair AS (a integer, b text); \
     CREATE TYPE shop.holder AS (xs integer[]); \
+    CREATE TYPE shop.labelled AS (t text, xs integer[]); \
     CREATE DOMAIN shop.cents AS numeric(10,2)";
 
 /// A column of each row of the read direction of the type table, with values each lands as
@@ -327,12 +322,21 @@ const AS_TEXT: [&str; 5] = [
     "c_far",
 ];
 
-/// A value the source refuses, each in a table of its own of [`REFUSED`]: the table's name, its
-/// type and the value.
-const REFUSALS: [(&str, &str, &str); 9] = [
+/// A value of each kind the type table says a read refuses, each in a table of its own of
+/// [`REFUSED`]: the table's name, its type and the value.
+///
+/// The type table's other refusal, of a row larger than a frame takes, `limit_exceeded`, is the
+/// read's own, tested by the source's reads (`source::reads`).
+const REFUSALS: [(&str, &str, &str); 12] = [
     ("date_infinity", "date", "'infinity'"),
     ("date_before", "date", "'-infinity'"),
     ("timestamp_infinity", "timestamp", "'infinity'"),
+    ("timestamp_before", "timestamp", "'-infinity'"),
+    (
+        "timestamptz_infinity",
+        "timestamp with time zone",
+        "'infinity'",
+    ),
     (
         "timestamptz_before",
         "timestamp with time zone",
@@ -351,6 +355,12 @@ const REFUSALS: [(&str, &str, &str); 9] = [
     ("decimal_not_a_number", "numeric(10,2)", "'NaN'"),
     ("array_shifted", "integer[]", "'[0:1]={1,2}'"),
     ("holder_shifted", "shop.holder", "ROW('[0:1]={1,2}')"),
+    // Text inside a value that holds an array, written as an array's bounds.
+    (
+        "labelled_as_bounds",
+        "shop.labelled",
+        "ROW('[0:1]={', '{1}')",
+    ),
 ];
 
 /// The code of a value its logical type does not hold, which the source refuses each of
@@ -439,9 +449,14 @@ fn text(column: &str, form: Form) -> String {
 }
 
 /// Each row, by its key and its text, that `case`'s column holds in one of the original and the
-/// table it landed as and not the other, in a session set by [`SESSION`]: those the original
-/// holds and the landed table does not, then the reverse.
-async fn differing(admin: &tokio_postgres::Client, case: &Case) -> [Vec<String>; 2] {
+/// table it landed as and not the other, both in `database`, which `admin` is connected to, in a
+/// session set by [`SESSION`]: those the original holds and the landed table does not, then the
+/// reverse.
+async fn differing(
+    admin: &tokio_postgres::Client,
+    database: &Database,
+    case: &Case,
+) -> [Vec<String>; 2] {
     let original = format!(
         "SELECT t.k, {} FROM shop.every t",
         text(case.column, case.form)
@@ -459,7 +474,7 @@ async fn differing(admin: &tokio_postgres::Client, case: &Case) -> [Vec<String>;
         let rows = admin
             .query(&sql, &[])
             .await
-            .unwrap_or_else(|error| panic!("{}: {sql}: {error}", case.column));
+            .unwrap_or_else(|error| panic!("{}: {sql}: {}", case.column, database.said(&error)));
         differing[index] = rows
             .iter()
             .map(|row| {
@@ -486,13 +501,11 @@ async fn every_type_round_trips_through_both_roles() {
     let pipeline = Pipeline::builder("every", source(&database), destination(&database));
     succeeded(run(&host, pipeline.stream(every)).await);
     let admin = database.admin().await;
-    admin
-        .batch_execute(SESSION)
-        .await
-        .expect("the session is set");
+    let set = admin.batch_execute(SESSION).await;
+    set.unwrap_or_else(|error| panic!("setting the session: {}", database.said(&error)));
     let mut differences = String::new();
     for case in CASES {
-        let [lost, gained] = differing(&admin, case).await;
+        let [lost, gained] = differing(&admin, &database, case).await;
         if lost.is_empty() && gained.is_empty() {
             continue;
         }
@@ -518,14 +531,19 @@ async fn every_type_round_trips_through_both_roles() {
         .retry(Retry::new().max_attempts(1));
         let outcome = run(&host, pipeline).await;
         assert_eq!(outcome.status(), RunStatus::Failed, "{name} ({declared})");
-        let failed: Vec<(ErrorKind, Option<String>)> = outcome
+        let failed: Vec<(ErrorKind, bool, Option<String>)> = outcome
             .report
             .attempts
             .iter()
             .filter_map(|attempt| attempt.error.as_ref())
-            .map(|error| (error.kind, error.connector_code.clone()))
+            .map(|error| (error.kind, error.retryable, error.connector_code.clone()))
             .collect();
-        let refusal = (ErrorKind::Source, Some(VALUE_UNREPRESENTABLE.to_owned()));
-        assert_eq!(failed, [refusal], "{name} ({declared})");
+        // A refusal no attempt mends, which a run tries no more.
+        let code = Some(VALUE_UNREPRESENTABLE.to_owned());
+        assert_eq!(
+            failed,
+            [(ErrorKind::Source, false, code)],
+            "{name} ({declared})"
+        );
     }
 }
