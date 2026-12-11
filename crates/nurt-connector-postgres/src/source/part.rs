@@ -284,11 +284,8 @@ impl Range {
             Some(bound) => Some(escaped(bound)),
             None => Some(String::new()),
         });
-        let id = format!("{RANGE}:{tag}:{}:{}", low?, high?);
-        if id.len() > MAX_PARTITION_ID_BYTES {
-            return None;
-        }
-        PartitionId::parse(id).ok()
+        // `parse` refuses an id past 256 bytes.
+        PartitionId::parse(format!("{RANGE}:{tag}:{}:{}", low?, high?)).ok()
     }
 
     /// The range `id` names under the ordering `tag` is the tag of, as [`id`](Self::id) writes
