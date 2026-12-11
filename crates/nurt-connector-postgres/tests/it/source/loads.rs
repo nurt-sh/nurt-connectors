@@ -9,11 +9,11 @@
 //! destination lands in a schema of its own beside `shop`, which the source does not read, and
 //! the SQLite destination in a file of its own.
 //!
-//! `items` is sparse, its pages filled to a tenth, so that its 40 MB split while each of the
-//! sixteen loads of the full read reads 4 MB of rows. A table split by the bytes of its rows is
-//! read range by range in `source::ranges`, a million rows of it in
-//! `a_large_table_splits_into_ranges_that_cover_every_row_once`, and loaded through the facade,
-//! 50 MB of rows, by each read the faults end (`faults::reads`).
+//! `items` is sparse, its pages filled to a tenth, so that its 40 MB of pages split while each of
+//! the sixteen loads of the full read reads 3.5 MB of text. A table whose rows fill its pages, so
+//! that a plan splits it by their bytes, as it splits a user's, is loaded once here, `wide`, and by
+//! each read the faults end (`faults::reads`), and read range by range in `source::ranges`, a
+//! million rows of it in `a_large_table_splits_into_ranges_that_cover_every_row_once`.
 
 mod followed;
 
@@ -478,6 +478,63 @@ async fn full_into_append_replace_merge_and_history() {
             }
         }
     }
+}
+
+/// What makes `shop.wide`: 200,000 rows of 192 bytes of text each, which does not compress, its
+/// pages full, analysed, so a plan splits it by the bytes of its rows, as it splits a user's.
+const WIDE_ROWS: &str = "\
+    CREATE TABLE shop.wide (id bigint PRIMARY KEY, body text NOT NULL); \
+    INSERT INTO shop.wide SELECT i, repeat(md5(i::text), 6) FROM generate_series(1, 200000) AS i; \
+    ANALYZE shop.wide";
+
+/// The table a plan splits by the bytes of its rows, each row's text past its key its body's
+/// digest, which both sides of a Postgres landing compute.
+const WIDE: Table = Table {
+    name: "wide",
+    rest: "md5(body)",
+};
+
+/// A table whose rows fill its pages, which a plan splits by their bytes into two ranges or more,
+/// lands each row once in a full read of its ranges into an append.
+///
+/// It lands in Postgres alone, whose `md5` compares each row's body on both sides.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_table_split_by_the_bytes_of_its_rows_lands_every_row_once() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    shop(&database).await;
+    database.execute(WIDE_ROWS).await;
+    let owned = format!("ALTER TABLE shop.wide OWNER TO \"{}\"", database.user);
+    database.execute(&owned).await;
+    let source = connect(configured(&database, settings()))
+        .await
+        .expect("the source connects");
+    let (wide, empty) = (stream(SHOP, WIDE.name), StreamState::default());
+    let plan = source.plan(&wide, &empty).await;
+    let ranges = plan.expect("wide is planned").partitions.len();
+    let size: i64 = (database.admin().await)
+        .query_one("SELECT pg_catalog.pg_table_size('shop.wide')", &[])
+        .await
+        .expect("the table's size")
+        .get(0);
+    assert!(
+        ranges >= 2,
+        "wide, of {size} bytes, is planned as {ranges} partitions"
+    );
+    let files = tempfile::tempdir().expect("a temporary directory");
+    let [landing, _] = Landing::both(&database, Mode::Append.word(), files.path()).await;
+    let full = (ReadMode::Full, Mode::Append);
+    let outcome = run(
+        &host(),
+        pipeline("wide", (&database, &landing), &[WIDE], full),
+    )
+    .await;
+    let rows = keyed(&database, WIDE, None).await;
+    assert_eq!(succeeded(outcome).report.rows, row_count(&rows));
+    let what = format!("wide read in full into {}", landing.named());
+    same(&landing.rows(WIDE, false).await, &shown(&[&rows]), &what);
 }
 
 /// Updates a tenth of `ticks`, each to a cursor value past every one it held, and adds rows past

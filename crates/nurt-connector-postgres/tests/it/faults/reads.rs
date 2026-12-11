@@ -8,7 +8,7 @@
 //! anchored, so a fault of the source's under `source::` would run with each mutant's tests and
 //! not in the fault jobs that repeat them.
 //!
-//! Each run reads `shop.items`, [`ROWS`] rows that take 50 MB, which a plan reads in two ranges
+//! Each run reads `shop.items`, [`ROWS`] rows that take 46 MiB, which a plan reads in two ranges
 //! by the bytes of its rows, through a [`Proxy`], in batches of 1,000 rows, and appends them, a
 //! commit due every 100 ms, to a table of another database, which no fault reaches: a row read
 //! twice is a row landed twice. A fault is aimed at what every run does, a read's `COPY`: the
@@ -50,7 +50,8 @@ const APPLICATION: &str = "nurt-postgres-source";
 const CONNECTION_LOST: &str = "connection_lost";
 
 /// What makes `shop.items`: [`ROWS`] rows of 192 bytes of text each, which does not compress,
-/// so its 50 MB of pages are about as many bytes of `COPY`, analysed so a plan splits it.
+/// analysed so a plan splits it: 46 MiB of pages, as `pg_table_size` counts them, and 38 MB of
+/// `COPY` in its bodies alone, far more than the sockets between the server and the source hold.
 const ITEMS: &str = "\
     CREATE TABLE shop.items (id bigint PRIMARY KEY, body text NOT NULL); \
     INSERT INTO shop.items SELECT i, repeat(md5(i::text), 6) \
