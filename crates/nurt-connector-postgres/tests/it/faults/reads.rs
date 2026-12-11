@@ -13,14 +13,20 @@
 //! rows, and appends them, a commit due every 100 ms, to a table of another database, which no
 //! fault reaches: a row read twice is a row landed twice.
 //!
-//! A fault is aimed at what every run reaches, however fast it reads: a read's `COPY` held
-//! mid-table behind the stalled proxy, once a commit of rows read before the hold has landed. The
-//! proxy holds every byte of the source's, so no read can end while it holds them, and the
-//! commits, which reach the destination's own server, go on landing what was read before the
-//! hold. Where none lands within [`COMMIT_WAIT`], as where the hold caught a read before its first
-//! checkpoint, the proxy lets the read on for a few milliseconds and holds it again further on;
-//! a read of 38 MB of `COPY` and more that ended within those milliseconds would read faster than
-//! any machine these tests run on. A run that ends anyway fails the test.
+//! A fault is aimed at what every run reaches, however fast it reads and however much its path
+//! to the server holds: a read unfinished behind the stalled proxy, its transaction open past the
+//! start of its `COPY`, once a commit of rows read before the hold has landed. While the proxy
+//! holds every byte, such a read cannot end: its client needs the rest of the `COPY`, or the
+//! answer to its `COMMIT`, both behind the proxy, whether or not the server has sent the whole
+//! `COPY` into the sockets on the way. The aim never waits for the server to block in its `COPY`,
+//! which happens only once the sockets on the way are full, as late as a loaded machine's server
+//! fills them, and never where they hold all that is left of a range. The commits, which reach the
+//! destination's own server, go on landing what was read before the hold. Where none lands within
+//! [`COMMIT_WAIT`], as where the hold caught a read before its first checkpoint, the proxy lets the
+//! read on for a few milliseconds and holds it again further on; a read of 38 MB of `COPY` and
+//! more that ended within those milliseconds would read faster than any machine these tests run
+//! on. The aim's clients are connected before the run starts, so it looks as the reads begin. A
+//! run that ends anyway fails the test with how it ended and what the aim saw.
 //!
 //! Each test holds the landed table to the source's exactly: every row once, none missing, none
 //! twice.
@@ -29,8 +35,8 @@ use std::time::{Duration, Instant};
 
 use connectors_testkit::{Database, Postgres, Proxy};
 use nurt::{
-    Commit, Connector, ErrorKind, Host, Kills, Pipeline, PipelineBuilder, Retry, RunStatus, Side,
-    Stream, WriteMode,
+    Commit, Connector, ErrorKind, Host, Kills, Outcome, Pipeline, PipelineBuilder, Retry,
+    RunStatus, Side, Stream, WriteMode,
 };
 use nurt_connector::wire::TRANSPORT;
 use nurt_connector::{ConnectContext, StreamName, StreamState, source_factory};
@@ -56,12 +62,16 @@ const APPLICATION: &str = "nurt-postgres-source";
 /// by `__`.
 const LANDED: &str = "public.shop__items";
 
-/// How long a read held mid-table waits for a commit of the rows it read before the hold, before
-/// the proxy lets it on and holds it again further on: many times the commit interval, so a
-/// commit of what was read lands within it on a busy machine.
-const COMMIT_WAIT: Duration = Duration::from_secs(10);
+/// How long a read held unfinished waits for a commit of the rows it read before the hold, before
+/// the proxy lets it on and holds it again further on: twenty times the commit interval.
+///
+/// A hold that catches a read before its first checkpoint, as the aim often does, which looks as
+/// the reads begin, waits it out for nothing, so it is short. Too short a wait for a busy
+/// machine's commit costs a cycle and never the aim: the commit lands while the read is let on,
+/// and the next hold finds it landed at once.
+const COMMIT_WAIT: Duration = Duration::from_secs(2);
 
-/// How long the proxy lets a read held mid-table on, where no commit landed while it held it.
+/// How long the proxy lets a read held unfinished on, where no commit landed while it held it.
 const LET_ON: Duration = Duration::from_millis(5);
 
 /// Makes `shop.items` in `database`, the role's, and asserts that a plan of it from empty state
@@ -122,69 +132,124 @@ fn lost(code: &str) -> (ErrorKind, bool, Option<String>) {
     (ErrorKind::Source, true, Some(code.to_owned()))
 }
 
-/// The backend of the source's connection to `database`, which `admin` is connected to, that is
-/// in a read's `COPY` and waits to send its rows, held: where one is.
-async fn reading_held(admin: &Client, database: &Database) -> Option<i32> {
-    let row = admin
-        .query_opt(
-            "SELECT pid FROM pg_stat_activity WHERE datname = current_database() \
-             AND pid <> pg_backend_pid() AND application_name = $1 AND state = 'active' \
-             AND query LIKE 'COPY %' AND wait_event = 'ClientWrite' LIMIT 1",
-            &[&APPLICATION],
-        )
-        .await
-        .unwrap_or_else(|error| panic!("the server's activity: {}", database.said(&error)));
-    row.map(|row| row.get(0))
+/// The databases a fault's aim watches, with a superuser's client of each, connected before the
+/// run starts, so that the aim looks as the run's reads begin, not once a client connects.
+struct Watching<'a> {
+    source: &'a Database,
+    landing: &'a Database,
+    source_admin: Client,
+    landing_admin: Client,
 }
 
-/// Whether the landed table of `landing`, which `admin` is connected to, holds a row: whether a
-/// commit of rows the run read landed.
-async fn landed_any(admin: &Client, landing: &Database) -> bool {
-    let sql = format!("SELECT EXISTS (SELECT 1 FROM {LANDED})");
-    let row = admin.query_one(&sql, &[]).await;
-    let row = row.unwrap_or_else(|error| panic!("{sql}: {}", landing.said(&error)));
-    row.get(0)
-}
+impl<'a> Watching<'a> {
+    /// The aim's view of `source`, which the run reads, and `landing`, which it appends to.
+    async fn of(source: &'a Database, landing: &'a Database) -> Self {
+        Self {
+            source,
+            landing,
+            source_admin: source.admin().await,
+            landing_admin: landing.admin().await,
+        }
+    }
 
-/// Whether the landed table of `landing` holds a row within `wait`, looked at every 20 ms.
-async fn landed_within(admin: &Client, landing: &Database, wait: Duration) -> bool {
-    let until = Instant::now() + wait;
-    loop {
-        if landed_any(admin, landing).await {
-            return true;
+    /// The backend of a read of the source's whose transaction is open past the start of its
+    /// `COPY`, where one is: in it, or past its end and waiting for its client's `COMMIT`.
+    ///
+    /// While the proxy holds every byte, such a read cannot end, whatever its server has sent:
+    /// its client needs the rest of the `COPY`, or the answer to its `COMMIT`, which it sends only
+    /// once it has the whole `COPY`, and both are behind the proxy.
+    async fn unfinished_read(&self) -> Option<i32> {
+        let row = self
+            .source_admin
+            .query_opt(
+                "SELECT pid FROM pg_stat_activity WHERE datname = current_database() \
+                 AND pid <> pg_backend_pid() AND application_name = $1 \
+                 AND state IN ('active', 'idle in transaction') AND query LIKE 'COPY %' LIMIT 1",
+                &[&APPLICATION],
+            )
+            .await;
+        let row =
+            row.unwrap_or_else(|error| panic!("the server's activity: {}", self.said(&error)));
+        row.map(|row| row.get(0))
+    }
+
+    /// Whether the landed table holds a row within `wait`, looked at every 20 ms: whether a
+    /// commit of rows the run read landed.
+    async fn landed_within(&self, wait: Duration) -> bool {
+        let until = Instant::now() + wait;
+        let sql = format!("SELECT EXISTS (SELECT 1 FROM {LANDED})");
+        loop {
+            let row = self.landing_admin.query_one(&sql, &[]).await;
+            let row = row.unwrap_or_else(|error| panic!("{sql}: {}", self.landing.said(&error)));
+            if row.get(0) {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        if Instant::now() >= until {
-            return false;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    /// What the source's server said of `error`, its secrets left out.
+    fn said(&self, error: &tokio_postgres::Error) -> String {
+        self.source.said(error)
     }
 }
 
-/// Holds every byte through `proxy` back, and returns, still holding them, once a read's `COPY`
-/// of `source` is held mid-table behind the proxy and `landing`'s table holds rows a commit
-/// landed: the backend of the read.
+/// What a fault's aim saw of a run that ended before the fault fell: how many times it looked
+/// for an unfinished read with the proxy holding every byte, and how many of those it held one
+/// that no commit of the rows before it followed within [`COMMIT_WAIT`].
+#[derive(Debug, Default)]
+struct Missed {
+    looked: u32,
+    held: u32,
+}
+
+/// Holds every byte through `proxy` back, and returns, still holding them, once a read of the
+/// source's is unfinished behind the proxy, as [`Watching::unfinished_read`] finds it, and the
+/// landed table holds rows a commit landed: the backend of the read, or, where the run ends
+/// first, what it saw.
 ///
-/// It holds the bytes, lets what the server shows settle, and looks for a held read; holding one,
-/// it waits up to [`COMMIT_WAIT`] for a commit to land, and lets the read on for [`LET_ON`] where
-/// none does, or where it holds none, and looks again.
+/// It holds the bytes, lets what the server shows settle, and looks for an unfinished read;
+/// holding one, it waits up to [`COMMIT_WAIT`] for a commit to land, and lets the read on for
+/// [`LET_ON`] where none does, or where it finds none, as while the run plans its reads, and
+/// looks again.
 async fn held_mid_read(
     proxy: &Proxy,
-    (source, landing): (&Database, &Database),
+    watching: &Watching<'_>,
     ending: &Ending,
-) -> i32 {
-    let (source_admin, landing_admin) = (source.admin().await, landing.admin().await);
+) -> Result<i32, Missed> {
+    let mut missed = Missed::default();
     loop {
-        ending.before("a read's COPY was held mid-table once a commit of its rows landed");
+        if ending.ended() {
+            return Err(missed);
+        }
         proxy.stall(true);
         tokio::time::sleep(Duration::from_millis(10)).await;
-        if let Some(backend) = reading_held(&source_admin, source).await
-            && landed_within(&landing_admin, landing, COMMIT_WAIT).await
-        {
-            return backend;
+        missed.looked += 1;
+        if let Some(backend) = watching.unfinished_read().await {
+            if watching.landed_within(COMMIT_WAIT).await {
+                return Ok(backend);
+            }
+            missed.held += 1;
         }
         proxy.stall(false);
         tokio::time::sleep(LET_ON).await;
     }
+}
+
+/// `fault`, which fell, or a panic that says how the run ended, `outcome`, and what the aim saw,
+/// where the run ended first.
+fn fell<T>(fault: Result<T, Missed>, outcome: &Outcome) -> T {
+    fault.unwrap_or_else(|missed| {
+        panic!(
+            "the run ended, {:?}, before the fault fell on an unfinished read once a commit of its \
+             rows landed, the aim having seen {missed:?}: {:?}",
+            outcome.status(),
+            outcome.error
+        )
+    })
 }
 
 /// Asserts that the table `landing` holds, appended, holds each row of `source`'s `shop.items`
@@ -226,21 +291,23 @@ async fn every_row_once(source: &Database, landing: &Database) {
     );
 }
 
-/// Ends, by `pg_terminate_backend`, the backend of a read of `source` held mid-table through
-/// `proxy` once rows landed in `landing`, then lets the proxy go on: whether it ended.
+/// Ends, by `pg_terminate_backend`, the backend of a read of the source's held unfinished
+/// through `proxy` once rows landed, then lets the proxy go on: whether it ended; where the run
+/// ended first, what the aim saw.
 async fn terminated_mid_read(
     proxy: &Proxy,
-    (source, landing): (&Database, &Database),
+    watching: &Watching<'_>,
     ending: Ending,
-) -> bool {
-    let backend = held_mid_read(proxy, (source, landing), &ending).await;
-    let admin = source.admin().await;
-    let ended = admin
+) -> Result<bool, Missed> {
+    let backend = held_mid_read(proxy, watching, &ending).await?;
+    let ended = watching
+        .source_admin
         .query_one("SELECT pg_terminate_backend($1, 5000)", &[&backend])
         .await;
     proxy.stall(false);
-    let ended = ended.unwrap_or_else(|error| panic!("ending the backend: {}", source.said(&error)));
-    ended.get(0)
+    let ended =
+        ended.unwrap_or_else(|error| panic!("ending the backend: {}", watching.said(&error)));
+    Ok(ended.get(0))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -251,10 +318,12 @@ async fn a_read_ended_by_pg_terminate_backend_resumes_to_every_row_once() {
     let (database, landing) = (postgres.database().await, postgres.database().await);
     items(&database).await;
     let proxy = Proxy::before(&database).await;
-    let fault = |ending| terminated_mid_read(&proxy, (&database, &landing), ending);
+    let watching = Watching::of(&database, &landing).await;
+    let fault = |ending| terminated_mid_read(&proxy, &watching, ending);
     let read = appending(source(&proxy.database()), &landing);
     let injected = Box::pin(faulted(&host(), read, fault)).await;
-    assert!(injected.fault, "the read's backend did not end");
+    let ended = fell(injected.fault, &injected.outcome);
+    assert!(ended, "the read's backend did not end");
     // The attempt the fault ended landed some rows, and a later one the rest.
     let first: u64 = committed_in(&injected.told, 1).iter().sum();
     assert!(
@@ -267,19 +336,19 @@ async fn a_read_ended_by_pg_terminate_backend_resumes_to_every_row_once() {
     every_row_once(&database, &landing).await;
 }
 
-/// Kills the source the run's host spawned while a read of `source` is held mid-table through
-/// `proxy` once rows landed in `landing`, then lets the proxy go on once it is seen to end: how
-/// many connectors it killed.
+/// Kills the source the run's host spawned while a read of the source's is held unfinished
+/// through `proxy` once rows landed, then lets the proxy go on once it is seen to end: how many
+/// connectors it killed; where the run ended first, what the aim saw.
 async fn killed_mid_read(
     proxy: &Proxy,
-    databases: (&Database, &Database),
+    watching: &Watching<'_>,
     (kills, spawned): (&Kills, &Spawned),
     ending: Ending,
-) -> usize {
-    held_mid_read(proxy, databases, &ending).await;
+) -> Result<usize, Missed> {
+    held_mid_read(proxy, watching, &ending).await?;
     let killed = kill_every_spawned(kills, spawned).await;
     proxy.stall(false);
-    killed
+    Ok(killed)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -297,11 +366,13 @@ async fn a_spawned_source_killed_mid_read_resumes_to_every_row_once() {
     let (killing, side) = spawning(in_process, spawned_source, (found.path(), &kills, &spawned));
     // One attempt: the kill ends the run, and the next run is the next attempt.
     let once = appending(side, &landing).retry(Retry::new().max_attempts(1));
-    let fault = |ending| killed_mid_read(&proxy, (&database, &landing), (&kills, &spawned), ending);
+    let watching = Watching::of(&database, &landing).await;
+    let fault = |ending| killed_mid_read(&proxy, &watching, (&kills, &spawned), ending);
     let killed = Box::pin(faulted(&killing, once, fault)).await;
     // A single connector spawned, the source, killed; and the run failed as a lost connector fails
     // it, by the code of whichever end noticed first.
-    assert_eq!(killed.fault, 1, "the connectors spawned and killed");
+    let count = fell(killed.fault, &killed.outcome);
+    assert_eq!(count, 1, "the connectors spawned and killed");
     assert!(
         kills.landed() >= 1,
         "the host saw no connection the kill was to end"
@@ -321,17 +392,19 @@ async fn a_spawned_source_killed_mid_read_resumes_to_every_row_once() {
     every_row_once(&database, &landing).await;
 }
 
-/// Restarts `postgres`, the source's server, while a read of `source` is held mid-table through
-/// `proxy` once rows landed in `landing`, then lets the proxy go on.
+/// Restarts `postgres`, the source's server, while a read of the source's is held unfinished
+/// through `proxy` once rows landed, then lets the proxy go on; where the run ended first, what
+/// the aim saw.
 async fn restarted_mid_read(
     postgres: &Postgres,
     proxy: &Proxy,
-    databases: (&Database, &Database),
+    watching: &Watching<'_>,
     ending: Ending,
-) {
-    held_mid_read(proxy, databases, &ending).await;
+) -> Result<(), Missed> {
+    held_mid_read(proxy, watching, &ending).await?;
     postgres.restart().await;
     proxy.stall(false);
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -350,8 +423,11 @@ async fn a_server_restarted_mid_read_resumes() {
     // against how long the server takes to come back, and the next run is the next attempt.
     let once =
         || appending(source(&proxy.database()), &landing).retry(Retry::new().max_attempts(1));
-    let fault = |ending| restarted_mid_read(&postgres, &proxy, (&database, &landing), ending);
-    let cut_short = Box::pin(faulted(&host, once(), fault)).await.outcome;
+    let watching = Watching::of(&database, &landing).await;
+    let fault = |ending| restarted_mid_read(&postgres, &proxy, &watching, ending);
+    let restarted = Box::pin(faulted(&host, once(), fault)).await;
+    fell(restarted.fault, &restarted.outcome);
+    let cut_short = restarted.outcome;
     assert_eq!(
         cut_short.status(),
         RunStatus::Failed,

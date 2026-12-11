@@ -104,7 +104,12 @@ struct Ending(watch::Receiver<bool>);
 impl Ending {
     /// Panics where the run has ended, before `what`.
     fn before(&self, what: &str) {
-        assert!(!*self.0.borrow(), "the run ended before {what}");
+        assert!(!self.ended(), "the run ended before {what}");
+    }
+
+    /// Whether the run has ended, for a fault that says so with how the run ended.
+    fn ended(&self) -> bool {
+        *self.0.borrow()
     }
 }
 
