@@ -74,13 +74,14 @@ async fn the_destination_is_certified_in_process() {
 /// A plan splits a table by its size, as `pg_table_size` counts it, a range for each 32 MiB of it.
 /// `events` holds 85,000 rows of an 8-byte key and 352 bytes of text, about 20 rows a page: about
 /// 33 MiB of pages, which a plan reads in two ranges of about 14.7 MiB of rows each, and about
-/// 31 MiB of text rendered. Each row stays inline and uncompressed, as it is under the 2 KB or so
+/// 31 MB, 29.7 MiB, of text rendered. Each row stays inline and uncompressed, as it is under the 2 KB or so
 /// past which Postgres compresses a row's values or moves them out of line.
 ///
 /// In process each source clause holds the SDK's default 64 MiB at once: `S-RESUME` two ranges,
 /// and `S-PARTITION` the stream's text. Over the wire `K-SOURCE` loads the whole source, 97,020
-/// rows, twice and renders both loads, about 62 MiB of text, within a few percent of what the
-/// default allows, 100,000 rows and 64 MiB: the wire's targets let each clause hold twice it.
+/// rows, twice and renders both loads, about 63 MB, 60.4 MiB, of text, within a few percent of
+/// what the default allows, 100,000 rows and 64 MiB: the wire's targets let each clause hold
+/// twice it.
 const TABLES: &str = "\
     CREATE TABLE accounts (id bigint PRIMARY KEY, name text NOT NULL); \
     INSERT INTO accounts SELECT i, md5(i::text) FROM generate_series(1, 4000) AS i; \
