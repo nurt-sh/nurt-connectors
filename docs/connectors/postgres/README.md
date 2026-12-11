@@ -9,7 +9,7 @@ incrementally by a cursor column.
 | Page | What it says |
 |---|---|
 | [The destination](destination.md) | Setting up the database and its role, with the exact grants; every configuration field; the tables it keeps; what each write mode makes; its errors, limits and placements |
-| [The source](source.md) | Setting up its role, with the exact grants; every configuration field; what it discovers as streams, what `check` verifies, and the discoveries it refuses; how it reads a table, and the reads it refuses; its placements and its certification |
+| [The source](source.md) | Setting up its role, with the exact grants; every configuration field; what it discovers as streams, what `check` verifies, and the discoveries it refuses; how it reads a table, and the reads it refuses; its placements, its certification, and what its tests load and the faults its reads converge through |
 | [Types](types.md) | What each logical type lands as, the widenings it makes in place, and the values it refuses, with their codes; then what each Postgres type is read as, and the values a read refuses |
 
 To see it load, run the example [`postgres-load`](../../../examples/rust/postgres-load): the
@@ -29,7 +29,8 @@ reference generator's rows loaded into a Postgres in a container, once in each w
 - **Exact.** Every value lands as itself or is refused with a typed error naming its column and
   never itself.
 - **Exactly once.** Each commit is one transaction, fenced by the pipeline's epoch, so a retried
-  or racing run lands each row once.
+  or racing run lands each row once. A load converges to every row once through a connection cut
+  or ended, the connector's binary killed and the server restarted, whichever role it falls on.
 - **Every write mode:** `append`, `replace`, `merge` and `history`, and change streams merged
   with hard, soft or ignored deletes, or kept as a log.
 - **Every placement:** in process, spawned in the sandbox or trusted, and remote over mutual TLS,

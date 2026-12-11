@@ -644,3 +644,26 @@ Over the wire, `K-SOURCE` passes, the source killed where it is spawned and its 
 where it listens, at random points of a load, the engine converging on the rows a load never
 killed publishes; and every protocol clause passes but `P-ROLE`, which does not apply, as the
 binary serves the destination too.
+
+## Loads and faults
+
+Beside certification, the source's tests run it in pipelines, through the engine's own facade,
+into the destination and into the engine's reference SQLite destination, and hold each table a
+run leaves to the source's:
+
+- **Every read mode into every write mode.** A table read in ranges of its key and one read by
+  its cursor column, read in full twice, rows updated, deleted and added between, into `append`,
+  `replace`, `merge` and `history`; the cursor's table read incrementally into `append`, `merge`
+  and `history`, each row landing once and a merge holding its latest version; a full read
+  between incremental ones, which reads every row again, the incremental read after it reading
+  on from where it ended; and a run that follows the table past the engine's next plan of it,
+  every 60 s, reading the rows added while it runs.
+- **Every type through both roles.** A column of each row of [the read
+  table](types.md#reading-a-table), at the edges of its type, read by the source and loaded by
+  the destination, equals the original in Postgres, compared on the text of each value; each value
+  a read refuses fails its run with the code that table gives.
+- **Reads through faults.** 200,000 rows, 50 MB in two ranges, appended while a fault falls in
+  the middle of a read's `COPY`, after a commit of rows already read: the read's backend ended by
+  `pg_terminate_backend`, the shipped binary serving the source killed where it is spawned, and
+  the server restarted. The run after each, or the engine's next attempt, resumes from what the
+  engine committed, and the table holds every row once, none missing, none twice.
