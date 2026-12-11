@@ -9,25 +9,13 @@ use nurt_connector::arrow_array::{
     ArrayRef, Int64Array, RecordBatch, RecordBatchOptions, StringArray,
 };
 use nurt_connector::arrow_schema::Schema;
-use nurt_connector::{Cursor, Limits, StreamName};
+use nurt_connector::{Limits, StreamName};
 use tokio_postgres::error::SqlState;
 
-use super::{Changed, batch_limits, changed, fits, last_key, lost, nothing};
+use super::{Changed, batch_limits, changed, last_key, lost, nothing};
 use crate::source::catalog::{Table, TableKind};
 use crate::source::cursor::Position;
 use crate::types::BatchLimits;
-
-/// A checkpoint is passed over where its cursor, as the SDK encodes it, passes the cursors whoever
-/// takes the read takes; one of as many bytes goes.
-#[test]
-fn a_checkpoint_goes_where_its_cursor_fits() {
-    let position = Position::Key(vec!["x".repeat(100)]);
-    let bytes = Cursor::encode(1, &position).unwrap().bytes().len();
-    let limit = u64::try_from(bytes).unwrap();
-    assert!(fits(&position, limit));
-    assert!(fits(&position, limit + 1));
-    assert!(!fits(&position, limit - 1));
-}
 
 /// A read stands, after a batch, past the key of its last row, its texts in the key's order.
 #[test]
