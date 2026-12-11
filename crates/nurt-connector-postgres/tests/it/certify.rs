@@ -73,15 +73,16 @@ async fn the_destination_is_certified_in_process() {
 /// The tables the source is certified on, each the role's, in catalog order: `accounts`, keyed,
 /// the first stream, which holds rows; `events`, keyed and the largest, analysed so that a plan
 /// splits it into ranges of its key; `notes`, small and keyless, which no read checkpoints;
-/// `orders`, keyed; and `ticks`, keyless and read by its cursor column, `at`, each value of which
-/// four rows hold.
+/// `orders`, keyed; and `ticks`, keyless and read by its cursor column, `at`, four rows holding
+/// each value.
 ///
-/// A plan splits a table by its size, as `pg_table_size` counts it, one range a 32 MiB of it, and
-/// a clause holds 64 MiB of a source's reads, all of them together: `S-RESUME` reads each
-/// partition whole and again from five of its checkpoints, about three and a half times its
-/// bytes, so a table of more than 32 MiB of rows leaves it not observed. `events` is of rows wide
-/// and of text that does not compress, filled to a tenth of each page, two rows a page: 10,000
-/// rows take 40 MB of pages, and a read of them under 4 MB.
+/// A plan splits a table by its size, as `pg_table_size` counts it, a range for each 32 MiB of it,
+/// and certification holds 64 MiB of all of a clause's reads together: `S-RESUME` reads each
+/// partition whole and again from five of its checkpoints, about 3.4 times its bytes, so a table
+/// of more than 32 MiB of rows leaves it not observed. `events` is split by sparse pages, as bloat
+/// splits a table, rather than by bytes of rows: filled to a tenth of each page, two of its wide
+/// rows a page, its 10,000 rows take about 40 MB of pages, and a read of them under 4 MB. Each row
+/// stays inline and uncompressed, as it is under Postgres's TOAST threshold of about 2 KB.
 const TABLES: &str = "\
     CREATE TABLE accounts (id bigint PRIMARY KEY, name text NOT NULL); \
     INSERT INTO accounts SELECT i, md5(i::text) FROM generate_series(1, 4000) AS i; \
@@ -94,7 +95,7 @@ const TABLES: &str = "\
     INSERT INTO orders SELECT i, i % 4000 + 1, i * 1.25 FROM generate_series(1, 4000) AS i; \
     CREATE TABLE ticks (at timestamptz NOT NULL, reading double precision NOT NULL); \
     INSERT INTO ticks SELECT timestamptz '2026-01-01 00:00:00+00' + i / 4 * interval '1 second', \
-        i * 0.5 FROM generate_series(1, 4000) AS i; \
+        i * 0.5 FROM generate_series(0, 3999) AS i; \
     ANALYZE events";
 
 /// The tables the source is certified on, as [`TABLES`] makes them.
