@@ -1,11 +1,18 @@
 //! The source through its public surface: what it discovers, what `check` says of it, what its
-//! reads send, and that a refused login names no part of the connection.
+//! reads send, and that a refused login names no part of the connection; its loads through the
+//! engine's facade into both destinations, in each read mode and write mode (`loads`); and every
+//! type read by it and loaded by the destination (`round_trip`).
+//!
+//! Its reads ended by faults, which load more rows, are in the top-level `faults` module, whose
+//! filter the mutation profile leaves out.
 
 mod incremental;
+mod loads;
 mod orderings;
 mod ranges;
 mod reads;
 mod refused;
+mod round_trip;
 
 use std::fmt::Write as _;
 use std::num::NonZeroUsize;
@@ -26,6 +33,9 @@ use serde_json::{Value, json};
 use tokio::time;
 
 use super::config;
+
+/// The schema the loads and the round trip make the tables the source reads in.
+const SHOP: &str = "shop";
 
 /// What makes the type `odd`, a collatable type stored as `text` is, as `citext` is, and its
 /// default btree ordering by its text, by operators of names no built-in type's ordering holds,

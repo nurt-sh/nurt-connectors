@@ -1,11 +1,12 @@
-//! Loads that converge through faults: connections cut while rows are staged and around a
-//! commit's `COMMIT`, the server restarted, the server stalled past the statement timeout, the
-//! connector's binary killed, and the disk the tables sit on filled.
+//! Loads that converge through faults: of the destination, connections cut while rows are staged
+//! and around a commit's `COMMIT`, the server restarted, the server stalled past the statement
+//! timeout, the connector's binary killed, and the disk the tables sit on filled; and of the
+//! source, in `reads`, a read's backend ended, its binary killed and its server restarted.
 //!
-//! Each test merges [`ROWS`] generated rows, more where it fills a disk, with a commit due every
-//! 10,000, injects its fault once the table is created, or lets the load fill the disk, lets the
-//! engine's retries or a second run finish the load, and holds the table to the generator's
-//! model, each row once, and its staging to no row.
+//! Each test of the destination merges [`ROWS`] generated rows, more where it fills a disk, with
+//! a commit due every 10,000, injects its fault once the table is created, or lets the load fill
+//! the disk, lets the engine's retries or a second run finish the load, and holds the table to the
+//! generator's model, each row once, and its staging to no row.
 //!
 //! The generator reads far faster than a commit lands, so a run commits a few times, each taking
 //! what was sealed when it began; a fault is aimed at what every run does, its first commit and
@@ -17,15 +18,21 @@
 
 mod disk;
 mod killed;
+mod reads;
 
+use std::env;
 use std::future::Future;
+use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use connectors_testkit::{Armed, Cut, Database, Postgres, Proxy};
 use nurt::{
-    Commit, Connector, ErrorKind, ErrorReport, Event, EventKind, Host, Outcome, Pipeline,
-    PipelineBuilder, Retry, RunStatus, Scope, Side, Stream, WriteMode, json,
+    Access, Commit, Connector, ErrorKind, ErrorReport, Event, EventKind, Host, Kills, Outcome,
+    Pipeline, PipelineBuilder, Retry, RunStatus, Scope, Side, Stream, WriteMode, json,
 };
+use nurt_host::Bubblewrap;
+use parking_lot::Mutex;
 use tokio::sync::watch;
 use tokio_postgres::{Client, Transaction};
 
@@ -374,6 +381,56 @@ fn credited(told: &[Event]) -> Vec<u64> {
             _ => None,
         })
         .collect()
+}
+
+/// The process ids of the connectors a host spawned, as it told them.
+type Spawned = Arc<Mutex<Vec<u32>>>;
+
+/// `host`, which runs one role in process, spawning the connector binary in `connectors` for the
+/// other, `side`: in the sandbox where one can be made, the host letting the pipeline grant the
+/// network and `side` granted it, and trusted elsewhere; its connectors killed by `kills` and each
+/// told to `spawned` as it is spawned.
+///
+/// # Panics
+///
+/// Where no sandbox can be made on Linux and `NURT_REQUIRE_SANDBOX` asks for one.
+fn spawning(
+    host: Host,
+    side: Side,
+    (connectors, kills, spawned): (&Path, &Kills, &Spawned),
+) -> (Host, Side) {
+    let told = Arc::clone(spawned);
+    let host = host
+        .connectors(connectors)
+        .kills(kills)
+        .on_spawn(move |id| told.lock().push(id));
+    match Bubblewrap::new().usable() {
+        Ok(()) => (host.allow_network(), side.access(Access::new().network())),
+        Err(unusable) => {
+            let variable = nurt_testkit::process::REQUIRE_SANDBOX;
+            let required = env::var_os(variable).is_some_and(|required| required != "0");
+            assert!(
+                !(required && cfg!(target_os = "linux")),
+                "a sandbox is required here, and none can be made: {unusable}"
+            );
+            (host.trust_binaries(), side)
+        }
+    }
+}
+
+/// Kills every connector a host spawned, as `spawned` tells them, by `kills`, each with its whole
+/// process group, and returns once each is seen to end: how many it killed.
+async fn kill_every_spawned(kills: &Kills, spawned: &Spawned) -> usize {
+    let killed = spawned.lock().clone();
+    // No patience: each group is killed at once.
+    kills.kill();
+    let ended = async {
+        while nurt_host::spawned().iter().any(|id| killed.contains(id)) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    within(ended).await;
+    killed.len()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

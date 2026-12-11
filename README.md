@@ -67,7 +67,7 @@ disk. `NURT_POSTGRES_VERSION` picks the server's major. `NURT_SOAK_SECONDS` is h
 for an hour. To use a server of your own, set `NURT_TEST_POSTGRES_URL` to its superuser's URL and
 `NURT_TEST_POSTGRES_CA` to its CA's PEM file; `NURT_CONTAINER_RUNTIME` names a container command
 other than `docker` or `podman`. CI and nightly set these as the justfile and CONTRIBUTING.md say;
-by hand, none is set. `just mutants-diff` leaves the fault tests out, for each mutant's run to stay
-short.
+by hand, none is set. `just mutants-diff` leaves the fault tests and the source's continuous run
+out, for each mutant's run to stay short.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and the definition of done.
