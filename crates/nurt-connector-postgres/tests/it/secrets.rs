@@ -1,8 +1,15 @@
 //! The secret scan: a password, a whole `dsn` and a client key planted at every boundary the
-//! destination and the source fail, stop or report at, and where the source leaves out a view
-//! whose query the server refuses with the three in its words, and none of them, nor the `dsn`'s
-//! user, host or database, in anything the connector or the engine says there, in any form the
-//! engine's own scan looks for.
+//! destination fails, stops or reports at, and at five of the source's, its failed login, a read
+//! it refuses as `cursor_null`, a read stopped while it waits, its certification report, and where
+//! it leaves out a view whose query the server refuses with the three in its words; and none of
+//! them, nor the `dsn`'s user, host or database, in anything the connector or the engine says
+//! there, in any form the engine's own scan looks for.
+//!
+//! The source's other boundaries say what the code the destination's scanned ones reach says: the
+//! SDK reads a configuration and `ConnectionConfig::resolved` refuses one, `Dialer` dials, logs in
+//! and handshakes TLS, and `connect::failed` words each refusal of the server, for both roles
+//! alike. What the source words itself names schemas, tables, columns and partitions, and it
+//! reads its connection's configuration through `resolved` and `Dialer` alone.
 //!
 //! The forms are the engine's: `nurt_testkit::secrets::{forms, leaks}`, public, reused as they
 //! are. Each value is planted twice: by a reference the host resolves, as an operator plants a
