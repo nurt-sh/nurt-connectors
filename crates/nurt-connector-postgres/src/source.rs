@@ -33,7 +33,7 @@ pub(crate) use query::SET_BOUNDS;
 pub(crate) use ranges::RANGE_BYTES;
 
 /// The name the server shows for the source's connections.
-const APPLICATION_NAME: &str = "nurt-postgres-source";
+pub(crate) const APPLICATION_NAME: &str = "nurt-postgres-source";
 
 /// How the source's connections are made: read only, and bare names reach the system's catalog
 /// alone.

@@ -14,8 +14,10 @@ use serde_json::{Value, json};
 use tokio_postgres::{Client, NoTls};
 
 use super::super::{RANGE_BYTES, Read, SET_BOUNDS, Statements, source_factory, statements};
-use crate::PostgresSource;
+use crate::connect::Dialer;
+use crate::source::purpose;
 use crate::types::{COPY_HEADER, COPY_TRAILER};
+use crate::{PostgresSource, PostgresSourceConfig};
 
 /// The rows of the table the tests read, keyed from 1.
 const ROWS: i64 = 30_000;
@@ -45,7 +47,7 @@ async fn bare(database: &Database) -> Client {
         .password(&database.password)
         .connect(NoTls)
         .await
-        .expect("the role connects");
+        .unwrap_or_else(|error| panic!("the role connects: {}", database.said(&error)));
     tokio::spawn(connection);
     client
 }
@@ -144,20 +146,44 @@ fn held(messages: &[Bytes]) -> (Vec<String>, Vec<usize>) {
     (keys, tuples)
 }
 
-/// Runs each of `sent`'s reads bare through `client`, after its session's settings, holding the
-/// server to one message a row, the header in the first and the trailer alone in the last: the
-/// keys they read, in order.
-async fn read_bare(client: &mut Client, sent: &Statements) -> Vec<String> {
+/// Each setting a session of `client` set itself, by name, as the server shows it.
+async fn set(client: &Client) -> Vec<(String, String)> {
+    let rows = client
+        .query(
+            "SELECT name, setting FROM pg_catalog.pg_settings WHERE source = 'session' \
+             ORDER BY name",
+            &[],
+        )
+        .await
+        .expect("the session's settings");
+    rows.iter().map(|row| (row.get(0), row.get(1))).collect()
+}
+
+/// Runs each of `sent`'s reads bare through `client`, after its session's settings, which must
+/// set what a session the source dials to `database` sets, holding the server to one message a
+/// row, the header in the first and the trailer alone in the last: the keys they read, in order.
+async fn read_bare(client: &mut Client, sent: &Statements, database: &Database) -> Vec<String> {
     client
         .batch_execute(&sent.session)
         .await
         .expect("the source's session");
-    let jit: String = client
-        .query_one("SHOW jit", &[])
+    let configured: PostgresSourceConfig =
+        serde_json::from_value(config(database)).expect("a configuration");
+    let dialed = Dialer::new(&configured.connection)
+        .expect("a dialer")
+        .dial(&purpose())
         .await
-        .expect("a setting")
-        .get(0);
-    assert_eq!(jit, "off", "the session is the source's");
+        .expect("a session of the source's");
+    let source = set(&dialed).await;
+    assert_eq!(set(client).await, source, "the session is the source's");
+    let checked = source
+        .iter()
+        .find(|(name, _)| name == "client_connection_check_interval");
+    assert_eq!(
+        checked.map(|(_, setting)| setting.as_str()),
+        Some("5000"),
+        "the source's session checks its client"
+    );
     let mut keys = Vec::new();
     for read in &sent.reads {
         let messages = copied(client, read).await;
@@ -198,7 +224,7 @@ async fn a_plan_s_statements_run_bare_read_every_row_once_a_message_a_row() {
         assert!(read.partition.as_str().starts_with("r:"), "{read:?}");
         assert!(read.bounds.is_some(), "{read:?}");
     }
-    assert_eq!(read_bare(&mut client, &sent).await, every_key());
+    assert_eq!(read_bare(&mut client, &sent, &database).await, every_key());
     let named: Vec<PartitionId> = sent
         .reads
         .iter()
@@ -237,7 +263,7 @@ async fn a_range_of_a_table_s_bytes_or_more_reads_it_whole_as_the_default_reads_
         .await
         .expect("the statements");
     assert_eq!(default, whole);
-    assert_eq!(read_bare(&mut client, &whole).await, every_key());
+    assert_eq!(read_bare(&mut client, &whole, &database).await, every_key());
     let factories = [
         source_factory(NonZeroU64::MAX),
         nurt_connector::source_factory::<PostgresSource>(),

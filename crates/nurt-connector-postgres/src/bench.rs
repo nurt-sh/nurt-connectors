@@ -26,6 +26,9 @@ use crate::{PostgresSource, PostgresSourceConfig};
 /// counts it.
 pub const RANGE_BYTES: NonZeroU64 = source::RANGE_BYTES;
 
+/// The name the server shows for the source's connections, by which a bench counts them.
+pub const APPLICATION_NAME: &str = source::APPLICATION_NAME;
+
 /// What sets a read's bounds, `$1`, as the setting `nurt.bounds`, for its transaction alone: the
 /// statement a read of the source runs before its `COPY`, where it holds its rows to bounds.
 pub const SET_BOUNDS: &str = source::SET_BOUNDS;
