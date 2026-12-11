@@ -58,8 +58,8 @@ async fn landed(mut events: Events, started: SystemTime, first: oneshot::Sender<
 }
 
 /// Adds [`ADDED`] to `ticks` once each run has landed its first read, as `firsts` tell, which it
-/// asserts each did by [`ADDED_BY`] after `started`; the rows past the cursor value `past`, the
-/// last the first reads read, which are those added. None where a run ended before it landed
+/// asserts each did by [`ADDED_BY`] after `started`: the rows past the cursor value `past`, the
+/// last the first reads read, which are those added, or none where a run ended before it landed
 /// its first read, as its outcome says.
 async fn added_once_landed(
     database: &Database,
@@ -84,7 +84,7 @@ async fn added_once_landed(
 /// read, and then the `added` rows added while it ran, each in a commit that landed [`REPLAN`] or
 /// more after the run was started: the rows the engine's plan again read.
 fn landed_after_the_plan(landed: &Landed, (first, added): (u64, u64), named: &str) {
-    // The commits from the one the first read's rows end before on, and the rows before them.
+    // The rows of the commits up to the first read's end, and each commit after it.
     let (mut before, mut again) = (0, Vec::new());
     for (at, rows) in landed {
         if before >= first {
