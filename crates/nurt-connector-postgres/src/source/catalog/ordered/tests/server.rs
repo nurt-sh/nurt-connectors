@@ -13,9 +13,11 @@ use crate::types::Order;
 /// later major adds fails this until it is named, and is read whole meanwhile.
 ///
 /// The polymorphic types an ordering takes for an enum, an array, a range, a multirange or a
-/// record are not listed: the walk of a column's tree decides those by what they hold, and so are
-/// arrays, as `oidvector` is. Each type is classified at the top of a column of the database's
-/// default collation.
+/// record are not listed, nor are arrays, as `oidvector` is: the walk of a column's tree goes
+/// through an array to what it holds, leaves an enum or a composite unordered, as its own
+/// definition orders it, and decides a range or a multirange of `pg_catalog` by its name, which
+/// [`RANGES`] or [`MULTIRANGES`] lists, and by the subtype its tree holds. Each type is classified
+/// at the top of a column of the database's default collation.
 #[tokio::test]
 async fn every_type_of_a_default_btree_ordering_is_classified() {
     let Some(postgres) = Postgres::shared().await else {

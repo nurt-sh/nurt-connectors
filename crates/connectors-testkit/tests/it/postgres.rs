@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use connectors_testkit::{Database, Login, Postgres};
@@ -243,6 +244,45 @@ async fn a_database_in_a_locale_is_dropped_with_its_role_as_its_test_panics() {
         (0, 0),
         "the panic dropped the database and its role"
     );
+}
+
+/// A setup that fails once its role is made, as one of a database in a locale the server lacks
+/// fails, leaves no role: the database's drop is taken as the role is made, and drops it.
+///
+/// The server is the test's own, so no other test's role is counted.
+#[tokio::test]
+async fn a_setup_that_fails_after_its_role_is_made_leaves_no_role() {
+    let Some(postgres) = Postgres::dedicated().await else {
+        return;
+    };
+    let postgres = Arc::new(postgres);
+    let looking = postgres.database().await;
+    let admin = looking.admin().await;
+    let counted = async || -> i64 {
+        admin
+            .query_one("SELECT count(*) FROM pg_roles", &[])
+            .await
+            .expect("the roles are counted")
+            .get(0)
+    };
+    let before = counted().await;
+    let failing = Arc::clone(&postgres);
+    let setting_up = tokio::spawn(async move {
+        failing.database_in("LOCALE 'no_such_locale'").await;
+    });
+    let Err(failed) = setting_up.await else {
+        panic!("a database in a locale the server lacks is made");
+    };
+    let said = *failed
+        .into_panic()
+        .downcast::<String>()
+        .expect("the panic says why");
+    let after = counted().await;
+    drop(admin);
+    drop(looking);
+    postgres.remove().await;
+    assert!(said.contains("no_such_locale"), "{said}");
+    assert_eq!(after, before, "the roles, after a setup that failed");
 }
 
 #[tokio::test]
