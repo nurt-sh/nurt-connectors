@@ -9,15 +9,16 @@ use std::path::Path;
 
 use connectors_testkit::{Database, Postgres, certify};
 use nurt_certify::{
-    Outcome, Probe, ReadBackProbe, Report, Target, Unprobed, Verdict, certify_destination,
-    certify_source, read_back,
+    Inapplicable, Outcome, Probe, ReadBackProbe, Report, Target, Unprobed, Verdict,
+    certify_destination, certify_source, read_back,
 };
 use nurt_connector::arrow_array::RecordBatch;
-use nurt_connector::{BoxFuture, Result, TableRef};
+use nurt_connector::{BoxFuture, Result, Role, TableRef};
 use serde_json::Value;
 
 use super::certify::{
-    SOURCE_INAPPLICABLE, assert_inapplicable, drop_column, source_config, source_database,
+    SOURCE_INAPPLICABLE, assert_inapplicable, assert_unfollowed, drop_column, source_config,
+    source_database,
 };
 use super::config;
 
@@ -69,16 +70,16 @@ async fn dropping<'a>(target: &'a Target, config: &Value, database: &Database) -
 
 /// What a certification of the destination finds does not apply to it, each clause with why: the
 /// binary serves the source too, and a destination grants credit, and spends none.
-const DESTINATION_INAPPLICABLE: [(&str, &str); 2] = [
-    ("P-ROLE", "the connector serves the source role too"),
-    ("P-CREDIT", "a destination grants credit, and spends none"),
+const DESTINATION_INAPPLICABLE: [(&str, Inapplicable); 2] = [
+    ("P-ROLE", Inapplicable::AlsoServes(Role::Source)),
+    ("P-CREDIT", Inapplicable::GrantsCredit),
 ];
 
 /// What a certification of the source finds does not apply to it, each clause with why, in the
 /// report's order: the binary serves the destination too, and what the source clauses find in
 /// process.
-fn source_inapplicable() -> Vec<(&'static str, &'static str)> {
-    let mut inapplicable = vec![("P-ROLE", "the connector serves the destination role too")];
+fn source_inapplicable() -> Vec<(&'static str, Inapplicable)> {
+    let mut inapplicable = vec![("P-ROLE", Inapplicable::AlsoServes(Role::Destination))];
     inapplicable.extend(SOURCE_INAPPLICABLE);
     inapplicable
 }
@@ -89,28 +90,17 @@ fn source_inapplicable() -> Vec<(&'static str, &'static str)> {
 /// `ended`, `killed` or `cut`.
 fn assert_certified(
     report: &Report,
-    inapplicable: &[(&str, &str)],
+    inapplicable: &[(&str, Inapplicable)],
     noted: &[&str],
     kill: &str,
     ended: &str,
 ) {
     report.assert_passed();
-    let not_passed: Vec<_> = report
-        .results
-        .iter()
-        .filter(|result| result.outcome != Outcome::Passed)
-        .map(|result| result.clause.id)
-        .collect();
+    let not_passed = report.ids(|outcome| *outcome != Outcome::Passed);
     let expected: Vec<&str> = inapplicable.iter().map(|(clause, _)| *clause).collect();
     assert_eq!(not_passed, expected, "{report}");
     assert_inapplicable(report, inapplicable);
-    let found: Vec<_> = report
-        .results
-        .iter()
-        .filter(|result| result.note.is_some())
-        .map(|result| result.clause.id)
-        .collect();
-    assert_eq!(found, noted, "{report}");
+    assert_eq!(report.noted(), noted, "{report}");
     let note = report.note(kill).expect("the kill clause is noted");
     assert!(note.starts_with(&format!("{ended}: ")), "{report}");
 }
@@ -121,12 +111,6 @@ const DESTINATION_NOTED: [&str; 1] = ["K-DESTINATION"];
 /// What a certification of the source notes: `S-STOP`, which passes with no read followed, as
 /// no stream plans an unbounded partition, and its kill clause.
 const SOURCE_NOTED: [&str; 2] = ["S-STOP", "K-SOURCE"];
-
-/// Asserts that `S-STOP` of `report` passed with no read followed, as its note says.
-fn assert_unfollowed(report: &Report) {
-    let note = report.note("S-STOP").expect("S-STOP is noted");
-    assert!(note.starts_with("unfollowed: "), "{report}");
-}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_destination_is_certified_spawned() {

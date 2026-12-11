@@ -4,7 +4,7 @@
 
 use connectors_testkit::certify::ReadingProbe;
 use connectors_testkit::{Database, Postgres};
-use nurt_connector::testing::{Outcome, Report, certify_destination, certify_source};
+use nurt_connector::testing::{Inapplicable, Outcome, Report, certify_destination, certify_source};
 use nurt_connector::{
     BoxFuture, ConnectContext, ConnectorError, Result, StreamName, StreamState, TableRef,
     source_factory,
@@ -59,14 +59,9 @@ async fn the_destination_is_certified_in_process() {
     for _ in 0..2 {
         let report = certify_destination::<PostgresDestination>(config(&database), &probe).await;
         report.assert_passed();
-        let not_passed: Vec<_> = report
-            .results
-            .iter()
-            .filter(|result| !matches!(result.outcome, Outcome::Passed))
-            .map(|result| result.clause.id)
-            .collect();
+        let not_passed = report.ids(|outcome| *outcome != Outcome::Passed);
         assert_eq!(not_passed, [] as [&str; 0], "{report}");
-        assert_eq!(report.note("D-TABLES"), None, "{report}");
+        assert_eq!(report.noted(), [] as [&str; 0], "{report}");
     }
 }
 
@@ -151,33 +146,28 @@ async fn assert_split(database: &Database, config: Value) {
     );
 }
 
-/// The ids of the clauses of `report` that passed, in order.
-fn passed_ids(report: &Report) -> Vec<&'static str> {
-    report
-        .results
-        .iter()
-        .filter(|result| result.outcome == Outcome::Passed)
-        .map(|result| result.clause.id)
-        .collect()
-}
-
 /// Asserts that the clauses of `report` with the ids of `inapplicable` do not apply, each for the
 /// reason beside it.
-pub(super) fn assert_inapplicable(report: &Report, inapplicable: &[(&str, &str)]) {
+pub(super) fn assert_inapplicable(report: &Report, inapplicable: &[(&str, Inapplicable)]) {
     for (clause, reason) in inapplicable {
-        let outcome = report.outcome(clause);
-        let stated =
-            matches!(outcome, Some(Outcome::Inapplicable(why)) if why.to_string() == *reason);
-        assert!(stated, "{clause} does not apply, as {reason}: {report}");
+        let stated = Outcome::Inapplicable(reason.clone());
+        assert_eq!(report.outcome(clause), Some(&stated), "{clause}: {report}");
     }
 }
 
 /// Why `S-BARRIER` and `S-ACK` do not apply to the source: each stream checkpoints where its read
 /// chooses, and the source keeps no position outside the engine.
-pub(super) const SOURCE_INAPPLICABLE: [(&str, &str); 2] = [
-    ("S-BARRIER", "no stream checkpoints on demand"),
-    ("S-ACK", "the source does not tell where it stands"),
+pub(super) const SOURCE_INAPPLICABLE: [(&str, Inapplicable); 2] = [
+    ("S-BARRIER", Inapplicable::NoStreamOnDemand),
+    ("S-ACK", Inapplicable::NoAcknowledgedPositions),
 ];
+
+/// Asserts that `S-STOP` of `report` passed with no following read asked to stop, as no stream
+/// plans a partition that never ends, as its note says.
+pub(super) fn assert_unfollowed(report: &Report) {
+    let note = report.note("S-STOP").expect("S-STOP is noted");
+    assert!(note.starts_with("unfollowed: "), "{report}");
+}
 
 #[tokio::test]
 async fn the_source_is_certified_in_process() {
@@ -189,7 +179,7 @@ async fn the_source_is_certified_in_process() {
     assert_split(&database, config.clone()).await;
     let report = certify_source::<PostgresSource>(config).await;
     report.assert_passed();
-    let passed = passed_ids(&report);
+    let passed = report.ids(|outcome| *outcome == Outcome::Passed);
     let read = [
         "S-CHECK",
         "S-DISCOVER",
@@ -200,4 +190,6 @@ async fn the_source_is_certified_in_process() {
     ];
     assert_eq!(passed, read, "{report}");
     assert_inapplicable(&report, &SOURCE_INAPPLICABLE);
+    assert_eq!(report.noted(), ["S-STOP"], "{report}");
+    assert_unfollowed(&report);
 }
