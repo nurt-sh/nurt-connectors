@@ -117,11 +117,16 @@ fn a_kept_statement_refused_for_what_it_was_prepared_against_is_stale() {
             "the server's own text"
         };
         let refused = classify("running a statement", server(sqlstate, said));
-        let error = stale_from(&refused);
+        let words = refused.to_string();
+        let error = stale_from(refused);
         assert_eq!(error.kind(), Transient, "{sqlstate}");
         assert_eq!(error.code(), Some("statement_stale"), "{sqlstate}");
         assert!(
-            error.to_string().starts_with(&refused.to_string()),
+            error.to_string().starts_with("a statement kept prepared"),
+            "{error}"
+        );
+        assert!(
+            error.to_string().ends_with(&format!(": {words}")),
             "{error}"
         );
         assert!(
@@ -129,6 +134,9 @@ fn a_kept_statement_refused_for_what_it_was_prepared_against_is_stale() {
             "{error:?}"
         );
     }
+    // What a refusal holds beside its words, as a hint, stays with it.
+    let hinted = nurt_connector::ConnectorError::internal("refused").with_hint("connect again");
+    assert_eq!(stale_from(hinted).hint(), Some("connect again"));
 }
 
 /// A failure that is not the server's is retried only where the connection is what failed.

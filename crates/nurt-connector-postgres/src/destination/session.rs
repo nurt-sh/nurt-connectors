@@ -287,11 +287,13 @@ async fn applied(tx: &Tx<'_>, change: &TableChange, plan: &[Statement]) -> Resul
     };
     for statement in plan {
         let conflict = |refused: ConnectorError| {
-            ConnectorError::data(format!(
-                "table {}: column {column} does not widen in place: {refused}",
-                table.name
-            ))
-            .with_code(SCHEMA_CONFLICT)
+            refused
+                .context(format_args!(
+                    "table {}: column {column} does not widen in place",
+                    table.name
+                ))
+                .with_kind(ConnectorErrorKind::Data)
+                .with_code(SCHEMA_CONFLICT)
         };
         answered(tx, statement, &SqlState::FEATURE_NOT_SUPPORTED, conflict).await?;
     }

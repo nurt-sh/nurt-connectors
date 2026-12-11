@@ -216,21 +216,21 @@ pub(crate) fn stale(sqlstate: &str) -> bool {
 /// longer fit, as the connector's error for `what` was being done: `Transient`, coded
 /// `statement_stale`, its text as [`failed`] keeps it.
 pub(crate) fn failed_stale(what: &'static str) -> impl Fn(Error) -> ConnectorError {
-    move |error| stale_from(&failed(what)(error))
+    move |error| stale_from(failed(what)(error))
 }
 
 /// `failed`, a server's refusal of a statement its connection kept prepared, as a stale
-/// statement's error.
-pub(super) fn stale_from(failed: &ConnectorError) -> ConnectorError {
-    ConnectorError::new(
-        ConnectorErrorKind::Transient,
-        format!(
-            "{failed}: the statement was kept prepared on its connection, and no longer fits what \
-             it was prepared against, as where a table of the destination's catalog was altered; \
-             it is prepared again"
-        ),
-    )
-    .with_code(STATEMENT_STALE)
+/// statement's error: `Transient`, coded `statement_stale`, saying so before the server's words,
+/// and keeping the rest of what `failed` holds.
+pub(super) fn stale_from(failed: ConnectorError) -> ConnectorError {
+    failed
+        .context(
+            "a statement kept prepared on its connection no longer fits what it was prepared \
+             against, as where a table of the destination's catalog was altered, and is prepared \
+             again",
+        )
+        .with_kind(ConnectorErrorKind::Transient)
+        .with_code(STATEMENT_STALE)
 }
 
 /// Whether `error` is the connection's: the driver's report that it is closed, or an I/O error.
