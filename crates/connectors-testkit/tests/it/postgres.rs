@@ -400,8 +400,10 @@ async fn a_refused_statement_names_no_secret() {
         }
     }
     let admin = database.admin().await;
+    // A letter before the password makes its cast's refusal one of syntax, `22P02`, always: one
+    // password in 1,845 is all decimal digits, which alone are refused as out of range, `22003`.
     let refused = admin
-        .batch_execute(&format!("SELECT '{password}'::text::integer"))
+        .batch_execute(&format!("SELECT 'x{password}'::text::integer"))
         .await
         .expect_err("the server refuses the cast");
     let said = database.said(&refused);
