@@ -4,60 +4,19 @@
 //! The host that spawns it kills it by a [`Kills`] of its own, which reaches the connectors that
 //! host spawned and no other's, so the load runs beside every other test of the process.
 
-use std::env;
-use std::path::Path;
-use std::sync::Arc;
-use std::time::Duration;
-
 use connectors_testkit::{Database, Postgres};
-use nurt::{Access, Connector, Host, Kills, Retry, RunStatus, Side};
+use nurt::{Connector, Host, Kills, Retry, RunStatus, Side};
 use nurt_connector::wire::TRANSPORT;
 use nurt_connector_reference::GeneratorSource;
-use nurt_host::{Bubblewrap, CONNECTOR_LOST};
-use parking_lot::Mutex;
-use serde_json::Value;
+use nurt_host::CONNECTOR_LOST;
 
 use super::{
-    Ending, ROWS, converged, failures, faulted, holding_the_first_commit, merging, transient,
+    Ending, ROWS, Spawned, converged, failures, faulted, holding_the_first_commit,
+    kill_every_spawned, merging, spawning, transient,
 };
 use crate::config;
-use crate::loads::{destination, host, run, succeeded, within};
+use crate::loads::{destination, host, run, succeeded};
 use crate::placements::found;
-
-/// The process ids of the connectors a host spawned, as it told them.
-type Spawned = Arc<Mutex<Vec<u32>>>;
-
-/// A host that spawns the connector binary in `connectors`, in the sandbox where one can be made,
-/// granted the network, and trusted elsewhere, its connectors killed by `kills` and each told to
-/// `spawned` as it is spawned; and the destination as it reaches the server with `config`.
-///
-/// # Panics
-///
-/// Where no sandbox can be made on Linux and `NURT_REQUIRE_SANDBOX` asks for one.
-fn spawning(connectors: &Path, config: Value, kills: &Kills, spawned: &Spawned) -> (Host, Side) {
-    let told = Arc::clone(spawned);
-    let host = Host::new()
-        .source::<GeneratorSource>()
-        .connectors(connectors)
-        .kills(kills)
-        .on_spawn(move |id| told.lock().push(id));
-    let destination = Side::new(Connector::new("sh.nurt.postgres")).config(config);
-    match Bubblewrap::new().usable() {
-        Ok(()) => (
-            host.allow_network(),
-            destination.access(Access::new().network()),
-        ),
-        Err(unusable) => {
-            let variable = nurt_testkit::process::REQUIRE_SANDBOX;
-            let required = env::var_os(variable).is_some_and(|required| required != "0");
-            assert!(
-                !(required && cfg!(target_os = "linux")),
-                "a sandbox is required here, and none can be made: {unusable}"
-            );
-            (host.trust_binaries(), destination)
-        }
-    }
-}
 
 /// Kills every connector the run's host spawned, each with its whole process group, while the
 /// run's first commit waits to publish, then lets the commit's connection go on once each is seen
@@ -71,17 +30,9 @@ async fn kill_at_the_first_commit(
     let mut admin = database.admin().await;
     let watching = database.admin().await;
     let holding = holding_the_first_commit(&mut admin, &watching, &ending).await;
-    let killed = spawned.lock().clone();
-    // No patience: each group is killed at once.
-    kills.kill();
-    let ended = async {
-        while nurt_host::spawned().iter().any(|id| killed.contains(id)) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    };
-    within(ended).await;
+    let killed = kill_every_spawned(kills, spawned).await;
     holding.rollback().await.expect("the lock is released");
-    killed.len()
+    killed
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -92,7 +43,9 @@ async fn the_connector_is_killed_during_a_run() {
     let database = postgres.database().await;
     let found = found();
     let (kills, spawned) = (Kills::new(), Spawned::default());
-    let (killing, side) = spawning(found.path(), config(&database), &kills, &spawned);
+    let in_process = Host::new().source::<GeneratorSource>();
+    let spawned_side = Side::new(Connector::new("sh.nurt.postgres")).config(config(&database));
+    let (killing, side) = spawning(in_process, spawned_side, (found.path(), &kills, &spawned));
     // One attempt: the kill ends the run, and the next run is the next attempt.
     let once = merging(side, ROWS).retry(Retry::new().max_attempts(1));
     let fault = |ending| kill_at_the_first_commit(&database, &kills, &spawned, ending);
