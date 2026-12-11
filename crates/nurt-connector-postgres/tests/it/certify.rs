@@ -82,7 +82,8 @@ async fn the_destination_is_certified_in_process() {
 /// of more than 32 MiB of rows leaves it not observed. `events` is split by sparse pages, as bloat
 /// splits a table, rather than by bytes of rows: filled to a tenth of each page, two of its wide
 /// rows a page, its 10,000 rows take about 40 MB of pages, and a read of them under 4 MB. Each row
-/// stays inline and uncompressed, as it is under Postgres's TOAST threshold of about 2 KB.
+/// stays inline and uncompressed, as it is under the 2 KB or so past which Postgres compresses a
+/// row's values or moves them out of line.
 const TABLES: &str = "\
     CREATE TABLE accounts (id bigint PRIMARY KEY, name text NOT NULL); \
     INSERT INTO accounts SELECT i, md5(i::text) FROM generate_series(1, 4000) AS i; \
