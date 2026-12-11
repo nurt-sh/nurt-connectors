@@ -25,7 +25,9 @@ use futures_util::{Stream, StreamExt as _};
 use nurt_connector::arrow_array::cast::AsArray as _;
 use nurt_connector::arrow_array::types::Int64Type;
 use nurt_connector::arrow_array::{Array as _, RecordBatch};
-use nurt_connector::{ConnectorError, ContextExt as _, Emitter, Limits, Result, in_quotes};
+use nurt_connector::{
+    ConnectorError, ContextExt as _, Emitter, Limits, Result, Unsigned as _, in_quotes,
+};
 use serde::Serialize;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{CopyOutStream, Transaction};
@@ -484,17 +486,16 @@ fn last_key(batch: &RecordBatch, key: &[usize]) -> Result<Position> {
 /// every row the read takes the SDK takes too, and a row past it is refused by the read, naming
 /// its column and its key.
 fn batch_limits(batch_rows: NonZeroU32, peer: &Limits, columns: usize) -> BatchLimits {
-    let columns = u64::try_from(columns).unwrap_or(u64::MAX);
+    let columns: u64 = columns.saturating_into();
     let mut rows = u64::from(batch_rows.get()).min(peer.batch_rows);
     if let Some(values) = peer.batch_values.checked_div(columns) {
         rows = rows.min(values);
     }
     let beside = FRAME_BESIDE.saturating_add(COLUMN_BESIDE.saturating_mul(columns));
-    let bytes = |bytes: u64| usize::try_from(bytes).unwrap_or(usize::MAX);
     BatchLimits {
-        rows: bytes(rows),
-        aim: bytes(peer.frame_bytes / 2),
-        row_bytes: bytes(peer.frame_bytes.saturating_sub(beside)),
+        rows: rows.saturating_into(),
+        aim: (peer.frame_bytes / 2).saturating_into(),
+        row_bytes: peer.frame_bytes.saturating_sub(beside).saturating_into(),
     }
 }
 
