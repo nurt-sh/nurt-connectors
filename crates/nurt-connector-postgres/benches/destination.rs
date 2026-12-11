@@ -153,8 +153,10 @@
 mod cleared;
 #[path = "destination/loads.rs"]
 mod loads;
-#[path = "destination/memory.rs"]
+#[path = "shared/memory.rs"]
 mod memory;
+#[path = "shared/mixed.rs"]
+mod mixed;
 #[path = "destination/parallel.rs"]
 mod parallel;
 #[path = "destination/rows.rs"]
