@@ -612,8 +612,16 @@ fn row_count(rows: &Keyed) -> u64 {
 const ADDED: &str =
     "INSERT INTO shop.ticks SELECT i, i * 7, 9000 + i / 4 FROM generate_series(4001, 4200) AS i";
 
+/// Rows of `ticks` added after an incremental read and before a full one, past the cursor value
+/// the incremental read ended at, after [`UPDATED`], and before [`ADDED`]'s.
+const BEFORE_THE_FULL_READ: &str =
+    "INSERT INTO shop.ticks SELECT i, i * 7, 7000 + i / 4 FROM generate_series(5001, 5100) AS i";
+
 /// A full read of `ticks`, between incremental reads of it by the same pipeline, reads every row
-/// again from the start, and the incremental read after it reads on from where it ended.
+/// again from the start, and the incremental read after it reads on from where the full read
+/// ended: the rows added and updated since, and none the full read read, not the rows added
+/// between the incremental read before it and it, which the older incremental read's end would
+/// read again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_full_read_after_incremental_reads_starts_again() {
     let Some(postgres) = Postgres::shared().await else {
@@ -647,11 +655,16 @@ async fn a_full_read_after_incremental_reads_starts_again() {
     database.execute(UPDATED).await;
     let second = keyed(&database, TICKS, Some(past)).await;
     counted(both(&host, reading(ReadMode::Incremental)).await, &second);
+    database.execute(BEFORE_THE_FULL_READ).await;
     let whole = keyed(&database, TICKS, None).await;
     counted(both(&host, reading(ReadMode::Full)).await, &whole);
     let past = last_change(&database).await;
     database.execute(ADDED).await;
+    database
+        .execute("UPDATE shop.ticks SET n = n + 1, changed = 20000 + id WHERE id % 50 = 7")
+        .await;
     let last = keyed(&database, TICKS, Some(past)).await;
+    assert!(last.len() > 200, "rows added and updated past the full read");
     counted(both(&host, reading(ReadMode::Incremental)).await, &last);
     let expected = shown(&[&first, &second, &whole, &last]);
     for landing in [&postgres_landing, &sqlite_landing] {
