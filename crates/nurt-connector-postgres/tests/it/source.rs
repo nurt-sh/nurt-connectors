@@ -1,6 +1,7 @@
 //! The source through its public surface: what it discovers, what `check` says of it, what its
-//! reads send, and that a refused login names no part of the connection; and its loads through
-//! the engine's facade into both destinations, in each read mode and write mode (`loads`).
+//! reads send, and that a refused login names no part of the connection; its loads through the
+//! engine's facade into both destinations, in each read mode and write mode (`loads`); and every
+//! type read by it and loaded by the destination (`round_trip`).
 //!
 //! Its reads ended by faults, which load more rows, are in the top-level `faults` module, whose
 //! filter the mutation profile leaves out.
@@ -11,6 +12,7 @@ mod orderings;
 mod ranges;
 mod reads;
 mod refused;
+mod round_trip;
 
 use std::fmt::Write as _;
 use std::num::NonZeroUsize;
