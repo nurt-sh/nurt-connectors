@@ -2,7 +2,8 @@
 //! carry their bounds, and the tag of the ordering every id of a part bounded by one carries.
 
 use nurt_connector::{
-    ConnectorErrorKind, IdError, PARTITION_ID_INVALID, Partition, PartitionId, StreamName,
+    ConnectorErrorKind, IdError, LimitExceeded, PARTITION_ID_INVALID, Partition, PartitionId,
+    StreamName,
 };
 
 use super::whole as whole_of;
@@ -443,14 +444,14 @@ fn a_cursor_column_whose_name_takes_no_id_is_refused() {
         std::error::Error::source(&error).and_then(|cause| cause.downcast_ref::<IdError>());
     let too_long = IdError::TooLong {
         kind: "partition id",
-        max: ID_BYTES,
-        actual: 7 + 16 + 1 + 3 * 81,
+        limit: LimitExceeded::new("partition id bytes", ID_BYTES, 7_usize + 16 + 1 + 3 * 81),
     };
     assert_eq!(refused, Some(&too_long), "{error}");
     assert_eq!(
         error.to_string(),
         format!(
-            "the table \"public\".\"t\": the cursor column \"{}\": no partition takes its name",
+            "the table \"public\".\"t\": the cursor column \"{}\": no partition takes its name: \
+             partition id is 267 bytes; the limit is 256",
             "\u{2603}".repeat(27)
         )
     );

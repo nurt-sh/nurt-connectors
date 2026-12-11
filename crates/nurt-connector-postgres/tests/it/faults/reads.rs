@@ -52,8 +52,9 @@ const ROWS: u64 = FILLED_ROWS;
 /// The name the server shows for the source's connections.
 const APPLICATION: &str = "nurt-postgres-source";
 
-/// The table the destination appends the rows of `shop.items` to, named as the stream is.
-const LANDED: &str = "public.\"shop.items\"";
+/// The table the destination appends the rows of `shop.items` to: its namespace and name joined
+/// by `__`.
+const LANDED: &str = "public.shop__items";
 
 /// How long a read held mid-table waits for a commit of the rows it read before the hold, before
 /// the proxy lets it on and holds it again further on: many times the commit interval, so a

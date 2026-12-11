@@ -166,7 +166,8 @@ fn passed_ids(report: &Report) -> Vec<&'static str> {
 pub(super) fn assert_inapplicable(report: &Report, inapplicable: &[(&str, &str)]) {
     for (clause, reason) in inapplicable {
         let outcome = report.outcome(clause);
-        let stated = matches!(outcome, Some(Outcome::Inapplicable(why)) if why.as_str() == *reason);
+        let stated =
+            matches!(outcome, Some(Outcome::Inapplicable(why)) if why.to_string() == *reason);
         assert!(stated, "{clause} does not apply, as {reason}: {report}");
     }
 }

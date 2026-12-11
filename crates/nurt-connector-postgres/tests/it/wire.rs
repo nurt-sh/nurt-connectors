@@ -84,9 +84,16 @@ fn source_inapplicable() -> Vec<(&'static str, &'static str)> {
 }
 
 /// Asserts that every clause of `report` that applies passed, that those of `inapplicable`, and
-/// they alone, do not apply, each for the reason beside it, and that only `kill`, the role's kill
-/// clause, is noted, as passed on loads that were `ended`: `killed` or `cut`.
-fn assert_certified(report: &Report, inapplicable: &[(&str, &str)], kill: &str, ended: &str) {
+/// they alone, do not apply, each for the reason beside it, and that those of `noted`, and they
+/// alone, are noted: the role's kill clause, `kill`, among them, as passed on loads that were
+/// `ended`, `killed` or `cut`.
+fn assert_certified(
+    report: &Report,
+    inapplicable: &[(&str, &str)],
+    noted: &[&str],
+    kill: &str,
+    ended: &str,
+) {
     report.assert_passed();
     let not_passed: Vec<_> = report
         .results
@@ -97,15 +104,28 @@ fn assert_certified(report: &Report, inapplicable: &[(&str, &str)], kill: &str, 
     let expected: Vec<&str> = inapplicable.iter().map(|(clause, _)| *clause).collect();
     assert_eq!(not_passed, expected, "{report}");
     assert_inapplicable(report, inapplicable);
-    let noted: Vec<_> = report
+    let found: Vec<_> = report
         .results
         .iter()
         .filter(|result| result.note.is_some())
         .map(|result| result.clause.id)
         .collect();
-    assert_eq!(noted, [kill], "{report}");
+    assert_eq!(found, noted, "{report}");
     let note = report.note(kill).expect("the kill clause is noted");
     assert!(note.starts_with(&format!("{ended}: ")), "{report}");
+}
+
+/// What a certification of the destination notes: its kill clause alone.
+const DESTINATION_NOTED: [&str; 1] = ["K-DESTINATION"];
+
+/// What a certification of the source notes: `S-STOP`, which passes with no read followed, as
+/// no stream plans an unbounded partition, and its kill clause.
+const SOURCE_NOTED: [&str; 2] = ["S-STOP", "K-SOURCE"];
+
+/// Asserts that `S-STOP` of `report` passed with no read followed, as its note says.
+fn assert_unfollowed(report: &Report) {
+    let note = report.note("S-STOP").expect("S-STOP is noted");
+    assert!(note.starts_with("unfollowed: "), "{report}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -126,6 +146,7 @@ async fn the_destination_is_certified_spawned() {
     assert_certified(
         &report,
         &DESTINATION_INAPPLICABLE,
+        &DESTINATION_NOTED,
         "K-DESTINATION",
         "killed",
     );
@@ -142,7 +163,13 @@ async fn the_destination_is_certified_listening() {
     let probe = dropping(&target, &config, &database).await;
     let report = certify_destination(&target, config, &probe).await;
     // No process is seen to stop: a host cuts the connections of a connector it cannot kill.
-    assert_certified(&report, &DESTINATION_INAPPLICABLE, "K-DESTINATION", "cut");
+    assert_certified(
+        &report,
+        &DESTINATION_INAPPLICABLE,
+        &DESTINATION_NOTED,
+        "K-DESTINATION",
+        "cut",
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -157,7 +184,14 @@ async fn the_source_is_certified_spawned() {
     let target = certify::spawned(Path::new(SHIPPED), ID, true);
     let report = certify_source(&target, source_config(&database)).await;
     // A process of its own for each connection, which each kill ends outright.
-    assert_certified(&report, &source_inapplicable(), "K-SOURCE", "killed");
+    assert_certified(
+        &report,
+        &source_inapplicable(),
+        &SOURCE_NOTED,
+        "K-SOURCE",
+        "killed",
+    );
+    assert_unfollowed(&report);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -169,7 +203,14 @@ async fn the_source_is_certified_listening() {
     let (target, _listening) = certify::listening(Path::new(SHIPPED), ID).await;
     let report = certify_source(&target, source_config(&database)).await;
     // No process is seen to stop: a host cuts the connections of a connector it cannot kill.
-    assert_certified(&report, &source_inapplicable(), "K-SOURCE", "cut");
+    assert_certified(
+        &report,
+        &source_inapplicable(),
+        &SOURCE_NOTED,
+        "K-SOURCE",
+        "cut",
+    );
+    assert_unfollowed(&report);
 }
 
 #[tokio::test(flavor = "multi_thread")]
