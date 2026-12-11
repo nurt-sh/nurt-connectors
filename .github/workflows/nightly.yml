@@ -11,9 +11,12 @@ on:
 permissions:
   contents: read
 
-# One night at a time: a run that starts while another is in flight waits for it to end.
+# One night at a time on each branch: a run that starts while another of its branch is in flight
+# waits for it to end. GitHub keeps one waiting run a group and cancels it for a newer one, so a
+# group shared by every branch would let a third branch's run cancel the second's; runs of
+# different branches go on at once instead, their jobs queued past the org's runners.
 concurrency:
-  group: nightly
+  group: nightly-${{ github.ref }}
   cancel-in-progress: false
 
 env:
