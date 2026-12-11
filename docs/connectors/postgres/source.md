@@ -381,9 +381,12 @@ of it, as `pg_table_size` counts it, its partitions' for a partitioned table, at
 bounds of the histogram at equal shares of its buckets, in the column's order. A table never
 analysed has no histogram, and is one partition, `whole:<tag>`, read by one connection whatever its
 size: autovacuum analyses a table once enough of it has changed, and `ANALYZE` analyses it at
-once. So is a table of less than two ranges' bytes, or whose histogram parts nothing. An id holds
-at most 256 bytes, so a bound longer than 118 of them, escaped, is none a split takes, and its
-neighbours take its rows.
+once. So is a table of 32 MiB or less: the ranges a split reads a table in are its bytes divided
+by 32 MiB, 33,554,432 bytes, rounded up, and at most 32, so a table of 32 MiB and a byte is read
+in two ranges, and one of 1 GiB or more in 32. So too is a table whose histogram parts nothing, as
+one of fewer than three bounds, since a split takes neither the first bound nor the last. An id
+holds at most 256 bytes, so a bound longer than 118 of them, escaped, is none a split takes, and
+its neighbours take its rows.
 
 A partitioned table's own histogram, of all its rows, is kept by an `ANALYZE` of the partitioned
 table alone, which autovacuum never runs, though it analyses each partition. Where it has none, the
@@ -622,8 +625,9 @@ trusted, with the host's access; and remote, its binary listening over mutual TL
 
 The source is certified in process, spawned and listening, the binary it is certified through
 the shipped one. The database it is certified on holds five tables: three with a primary key, the
-largest analysed so a plan reads it in two ranges of its key; one read by its cursor column; and
-one with no key, which no read checkpoints; read in batches of 1,000 rows, so each partition of a
+largest analysed and filled to a tenth of each page, so that its size, as `pg_table_size` counts
+it, has a plan read it in two ranges of its key or more; one read by its cursor column; and one
+with no key, which no read checkpoints; read in batches of 1,000 rows, so each partition of a
 table read by its key checkpoints before its end.
 
 Every source clause passes but two, which do not apply:
