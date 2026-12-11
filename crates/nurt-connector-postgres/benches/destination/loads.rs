@@ -202,7 +202,7 @@ pub(crate) async fn client(database: &Database) -> Client {
         .password(&database.password)
         .connect(NoTls)
         .await
-        .expect("the role connects");
+        .unwrap_or_else(|error| panic!("the role connects: {}", database.said(&error)));
     tokio::spawn(connection);
     client
 }
