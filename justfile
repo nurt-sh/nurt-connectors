@@ -354,9 +354,10 @@ examples *args: locked
 
 # Run each case of every bench of the packages named, or of each that has a bench, once, as a
 # test, against one server for the whole run as `test` has it, so a bench that breaks fails. Each
-# case loads a million rows, so a bench runs its cases only where NURT_CHECK_BENCHES=1 asks, as
-# here: a run of the benches without it, as `cargo test --benches`, returns at once. The arguments
-# after the packages go to nextest
+# case of the destination's loads a million rows, and each of the source's reads a table it makes
+# of 110,000, so a bench runs its cases only where NURT_CHECK_BENCHES=1 asks, as here: a run of the
+# benches without it, as `cargo test --benches`, returns at once. The arguments after the packages
+# go to nextest
 [positional-arguments]
 bench-check *args:
     #!/usr/bin/env bash

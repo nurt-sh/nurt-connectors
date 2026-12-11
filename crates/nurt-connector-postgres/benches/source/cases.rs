@@ -1,0 +1,186 @@
+//! The cases: the source reading the table whole or in ranges of its key, at each knob its rules
+//! weigh, and the same statements run bare beside each.
+
+use std::num::NonZeroU64;
+
+use criterion::BenchmarkId;
+use nurt_connector_postgres::bench::RANGE_BYTES;
+
+/// The batch size of the source's configuration, its default, at which every case but those of
+/// the batch-size sweep reads.
+pub(crate) const BATCH_ROWS: u32 = 65_536;
+
+/// The readers of the source's configuration, its default, at which every ranged case but those
+/// of the readers sweep reads.
+pub(crate) const READERS: u16 = 4;
+
+/// The batch sizes the batch-size rule weighs, the default among them.
+const BATCH_SIZES: [u32; 3] = [8_192, 16_384, BATCH_ROWS];
+
+/// The readers the readers rule weighs beside the default.
+const OTHER_READERS: [u16; 2] = [2, 8];
+
+/// The range sizes the range-size rule weighs, in MiB, each with the ranges a plan of the timed
+/// table splits it in, every count a multiple of the readers it is read at: the default, 32 MiB,
+/// first.
+pub(crate) const RANGE_SIZES: [(u64, usize); 3] = [(32, 8), (16, 16), (64, 4)];
+
+/// How a case reads the table: in one partition, or in the ranges a range size splits it in, by
+/// so many readers at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Shape {
+    /// One partition, `whole:<tag>`: a range at least the table's bytes.
+    Whole,
+    /// The ranges of a range of `mib` MiB, read by `readers` connections at once.
+    Ranges { mib: u64, readers: u16 },
+}
+
+impl Shape {
+    /// The bytes of a range the source splits the table by: `whole` reads it by a range larger
+    /// than any table, and the ranged cases by their own size, a twentieth of it as a test, whose
+    /// table holds a twentieth of the rows, so each plans the ranges it plans when timed.
+    pub(crate) fn range_bytes(self, scale: u64) -> NonZeroU64 {
+        match self {
+            Self::Whole => NonZeroU64::MAX,
+            Self::Ranges { mib, .. } => {
+                NonZeroU64::new((mib << 20) / scale).expect("a range of some bytes")
+            }
+        }
+    }
+
+    /// The partitions a plan names: one for `whole`, and for a ranged case the ranges its size
+    /// splits the table in.
+    pub(crate) fn partitions(self) -> usize {
+        match self {
+            Self::Whole => 1,
+            Self::Ranges { mib, .. } => RANGE_SIZES
+                .iter()
+                .find_map(|(size, ranges)| (*size == mib).then_some(*ranges))
+                .expect("a range size the rules weigh"),
+        }
+    }
+
+    /// The connections a case reads with at once: the source's pool, or the bare clients.
+    pub(crate) fn readers(self) -> u16 {
+        match self {
+            Self::Whole => READERS,
+            Self::Ranges { readers, .. } => readers,
+        }
+    }
+
+    /// The bare clients its baseline reads with: one for `whole`, whose one partition no second
+    /// connection reads.
+    pub(crate) fn clients(self) -> usize {
+        match self {
+            Self::Whole => 1,
+            Self::Ranges { readers, .. } => usize::from(readers),
+        }
+    }
+
+    /// Its name, as a case's names it after what it reads.
+    fn named(self) -> String {
+        match self {
+            Self::Whole => String::new(),
+            Self::Ranges { mib, readers } => format!("{mib}MiB/{readers}"),
+        }
+    }
+}
+
+/// A case: the source reading as its shape says, its batches of so many rows at most, or the same
+/// statements run bare.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Case {
+    /// The source, through the engine's own calls.
+    Source { shape: Shape, batch_rows: u32 },
+    /// The statements the source sends, run bare: the baseline of every source case of its shape.
+    Bare(Shape),
+}
+
+impl Case {
+    /// Its name within the group: what it does, then what it reads with, where it says more:
+    /// `whole/<batch rows>`, `ranges/<MiB>MiB/<readers>/<batch rows>`, `bare-whole` and
+    /// `bare-ranges/<MiB>MiB/<readers>`.
+    fn name(self) -> (&'static str, Option<String>) {
+        match self {
+            Self::Source {
+                shape: Shape::Whole,
+                batch_rows,
+            } => ("whole", Some(batch_rows.to_string())),
+            Self::Source { shape, batch_rows } => {
+                ("ranges", Some(format!("{}/{batch_rows}", shape.named())))
+            }
+            Self::Bare(Shape::Whole) => ("bare-whole", None),
+            Self::Bare(shape) => ("bare-ranges", Some(shape.named())),
+        }
+    }
+
+    /// Its id within the group, as [`Case::name`] names it.
+    pub(crate) fn id(self) -> BenchmarkId {
+        match self.name() {
+            (function, Some(parameter)) => BenchmarkId::new(function, parameter),
+            (function, None) => BenchmarkId::from_parameter(function),
+        }
+    }
+
+    /// Its name as a run prints it: the group, then its id.
+    pub(crate) fn printed(self) -> String {
+        match self.name() {
+            (function, Some(parameter)) => format!("snapshot/{function}/{parameter}"),
+            (function, None) => format!("snapshot/{function}"),
+        }
+    }
+
+    /// What it reads.
+    pub(crate) const fn shape(self) -> Shape {
+        match self {
+            Self::Source { shape, .. } | Self::Bare(shape) => shape,
+        }
+    }
+
+    /// Its bare baseline, where it is a source case.
+    pub(crate) const fn baseline(self) -> Option<Self> {
+        match self {
+            Self::Source { shape, .. } => Some(Self::Bare(shape)),
+            Self::Bare(_) => None,
+        }
+    }
+}
+
+/// The cases, each sweep around the defaults, each baseline after the first case it is the
+/// baseline of.
+pub(crate) fn cases() -> Vec<Case> {
+    let ranged = |mib, readers| Shape::Ranges { mib, readers };
+    let default = ranged(RANGE_SIZES[0].0, READERS);
+    let mut cases = Vec::new();
+    for shape in [Shape::Whole, default] {
+        for batch_rows in BATCH_SIZES {
+            cases.push(Case::Source { shape, batch_rows });
+        }
+        cases.push(Case::Bare(shape));
+    }
+    let others = OTHER_READERS
+        .map(|readers| ranged(RANGE_SIZES[0].0, readers))
+        .into_iter()
+        .chain(
+            RANGE_SIZES[1..]
+                .iter()
+                .map(|(mib, _)| ranged(*mib, READERS)),
+        );
+    for shape in others {
+        cases.push(Case::Source {
+            shape,
+            batch_rows: BATCH_ROWS,
+        });
+        cases.push(Case::Bare(shape));
+    }
+    cases
+}
+
+/// Holds the default range size of [`RANGE_SIZES`] to the source's own.
+pub(crate) fn defaults_hold() {
+    assert_eq!(
+        RANGE_SIZES[0].0 << 20,
+        RANGE_BYTES.get(),
+        "the ranged cases' default is the source's own range size"
+    );
+}

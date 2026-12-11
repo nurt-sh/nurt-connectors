@@ -69,6 +69,14 @@ name = "destination"
 harness = false
 required-features = ["bench"]
 
+# The source's snapshot, read whole and in ranges of its key, at each batch size, number of readers
+# and range size its rules weigh, each beside the same statements run bare: `just bench source`
+# times them, and `just bench-check` runs each once as a test.
+[[bench]]
+name = "source"
+harness = false
+required-features = ["bench"]
+
 # The destination, panicking once a session is open, for the secret scan: test code, which lives
 # with the tests. A build that does not ask for `panicking` does not build it.
 [[bin]]
@@ -116,6 +124,7 @@ nurt = { workspace = true, features = [
 ] } # runs pipelines from the source and into the destination, in process, spawned and listening, as an embedder does
 nurt-certify.workspace = true # certifies the binaries spawned and listening, as the source and as the destination, reading back through the certify binary
 nurt-connector-reference.workspace = true # the sources the pipelines load from, the memory destination the secret scan's reads of the source load into, and the SQLite destination the differential test holds the dialect to
+nurt-engine.workspace = true # the engine's defaults the source's bench reads with: the limits an in-process read is held to, the partitions read at once and the events each buffers, which the facade does not re-export
 nurt-host.workspace = true # whether the sandbox a host spawns the binary in can be made here
 nurt-testkit.workspace = true # drawn batches of every type and encoding, what their values mean, and a listening binary's certificates
 proptest.workspace = true # the type table's and the differential test's properties
