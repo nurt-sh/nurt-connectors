@@ -363,7 +363,7 @@ async fn schemas_limit_discovery_and_a_missing_schema_is_refused() {
     );
     assert_eq!(
         denied.hint(),
-        Some("GRANT USAGE ON SCHEMA \"closed\" TO the role")
+        Some("GRANT USAGE ON SCHEMA \"closed\" TO <role>")
     );
 }
 

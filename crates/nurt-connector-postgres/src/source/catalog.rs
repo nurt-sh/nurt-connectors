@@ -250,7 +250,7 @@ async fn usable(tx: &Transaction<'_>, schemas: &[String]) -> Result<()> {
             return Err(denied(
                 format!("the role may not use the schema {}", in_quotes(&schema)),
                 &format!(
-                    "GRANT USAGE ON SCHEMA {} TO the role",
+                    "GRANT USAGE ON SCHEMA {} TO <role>",
                     connect::quoted(&schema)
                 ),
             ));
@@ -541,7 +541,7 @@ pub(super) fn named(schema: &str, name: &str) -> String {
 }
 
 /// `schema` and `name` as SQL names the table, in a statement that runs or in a `GRANT` a hint
-/// gives, which leaves the role for the user to name: each a quoted identifier.
+/// gives, which leaves the role a placeholder, `<role>`: each a quoted identifier.
 pub(super) fn in_sql(schema: &str, name: &str) -> String {
     format!("{}.{}", connect::quoted(schema), connect::quoted(name))
 }

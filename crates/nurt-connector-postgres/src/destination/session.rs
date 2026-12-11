@@ -260,7 +260,7 @@ async fn granted(tx: &Tx<'_>, dialect: &Postgres, schema: &str) -> Result<()> {
             ))
             .with_code(PERMISSION_DENIED)
             .with_hint(format!(
-                "GRANT {grant} ON SCHEMA {} TO the role",
+                "GRANT {grant} ON SCHEMA {} TO <role>",
                 dialect.quote(schema)
             )));
         }

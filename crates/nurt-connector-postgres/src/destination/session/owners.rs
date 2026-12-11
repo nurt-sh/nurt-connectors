@@ -177,7 +177,7 @@ pub(super) async fn catalog(
             ))
             .with_code(PERMISSION_DENIED)
             .with_hint(format!(
-                "GRANT {} ON TABLE {}.{} TO the role",
+                "GRANT {} ON TABLE {}.{} TO <role>",
                 CATALOG_GRANTS.join(", "),
                 dialect.quote(schema),
                 dialect.quote(&table)

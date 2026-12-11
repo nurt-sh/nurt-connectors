@@ -502,7 +502,7 @@ async fn checks_failed(planted: &Planted, host: &Host) -> Vec<Said> {
         .collect();
     assert_eq!(locked.len(), PLANTS.len(), "a locked schema's boundaries");
     for said in locked {
-        assert_hint(said, "GRANT CREATE ON SCHEMA \"locked\" TO the role");
+        assert_hint(said, "GRANT CREATE ON SCHEMA \"locked\" TO <role>");
     }
     said
 }

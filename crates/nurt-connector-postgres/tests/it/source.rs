@@ -176,7 +176,7 @@ async fn waiting_for_a_lock(database: &Database) {
 }
 
 /// Asserts that `error` names the table `schema`.`name` once, quoted as the SDK quotes a name: a
-/// `GRANT` its hint gives names it as SQL does, and leaves the role for the user to name.
+/// `GRANT` its hint gives names it as SQL does, and leaves the role a placeholder, `<role>`.
 fn named_once(error: &ConnectorError, schema: &str, name: &str) {
     let message = error.to_string();
     let table = format!("\"{schema}\".\"{name}\"");
@@ -587,14 +587,14 @@ fn denied(grantee: &Database) -> Vec<Unreadable> {
             "lost",
             format!("REVOKE SELECT ON lost FROM \"{role}\""),
             "may no longer select from \"public\".\"lost\"",
-            "GRANT SELECT ON TABLE \"public\".\"lost\" TO the role",
+            "GRANT SELECT ON TABLE \"public\".\"lost\" TO <role>",
         ),
         denied(
             "sales",
             "orders",
             format!("REVOKE USAGE ON SCHEMA sales FROM \"{role}\""),
             "may no longer use the schema of \"sales\".\"orders\"",
-            "GRANT USAGE ON SCHEMA \"sales\" TO the role",
+            "GRANT USAGE ON SCHEMA \"sales\" TO <role>",
         ),
     ]
 }
@@ -686,7 +686,7 @@ async fn check_fails_where_the_role_lost_select() {
     );
     assert_eq!(
         error.hint(),
-        Some("GRANT SELECT ON TABLE \"public\".\"other\" TO the role")
+        Some("GRANT SELECT ON TABLE \"public\".\"other\" TO <role>")
     );
     database
         .execute(&format!("GRANT SELECT ON other TO \"{role}\""))
@@ -709,7 +709,7 @@ async fn check_fails_where_the_role_lost_select() {
     );
     assert_eq!(
         error.hint(),
-        Some("GRANT USAGE ON SCHEMA \"sales\" TO the role")
+        Some("GRANT USAGE ON SCHEMA \"sales\" TO <role>")
     );
     database
         .execute(&format!("GRANT USAGE ON SCHEMA sales TO \"{role}\""))
@@ -744,7 +744,7 @@ async fn check_fails_where_the_role_lost_select_on_a_view() {
     );
     assert_eq!(
         error.hint(),
-        Some("GRANT SELECT ON TABLE \"public\".\"glance\" TO the role"),
+        Some("GRANT SELECT ON TABLE \"public\".\"glance\" TO <role>"),
         "{error}"
     );
 }

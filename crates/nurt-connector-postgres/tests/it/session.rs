@@ -227,7 +227,7 @@ async fn check_names_a_missing_grant() {
     );
     assert_eq!(
         error.hint(),
-        Some("GRANT CREATE ON SCHEMA \"public\" TO the role")
+        Some("GRANT CREATE ON SCHEMA \"public\" TO <role>")
     );
     assert!(!message.contains(&stripped.user), "{message}");
     assert_eq!(kept(&stripped).await, 0);
@@ -268,7 +268,7 @@ async fn check_names_a_missing_usage() {
     );
     assert_eq!(
         error.hint(),
-        Some("GRANT USAGE ON SCHEMA \"locked\" TO the role")
+        Some("GRANT USAGE ON SCHEMA \"locked\" TO <role>")
     );
 }
 
@@ -335,7 +335,7 @@ async fn check_and_open_need_to_read_and_write_a_catalog_another_role_made() {
     let hint = checked.hint().unwrap_or_default();
     assert!(
         hint.starts_with("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE \"public\".")
-            && hint.ends_with(" TO the role"),
+            && hint.ends_with(" TO <role>"),
         "{hint}"
     );
     assert!(!message.contains(&database.user), "{message}");
