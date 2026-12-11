@@ -8,17 +8,24 @@
 //! anchored, so a fault of the source's under `source::` would run with each mutant's tests and
 //! not in the fault jobs that repeat them.
 //!
-//! Each run reads `shop.items`, [`ROWS`] rows that take 46 MiB, which a plan reads in two ranges
-//! by the bytes of its rows, through a [`Proxy`], in batches of 1,000 rows, and appends them, a
-//! commit due every 100 ms, to a table of another database, which no fault reaches: a row read
-//! twice is a row landed twice. A fault is aimed at what every run does, a read's `COPY`: the
-//! proxy stalls until the server waits to send a `COPY`'s rows, held behind it, once the landed
-//! table holds rows, and the fault falls there. A run that ends first fails the test.
+//! Each run reads `shop.items`, [`ROWS`] rows that take 46 MiB, as [`filled`] makes them, which a
+//! plan reads in two ranges by the bytes of its rows, through a [`Proxy`], in batches of 1,000
+//! rows, and appends them, a commit due every 100 ms, to a table of another database, which no
+//! fault reaches: a row read twice is a row landed twice.
+//!
+//! A fault is aimed at what every run reaches, however fast it reads: a read's `COPY` held
+//! mid-table behind the stalled proxy, once a commit of rows read before the hold has landed. The
+//! proxy holds every byte of the source's, so no read can end while it holds them, and the
+//! commits, which reach the destination's own server, go on landing what was read before the
+//! hold. Where none lands within [`COMMIT_WAIT`], as where the hold caught a read before its first
+//! checkpoint, the proxy lets the read on for a few milliseconds and holds it again further on;
+//! a read of 38 MB of `COPY` and more that ended within those milliseconds would read faster than
+//! any machine these tests run on. A run that ends anyway fails the test.
 //!
 //! Each test holds the landed table to the source's exactly: every row once, none missing, none
 //! twice.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use connectors_testkit::{Database, Postgres, Proxy};
 use nurt::{
@@ -32,40 +39,35 @@ use nurt_host::CONNECTOR_LOST;
 use serde_json::{Value, json};
 use tokio_postgres::Client;
 
-use super::{Ending, Spawned, committed_in, failures, faulted, kill_every_spawned, spawning};
+use super::{
+    CONNECTION_LOST, Ending, Spawned, committed_in, failures, faulted, kill_every_spawned, spawning,
+};
 use crate::loads::{destination, run, succeeded};
 use crate::placements::found;
-use crate::{config, plain};
-
-/// The id the source and the destination answer to.
-const ID: &str = "sh.nurt.postgres";
+use crate::{FILLED_ROWS, ID, config, filled, plain};
 
 /// How many rows the source's table holds.
-const ROWS: u64 = 200_000;
+const ROWS: u64 = FILLED_ROWS;
 
 /// The name the server shows for the source's connections.
 const APPLICATION: &str = "nurt-postgres-source";
 
-/// The code of an error of a connection that was lost.
-const CONNECTION_LOST: &str = "connection_lost";
-
-/// What makes `shop.items`: [`ROWS`] rows of 192 bytes of text each, which does not compress,
-/// analysed so a plan splits it: 46 MiB of pages, as `pg_table_size` counts them, and 38 MB of
-/// `COPY` in its bodies alone, far more than the sockets between the server and the source hold.
-const ITEMS: &str = "\
-    CREATE TABLE shop.items (id bigint PRIMARY KEY, body text NOT NULL); \
-    INSERT INTO shop.items SELECT i, repeat(md5(i::text), 6) \
-        FROM generate_series(1, 200000) AS i; \
-    ANALYZE shop.items";
-
 /// The table the destination appends the rows of `shop.items` to, named as the stream is.
 const LANDED: &str = "public.\"shop.items\"";
+
+/// How long a read held mid-table waits for a commit of the rows it read before the hold, before
+/// the proxy lets it on and holds it again further on: many times the commit interval, so a
+/// commit of what was read lands within it on a busy machine.
+const COMMIT_WAIT: Duration = Duration::from_secs(10);
+
+/// How long the proxy lets a read held mid-table on, where no commit landed while it held it.
+const LET_ON: Duration = Duration::from_millis(5);
 
 /// Makes `shop.items` in `database`, the role's, and asserts that a plan of it from empty state
 /// reads it in two ranges at least.
 async fn items(database: &Database) {
     database.schema("shop").await;
-    database.execute(ITEMS).await;
+    database.execute(&filled("shop.items")).await;
     let owned = format!("ALTER TABLE shop.items OWNER TO \"{}\"", database.user);
     database.execute(&owned).await;
     let mut settings = config(database);
@@ -119,9 +121,9 @@ fn lost(code: &str) -> (ErrorKind, bool, Option<String>) {
     (ErrorKind::Source, true, Some(code.to_owned()))
 }
 
-/// The backend of the source's connection to the database `admin` is connected to that is in a
-/// read's `COPY` and waits to send its rows, where one is.
-async fn copying(admin: &Client) -> Option<i32> {
+/// The backend of the source's connection to `database`, which `admin` is connected to, that is
+/// in a read's `COPY` and waits to send its rows, held: where one is.
+async fn reading_held(admin: &Client, database: &Database) -> Option<i32> {
     let row = admin
         .query_opt(
             "SELECT pid FROM pg_stat_activity WHERE datname = current_database() \
@@ -130,40 +132,57 @@ async fn copying(admin: &Client) -> Option<i32> {
             &[&APPLICATION],
         )
         .await
-        .expect("the server's activity reads");
+        .unwrap_or_else(|error| panic!("the server's activity: {}", database.said(&error)));
     row.map(|row| row.get(0))
 }
 
-/// Whether the landed table, of the database `admin` is connected to, holds a row: whether a
+/// Whether the landed table of `landing`, which `admin` is connected to, holds a row: whether a
 /// commit of rows the run read landed.
-async fn landed_any(admin: &Client) -> bool {
+async fn landed_any(admin: &Client, landing: &Database) -> bool {
     let sql = format!("SELECT EXISTS (SELECT 1 FROM {LANDED})");
     let row = admin.query_one(&sql, &[]).await;
-    row.expect("the landed table reads").get(0)
+    let row = row.unwrap_or_else(|error| panic!("{sql}: {}", landing.said(&error)));
+    row.get(0)
+}
+
+/// Whether the landed table of `landing` holds a row within `wait`, looked at every 20 ms.
+async fn landed_within(admin: &Client, landing: &Database, wait: Duration) -> bool {
+    let until = Instant::now() + wait;
+    loop {
+        if landed_any(admin, landing).await {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// Holds every byte through `proxy` back, and returns, still holding them, once a read's `COPY`
-/// of `source` waits to send its rows, held behind the proxy, and `landing`'s table holds rows a
-/// commit landed: the backend of the read.
+/// of `source` is held mid-table behind the proxy and `landing`'s table holds rows a commit
+/// landed: the backend of the read.
 ///
-/// It stalls, lets what the servers show settle, and looks, until it finds both.
+/// It holds the bytes, lets what the server shows settle, and looks for a held read; holding one,
+/// it waits up to [`COMMIT_WAIT`] for a commit to land, and lets the read on for [`LET_ON`] where
+/// none does, or where it holds none, and looks again.
 async fn held_mid_read(
     proxy: &Proxy,
     (source, landing): (&Database, &Database),
     ending: &Ending,
 ) -> i32 {
-    let (source, landing) = (source.admin().await, landing.admin().await);
+    let (source_admin, landing_admin) = (source.admin().await, landing.admin().await);
     loop {
         ending.before("a read's COPY was held mid-table once a commit of its rows landed");
         proxy.stall(true);
         tokio::time::sleep(Duration::from_millis(10)).await;
-        if let Some(backend) = copying(&source).await
-            && landed_any(&landing).await
+        if let Some(backend) = reading_held(&source_admin, source).await
+            && landed_within(&landing_admin, landing, COMMIT_WAIT).await
         {
             return backend;
         }
         proxy.stall(false);
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(LET_ON).await;
     }
 }
 
@@ -210,16 +229,17 @@ async fn every_row_once(source: &Database, landing: &Database) {
 /// `proxy` once rows landed in `landing`, then lets the proxy go on: whether it ended.
 async fn terminated_mid_read(
     proxy: &Proxy,
-    databases: (&Database, &Database),
+    (source, landing): (&Database, &Database),
     ending: Ending,
 ) -> bool {
-    let backend = held_mid_read(proxy, databases, &ending).await;
-    let admin = databases.0.admin().await;
+    let backend = held_mid_read(proxy, (source, landing), &ending).await;
+    let admin = source.admin().await;
     let ended = admin
         .query_one("SELECT pg_terminate_backend($1, 5000)", &[&backend])
         .await;
     proxy.stall(false);
-    ended.expect("the backend is told to end").get(0)
+    let ended = ended.unwrap_or_else(|error| panic!("ending the backend: {}", source.said(&error)));
+    ended.get(0)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -241,8 +261,7 @@ async fn a_read_ended_by_pg_terminate_backend_resumes_to_every_row_once() {
         "the first attempt landed {first} rows"
     );
     let outcome = succeeded(injected.outcome);
-    let failed = failures(&outcome);
-    assert!(failed.contains(&lost(CONNECTION_LOST)), "{failed:?}");
+    assert_eq!(failures(&outcome), [lost(CONNECTION_LOST)]);
     assert_eq!(outcome.report.rows, ROWS, "each row is counted once");
     every_row_once(&database, &landing).await;
 }

@@ -27,6 +27,27 @@ use std::fs;
 use connectors_testkit::Database;
 use serde_json::{Value, json};
 
+/// The id the connector answers to, as a source and as a destination.
+const ID: &str = "sh.nurt.postgres";
+
+/// How many rows a table [`filled`] makes holds.
+const FILLED_ROWS: u64 = 200_000;
+
+/// What makes `table`, named as SQL names it, in a schema the test made: [`FILLED_ROWS`] rows of
+/// 192 bytes of text each, which does not compress, filling its pages, analysed, so that a plan
+/// splits it by their bytes, as it splits a user's table.
+///
+/// It takes 46 MiB of pages, as `pg_table_size` counts them, which a plan reads in two ranges, and
+/// 38 MB of `COPY` in its bodies alone.
+fn filled(table: &str) -> String {
+    format!(
+        "CREATE TABLE {table} (id bigint PRIMARY KEY, body text NOT NULL); \
+         INSERT INTO {table} SELECT i, repeat(md5(i::text), 6) \
+             FROM generate_series(1, {FILLED_ROWS}) AS i; \
+         ANALYZE {table}"
+    )
+}
+
 /// The destination's configuration for `database`: its five fields, the CA that signed the
 /// server's certificate as PEM text, and the defaults.
 fn config(database: &Database) -> Value {
