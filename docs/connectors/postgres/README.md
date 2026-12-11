@@ -29,8 +29,9 @@ reference generator's rows loaded into a Postgres in a container, once in each w
 - **Exact.** Every value lands as itself or is refused with a typed error naming its column and
   never itself.
 - **Exactly once.** Each commit is one transaction, fenced by the pipeline's epoch, so a retried
-  or racing run lands each row once. A load converges to every row once through a connection cut
-  or ended, the connector's binary killed and the server restarted, whichever role it falls on.
+  or racing run lands each row once. A load converges to every row once through faults: into the
+  destination, its connections cut, its binary killed and its server restarted; from the source,
+  a read's backend ended, its binary killed and its server restarted.
 - **Every write mode:** `append`, `replace`, `merge` and `history`, and change streams merged
   with hard, soft or ignored deletes, or kept as a log.
 - **Every placement:** in process, spawned in the sandbox or trusted, and remote over mutual TLS,

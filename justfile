@@ -467,8 +467,10 @@ coverage *packages:
 # `test` runs them, each test in a process of its own, with nextest's `mutants` profile
 # (.config/nextest.toml), which bounds each test and leaves the fault tests (`faults::`) out,
 # whose 200,000-row loads would make each mutant's run long: the paths they load keep their own
-# tests, `commit::faults::` and `writer::faults::`, which run. `test` and CI run the fault tests,
-# and nightly repeats them. A mutant that a failure not its own counted caught fails the run, as
+# tests, `commit::faults::` and `writer::faults::`, which run. It leaves the source's continuous
+# run (`source::loads::followed::`) out too, which waits 90 s for the engine to plan its streams
+# again; the source's incremental loads run. `test` and CI run both, and nightly repeats the
+# fault tests. A mutant that a failure not its own counted caught fails the run, as
 # scripts/untested.sh tells it from the run's logs and the server's
 mutants-diff base="main" jobs="4":
     #!/usr/bin/env bash
