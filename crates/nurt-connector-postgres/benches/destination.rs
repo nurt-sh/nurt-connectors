@@ -464,9 +464,10 @@ impl Server {
     }
 }
 
-/// Whether criterion times the cases, rather than running each once as a test.
+/// Whether criterion times the cases, rather than running each once as a test: `--bench` asks
+/// for it, and `--test` beside it, as `cargo bench -- --test` passes, runs each once.
 fn timed() -> bool {
-    env::args().any(|arg| arg == "--bench")
+    env::args().any(|arg| arg == "--bench") && !env::args().any(|arg| arg == "--test")
 }
 
 /// The delay [`DELAY`] names, where it is set.

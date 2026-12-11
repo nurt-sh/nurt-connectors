@@ -5,10 +5,11 @@
 //! A plan from empty state splits the table afresh, from `pg_stats`' histogram of the leading
 //! column, or of a partitioned table's leaves where it keeps none of the table's own, one range a
 //! [`RANGE_BYTES`] of the table's size, or a range of the size a bench gives the source. State is
-//! empty exactly where no position of the stream's full read has landed. A plan from state that is not empty names the
-//! ranges its ids carry, and covers each stretch of the key they leave out with a range of its
-//! own: it never splits again from statistics, which may have moved since. Postgres orders every
-//! bound, by the column's own type. A table whose split is one range is one partition, `whole`.
+//! empty exactly where no position of the stream's full read has landed. A plan from state that
+//! is not empty names the ranges its ids carry, and covers each stretch of the key they leave out
+//! with a range of its own: it never splits again from statistics, which may have moved since.
+//! Postgres orders every bound, by the column's own type. A table whose split is one range is one
+//! partition, `whole`.
 
 #[cfg(test)]
 pub(crate) mod tests;

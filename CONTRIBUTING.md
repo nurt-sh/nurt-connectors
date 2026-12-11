@@ -65,10 +65,11 @@ at that commit, and applies here as it does there. This file holds what is this 
   after the engine's check of what each package ships, which it always runs.
   `NURT_CHECK_BENCHES=1` runs each case of every bench once, as a test; each of the destination's
   loads a million rows, and each of the source's reads a table it makes of 110,000, a twentieth of
-  its timed table, so `just test` runs none. `NURT_TEST_POSTGRES_TMPFS=1` runs the test that fills a disk, on a
-  server of its own whose tables sit on a small tmpfs. `NURT_POSTGRES_VERSION` picks the server's
-  major. Each server the testkit starts has a memory limit of 6 GiB, swap included, so a runaway
-  statement is killed in its container, with the size of its tmpfs on top for a server on one;
+  its timed table, so `just test` runs none. `NURT_TEST_POSTGRES_TMPFS=1` runs the test that
+  fills a disk, on a server of its own whose tables sit on a small tmpfs. `NURT_POSTGRES_VERSION`
+  picks the server's major. Each server the testkit starts has a memory limit of 6 GiB, swap
+  included, so a runaway statement is killed in its container, with the size of its tmpfs on top
+  for a server on one;
   `NURT_TEST_POSTGRES_MEMORY`, such as `8g`, stands in for the 6 GiB. Its `/dev/shm` holds
   1 GiB, or a quarter of the limit where that is less, and each test's database, in the server's
   locale or one the test names, is dropped with its role as the test returns or panics, so a

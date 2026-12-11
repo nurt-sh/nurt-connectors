@@ -57,7 +57,7 @@ pub(crate) async fn client(database: &Database) -> Client {
         .password(&database.password)
         .connect(NoTls)
         .await
-        .expect("the role connects");
+        .unwrap_or_else(|error| panic!("the role connects: {}", database.said(&error)));
     tokio::spawn(connection);
     client
 }
@@ -125,8 +125,8 @@ pub(crate) async fn make(postgres: &Postgres, database: &Database, rows: i64) {
     postgres.checkpoint().await;
 }
 
-/// Copies `rows` rows of the mixed columns, from `id` 0, through `client` by `copy`, a binary `COPY`
-/// into columns declared `types`, in `COPY`s of [`COPIED`] batches of [`BATCH`] rows each.
+/// Copies `rows` rows of the mixed columns, from `id` 0, through `client` by `copy`, a binary
+/// `COPY` into columns declared `types`, in `COPY`s of [`COPIED`] batches of [`BATCH`] rows each.
 async fn fill(client: &Client, copy: &str, types: &[&str], rows: i64) {
     let ids: Vec<i64> = (0..rows).collect();
     for copied in ids.chunks(BATCH * COPIED) {
