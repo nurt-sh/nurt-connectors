@@ -94,6 +94,13 @@
 //!   beyond the ranges of their rounds, and otherwise only the rule of the largest gain moves its
 //!   default.
 //!
+//! The new defaults' cases come from the same build: `NURT_BENCH_SOURCE_DEFAULTS` names a set of
+//! them, `<batch_rows>,<readers>,<MiB>`, such as `16384,2,32`, each a candidate of its rule, and
+//! the bench adds that set's `whole/<batch_rows>` and `ranges/<MiB>MiB/<readers>/<batch_rows>`,
+//! each beside its bare case, where the sweeps do not hold them already, after the sweeps' cases.
+//! A value that names no such set, or a value no rule weighs, fails the bench before any case
+//! runs. `just bench-check` runs the bench once more with it set, so the cases it adds run as tests.
+//!
 //! Timed (`--bench`), the cases run against a server of the bench's own, which the testkit starts
 //! with its bench settings. As a test, each runs once against the tests' shared server where
 //! `NURT_CHECK_BENCHES=1` asks for it, as `just bench-check` does, on a table of a twentieth of the
@@ -513,17 +520,17 @@ impl Lab {
         Some(runs[runs.len().saturating_sub(SAMPLES)..].to_vec())
     }
 
-    /// Prints, where the cases were timed, each case's median, its rows a second and its share of
-    /// its baseline; then removes the bench's own server.
+    /// Prints, where the cases were timed, each of `cases`' median, its rows a second and its share
+    /// of its baseline; then removes the bench's own server.
     #[expect(
         clippy::print_stdout,
         reason = "criterion reports each case's time; its share of its baseline is printed beside"
     )]
-    fn finish(self) {
+    fn finish(self, cases: &[Case]) {
         if timed() {
             let took = |case: &Case| median(self.last(*case)?.iter().map(|run| run.took));
             let rows = f64::from(u32::try_from(self.rows).expect("a few million rows"));
-            for case in cases() {
+            for &case in cases {
                 let Some(median_took) = took(&case) else {
                     continue;
                 };
@@ -786,6 +793,8 @@ async fn describe(postgres: &Postgres) {
 
 fn main() {
     defaults_hold();
+    // Read before anything runs, so a set of defaults the rules do not weigh stops the bench first.
+    let cases = cases();
     let mut criterion = Criterion::default().configure_from_args();
     let mut lab = Lab::new();
     let mut group = criterion.benchmark_group("snapshot");
@@ -798,12 +807,12 @@ fn main() {
         .warm_up_time(Duration::from_millis(1))
         .measurement_time(Duration::from_millis(1));
     let rows = u64::try_from(lab.rows).expect("rows");
-    for case in cases() {
+    for &case in &cases {
         group.throughput(Throughput::Elements(rows));
         group.bench_function(case.id(), |b| b.iter_custom(|runs| lab.measure(case, runs)));
         lab.done(case);
     }
     group.finish();
-    lab.finish();
+    lab.finish(&cases);
     criterion.final_summary();
 }

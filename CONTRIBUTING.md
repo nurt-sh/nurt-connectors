@@ -105,6 +105,10 @@ at that commit, and applies here as it does there. This file holds what is this 
   timer, which measures the proxy's copying alone. The run prints the
   delay, and beside it the median and 90th percentile of 200 round trips of `SELECT 1` through
   the proxy, the latency its runs were measured under; the record names both.
+  `NURT_BENCH_SOURCE_DEFAULTS`, `<batch_rows>,<readers>,<MiB>`, names a set of other defaults
+  whose `whole` and `ranges` cases, each beside its bare case, the source's bench adds to its own,
+  as its rule for two or more moved defaults reads them; a set its rules do not weigh fails the
+  bench before any case runs. `just bench-check` runs the source's bench once more with a set.
 - Nextest's profiles are in `.config/nextest.toml`: `default` by hand, `ci` in every CI and
   nightly job that runs this workspace's tests, and `mutants` for each mutant's. Each ends a hung
   test, and its `server` group runs at most 24 tests at once, which the one server's 500

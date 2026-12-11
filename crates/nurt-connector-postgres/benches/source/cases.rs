@@ -1,6 +1,7 @@
 //! The cases: the source reading the table whole or in ranges of its key, at each knob its rules
 //! weigh, and the same statements run bare beside each.
 
+use std::env;
 use std::num::NonZeroU64;
 
 use criterion::BenchmarkId;
@@ -146,8 +147,81 @@ impl Case {
     }
 }
 
-/// The cases, each sweep around the defaults, each baseline after the first case it is the
+/// The variable that names a set of other defaults, `<batch_rows>,<readers>,<MiB>`, each a
+/// candidate of its rule, whose cases the bench adds beside the sweeps: what the rule for two or
+/// more moved defaults reads.
+pub(crate) const DEFAULTS: &str = "NURT_BENCH_SOURCE_DEFAULTS";
+
+/// A set of defaults: a batch size, readers and a range size in MiB, each a candidate of its rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Defaults {
+    batch_rows: u32,
+    readers: u16,
+    mib: u64,
+}
+
+impl Defaults {
+    /// The set `named` names, `<batch_rows>,<readers>,<MiB>`; none where it is no such set, or
+    /// names a value no rule weighs.
+    fn parse(named: &str) -> Option<Self> {
+        let mut parts = named.split(',');
+        let defaults = Self {
+            batch_rows: parts.next()?.trim().parse().ok()?,
+            readers: parts.next()?.trim().parse().ok()?,
+            mib: parts.next()?.trim().parse().ok()?,
+        };
+        let weighed = BATCH_SIZES.contains(&defaults.batch_rows)
+            && (defaults.readers == READERS || OTHER_READERS.contains(&defaults.readers))
+            && RANGE_SIZES.iter().any(|(mib, _)| *mib == defaults.mib);
+        (parts.next().is_none() && weighed).then_some(defaults)
+    }
+
+    /// The cases its set reads: `whole` and `ranges` at it, each beside its bare case.
+    fn cases(self) -> [Case; 4] {
+        let ranges = Shape::Ranges {
+            mib: self.mib,
+            readers: self.readers,
+        };
+        let batch_rows = self.batch_rows;
+        [
+            Case::Source {
+                shape: Shape::Whole,
+                batch_rows,
+            },
+            Case::Bare(Shape::Whole),
+            Case::Source {
+                shape: ranges,
+                batch_rows,
+            },
+            Case::Bare(ranges),
+        ]
+    }
+}
+
+/// The set of other defaults [`DEFAULTS`] names, where it is set.
+///
+/// # Panics
+///
+/// Where it names no set of the rules' candidates, so the bench stops before any case runs.
+fn defaults() -> Option<Defaults> {
+    let named = env::var(DEFAULTS).ok()?;
+    let defaults = Defaults::parse(&named).unwrap_or_else(|| {
+        panic!(
+            "{DEFAULTS} must name a set of defaults, <batch_rows>,<readers>,<MiB>, each a \
+             candidate of its rule: batch rows of 8192, 16384 or 65536, readers 2, 4 or 8, and a \
+             range of 16, 32 or 64 MiB; it names {named:?}"
+        )
+    });
+    Some(defaults)
+}
+
+/// The cases, each sweep around the defaults, then, where [`DEFAULTS`] names a set of other
+/// defaults, that set's cases the sweeps do not hold; each baseline after the first case it is the
 /// baseline of.
+///
+/// # Panics
+///
+/// Where [`DEFAULTS`] names no set of the rules' candidates.
 pub(crate) fn cases() -> Vec<Case> {
     let ranged = |mib, readers| Shape::Ranges { mib, readers };
     let default = ranged(RANGE_SIZES[0].0, READERS);
@@ -172,6 +246,12 @@ pub(crate) fn cases() -> Vec<Case> {
             batch_rows: BATCH_ROWS,
         });
         cases.push(Case::Bare(shape));
+    }
+    let added = defaults().into_iter().flat_map(Defaults::cases);
+    for case in added {
+        if !cases.contains(&case) {
+            cases.push(case);
+        }
     }
     cases
 }
