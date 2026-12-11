@@ -617,9 +617,12 @@ connection lost is `connection_lost`.
 
 The source runs wherever the engine places a connector, as [the
 destination](destination.md#placement) does, from the same binary, `nurt-connector-postgres`:
-in process, compiled into the embedding program; spawned, in the host's sandbox on Linux, where it
-reaches the server only with the network grant, `access: { network: true }` on the source, or
-trusted, with the host's access; and remote, its binary listening over mutual TLS.
+in process, compiled into the embedding program; spawned, where on Linux the host spawns it in its
+sandbox, and it reaches the server only with the network grant: `access: { network: true }` on
+the source, which the host allows with `--allow-network` or `Host::allow_network`, and which
+shares the host's whole network namespace with it, as the destination's page says; trusted,
+spawned with the host's own access, where the host trusts its binaries; and remote, its binary
+listening over mutual TLS.
 
 ## Certification
 
