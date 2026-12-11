@@ -23,7 +23,8 @@ mod sink;
 use std::env;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::pin::pin;
+use std::time::{Duration, Instant};
 
 use connectors_testkit::{Cut, Database, Postgres, Proxy};
 use nurt::{
@@ -762,21 +763,34 @@ async fn refused_read(planted: &Planted, hosts: &[(&str, Host)]) -> Vec<Said> {
 
 /// A read the run stops while it waits for rows, in process and spawned, as each plant configures
 /// it: of the view `slow`, whose rows come a minute after they are asked for, stopped once the
-/// server sleeps on its query.
+/// server sleeps on its query, and so ending well within that minute.
 async fn stopped_read(planted: &Planted, database: &Database, hosts: &[(&str, Host)]) -> Vec<Said> {
     let mut said = Vec::new();
     for (placed, host) in hosts {
         for plant in PLANTS {
             let builder = reading(sourced(planted, plant), "slow");
             let stopping = stopped(host, builder, database);
-            let ((outcome, told), heard) = sink::hearing(stopping).await;
+            let (stopped, heard) = sink::hearing(stopping).await;
+            let StoppedRun {
+                outcome,
+                told,
+                ended_in,
+            } = stopped;
             let boundary = format!("a read stopped, {placed}, {plant:?}");
             let status = outcome.status();
+            let Some(ended_in) = ended_in else {
+                let error = &outcome.error;
+                panic!("{boundary}: the run ended {status:?} before its read slept: {error:?}");
+            };
             assert_eq!(
                 status,
                 RunStatus::Stopped,
                 "{boundary}: {:?}",
                 outcome.error
+            );
+            assert!(
+                ended_in < STOPPED_WITHIN,
+                "{boundary}: the run ended {ended_in:?} after its stop, as its rows came"
             );
             let said_it = Said {
                 boundary,
@@ -796,16 +810,26 @@ async fn stopped_read(planted: &Planted, database: &Database, hosts: &[(&str, Ho
     said
 }
 
+/// How soon a run stopped while its read waits for the view `slow`'s rows ends, at most: well
+/// within the minute the rows take to come, so a run that ends sooner was stopped as it waited.
+const STOPPED_WITHIN: Duration = Duration::from_secs(20);
+
+/// What a run stopped while its read waits came to: how it ended, every event it told, and how
+/// long it took to end once stopped, none where it ended before any read slept.
+struct StoppedRun {
+    outcome: Outcome,
+    told: Vec<Event>,
+    ended_in: Option<Duration>,
+}
+
 /// Builds `builder` on `host` and runs it to its end, stopping it once a session of `database`
-/// sleeps, as a read of the view `slow` does while it waits for its rows: how it ended, and every
-/// event.
+/// sleeps, as a read of the view `slow` does while it waits for its rows; a run that ends first,
+/// as one whose read fails before it sleeps, is answered as it ended.
 ///
-/// The session it stopped is ended once the run is, as the server would let it sleep on.
-async fn stopped(
-    host: &Host,
-    builder: PipelineBuilder,
-    database: &Database,
-) -> (Outcome, Vec<Event>) {
+/// Each session that sleeps is ended once the run is, so the next run's wait for a sleeper finds
+/// its own: a stopped read drops its connection, and the server ends the session it leaves only
+/// when it next checks its client, which the source's sessions ask of it every 5 seconds.
+async fn stopped(host: &Host, builder: PipelineBuilder, database: &Database) -> StoppedRun {
     let pipeline = within(builder.build(host))
         .await
         .expect("the pipeline builds");
@@ -819,14 +843,26 @@ async fn stopped(
         }
         all
     };
-    let stopping = async {
-        asleep(database).await;
-        control.stop(StopMode::AfterCommit);
+    let mut ran = pin!(async { tokio::join!(within(running), telling) });
+    let stopped_at = tokio::select! {
+        biased;
+        (outcome, told) = &mut ran => {
+            woken(database).await;
+            return StoppedRun { outcome, told, ended_in: None };
+        }
+        () = asleep(database) => {
+            control.stop(StopMode::AfterCommit);
+            Instant::now()
+        }
     };
-    let ((outcome, told), ()) =
-        tokio::join!(async { tokio::join!(within(running), telling) }, stopping);
+    let (outcome, told) = ran.await;
+    let ended_in = Some(stopped_at.elapsed());
     woken(database).await;
-    (outcome, told)
+    StoppedRun {
+        outcome,
+        told,
+        ended_in,
+    }
 }
 
 /// The statement that lists the sessions of a database that sleep, by their process ids.
