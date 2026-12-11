@@ -71,19 +71,21 @@ async fn the_destination_is_certified_in_process() {
 /// `orders`, keyed; and `ticks`, keyless and read by its cursor column, `at`, four rows holding
 /// each value.
 ///
-/// A plan splits a table by its size, as `pg_table_size` counts it, a range for each 32 MiB of it,
-/// and certification holds 64 MiB of all of a clause's reads together: `S-RESUME` reads each
-/// partition whole and again from five of its checkpoints, about 3.4 times its bytes, so a table
-/// of more than 32 MiB of rows leaves it not observed. `events` is split by sparse pages, as bloat
-/// splits a table, rather than by bytes of rows: filled to a tenth of each page, two of its wide
-/// rows a page, its 10,000 rows take about 40 MB of pages, and a read of them under 4 MB. Each row
-/// stays inline and uncompressed, as it is under the 2 KB or so past which Postgres compresses a
-/// row's values or moves them out of line.
+/// A plan splits a table by its size, as `pg_table_size` counts it, a range for each 32 MiB of it.
+/// `events` holds 85,000 rows of an 8-byte key and 352 bytes of text, about 20 rows a page: about
+/// 33 MiB of pages, which a plan reads in two ranges of about 14.7 MiB of rows each, and about
+/// 31 MiB of text rendered. Each row stays inline and uncompressed, as it is under the 2 KB or so
+/// past which Postgres compresses a row's values or moves them out of line.
+///
+/// In process each source clause holds the SDK's default 64 MiB at once: `S-RESUME` two ranges,
+/// and `S-PARTITION` the stream's text. Over the wire `K-SOURCE` loads the whole source, 97,020
+/// rows, twice and renders both loads, about 62 MiB of text, within a few percent of what the
+/// default allows, 100,000 rows and 64 MiB: the wire's targets let each clause hold twice it.
 const TABLES: &str = "\
     CREATE TABLE accounts (id bigint PRIMARY KEY, name text NOT NULL); \
     INSERT INTO accounts SELECT i, md5(i::text) FROM generate_series(1, 4000) AS i; \
-    CREATE TABLE events (id bigint PRIMARY KEY, body text NOT NULL) WITH (fillfactor = 10); \
-    INSERT INTO events SELECT i, repeat(md5(i::text), 11) FROM generate_series(1, 10000) AS i; \
+    CREATE TABLE events (id bigint PRIMARY KEY, body text NOT NULL); \
+    INSERT INTO events SELECT i, repeat(md5(i::text), 11) FROM generate_series(1, 85000) AS i; \
     CREATE TABLE notes (said text NOT NULL); \
     INSERT INTO notes SELECT 'note ' || i FROM generate_series(1, 20) AS i; \
     CREATE TABLE orders (id integer PRIMARY KEY, account bigint NOT NULL, \

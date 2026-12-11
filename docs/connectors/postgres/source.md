@@ -633,10 +633,17 @@ listening over mutual TLS.
 
 The source is certified in process, spawned and listening, the binary it is certified through
 the shipped one. The database it is certified on holds five tables: three with a primary key, the
-largest analysed and filled to a tenth of each page, so that its size, as `pg_table_size` counts
-it, has a plan read it in two ranges of its key or more; one read by its cursor column; and one
-with no key, which no read checkpoints; read in batches of 1,000 rows, so each partition of a
-table read by its key checkpoints before its end.
+largest analysed, 85,000 rows of 352 bytes of text in about 33 MiB of pages, which a plan reads
+in two ranges of its key; one read by its cursor column; and one with no key, which no read
+checkpoints; read in batches of 1,000 rows, so each partition of a table read by its key
+checkpoints before its end.
+
+In process, each source clause holds the engine's default of what the source sends at once,
+64 MiB. Over the wire it holds twice that, `Target::clause_memory` (`nurt certify
+--clause-memory 128`): `K-SOURCE` loads the whole source twice and renders both loads, and the
+default leaves a few percent beside these tables. A table of ranges of more than about half the
+clause memory, or a source whose rows render as more than about all of it, wants more: over the
+wire, twice that.
 
 Every source clause passes but two, which do not apply:
 

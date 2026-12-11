@@ -13,6 +13,7 @@ use nurt_certify::{
     certify_destination, certify_source, read_back,
 };
 use nurt_connector::arrow_array::RecordBatch;
+use nurt_connector::testing::HELD_BYTES;
 use nurt_connector::{BoxFuture, Result, Role, TableRef};
 use serde_json::Value;
 
@@ -105,6 +106,11 @@ fn assert_certified(
     assert!(note.starts_with(&format!("{ended}: ")), "{report}");
 }
 
+/// What each source clause holds at once over the wire: twice the SDK's default, as `K-SOURCE`
+/// loads the whole source twice and renders both loads, within a few percent of what the default
+/// allows, as the tables the source is certified on say.
+const CLAUSE_MEMORY: usize = 2 * HELD_BYTES;
+
 /// What a certification of the destination notes: its kill clause alone.
 const DESTINATION_NOTED: [&str; 1] = ["K-DESTINATION"];
 
@@ -165,7 +171,7 @@ async fn the_source_is_certified_spawned() {
         return;
     }
     let database = source_database(postgres).await;
-    let target = certify::spawned(Path::new(SHIPPED), ID, true);
+    let target = certify::spawned(Path::new(SHIPPED), ID, true).clause_memory(CLAUSE_MEMORY);
     let report = certify_source(&target, source_config(&database)).await;
     // A process of its own for each connection, which each kill ends outright.
     assert_certified(
@@ -185,7 +191,11 @@ async fn the_source_is_certified_listening() {
     };
     let database = source_database(postgres).await;
     let (target, _listening) = certify::listening(Path::new(SHIPPED), ID).await;
-    let report = certify_source(&target, source_config(&database)).await;
+    let report = certify_source(
+        &target.clause_memory(CLAUSE_MEMORY),
+        source_config(&database),
+    )
+    .await;
     // No process is seen to stop: a host cuts the connections of a connector it cannot kill.
     assert_certified(
         &report,
