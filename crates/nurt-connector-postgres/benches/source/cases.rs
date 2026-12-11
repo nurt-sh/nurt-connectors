@@ -5,7 +5,9 @@ use std::env;
 use std::num::NonZeroU64;
 
 use criterion::BenchmarkId;
+use nurt_connector_postgres::PostgresSourceConfig;
 use nurt_connector_postgres::bench::RANGE_BYTES;
+use serde_json::json;
 
 /// The batch size of the source's configuration, its default, at which every case but those of
 /// the batch-size sweep reads.
@@ -215,14 +217,40 @@ fn defaults() -> Option<Defaults> {
     Some(defaults)
 }
 
-/// The cases, each sweep around the defaults, then, where [`DEFAULTS`] names a set of other
-/// defaults, that set's cases the sweeps do not hold; each baseline after the first case it is the
-/// baseline of.
+/// The variable that, set to `reverse`, runs the cases in reverse order, as the second of a pair
+/// of rounds runs them, so a drift within a round falls on other knobs in each.
+pub(crate) const ORDER: &str = "NURT_BENCH_SOURCE_ORDER";
+
+/// Whether [`ORDER`] asks for the cases in reverse order.
 ///
 /// # Panics
 ///
-/// Where [`DEFAULTS`] names no set of the rules' candidates.
+/// Where it is set to anything but `reverse`, so the bench stops before any case runs.
+fn reversed() -> bool {
+    match env::var(ORDER) {
+        Err(_) => false,
+        Ok(order) if order == "reverse" => true,
+        Ok(order) => panic!("{ORDER} must be reverse, or be unset; it is {order:?}"),
+    }
+}
+
+/// The cases, in the order [`ORDER`] asks for, each sweep's around the defaults, then, where
+/// [`DEFAULTS`] names a set of other defaults, that set's the sweeps do not hold; in their own
+/// order each baseline after the first case it is the baseline of.
+///
+/// # Panics
+///
+/// Where [`DEFAULTS`] names no set of the rules' candidates, or [`ORDER`] no order.
 pub(crate) fn cases() -> Vec<Case> {
+    let mut cases = forward();
+    if reversed() {
+        cases.reverse();
+    }
+    cases
+}
+
+/// The cases in their own order, as [`cases`] lists them.
+fn forward() -> Vec<Case> {
     let ranged = |mib, readers| Shape::Ranges { mib, readers };
     let default = ranged(RANGE_SIZES[0].0, READERS);
     let mut cases = Vec::new();
@@ -256,8 +284,26 @@ pub(crate) fn cases() -> Vec<Case> {
     cases
 }
 
-/// Holds the default range size of [`RANGE_SIZES`] to the source's own.
+/// Holds the defaults the sweeps run around to the source's own: [`BATCH_ROWS`] and [`READERS`] to
+/// what a configuration that names neither takes, and the default range size of [`RANGE_SIZES`] to
+/// its `RANGE_BYTES`.
+///
+/// # Panics
+///
+/// Where any differs.
 pub(crate) fn defaults_hold() {
+    let config: PostgresSourceConfig =
+        serde_json::from_value(json!({ "host": "localhost" })).expect("a configuration");
+    assert_eq!(
+        config.batch_rows.get(),
+        BATCH_ROWS,
+        "the cases' default batch size is the source's own"
+    );
+    assert_eq!(
+        config.readers.get(),
+        READERS,
+        "the cases' default readers are the source's own"
+    );
     assert_eq!(
         RANGE_SIZES[0].0 << 20,
         RANGE_BYTES.get(),

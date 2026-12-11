@@ -131,15 +131,17 @@ pub(crate) async fn read(
     (started.elapsed(), drained)
 }
 
-/// Holds what a run's reads sent to the table of `rows` rows read from its start, batches of at
-/// most `batch_rows` rows: every row once, no event but batches and checkpoints, a checkpoint
-/// after each batch but each read's last, and each batch's first row as the engine's fixtures make
-/// it.
+/// Holds what a run's reads sent to the table of `rows` rows read from its start, in batches of
+/// `batch_rows` rows: every row once; every batch of a read but its last of `batch_rows` rows, so
+/// no limit but the batch size bounds them, and its last of no more; no event but batches and
+/// checkpoints, a checkpoint after each batch but each read's last; and each batch's first row as
+/// the engine's fixtures make it.
 ///
 /// # Panics
 ///
 /// Where any of it does not hold.
 pub(crate) fn check(drained: &[Drained], rows: i64, batch_rows: u32) {
+    let size = usize::try_from(batch_rows).expect("a batch size");
     let mut batches: Vec<&Batched> = drained.iter().flat_map(|read| &read.batches).collect();
     batches.sort_by_key(|batch| batch.first);
     let mut next = 0;
@@ -150,8 +152,6 @@ pub(crate) fn check(drained: &[Drained], rows: i64, batch_rows: u32) {
             "the batches read every row once, in order"
         );
         assert_eq!(batch.last - batch.first + 1, held, "a batch's ids run on");
-        let most = usize::try_from(batch_rows).expect("a batch size");
-        assert!(batch.rows <= most, "a batch of {} rows", batch.rows);
         next = batch.last + 1;
     }
     assert_eq!(next, rows, "every row is read");
@@ -161,6 +161,15 @@ pub(crate) fn check(drained: &[Drained], rows: i64, batch_rows: u32) {
             read.checkpoints + 1,
             read.batches.len(),
             "a read checkpoints after each batch but its last"
+        );
+        let (last, full) = read.batches.split_last().expect("a read sends a batch");
+        for batch in full {
+            assert_eq!(batch.rows, size, "a batch of a read but its last is full");
+        }
+        assert!(
+            last.rows <= size,
+            "a read's last batch of {} rows",
+            last.rows
         );
     }
     for batch in batches {

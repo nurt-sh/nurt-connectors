@@ -108,7 +108,9 @@ at that commit, and applies here as it does there. This file holds what is this 
   `NURT_BENCH_SOURCE_DEFAULTS`, `<batch_rows>,<readers>,<MiB>`, names a set of other defaults
   whose `whole` and `ranges` cases, each beside its bare case, the source's bench adds to its own,
   as its rule for two or more moved defaults reads them; a set its rules do not weigh fails the
-  bench before any case runs. `just bench-check` runs the source's bench once more with a set.
+  bench before any case runs. `NURT_BENCH_SOURCE_ORDER=reverse` runs the source's cases in reverse
+  order, as the second of a pair of rounds runs them, and any other value fails it before any case
+  runs. `just bench-check` runs the source's bench once more with both set.
 - Nextest's profiles are in `.config/nextest.toml`: `default` by hand, `ci` in every CI and
   nightly job that runs this workspace's tests, and `mutants` for each mutant's. Each ends a hung
   test, and its `server` group runs at most 24 tests at once, which the one server's 500

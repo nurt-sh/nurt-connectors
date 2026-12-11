@@ -26,57 +26,79 @@
 //! taken as it comes and let go of: of each batch, its rows, the ids of its first and last row,
 //! and its first row, copied apart, are kept for the checks; checkpoints are counted.
 //!
-//! The bench's runtime has a worker a CPU it may use, four on the performance cores, where the
-//! engine's own runtime in a process of its own, as the CLI's, has half the cores, two there
-//! (`nurt::Cores::runtime_workers`): the source's reads decode on the runtime's workers. The bench
-//! prints both, with the CPUs it runs on.
+//! The bench's runtime is the engine's own in a process of its own, as its CLI builds it for the
+//! CPUs the bench may use: `nurt::Cores::runtime_workers` of them, half and two at least where
+//! there are two, so two workers on the four performance cores. The source's reads decode on
+//! those workers. The record prints their count beside the CPUs the bench runs on.
 //!
 //! # The baselines
 //!
 //! Each shape of read has its baseline: the statements the source sends for it
 //! (`nurt_connector_postgres::bench::statements`), run bare. Its clients, one for `whole` and as
-//! many as the source's readers for a ranged case, are connected and set with the settings the
-//! source's sessions run before the case's first run, and kept. A run hands each range to the
-//! next client free, all at once: `BEGIN`, the read's bounds set where it has some, the exact
-//! `COPY (SELECT …) TO STDOUT (FORMAT binary)` the source sends, its messages drained and let go
-//! of, and `COMMIT`.
+//! many as the source's readers for a ranged case, are connected before the case's first run, set
+//! as a session the source dials is set, its check of its client among it, and kept. A run hands
+//! each range to the next client free, all at once: `BEGIN`, the read's bounds set where it has
+//! some, the exact `COPY (SELECT …) TO STDOUT (FORMAT binary)` the source sends, its messages
+//! drained and let go of, and `COMMIT`.
 //!
 //! # What a run times
 //!
 //! A source case from its first read's start to its last read's end, every batch taken: each
-//! read's connection from the pool, checked by `SELECT 1`, its transaction, lock and check of the
-//! catalog, the timeouts it lifts, its bounds, its `COPY`, the decoding, the pushes and the
-//! checkpoints, and its `COMMIT`. The connection, the discovery and the plan are outside it: the
-//! plan, a transaction of its own, is timed apart and printed. A case's source connects once, so
-//! the pool's connections past the first are dialed in its first run, which criterion's warm-up
-//! takes, and every timed run takes them idle, as the baseline's clients are connected before its
-//! time. A baseline from its first `BEGIN` to its last `COMMIT`'s answer. The share of a source case
-//! is its baseline's time over its own, within a round.
+//! read's wait for a slot of the engine's and for a connection of the pool, the connection's check
+//! by `SELECT 1`, its transaction, lock and check of the catalog, the timeouts it lifts, its
+//! bounds, its `COPY`, the decoding, the pushes and the checkpoints, its `COMMIT`, and the copy of
+//! each batch's first row the checks read. The connection, the discovery and the plan are outside
+//! it: the plan, a transaction of its own, is timed apart and printed. A case's source connects
+//! once, so the pool's connections past the first are dialed in its first run, which criterion's
+//! warm-up takes, and every timed run takes them idle, as the baseline's clients are connected
+//! before its time. A baseline from its first `BEGIN` to its last `COMMIT`'s answer.
 //!
 //! # Checks
 //!
-//! After each run, none of it timed: a source case's batches hold every row once, each id from 0
-//! to the last read once, in batches of the case's rows at most; each read sends batches and
-//! checkpoints alone, a checkpoint after each batch but its last; and each batch's first row holds
-//! the values the engine's fixtures make for its id. A plan names the partitions its case names:
-//! one for `whole`, and 16, 8 and 4 ranges for range sizes of 16, 32 and 64 MiB. A baseline's
-//! `COPY`s send one message a row and one for each read's trailer, as the bench's seam's test
-//! holds the server to, and every run of a case the same bytes as its first.
+//! After each run, none of it timed:
+//!
+//! - A source case's batches hold every row once, each id from 0 to the last read once. Every
+//!   batch of a read but its last holds the case's batch size, so no limit but it bounds them, and
+//!   its last no more; timed, where every partition holds more rows than a batch, the largest
+//!   batch holds the batch size. Each read sends batches and checkpoints alone, a checkpoint after
+//!   each batch but its last, and each batch's first row holds the values the engine's fixtures
+//!   make for its id.
+//! - The source holds exactly the connections it reads with, its readers, or its partitions where
+//!   they are fewer: those of its name the server counts in the case's database, opened since the
+//!   case connected.
+//! - A plan names the partitions its case names: one for `whole`, and 16, 8 and 4 ranges for range
+//!   sizes of 16, 32 and 64 MiB.
+//! - A baseline's `COPY`s send one message a row and one for each read's trailer, as the seam's
+//!   test holds the server to; every run of a case the same bytes as its first; and the bytes of
+//!   their rows, each read's header and trailer left out, those of one `COPY` of the whole table,
+//!   run bare once a process before its first baseline, so ranges that overlap and leave a gap
+//!   fail.
+//!
+//! Before any case, the defaults the sweeps run around, 65,536 rows a batch and four readers, are
+//! held to what a configuration that names neither takes, and the default range size to the
+//! source's `RANGE_BYTES`.
 //!
 //! # Readings
 //!
 //! Beside each case's time, none of them timed: its plan's time; the longest and shortest read of
-//! a partition; the batches and checkpoints a run sent and its largest batch's rows, which shows
-//! whether the batch size or the frame bounded the batches; this process's CPU time a run, and
-//! what that is a second of the run; the most anonymous and shared memory the server's container
-//! held in any sample, read every 10 ms; and this process's peak resident set. A run fails, loudly,
-//! where the container's memory limit killed a process of the server's since its case began.
+//! a partition, each from when it took its slot to its end, its wait for a connection among it;
+//! the batches and checkpoints a run sent and its largest batch's rows; this process's CPU time a
+//! run, and what that is a second of the run; the most anonymous and shared memory the server's
+//! container held in any sample, read every 10 ms; and this process's peak resident set. A run
+//! fails, loudly, where the container's memory limit killed a process of the server's since its
+//! case began, and a run that fails otherwise says whether one was; timed on Linux, the bench does
+//! not start where it cannot read the server's memory, its memory events and its limit.
 //!
 //! # Decision rules
 //!
-//! Written before any of these cases ran. Each reads the same two rounds; a case's figure is the
-//! median of its rounds' medians, and its rows a second are the table's rows over that figure.
-//! Each knob is swept alone, around the current defaults.
+//! Written before any of these cases ran, for the source on the engine's own runtime as its CLI
+//! builds it on the bench's CPUs, two workers on four. Each reads the same two rounds, the first
+//! running the cases in their order and the second in reverse, `NURT_BENCH_SOURCE_ORDER=reverse`,
+//! so a drift within a round falls on other knobs in each and shows in their ranges. A case's
+//! figure in a round is criterion's median of its ten timed runs, the mean of the 5th and the 6th,
+//! which the bench prints too; its figure is the mean of its two rounds' figures; and its rows a
+//! second are the table's rows over that figure. Each knob is swept alone, around the current
+//! defaults.
 //!
 //! - `batch_rows`: the default is the smallest of 8,192, 16,384 and 65,536 within 3 % of the best
 //!   rows a second in `whole` and within 3 % of the best in `ranges/32MiB/4`.
@@ -99,13 +121,14 @@
 //! the bench adds that set's `whole/<batch_rows>` and `ranges/<MiB>MiB/<readers>/<batch_rows>`,
 //! each beside its bare case, where the sweeps do not hold them already, after the sweeps' cases.
 //! A value that names no such set, or a value no rule weighs, fails the bench before any case
-//! runs. `just bench-check` runs the bench once more with it set, so the cases it adds run as tests.
+//! runs, as does a `NURT_BENCH_SOURCE_ORDER` of any value but `reverse`. `just bench-check` runs
+//! the bench once more with both set, so the cases the set adds run as tests.
 //!
-//! Timed (`--bench`), the cases run against a server of the bench's own, which the testkit starts
-//! with its bench settings. As a test, each runs once against the tests' shared server where
-//! `NURT_CHECK_BENCHES=1` asks for it, as `just bench-check` does, on a table of a twentieth of the
-//! rows, each ranged case's range size a twentieth of its own, so each plans the partitions it
-//! plans when timed; it returns at once otherwise, or where no server can run.
+//! Timed (`--bench`, without `--test`), the cases run against a server of the bench's own, which
+//! the testkit starts with its bench settings. As a test, each runs once against the tests' shared
+//! server where `NURT_CHECK_BENCHES=1` asks for it, as `just bench-check` does, on a table of a
+//! twentieth of the rows, each ranged case's range size a twentieth of its own, so each plans the
+//! partitions it plans when timed; it returns at once otherwise, or where no server can run.
 
 #![forbid(unsafe_code)]
 
@@ -123,16 +146,17 @@ mod mixed;
 mod table;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use std::{env, fs, mem};
+use std::{env, fs, mem, thread};
 
 use connectors_testkit::bench::{Memory, MemoryEvents};
 use connectors_testkit::{Database, Postgres};
 use criterion::{Criterion, SamplingMode, Throughput};
 use nurt::Cores;
 use nurt_connector::{ConnectContext, Source, StreamName, StreamState};
-use nurt_connector_postgres::bench::{self, SET_BOUNDS, Statements};
+use nurt_connector_postgres::bench::{self, APPLICATION_NAME, SET_BOUNDS, Statements};
 use tokio::runtime::Runtime;
 use tokio_postgres::Client;
 
@@ -148,9 +172,10 @@ const CHECK: &str = "NURT_CHECK_BENCHES";
 /// Samples criterion takes of each case, each of one run, and the runs the summary's median is of.
 const SAMPLES: usize = 10;
 
-/// Whether criterion times the cases, rather than running each once as a test.
+/// Whether criterion times the cases, rather than running each once as a test: `--bench` asks
+/// for it, and `--test` beside it, as `cargo bench -- --test` passes, runs each once.
 fn timed() -> bool {
-    env::args().any(|arg| arg == "--bench")
+    env::args().any(|arg| arg == "--bench") && !env::args().any(|arg| arg == "--test")
 }
 
 /// The server the cases run against.
@@ -199,10 +224,12 @@ impl Server {
 
 /// What a case reads with, made as its first run needs it and let go of once its runs are done.
 enum Reader {
-    /// The source, connected, and the stream it reads.
+    /// The source, connected, the stream it reads, and the server's time as it began to connect,
+    /// as text, from which its connections are counted.
     Source {
         source: Arc<dyn Source>,
         stream: StreamName,
+        since: String,
     },
     /// The statements the source sends, the clients that run them bare, and what the case's first
     /// run copied.
@@ -234,11 +261,14 @@ struct Run {
 /// What the cases share, each part made when a case first needs it.
 struct Lab {
     runtime: Runtime,
-    /// The workers of the runtime, a CPU each.
+    /// The workers of the runtime, as many as the engine's own runtime has on the bench's CPUs.
     workers: usize,
     server: Option<Server>,
     /// The database that holds the table, once it is made.
     database: Option<Database>,
+    /// The bytes of the rows one `COPY` of the whole table sends, run bare, once a process, as
+    /// its first baseline readies.
+    whole: Option<u64>,
     /// The memory of the server's container, where it can be read, and its limit.
     memory: Option<(Memory, Option<u64>)>,
     /// The rows of the table: [`ROWS`] timed, a twentieth as a test.
@@ -257,7 +287,7 @@ struct Lab {
 impl Lab {
     fn new() -> Self {
         let cores = Cores::try_from_host().expect("the host says the CPUs this process may use");
-        let workers = cores.count().get();
+        let workers = cores.runtime_workers().get();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(workers)
             .enable_all()
@@ -273,6 +303,7 @@ impl Lab {
             workers,
             server: None,
             database: None,
+            whole: None,
             memory: None,
             rows,
             scale,
@@ -289,6 +320,13 @@ impl Lab {
         if !self.ready(case) {
             return Duration::ZERO;
         }
+        // Where a run fails, as one whose server's processes the limit killed does, this says
+        // whether the limit killed one, which fails the run before its guard can tell.
+        let explained = Explained {
+            case,
+            memory: self.memory.as_ref().map(|(memory, _)| memory.clone()),
+            began: self.began.get(&case).copied().flatten(),
+        };
         let mut all = Duration::ZERO;
         for _ in 0..runs {
             let run = self.run(case);
@@ -296,11 +334,17 @@ impl Lab {
             all += run.took;
             self.runs.entry(case).or_default().push(run);
         }
+        drop(explained);
         all
     }
 
     /// Starts the server and makes the table where that is not done yet, and what `case` reads
     /// with; whether a server runs.
+    ///
+    /// # Panics
+    ///
+    /// Where the cases are timed on Linux and what the server holds, its memory events or its
+    /// limit cannot be read, or it has no limit, so its guard could not work.
     fn ready(&mut self, case: Case) -> bool {
         if self.server.is_none() {
             let server = Server::start(&self.runtime);
@@ -312,6 +356,13 @@ impl Lab {
                     database
                 });
                 self.memory = self.runtime.block_on(memory_of(postgres));
+                let limited = matches!(self.memory, Some((_, Some(_))));
+                assert!(
+                    limited || !timed() || !cfg!(target_os = "linux"),
+                    "a timed run reads what its server holds, its memory events and its memory \
+                     limit, so its guard can say where the limit killed a server's process, and \
+                     this one could not read them all, or found no limit"
+                );
                 let facts = self.runtime.block_on(facts(&database));
                 self.print_lab(facts);
                 self.database = Some(database);
@@ -325,6 +376,10 @@ impl Lab {
         self.began
             .entry(case)
             .or_insert_with(|| memory.and_then(|memory| memory.events().ok()));
+        if matches!(case, Case::Bare(_)) && self.whole.is_none() {
+            let whole = self.runtime.block_on(whole(&database, self.rows));
+            self.whole = Some(whole);
+        }
         if !self.readers.contains_key(&case) {
             let reader = self.runtime.block_on(reader(&database, case, self.scale));
             if let Reader::Bare { statements, .. } = &reader
@@ -342,21 +397,39 @@ impl Lab {
     fn run(&mut self, case: Case) -> Run {
         let Self {
             runtime,
+            database,
+            whole,
             memory,
             rows,
             engine,
             readers,
             ..
         } = self;
+        let database = database.as_ref().expect("a case runs where a server does");
         let memory = memory.as_ref().map(|(memory, _)| memory);
         let reader = readers
             .get_mut(&case)
             .expect("a case is ready before it runs");
         runtime.block_on(async {
             match (case, reader) {
-                (Case::Source { shape, batch_rows }, Reader::Source { source, stream }) => {
+                (
+                    Case::Source { shape, batch_rows },
+                    Reader::Source {
+                        source,
+                        stream,
+                        since,
+                    },
+                ) => {
                     let read = (&*source, &*stream, *engine);
-                    source_run(read, (shape, batch_rows), *rows, memory).await
+                    let run = source_run(read, (shape, batch_rows), *rows, memory).await;
+                    let held = backends(database, since).await;
+                    let readers = shape.partitions().min(usize::from(shape.readers()));
+                    assert_eq!(
+                        usize::try_from(held).expect("a count"),
+                        readers,
+                        "the connections the source of {case:?} reads with"
+                    );
+                    run
                 }
                 (
                     Case::Bare(_),
@@ -365,7 +438,10 @@ impl Lab {
                         clients,
                         first,
                     },
-                ) => bare_run((statements, clients, first), *rows, memory).await,
+                ) => {
+                    let whole = whole.expect("one COPY of the whole table runs before a baseline");
+                    bare_run((statements, clients, first), (*rows, whole), memory).await
+                }
                 _ => unreachable!("{case:?} reads with its own reader"),
             }
         })
@@ -430,10 +506,6 @@ impl Lab {
             mib(limits.frame_bytes),
             limits.batch_rows,
         );
-        let engine = Cores::try_from_host().map_or_else(
-            |_| "an unknown count of".to_owned(),
-            |cores| cores.runtime_workers().to_string(),
-        );
         let cpus = fs::read_to_string("/proc/self/status")
             .ok()
             .and_then(|status| {
@@ -444,9 +516,9 @@ impl Lab {
             })
             .unwrap_or_else(|| "not read".to_owned());
         println!(
-            "source: the bench's runtime has {} workers, one a CPU this process may use (CPUs \
-             {cpus}); the engine's own runtime in a process of its own would have {engine} \
-             workers here",
+            "source: the bench's runtime has {} workers, as the engine's own runtime has in a \
+             process of its own, as its CLI builds it, on the CPUs this process may use (CPUs \
+             {cpus})",
             self.workers
         );
     }
@@ -463,7 +535,7 @@ impl Lab {
         };
         let name = case.printed();
         let of = if timed() {
-            "the median of its last runs"
+            "the median of its last ten runs, the mean of the 5th and the 6th"
         } else {
             "run once as a test"
         };
@@ -480,9 +552,9 @@ impl Lab {
             );
             let last = runs.last().expect("a run");
             println!(
-                "{name}: its plan {plan:.3?}, before its time; its longest read of a partition \
-                 {:.3?} and its shortest {:.3?}; {} batches, the largest of {} rows, and {} \
-                 checkpoints a run",
+                "{name}: its plan {plan:.3?}, before its time; its longest read of a partition, \
+                 from its slot to its end, {:.3?}, and its shortest {:.3?}; {} batches, the \
+                 largest of {} rows, and {} checkpoints a run",
                 longest.unwrap_or_default(),
                 shortest.unwrap_or_default(),
                 last.batches,
@@ -542,7 +614,7 @@ impl Lab {
                 });
                 println!(
                     "{}: {median_took:.3?} a run, {:.0} k rows a second, the median of its last \
-                     runs{share}",
+                     ten runs{share}",
                     case.printed(),
                     rate / 1000.0
                 );
@@ -597,6 +669,11 @@ async fn source_run(
         .map(|batch| batch.rows)
         .max()
         .unwrap_or_default();
+    // Timed, every partition holds more rows than a batch, so a batch of the batch size is read.
+    if timed() {
+        let size = usize::try_from(batch_rows).expect("a batch size");
+        assert_eq!(largest, size, "the largest batch {shape:?} reads");
+    }
     Run {
         took,
         plan: Some(plan_took),
@@ -610,11 +687,12 @@ async fn source_run(
 }
 
 /// One run of a bare case: `statements` run bare on `clients`, which it hands back, from the table
-/// of `rows` rows, checked once it is done against what its case's `first` run copied, which this
-/// run is where it is none; the server's memory sampled from `memory` where it is given.
+/// of `rows` rows, checked once it is done against `whole`, the bytes of the rows one `COPY` of
+/// the whole table sends, and what its case's `first` run copied, which this run is where it is
+/// none; the server's memory sampled from `memory` where it is given.
 async fn bare_run(
     (statements, clients, first): (&Arc<Statements>, &mut Vec<Client>, &mut Option<Vec<Copied>>),
-    rows: i64,
+    (rows, whole): (i64, u64),
     memory: Option<&Memory>,
 ) -> Run {
     let sampling = memory.map(Sampling::start);
@@ -626,7 +704,7 @@ async fn bare_run(
         Some(sampling) => sampling.stop().await,
         None => None,
     };
-    bare::check(&copied, rows, first.as_deref());
+    bare::check(&copied, rows, whole, first.as_deref());
     first.get_or_insert(copied);
     Run {
         took,
@@ -649,6 +727,7 @@ async fn reader(database: &Database, case: Case, scale: u64) -> Reader {
     match case {
         Case::Source { shape, batch_rows } => {
             let config = config(database, shape.readers(), batch_rows);
+            let since = now(database).await;
             let source = bench::source_factory(range_bytes)
                 .connect(config, ConnectContext::new())
                 .await
@@ -662,6 +741,7 @@ async fn reader(database: &Database, case: Case, scale: u64) -> Reader {
             Reader::Source {
                 source: Arc::from(source),
                 stream,
+                since,
             }
         }
         Case::Bare(_) => {
@@ -682,6 +762,45 @@ async fn reader(database: &Database, case: Case, scale: u64) -> Reader {
             }
         }
     }
+}
+
+/// The server's time now, as text, which the server reads back as a `timestamptz`.
+async fn now(database: &Database) -> String {
+    let admin = database.admin().await;
+    let row = admin
+        .query_one("SELECT pg_catalog.now()::pg_catalog.text", &[])
+        .await
+        .expect("the server's time");
+    row.get(0)
+}
+
+/// The connections the source holds to `database` that the server counts, by the name it shows
+/// for them, of those opened at `since` or after.
+async fn backends(database: &Database, since: &str) -> i64 {
+    let admin = database.admin().await;
+    let counted = "SELECT pg_catalog.count(*) FROM pg_catalog.pg_stat_activity \
+        WHERE datname = pg_catalog.current_database() AND application_name = $1 \
+        AND backend_start >= $2::pg_catalog.text::pg_catalog.timestamptz";
+    let row = admin
+        .query_one(counted, &[&APPLICATION_NAME, &since])
+        .await
+        .expect("the source's connections");
+    row.get(0)
+}
+
+/// The bytes of the rows one `COPY` of the whole table of `rows` rows in `database` sends, the
+/// statement the source sends to read it whole, run bare once on a client set as its sessions
+/// are, its messages held to a message a row and one for its trailer.
+async fn whole(database: &Database, rows: i64) -> u64 {
+    let config = config(database, READERS, BATCH_ROWS);
+    let statements = bench::statements(&config, NonZeroU64::MAX)
+        .await
+        .expect("the source's statements");
+    let clients = bare::clients(database, &statements, 1).await;
+    let (_, _, copied) = bare::read(clients, &Arc::new(statements)).await;
+    let whole = bare::data(&copied);
+    bare::check(&copied, rows, whole, None);
+    whole
 }
 
 /// Prints Postgres's plan of the first statement the source sends for `case`'s shape, its
@@ -727,11 +846,17 @@ async fn explain(database: &Database, case: Case, statements: &Statements) {
     );
 }
 
-/// The median of `values`, the upper of the two middle ones where they are even.
-fn median<T: Ord + Copy>(values: impl Iterator<Item = T>) -> Option<T> {
-    let mut values: Vec<T> = values.collect();
+/// The median of `values`, as criterion takes a median: the middle one, or the mean of the two
+/// middle ones where they are even, of ten the mean of the 5th and the 6th; none of no values.
+fn median(values: impl Iterator<Item = Duration>) -> Option<Duration> {
+    let mut values: Vec<Duration> = values.collect();
     values.sort_unstable();
-    values.get(values.len() / 2).copied()
+    let middle = values.len() / 2;
+    match values.len() {
+        0 => None,
+        count if count % 2 == 1 => Some(values[middle]),
+        _ => Some((values[middle - 1] + values[middle]) / 2),
+    }
 }
 
 /// `bytes` in mebibytes, as the bench prints a table's and a frame's.
@@ -744,6 +869,41 @@ fn mib(bytes: u64) -> String {
 #[expect(clippy::cast_precision_loss, reason = "a figure printed to two places")]
 fn gib(bytes: u64) -> String {
     format!("{:.2} GiB", bytes as f64 / f64::from(1_u32 << 30))
+}
+
+/// Says, where a run of `case` fails, whether the server's container had a process killed at its
+/// memory limit, which fails a run before it can be checked for it.
+struct Explained {
+    case: Case,
+    memory: Option<Memory>,
+    /// The container's memory events as the case began.
+    began: Option<MemoryEvents>,
+}
+
+impl Drop for Explained {
+    #[expect(
+        clippy::print_stderr,
+        reason = "why a run failed is for whoever runs it, beside its failure"
+    )]
+    fn drop(&mut self) {
+        if !thread::panicking() {
+            return;
+        }
+        let Some(events) = self.memory.as_ref().and_then(|memory| memory.events().ok()) else {
+            return;
+        };
+        let killed = events
+            .killed
+            .saturating_sub(self.began.unwrap_or_default().killed);
+        if killed > 0 {
+            eprintln!(
+                "{}: THE SERVER'S CONTAINER HAD {killed} OF ITS PROCESSES KILLED AT ITS MEMORY \
+                 LIMIT while this case ran, which ends every connection to the server: that is \
+                 why this run failed",
+                self.case.printed(),
+            );
+        }
+    }
 }
 
 /// The memory of `postgres`'s container and its limit, where what the server holds, its memory
