@@ -3,6 +3,7 @@
 //! checkpointed at each key it pushes past, and resumed from any of those keys.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use connectors_testkit::{Database, Postgres};
 use nurt_connector::arrow_array::RecordBatch;
@@ -35,6 +36,20 @@ async fn request(source: &dyn Source, name: &str, id: &str, cursor: Option<&Valu
 /// sent, as [`request`] names the partition.
 async fn reading(source: &dyn Source, name: &str, id: &str, cursor: Option<&Value>) -> Drained {
     Drain::new(request(source, name, id, cursor).await)
+        .run(source)
+        .await
+}
+
+/// How long a read of the whole of a table of 300,000 rows, 70 to 80 MB of `COPY`, may take: some
+/// thirty times what each of the tests that hold one took under coverage on a CI runner, 2.5 to
+/// 4 s, its table's filling with it, well within each nextest profile's bound of a test.
+const WHOLE_TABLE_WAIT: Duration = Duration::from_secs(120);
+
+/// What a read by `source` of the whole of `public`.`name`, a table of 300,000 rows, came to and
+/// sent, within [`WHOLE_TABLE_WAIT`] in place of the SDK's drain timeout.
+async fn reading_whole(source: &dyn Source, name: &str) -> Drained {
+    Drain::new(request(source, name, "whole", None).await)
+        .with_timeout(WHOLE_TABLE_WAIT)
         .run(source)
         .await
 }
@@ -235,7 +250,7 @@ async fn a_histogram_its_key_s_type_refuses_leaves_a_table_whole() {
     let ids = planned(&*source, "t", &StreamState::default()).await;
     assert_eq!(ids, [tagged(&*source, "public", "t", "whole").await]);
     assert!(ids[0].starts_with("whole:"), "{ids:?}");
-    let sent = keyed(&reading(&*source, "t", "whole", None).await);
+    let sent = keyed(&reading_whole(&*source, "t").await);
     assert_eq!(numbers(sent.batches()), (1..=300_000).collect::<Vec<i64>>());
 }
 
@@ -259,7 +274,7 @@ async fn an_unanalysed_table_is_one_partition() {
     let ids = planned(&*source, "t", &StreamState::default()).await;
     assert_eq!(ids, [tagged(&*source, "public", "t", "whole").await]);
     assert!(ids[0].starts_with("whole:"), "{ids:?}");
-    let sent = keyed(&reading(&*source, "t", "whole", None).await);
+    let sent = keyed(&reading_whole(&*source, "t").await);
     assert_eq!(numbers(sent.batches()), (1..=300_000).collect::<Vec<i64>>());
     let at: Vec<Vec<String>> = keys(&sent).into_iter().map(|(_, key)| key).collect();
     assert_eq!(at, [["100000".to_owned()], ["200000".to_owned()]]);
@@ -317,7 +332,7 @@ async fn a_plan_from_state_keeps_its_ranges_and_covers_the_rest() {
         .flatten()
         .collect();
     every.sort_unstable();
-    let whole = numbers(keyed(&reading(&*source, "t", "whole", None).await).batches());
+    let whole = numbers(keyed(&reading_whole(&*source, "t").await).batches());
     assert_eq!(every, whole, "the plan's rows are a full read's");
     assert_eq!(whole.len(), 300_000);
 }
