@@ -202,12 +202,10 @@ async fn refusal(
             .expect("a string takes what is written");
             hint = Some(by_hand(*planner.dialect(), schema, &[table.as_str()]));
         }
-        let pending =
-            ConnectorError::new(ConnectorErrorKind::Transient, message).with_code(IDENTITY_PENDING);
-        return Ok(Some(match hint {
-            Some(hint) => pending.with_hint(hint),
-            None => pending,
-        }));
+        let pending = ConnectorError::new(ConnectorErrorKind::Transient, message)
+            .with_code(IDENTITY_PENDING)
+            .with_hint(hint);
+        return Ok(Some(pending));
     }
     if taken.is_empty() {
         return Ok(None);

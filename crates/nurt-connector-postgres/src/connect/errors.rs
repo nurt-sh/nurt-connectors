@@ -342,15 +342,9 @@ pub(super) fn classify(what: &str, failure: Failure<'_>) -> ConnectorError {
             }
         }
     };
-    let error = ConnectorError::new(kind, message);
-    let error = match code {
-        Some(code) => error.with_code(code),
-        None => error,
-    };
-    match hint {
-        Some(hint) => error.with_hint(hint),
-        None => error,
-    }
+    ConnectorError::new(kind, message)
+        .with_code(code)
+        .with_hint(hint)
 }
 
 /// The objects the server named, as `; table "t", column "c"`, each quoted as the SDK quotes a

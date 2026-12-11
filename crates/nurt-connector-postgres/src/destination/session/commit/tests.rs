@@ -11,11 +11,7 @@ use crate::destination::database::Refused;
 #[test]
 fn only_a_lock_another_session_holds_lets_a_commit_delete_instead() {
     let refused = |place, kind, code: Option<&'static str>| {
-        let error = ConnectorError::new(kind, "refused");
-        let error = match code {
-            Some(code) => error.with_code(code),
-            None => error,
-        };
+        let error = ConnectorError::new(kind, "refused").with_code(code);
         Refused { place, error }
     };
     let held = refused(4, ConnectorErrorKind::Transient, Some(LOCK_TIMEOUT));

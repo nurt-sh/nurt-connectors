@@ -845,10 +845,7 @@ fn a_refused_value_gives_the_read_s_refusal_and_another_failure_its_own() {
         (ConnectorErrorKind::Auth, Some("permission_denied")),
         (ConnectorErrorKind::Internal, None),
     ] {
-        let mut failure = ConnectorError::new(kind, "a failure");
-        if let Some(code) = code {
-            failure = failure.with_code(code);
-        }
+        let failure = ConnectorError::new(kind, "a failure").with_code(code);
         let failed = refusing_values(failure, refusal);
         assert_eq!((failed.kind(), failed.code()), (kind, code));
     }
