@@ -30,15 +30,9 @@ use nurt_connector_postgres::{PostgresDestination, PostgresSource};
 use nurt_connector_reference::SqliteDestination;
 use serde_json::{Value, json};
 
-use super::{configured, connect, stream};
-use crate::config;
+use super::{SHOP, configured, connect, stream};
 use crate::loads::{run, succeeded};
-
-/// The id the source and the Postgres destination answer to.
-const ID: &str = "sh.nurt.postgres";
-
-/// The schema the source reads.
-const SHOP: &str = "shop";
+use crate::{ID, config, filled};
 
 /// What makes the tables of [`SHOP`].
 ///
@@ -156,7 +150,10 @@ async fn keyed(database: &Database, table: Table, past: Option<i64>) -> Keyed {
 async fn last_change(database: &Database) -> i64 {
     let admin = database.admin().await;
     let row = admin.query_one("SELECT max(changed) FROM shop.ticks", &[]);
-    row.await.expect("the cursor's last value").get(0)
+    let row = row.await;
+    let row =
+        row.unwrap_or_else(|error| panic!("the cursor's last value: {}", database.said(&error)));
+    row.get(0)
 }
 
 /// `rows` as each of them lands: its key, then the text of its columns past it.
@@ -256,12 +253,18 @@ impl Landing<'_> {
         schema: &'static str,
         files: &Path,
     ) -> [Landing<'a>; 2] {
-        database.schema(schema).await;
         let path = files.join(format!("{schema}.db"));
         [
-            Landing::Postgres { database, schema },
+            Landing::postgres(database, schema).await,
             Landing::Sqlite { path },
         ]
+    }
+
+    /// The Postgres destination's landing in the schema `schema` of `database`, which it makes,
+    /// the role's.
+    async fn postgres<'a>(database: &'a Database, schema: &'static str) -> Landing<'a> {
+        database.schema(schema).await;
+        Landing::Postgres { database, schema }
     }
 
     /// The destination that lands here, staging with two writers where it is Postgres's.
@@ -299,7 +302,7 @@ impl Landing<'_> {
         let mut rows = match self {
             Self::Postgres { database, schema } => {
                 let admin = database.admin().await;
-                let names: Vec<String> = admin
+                let names = admin
                     .query(
                         "SELECT c.relname::text FROM pg_class c \
                          JOIN pg_namespace n ON n.oid = c.relnamespace \
@@ -308,10 +311,8 @@ impl Landing<'_> {
                         &[schema],
                     )
                     .await
-                    .expect("the catalog answers")
-                    .iter()
-                    .map(|row| row.get(0))
-                    .collect();
+                    .unwrap_or_else(|error| panic!("the catalog: {}", database.said(&error)));
+                let names: Vec<String> = names.iter().map(|row| row.get(0)).collect();
                 let landed = landed(&names, table);
                 let sql = format!("SELECT {select} FROM \"{schema}\".\"{landed}\"");
                 let rows = admin.query(&sql, &[]).await;
@@ -480,15 +481,8 @@ async fn full_into_append_replace_merge_and_history() {
     }
 }
 
-/// What makes `shop.wide`: 200,000 rows of 192 bytes of text each, which does not compress, its
-/// pages full, analysed, so a plan splits it by the bytes of its rows, as it splits a user's.
-const WIDE_ROWS: &str = "\
-    CREATE TABLE shop.wide (id bigint PRIMARY KEY, body text NOT NULL); \
-    INSERT INTO shop.wide SELECT i, repeat(md5(i::text), 6) FROM generate_series(1, 200000) AS i; \
-    ANALYZE shop.wide";
-
-/// The table a plan splits by the bytes of its rows, each row's text past its key its body's
-/// digest, which both sides of a Postgres landing compute.
+/// The table a plan splits by the bytes of its rows, as [`filled`] makes it, each row's text past
+/// its key its body's digest, which both sides of a Postgres landing compute.
 const WIDE: Table = Table {
     name: "wide",
     rest: "md5(body)",
@@ -505,7 +499,7 @@ async fn a_table_split_by_the_bytes_of_its_rows_lands_every_row_once() {
     };
     let database = postgres.database().await;
     shop(&database).await;
-    database.execute(WIDE_ROWS).await;
+    database.execute(&filled("shop.wide")).await;
     let owned = format!("ALTER TABLE shop.wide OWNER TO \"{}\"", database.user);
     database.execute(&owned).await;
     let source = connect(configured(&database, settings()))
@@ -514,17 +508,16 @@ async fn a_table_split_by_the_bytes_of_its_rows_lands_every_row_once() {
     let (wide, empty) = (stream(SHOP, WIDE.name), StreamState::default());
     let plan = source.plan(&wide, &empty).await;
     let ranges = plan.expect("wide is planned").partitions.len();
-    let size: i64 = (database.admin().await)
+    let size = (database.admin().await)
         .query_one("SELECT pg_catalog.pg_table_size('shop.wide')", &[])
         .await
-        .expect("the table's size")
-        .get(0);
+        .unwrap_or_else(|error| panic!("the table's size: {}", database.said(&error)));
+    let size: i64 = size.get(0);
     assert!(
         ranges >= 2,
         "wide, of {size} bytes, is planned as {ranges} partitions"
     );
-    let files = tempfile::tempdir().expect("a temporary directory");
-    let [landing, _] = Landing::both(&database, Mode::Append.word(), files.path()).await;
+    let landing = Landing::postgres(&database, Mode::Append.word()).await;
     let full = (ReadMode::Full, Mode::Append);
     let outcome = run(
         &host(),
@@ -664,7 +657,10 @@ async fn a_full_read_after_incremental_reads_starts_again() {
         .execute("UPDATE shop.ticks SET n = n + 1, changed = 20000 + id WHERE id % 50 = 7")
         .await;
     let last = keyed(&database, TICKS, Some(past)).await;
-    assert!(last.len() > 200, "rows added and updated past the full read");
+    assert!(
+        last.len() > 200,
+        "rows added and updated past the full read"
+    );
     counted(both(&host, reading(ReadMode::Incremental)).await, &last);
     let expected = shown(&[&first, &second, &whole, &last]);
     for landing in [&postgres_landing, &sqlite_landing] {

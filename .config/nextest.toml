@@ -48,10 +48,13 @@ slow-timeout = { period = "120s", terminate-after = 5 }
 # Mutation testing: a test hung on its mutant is terminated, which fails it and catches the
 # mutant, and a mutant is caught by its first failing test, the rest terminated at once. Each of
 # cargo-mutants' jobs runs four tests at a time, so `just mutants-diff`'s four jobs run sixteen.
-# The fault tests' loads, of 200,000 rows and more, would make each mutant's run long: the paths
-# they load keep their own tests, `commit::faults::` and `writer::faults::`, which run. So would
-# the source's continuous run, which waits 90 s for the engine to plan its streams again, every
-# 60 s, an interval the facade does not set: the incremental loads read what it reads again.
+# The fault tests' loads, of 200,000 rows and more, each with its fault, a server restarted among
+# them, would make each mutant's run long: the paths they load keep their own tests,
+# `commit::faults::` and `writer::faults::`, which run. So would the source's continuous run,
+# which waits 90 s for the engine to plan its streams again, every 60 s, an interval the facade
+# does not set: the incremental loads read what it reads again. The source's other loads run, its
+# load of 200,000 rows a plan splits by their bytes among them: each takes seconds, and each is
+# a read through the facade a mutant of the read path fails.
 [profile.mutants]
 test-threads = 4
 slow-timeout = { period = "60s", terminate-after = 3 }
