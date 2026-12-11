@@ -124,7 +124,7 @@ pub(super) fn source_config(database: &Database) -> Value {
 
 /// Asserts that a plan of `events` from empty state, by the source `config` names, reads it in
 /// ranges of its key, so that certification reads a table in ranges.
-async fn split(database: &Database, config: Value) {
+async fn assert_split(database: &Database, config: Value) {
     let source = source_factory::<PostgresSource>()
         .connect(config, ConnectContext::new())
         .await
@@ -151,7 +151,7 @@ async fn split(database: &Database, config: Value) {
 }
 
 /// The ids of the clauses of `report` that passed, in order.
-pub(super) fn passed(report: &Report) -> Vec<&'static str> {
+fn passed_ids(report: &Report) -> Vec<&'static str> {
     report
         .results
         .iter()
@@ -184,10 +184,10 @@ async fn the_source_is_certified_in_process() {
     };
     let database = source_database(postgres).await;
     let config = source_config(&database);
-    split(&database, config.clone()).await;
+    assert_split(&database, config.clone()).await;
     let report = certify_source::<PostgresSource>(config).await;
     report.assert_passed();
-    let passed = passed(&report);
+    let passed = passed_ids(&report);
     let read = [
         "S-CHECK",
         "S-DISCOVER",

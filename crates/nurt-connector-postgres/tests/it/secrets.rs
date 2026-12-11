@@ -434,11 +434,11 @@ async fn login_failed(planted: &Planted, hosts: &[(&str, Host)]) -> Vec<Said> {
                 ("by fields", planted.by_fields(plant)),
             ] {
                 let boundary = format!("a failed login {by}, {placed}, {plant:?}");
-                let merging = merging(ID, config.clone(), 10);
-                said.push(failed(host, boundary, merging, "login_failed").await);
+                let loading = merging(ID, config.clone(), 10);
+                said.push(failed(host, boundary, loading, "login_failed").await);
                 let boundary = format!("a failed login of the source {by}, {placed}, {plant:?}");
-                let reading = reading(config, "slow");
-                said.push(failed(host, boundary, reading, "login_failed").await);
+                let read = reading(config, "slow");
+                said.push(failed(host, boundary, read, "login_failed").await);
             }
         }
     }
@@ -475,9 +475,12 @@ async fn checks_failed(planted: &Planted, host: &Host) -> Vec<Said> {
             said.push(failed(host, boundary, merging(ID, config, 10), code).await);
         }
     }
-    let missing = said
+    // Each control finds its boundary, once a plant, so a boundary renamed fails it.
+    let missing: Vec<&Said> = said
         .iter()
-        .filter(|said| said.boundary.contains("missing schema"));
+        .filter(|said| said.boundary.contains("missing schema"))
+        .collect();
+    assert_eq!(missing.len(), PLANTS.len(), "a missing schema's boundaries");
     for said in missing {
         let boundary = &said.boundary;
         for place in ["error", "error report"] {
@@ -493,17 +496,19 @@ async fn checks_failed(planted: &Planted, host: &Host) -> Vec<Said> {
             .any(|(name, _)| name == "the schema");
         assert!(heard, "{boundary}: the scan hears no log");
     }
-    let locked = said
+    let locked: Vec<&Said> = said
         .iter()
-        .filter(|said| said.boundary.contains("may not create in"));
+        .filter(|said| said.boundary.contains("may not create in"))
+        .collect();
+    assert_eq!(locked.len(), PLANTS.len(), "a locked schema's boundaries");
     for said in locked {
         assert_hint(said, "GRANT CREATE ON SCHEMA \"locked\" TO the role");
     }
     said
 }
 
-/// Asserts that the error report of `said` holds `hint`, its connector's: the scan reads a hint as
-/// it reads the rest of a report.
+/// Asserts that the error report of `said` holds `hint`, its connector's, word for word, so a
+/// hint missing or reworded fails it: the scan reads a hint as it reads the rest of a report.
 fn assert_hint(said: &Said, hint: &str) {
     let report = said.at("error report");
     let report: Value = serde_json::from_str(report).expect("an error report is JSON");
@@ -689,14 +694,14 @@ async fn left_out(planted: &Planted, database: &Database, host: &Host) -> Vec<Sa
     planted.refused_view(database, VIEW).await;
     let mut said = Vec::new();
     for plant in PLANTS {
-        let reading = |tables: Value| {
+        let discovering = |tables: Value| {
             let mut config = planted.by_dsn("dsn", plant);
             config["tables"] = tables;
             let source = Side::new(Connector::new(ID)).config(config);
             let destination = Side::new(Connector::new(ID)).config(planted.by_dsn("dsn", plant));
             Pipeline::builder(PIPELINE, source, destination)
         };
-        let (found, heard) = sink::hearing(within(reading(json!({})).discover(host))).await;
+        let (found, heard) = sink::hearing(within(discovering(json!({})).discover(host))).await;
         let boundary = format!("discovery leaving out a refused view, in process, {plant:?}");
         let catalog = format!("{:?}", found.expect("the source discovers"));
         assert!(!catalog.contains(VIEW), "{boundary}: the view is found");
@@ -706,7 +711,7 @@ async fn left_out(planted: &Planted, database: &Database, host: &Host) -> Vec<Sa
             heard,
         });
         let entry = json!({ "public": { VIEW: {} } });
-        let (found, heard) = sink::hearing(within(reading(entry).discover(host))).await;
+        let (found, heard) = sink::hearing(within(discovering(entry).discover(host))).await;
         let boundary = format!("a tables entry naming a refused view, in process, {plant:?}");
         let Err(error) = found else {
             panic!("{boundary}: the view is found");
