@@ -15,7 +15,7 @@ use nurt_connector::{
 };
 use serde_json::{Value, json};
 
-use super::{connected, given, named_once, numbers, range, stream};
+use super::{arrow_and_checkpoints, connected, given, named_once, numbers, range, stream};
 
 /// The ids a plan of `public`.`name` from `state` names, or its refusal.
 async fn plan(
@@ -75,9 +75,11 @@ fn carried(id: &str, position: Option<&Value>) -> StreamState {
     }
 }
 
-/// The rows `request` reads, by `source`, which reads them all.
+/// The rows `request` reads, by `source`, which reads them all, in Arrow batches and checkpoints
+/// alone.
 async fn rows(source: &dyn Source, request: ReadRequest) -> Vec<i64> {
     let read = Drain::new(request).run(source).await;
+    arrow_and_checkpoints(&read);
     numbers(read.emitted::<Value>(1).batches())
 }
 

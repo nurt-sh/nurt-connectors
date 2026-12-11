@@ -20,7 +20,9 @@ use serde_json::{Value, json};
 use tokio::time;
 use tokio_postgres::Client;
 
-use super::{MOVABLE, connected, given, named_once, names, numbers, range, stream};
+use super::{
+    MOVABLE, arrow_and_checkpoints, connected, given, named_once, names, numbers, range, stream,
+};
 
 /// The partition of `public`.`name`, read by its cursor column, as a plan of it from empty state
 /// names it: `cursor:<tag>:<column>`.
@@ -49,9 +51,11 @@ struct PastValue {
 }
 
 /// What a read by a cursor column emitted, which ended well, each checkpoint past a value: a read
-/// that pushed a batch ends at a checkpoint, so the engine reads its partition again from there.
+/// that pushed a batch ends at a checkpoint, so the engine reads its partition again from there;
+/// Arrow batches and checkpoints alone.
 #[track_caller]
 fn emitted_by_cursor(drained: &Drained) -> Emitted<PastValue> {
+    arrow_and_checkpoints(drained);
     let emitted = drained.emitted(1);
     let end = emitted.end();
     assert!(

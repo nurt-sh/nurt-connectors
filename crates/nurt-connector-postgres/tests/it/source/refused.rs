@@ -12,9 +12,9 @@ use serde_json::{Value, json};
 use tokio::time;
 
 use super::{
-    CHANGED, CONNECT_AGAIN, UNCHANGED, Unreadable, batches, begun, connected, granted, named_once,
-    names, planned_ids, range, reader, reader_settings, stream, unreadable, waiting_for_a_lock,
-    whole,
+    CHANGED, CONNECT_AGAIN, UNCHANGED, Unreadable, arrow_and_checkpoints, batches, begun,
+    connected, granted, named_once, names, planned_ids, range, reader, reader_settings, stream,
+    unreadable, waiting_for_a_lock, whole,
 };
 
 /// A table changed since the source connected only as [`UNCHANGED`] says is read as `check` lets
@@ -39,6 +39,7 @@ async fn a_table_changed_as_check_lets_through_is_read_as_found() {
             // `kept` is read by its cursor column, and ends at a checkpoint after its row.
             let request = begun(&*source, table).await;
             let read = Drain::new(request).run(&*source).await;
+            arrow_and_checkpoints(&read);
             let batches: Vec<RecordBatch> = read.emitted::<Value>(1).batches().cloned().collect();
             let [batch] = &batches[..] else {
                 panic!("{change}: one batch of {table}, not {}", batches.len());

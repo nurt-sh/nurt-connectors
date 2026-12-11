@@ -24,8 +24,8 @@ use nurt_connector::arrow_array::types::Int64Type;
 use nurt_connector::testing::{Drained, Emitted, PartitionEnd};
 use nurt_connector::{
     Catalog, Checkpointing, ColumnPath, ConnectContext, ConnectorError, ConnectorErrorKind,
-    DecimalType, Field, LogicalType, Partition, PartitionId, ReadMode, ReadRequest, Source,
-    StreamName, StreamState, TableSchema, TimeUnit, source_factory,
+    DecimalType, Field, LogicalType, Partition, PartitionId, Push, ReadMode, ReadRequest, Source,
+    SourceEvent, StreamName, StreamState, TableSchema, TimeUnit, source_factory,
 };
 use nurt_connector_postgres::PostgresSource;
 use serde::Deserialize;
@@ -124,10 +124,29 @@ struct PastKey {
     key: Vec<String>,
 }
 
+/// Asserts that `drained`, a read of the source's, sent Arrow batches and checkpoints alone, as
+/// every read of a queried table does: no JSON or change push, no signal to plan again and no
+/// lag, which `Drained::emitted` passes over or counts as batches.
+#[track_caller]
+fn arrow_and_checkpoints(drained: &Drained) {
+    let other = drained.events.iter().find(|event| {
+        !matches!(
+            event,
+            SourceEvent::Push(Push::Arrow(_)) | SourceEvent::Checkpoint { .. }
+        )
+    });
+    assert!(
+        other.is_none(),
+        "a read sends Arrow batches and checkpoints alone, not {other:?}"
+    );
+}
+
 /// What a read of a table by its key emitted, which ended well, each checkpoint past a key: none
-/// after its last batch, so the engine records its partition done.
+/// after its last batch, so the engine records its partition done; Arrow batches and checkpoints
+/// alone.
 #[track_caller]
 fn keyed(drained: &Drained) -> Emitted<PastKey> {
+    arrow_and_checkpoints(drained);
     let emitted = drained.emitted(1);
     assert_ne!(
         emitted.end(),
@@ -146,9 +165,10 @@ fn keys(emitted: &Emitted<PastKey>) -> Vec<(usize, Vec<String>)> {
 }
 
 /// The batches a read pushed, which ended well, in order, and sent no checkpoint: a read of a
-/// table with no key, or of one batch or none.
+/// table with no key, or of one batch or none; Arrow batches alone.
 #[track_caller]
 fn batches(drained: &Drained) -> Vec<RecordBatch> {
+    arrow_and_checkpoints(drained);
     let emitted = drained.emitted::<Value>(1);
     let checkpoints = &emitted.checkpoints;
     assert!(
