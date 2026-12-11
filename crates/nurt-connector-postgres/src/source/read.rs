@@ -400,10 +400,19 @@ impl<'a> Pushing<'a> {
         for batch in pushed {
             self.push(out, batch).await?;
         }
-        if let Some(position) = reached {
-            out.try_checkpoint(&position).await.at(self.subject)?;
+        let Some(position) = reached else {
+            return Ok(());
+        };
+        if last {
+            // Its cursor checked to fit, a last checkpoint that did not land would leave the
+            // partition done: it fails the read instead.
+            out.checkpoint(&position).await.at(self.subject)
+        } else {
+            out.try_checkpoint(&position)
+                .await
+                .at(self.subject)
+                .map(drop)
         }
-        Ok(())
     }
 
     /// Pushes what a read by a cursor column holds as the read ends, the rows of its last run,
