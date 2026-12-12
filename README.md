@@ -14,7 +14,7 @@ changes both, `STYLE.md` and the documents' links to the engine in one commit.
 
 | Connector | Id and crate | Status | Guide | Example |
 |---|---|---|---|---|
-| Postgres | `sh.nurt.postgres`, `nurt-connector-postgres` | destination complete; source discovers tables and reads each, whole, in ranges of its key, or by a cursor column, served by the same binary and certified | [docs/connectors/postgres](docs/connectors/postgres/README.md) | [postgres-load](examples/rust/postgres-load) |
+| Postgres | `sh.nurt.postgres`, `nurt-connector-postgres` | destination complete; source available, reading each table whole, in ranges of its key, or by a cursor column, in full and incrementally, served by the same binary and certified, its change data capture still to come | [docs/connectors/postgres](docs/connectors/postgres/README.md) | [postgres-load](examples/rust/postgres-load), [postgres-query](examples/rust/postgres-query) |
 
 ## Documentation
 
@@ -31,7 +31,7 @@ Install the tools with `mise install --locked`, then:
 
 | Command | What it does |
 |---|---|
-| `just lint` | the lockfiles, `STYLE.md` and the documents' links to the engine against the pin, the example's image against the testkit's, rustfmt, taplo, typos, the engine's own lint, clippy, cargo-deny, rustdoc, cargo-hack over each feature, actionlint, shellcheck, and `committed` over the branch |
+| `just lint` | the lockfiles, `STYLE.md` and the documents' links to the engine against the pin, each example's image against the testkit's, rustfmt, taplo, typos, the engine's own lint, clippy, cargo-deny, rustdoc, cargo-hack over each feature, actionlint, shellcheck, and `committed` over the branch |
 | `just pins` | that each action in the workflows is pinned to the commit of the version beside it |
 | `just affected [base] [head]` | what a change against `base` (`main` by default) reaches, the jobs a pull request runs for it, and the recipes that run the same by hand |
 | `just compile-checks [packages]` | clippy, rustdoc and cargo-hack over each feature, of the packages named or of every one |

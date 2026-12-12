@@ -4,7 +4,7 @@
 # counts a table's rows, is in no product build.
 [workspace]
 resolver = "3"
-members = ["postgres-load"]
+members = ["postgres-load", "postgres-query"]
 
 [workspace.package]
 version = "0.0.0"
@@ -22,13 +22,18 @@ publish = false
 # changes both in its one commit.
 # The facade a program runs a pipeline through.
 nurt = { git = "https://github.com/nurt-sh/nurt", rev = "646d751d20540140b6e3c90752f3e46d1d0bab1c" }
-# The reference generator the examples load from.
+# The reference connectors: the generator an example loads from, and the SQLite destination
+# one loads into.
 nurt-connector-reference = { git = "https://github.com/nurt-sh/nurt", rev = "646d751d20540140b6e3c90752f3e46d1d0bab1c" }
 nurt-connector-postgres = { path = "../../crates/nurt-connector-postgres" }
 # The repository's testkit, whose Postgres server the examples' tests run them against.
 connectors-testkit = { path = "../../crates/connectors-testkit" }
+# Counts what a load left in a table of the reference SQLite destination.
+rusqlite = { version = "0.41.1", default-features = false, features = ["bundled"] }
+# The directory a test's SQLite database lives in, removed with it.
+tempfile = "3.27.0"
 tokio = { version = "1.53.3", default-features = false }
-# Counts what a load left in each table.
+# Counts what a load left in each table, and makes and changes the rows an example reads.
 tokio-postgres = "0.7.18"
 
 # The product's lints, but for printing: what an example prints is what it shows.

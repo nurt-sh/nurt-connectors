@@ -7,6 +7,7 @@ and is tested on every change.
 | Example | Shows |
 |---|---|
 | [`rust/postgres-load`](rust/postgres-load) | The reference generator's rows loaded into Postgres once in each write mode, `append`, `replace`, `merge` and `history`, run twice to show what a second load does in each; as a program with the connector compiled in, and as a document `nurt run` runs with the connector's binary spawned. |
+| [`rust/postgres-query`](rust/postgres-query) | The example's own Postgres table, which it drops and makes again, read into the reference SQLite destination: in full, replacing SQLite's table, then, once rows are added and changed, incrementally by its cursor column, merged by its primary key, twice, the second finding nothing new; as a program with both connectors compiled in, and as a document `nurt run` runs with the connector's binary spawned. |
 
 ## Running them
 
@@ -22,6 +23,7 @@ They depend on the connectors by path and on nurt from git, at the commit the re
 | Example | Command |
 |---|---|
 | Postgres load | `docker compose --file examples/rust/postgres-load/compose.yaml up --detach --wait`, then from `examples/rust`, `export POSTGRES_LOAD_DSN=postgres://loader:example-password@127.0.0.1:54329/loads` and `cargo run -q -p postgres-load` |
+| Postgres query | `docker compose --file examples/rust/postgres-query/compose.yaml up --detach --wait`, then from `examples/rust`, `mkdir -m 700 -p /tmp/postgres-query`, `export POSTGRES_QUERY_DSN=postgres://shop:example-password@127.0.0.1:54330/shop` and `cargo run -q -p postgres-query` |
 
 ## How they are tested
 

@@ -9,11 +9,15 @@ incrementally by a cursor column.
 | Page | What it says |
 |---|---|
 | [The destination](destination.md) | Setting up the database and its role, with the exact grants; every configuration field; the tables it keeps; what each write mode makes; its errors, limits and placements |
-| [The source](source.md) | Setting up its role, with the exact grants; every configuration field; what it discovers as streams, what `check` verifies, and the discoveries it refuses; how it reads a table, and the reads it refuses; its placements, its certification, and what its tests load and the faults its reads converge through |
+| [The source](source.md) | Setting up its role, with the exact grants; every configuration field; what it discovers as streams, what `check` verifies, and the discoveries it refuses; how it reads a table, and the reads it refuses; every error it returns, with its code and what to do; its placements, its certification, and what its tests load and the faults its reads converge through |
 | [Types](types.md) | What each logical type lands as, the widenings it makes in place, and the values it refuses, with their codes; then what each Postgres type is read as, and the values a read refuses |
 
-To see it load, run the example [`postgres-load`](../../../examples/rust/postgres-load): the
-reference generator's rows loaded into a Postgres in a container, once in each write mode.
+To see it work, run an example, each against a Postgres in a container:
+
+- [`postgres-load`](../../../examples/rust/postgres-load), the destination: the reference
+  generator's rows loaded into Postgres, once in each write mode.
+- [`postgres-query`](../../../examples/rust/postgres-query), the source: a Postgres table read
+  into SQLite, in full and then incrementally by its cursor column.
 
 ## In brief
 
