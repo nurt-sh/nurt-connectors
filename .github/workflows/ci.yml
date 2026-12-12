@@ -74,7 +74,7 @@ jobs:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before || '') }}
 
   # The static checks of the whole repository, which no package's change narrows: the lockfiles,
-  # STYLE.md and the links to the engine, the example's image, formatting, typos, the engine's
+  # STYLE.md and the links to the engine, each example's image, formatting, typos, the engine's
   # lint, the advisories, the workflows and the scripts. None depends on the runner's system.
   lint:
     runs-on: ubuntu-24.04

@@ -115,7 +115,7 @@ major a number, and a package, an example or a fuzz target a name of lower-case 
 - `plan`, which builds `xtask` and writes three matrices to its outputs, `compile`, `packages` and
   `examples`, and the plan as `just affected` prints it to the run's summary;
 - the checks of the whole repository, which no change narrows: `lint`, `just global-checks`, the
-  lockfiles, `STYLE.md` and the links to the engine, the example's image, the formatting of both
+  lockfiles, `STYLE.md` and the links to the engine, each example's image, the formatting of both
   workspaces, typos, the engine's lint, the advisories, actionlint and shellcheck, on Linux alone
   as none depends on the system; `pins`, alone with the token; and `commits`;
 - `compile`, `just compile-checks` on each system over the packages reached that run on it,

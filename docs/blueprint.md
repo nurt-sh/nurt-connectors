@@ -76,7 +76,7 @@ where it needs to:
 
 - **Recipes** (`justfile`). `fuzz` gives the options of the two Postgres targets that need them
   (`postgres_copy_decode`, `postgres_login`); another target's options go beside them.
-  `compose-check` compares the example's `compose.yaml` with the testkit's Postgres images.
+  `compose-check` compares each example's `compose.yaml` with the testkit's Postgres images.
 - **A server.** Each recipe that runs tests starts, through `scripts/select.sh`, one server of
   each database the packages it runs declare, with `scripts/<database>-server.sh`;
   `postgres-server.sh` has the testkit's binary start Postgres for the run. A system with a server

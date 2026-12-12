@@ -82,7 +82,7 @@ reached.
   unless the address it draws is aliased; every other test runs there.
 - A server named by `NURT_TEST_POSTGRES_URL` runs the suite in place of a container, which the
   testkit cannot restart: the tests that restart one take a server of their own.
-- Moving to a new image is one table, and the example's `compose.yaml` names the same digest of
+- Moving to a new image is one table, and each example's `compose.yaml` names the same digest of
   the default major.
 - The testkit owns what a library would give it: the watchdog, the label that names a
   container's owner, the sweep at each start, and the parsing of the CLI's output, where a
