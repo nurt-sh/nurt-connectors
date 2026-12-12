@@ -395,8 +395,9 @@ bench-check *args:
 # outside `cores`. The server's work is in its own container, which `perf stat` and `strace` of
 # the bench's process would not count, so neither runs. A round starts only where the one-minute
 # load average is 1.0 or less, and the recipe refuses where it is above; a machine that never
-# quiets sets NURT_BENCH_LOAD_LIMIT to the load it accepts, and the record names that. Linux only,
-# which can hold a process to chosen CPUs; the record is
+# quiets sets NURT_BENCH_LOAD_LIMIT to the load it accepts, and the record names that. The recipe
+# fails, its record written, where the bench's stderr, kept in `target/bench/stderr.log`, holds a
+# failure of the testkit's. Linux only, which can hold a process to chosen CPUs; the record is
 # `target/bench/<package>-<bench>-<commit>.txt`
 bench $connector $bench $cores="" $filter="" $server="":
     #!/usr/bin/env bash
@@ -449,8 +450,15 @@ bench $connector $bench $cores="" $filter="" $server="":
         done | sort | uniq -c | sed "s/^ *\([0-9]*\) /\1 of the bench's and the server's CPUs: /"
         echo "load before: $(cut -d' ' -f1-3 /proc/loadavg)${NURT_BENCH_LOAD_LIMIT:+, the limit raised to $NURT_BENCH_LOAD_LIMIT by NURT_BENCH_LOAD_LIMIT}"
     } | tee "$record"
-    taskset -c "$cores" "$exe" --bench --noplot --save-baseline "$commit" ${filter:+"$filter"} | tee -a "$record"
+    # The bench's stderr is shown as it runs, and kept: the testkit says each failure of its own
+    # there. Only a timed run removes a server of the bench's own, so only here does a database
+    # dropped after its server fails to be dropped
+    { taskset -c "$cores" "$exe" --bench --noplot --save-baseline "$commit" ${filter:+"$filter"} 2>&1 1>&3 | tee target/bench/stderr.log >&2; } 3>&1 | tee -a "$record"
     echo "load after: $(cut -d' ' -f1-3 /proc/loadavg)" | tee -a "$record"
+    if grep -q '^connectors-testkit: ' target/bench/stderr.log; then
+        echo "the testkit failed in the bench's run, as target/bench/stderr.log keeps it: the record's figures stand, and the failure is the bench's to mend" >&2
+        exit 1
+    fi
 
 # Measure line and branch coverage of the code that ships of each package named, or of each that
 # declares its floors (`coverage`), with its integration tests among those that run, its tests,

@@ -106,10 +106,13 @@ at that commit, and applies here as it does there. This file holds what is this 
 - `just bench <connector> <bench>`, such as `just bench postgres source`, times one bench of a
   connector, named as the other recipes name a package, and refuses a bench its package does not
   have; the record is `target/bench/<package>-<bench>-<commit>.txt`, and criterion's own data
-  `target/criterion/<package>/<bench>`. It refuses to start where the one-minute load average is
-  above 1.0, so that a measured round starts on a quiet machine; `NURT_BENCH_LOAD_LIMIT` raises
-  the limit for one that never quiets, and the record names it. Three variables steer the Postgres
-  benches alone, and name Postgres. `NURT_POSTGRES_BENCH_DELAY_US` has each run of the
+  `target/criterion/<package>/<bench>`. It fails, its record written, where the bench's stderr,
+  which it keeps in `target/bench/stderr.log`, holds a failure of the testkit's, as a database
+  dropped after the bench's own server was removed. It refuses to start where the one-minute
+  load average is above 1.0, so that a measured round starts on a quiet machine;
+  `NURT_BENCH_LOAD_LIMIT` raises the limit for one that never quiets, and the record names it.
+  Three variables steer the Postgres benches alone, and name Postgres.
+  `NURT_POSTGRES_BENCH_DELAY_US` has each run of the
   destination's bench reach its server through the testkit's proxy, which holds each message that
   many microseconds each way, as a network's latency would. The runtime's timer has a
   millisecond's granularity: a hold ends no sooner than the end of the millisecond its delay falls
