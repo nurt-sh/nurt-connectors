@@ -13,10 +13,10 @@ in full and incrementally; the binaries serve it beside the destination, it is c
 process, spawned and listening, its loads run through the engine's facade, a full read into
 `append`, `replace`, `merge` and `history` and an incremental one into `append`, `merge` and
 `history`, every type round-trips through both roles, and its reads converge through faults; its
-example reads a table into SQLite in full and then incrementally, and its guide lists every error
-it returns. What remains of the queried source is what the table names it owes: its bench's
-record.
-Then comes change data capture, opened by its four spikes.
+example reads a table into SQLite in full and then incrementally, its guide lists every error it
+returns, and its bench's record is a paper beside the destination's. What the source owes is what
+the table names under each line: change data capture, which four spikes open, and the cases its
+performance paper leaves open.
 
 | | The line | Done for the destination by | Done and owed by the source |
 |---|---|---|---|
