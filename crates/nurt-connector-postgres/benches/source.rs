@@ -93,19 +93,23 @@
 //!
 //! # Decision rules
 //!
-//! Written before any of these cases ran, for the source on the engine's own runtime as its CLI
-//! builds it on the bench's CPUs, two workers on four. Each reads the same two rounds, the first
-//! running the cases in their order and the second in reverse, `NURT_BENCH_SOURCE_ORDER=reverse`,
-//! so a drift within a round falls on other knobs in each and shows in their ranges. A case's
-//! figure in a round is criterion's median of its ten timed runs, the mean of the 5th and the 6th,
-//! which the bench prints too; its figure is the mean of its two rounds' figures; and its rows a
-//! second are the table's rows over that figure. Each knob is swept alone, around the current
-//! defaults.
+//! For the source on the engine's own runtime as its CLI builds it on the bench's CPUs, two
+//! workers on four. Each reads the same two rounds, the first running the cases in their order and
+//! the second in reverse, `NURT_BENCH_SOURCE_ORDER=reverse`, so a drift within a round falls on
+//! other knobs in each and shows in their ranges. A case's figure in a round is criterion's median
+//! of its ten timed runs, the mean of the 5th and the 6th, which the bench prints too; its figure is
+//! the mean of its two rounds' figures; and its rows a second are the table's rows over that
+//! figure. Each knob is swept alone, around the current defaults, and no candidate moves a default
+//! unless the ranges of their rounds are apart, the candidate's slowest round faster than the
+//! default's fastest. The source's paper, `docs/connectors/postgres/perf/source.md`, reads them on
+//! its rounds.
 //!
-//! - `batch_rows`: the default is the smallest of 8,192, 16,384 and 65,536 within 3 % of the best
-//!   rows a second in `whole` and within 3 % of the best in `ranges/32MiB/4`.
-//! - `readers`: the default is the smallest of 2, 4 and 8 within 5 % of the best rows a second in
-//!   `ranges/32MiB/*/65536`.
+//! - `batch_rows`: of 8,192, 16,384 and 65,536, 65,536 stays unless a candidate is within 3 % of
+//!   the best rows a second both in `whole` and in `ranges/32MiB/4`, its slowest round faster than
+//!   65,536's fastest in one of them at least; the smallest such candidate is then the default.
+//! - `readers`: of 2, 4 and 8, 4 stays unless a candidate is within 5 % of the best rows a second
+//!   in `ranges/32MiB/*/65536`, its slowest round faster than 4's fastest; the smallest such
+//!   candidate is then the default.
 //! - `RANGE_BYTES`: of 16, 32 and 64 MiB, which split the table in 16, 8 and 4 ranges, 32 MiB stays
 //!   unless a candidate moves at least 5 % more rows a second than 32 MiB with the ranges of their
 //!   rounds apart, the candidate's slowest round faster than 32 MiB's fastest. Its share of its
