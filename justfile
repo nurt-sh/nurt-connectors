@@ -56,7 +56,7 @@ global-checks: locked style-check compose-check
     just deny
     actionlint
     shellcheck .github/sandbox.sh .github/server.sh .github/required.sh
-    shellcheck --shell=bash scripts/postgres-server.sh scripts/select.sh scripts/untested.sh
+    shellcheck --shell=bash scripts/*/server.sh scripts/select.sh scripts/untested.sh
     shellcheck -x scripts/untested-check.sh
     just untested-check
 
@@ -264,7 +264,7 @@ faults *args:
 
 # Build what `soak` runs for the packages named, or for each that declares a soak: the testkit's
 # binary that starts each server they need, `connectors-testkit-<database>`, which
-# `scripts/<database>-server.sh` runs, and the tests that select the soak. Nightly runs this under
+# `scripts/<database>/server.sh` runs, and the tests that select the soak. Nightly runs this under
 # a limit of its own, so that the soak's limit holds the soak alone
 [positional-arguments]
 soak-build *packages:

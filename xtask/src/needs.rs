@@ -41,7 +41,7 @@ impl Platform {
 /// each major the package supports.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Server {
-    /// The database: `scripts/<database>-server.sh` starts it, and `NURT_<DATABASE>_VERSION`
+    /// The database: `scripts/<database>/server.sh` starts it, and `NURT_<DATABASE>_VERSION`
     /// picks its major.
     pub(crate) database: String,
     /// Every major the package supports, oldest first.

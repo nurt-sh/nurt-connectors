@@ -66,12 +66,12 @@ untested_server() {
     untested_in "lines of the server's log" "$UNTESTED_IN_SERVER" "$1"
 }
 
-# Writes the log of the server `scripts/postgres-server.sh` started for this recipe into the file
+# Writes the log of the server `scripts/postgres/server.sh` started for this recipe into the file
 # $1, read from its container before the recipe's end removes it; fails where it started none, as
 # where NURT_TEST_POSTGRES_URL names a server, or where its container is not found.
 server_log() {
     local runtime container
-    # shellcheck disable=SC2154 # set by scripts/postgres-server.sh, which the recipe sources
+    # shellcheck disable=SC2154 # set by scripts/postgres/server.sh, which the recipe sources
     if [[ -z ${postgres_server:-} ]]; then
         echo "this recipe started no server, so there is no server's log to read" >&2
         return 1

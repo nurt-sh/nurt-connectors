@@ -97,7 +97,7 @@ sandbox, unseen.
 | Key | What it says | Where it is not given |
 |---|---|---|
 | `platforms` | `linux`, `macos`: the systems its tests and compile checks run on | refused |
-| `database`, `majors`, `default-major` | the server its tests start, which `scripts/<database>-server.sh` starts and `NURT_<DATABASE>_VERSION` picks the major of; every major the package supports, oldest first; and the major a run of one server takes | no server |
+| `database`, `majors`, `default-major` | the server its tests start, which `scripts/<database>/server.sh` starts and `NURT_<DATABASE>_VERSION` picks the major of; every major the package supports, oldest first; and the major a run of one server takes | no server |
 | `sandbox` | whether its tests spawn a binary in the sandbox nurt ships, which a job on Linux then makes, and `NURT_REQUIRE_SANDBOX` requires | refused |
 | `inputs` | the paths outside its directory and its guide that its tests read, each of which the repository must have, a directory with its `/` or without | none |
 | `certify`, `shipped`, `faults`, `soak` | the nextest arguments that select each part's tests; `shipped` runs in certification's job | the part is not run |

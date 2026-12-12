@@ -79,16 +79,16 @@ where it needs to:
   (`postgres_copy_decode`, `postgres_login`); another target's options go beside them.
   `compose-check` compares each example's `compose.yaml` with the testkit's Postgres images.
 - **A server.** Each recipe that runs tests starts, through `scripts/select.sh`, one server of
-  each database the packages it runs declare, with `scripts/<database>-server.sh`;
-  `postgres-server.sh` has the testkit's binary start Postgres for the run. A system with a server
-  of its own needs a module in `crates/connectors-testkit` that starts it, as `postgres` does
-  (container runtime, images by digest, a certificate for TLS, a cleanup that outlives a killed
-  process), a binary of the testkit's named after it, `connectors-testkit-<database>`, which
-  `soak-build` builds ahead of the soak, a script named after its database, whose trap on the
-  recipe's exit keeps the one `postgres-server.sh` sets, and the declarations that name it. Its
-  variables take the database's
-  name, `NURT_<DATABASE>_VERSION`, `NURT_REQUIRE_<DATABASE>` and `NURT_TEST_<DATABASE>_TMPFS`,
-  which `.github/server.sh` sets in CI from the plan's rows.
+  each database the packages it runs declare, with `scripts/<database>/server.sh`;
+  `scripts/postgres/server.sh` has the testkit's binary start Postgres for the run. A system with
+  a server of its own needs a module in `crates/connectors-testkit` that starts it, as `postgres`
+  does (container runtime, images by digest, a certificate for TLS, a cleanup that outlives a
+  killed process), a binary of the testkit's named after it, `connectors-testkit-<database>`,
+  which `soak-build` builds ahead of the soak, a script in a directory named after its database,
+  which `just lint` checks with no line of its own and whose trap on the recipe's exit keeps the
+  one Postgres's sets, and the declarations that name it. Its variables take the database's name,
+  `NURT_<DATABASE>_VERSION`, `NURT_REQUIRE_<DATABASE>` and `NURT_TEST_<DATABASE>_TMPFS`, which
+  `.github/server.sh` sets in CI from the plan's rows.
 - **CI.** No job names a connector, a database or a major. macOS runs no test that needs a
   server, since its runners have no container runtime, so a defect that shows only there, in
   code a server test reaches, is found by no job; `just test` on a Mac with a container runtime

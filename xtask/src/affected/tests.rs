@@ -57,7 +57,7 @@ fn a_file_every_package_reads_runs_everything_and_names_itself() {
         ".github/server.sh",
         ".github/required.sh",
         "mise.toml",
-        "scripts/postgres-server.sh",
+        "scripts/postgres/server.sh",
         "scripts/select.sh",
         "xtask/src/affected.rs",
     ] {
