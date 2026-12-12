@@ -125,8 +125,8 @@ where Postgres's are, so a second connector adds files of its own and edits none
   code a server test reaches, is found by no job; `just test` on a Mac with a container runtime
   runs them.
 
-These still name Postgres, or its crate, as no convention selects what they name, and a second
-connector adds its own lines beside Postgres's:
+These still name Postgres, or its crate, each with why no convention selects what it names;
+where a second connector needs the like, it adds its own line beside Postgres's:
 
 - **One connector's tests.** `.config/nextest.toml` gives Postgres's own longest tests their
   limit, its differential test (`loads::differential::`) and the drawn round trips of its types
@@ -146,9 +146,15 @@ connector adds its own lines beside Postgres's:
   which another database's module need not share, so a convention in the shell would guess. The
   check belongs in each database's module of the testkit, as a test of the examples of the
   packages that declare its database, which the next database's module brings.
-- **The testkit's own table.** `crates/connectors-testkit` declares one database, Postgres, as a
-  package declares one; its tests of a second database's module would need that database's
-  server too.
+- **The testkit.** `crates/connectors-testkit` is shared, and holds a module a database: Postgres's
+  is `src/postgres/`, its binary `src/bin/connectors-testkit-postgres.rs`. Outside them it still
+  holds Postgres's parts: `src/bench.rs`, the bench server, an `impl Postgres`; `src/lib.rs`, its
+  docs and the re-exports of Postgres's types, as a crate declares its modules; `tests/it/`,
+  whose tests are of the Postgres module; and its manifest, which describes it as Postgres's and
+  declares one database, as a package declares one, so its tests of a second database's module
+  would need that database's server beside Postgres's. The bench server and the tests can move
+  under the module's name as a second database's module comes; the re-exports and the one
+  database cannot.
 - **Manifests.** The workspace's `Cargo.toml` holds every crate's dependencies, `tokio-postgres`
   and `postgres-protocol` among them, each once, as cargo has the crates inherit them; the
   examples' workspace lists its members and the connector they build on
@@ -161,3 +167,9 @@ connector adds its own lines beside Postgres's:
   steer its benches, which its perf papers could hold instead; `_typos.toml`'s word of Postgres's
   (`brin`), as typos reads one configuration a tree; and `deny.toml`'s comment on what the wire
   is. `mise.toml` and `rust-toolchain.toml` name no connector.
+- **Postgres as the example.** The recipes' comments, `scripts/select.sh`'s, `xtask`'s and those
+  of `.cargo/mutants.toml` and `.config/nextest.toml`, AGENTS.md and the README name Postgres as
+  the instance of what they say, as `just test postgres`, its coverage floors, its certification's
+  placements and its server's variables, and `xtask`'s tests hold this repository's
+  declarations, Postgres's among them, beside fixtures of their own: each stays true beside a
+  second connector, which need edit none of them.
