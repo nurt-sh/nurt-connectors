@@ -355,20 +355,21 @@ Each round on a machine whose one-minute load average is at most 1.0, which the 
 reverse:
 
 ```sh
-just bench source 0-3 "" 4-11
-NURT_BENCH_SOURCE_ORDER=reverse just bench source 0-3 "" 4-11
+just bench postgres source 0-3 "" 4-11
+NURT_POSTGRES_BENCH_SOURCE_ORDER=reverse just bench postgres source 0-3 "" 4-11
 ```
 
 The bench runs on CPUs 0–3 and its server on 4–11, and the record of each run, with its commit,
-machine, load and governors, is written to `target/bench/source-<commit>.txt`, which the next run
-at the same commit writes over: copy each away before the next.
+machine, load and governors, is written to
+`target/bench/nurt-connector-postgres-source-<commit>.txt`, which the next run at the same commit
+writes over: copy each away before the next.
 
 The defaults the rules named in rounds 1 and 2 beside the defaults, as in rounds 3 and 4:
 
 ```sh
 filter='^snapshot/(whole/(8192|65536)|bare-whole|ranges/32MiB/4/65536|bare-ranges/32MiB/(4|8)|ranges/32MiB/8/8192)$'
-NURT_BENCH_SOURCE_DEFAULTS=8192,8,32 just bench source 0-3 "$filter" 4-11
-NURT_BENCH_SOURCE_DEFAULTS=8192,8,32 NURT_BENCH_SOURCE_ORDER=reverse just bench source 0-3 "$filter" 4-11
+NURT_POSTGRES_BENCH_SOURCE_DEFAULTS=8192,8,32 just bench postgres source 0-3 "$filter" 4-11
+NURT_POSTGRES_BENCH_SOURCE_DEFAULTS=8192,8,32 NURT_POSTGRES_BENCH_SOURCE_ORDER=reverse just bench postgres source 0-3 "$filter" 4-11
 ```
 
 Each case once, as a test, against the tests' shared server, on a table of a twentieth of the rows,
