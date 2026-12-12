@@ -148,22 +148,15 @@ fn a_name_unfit_for_a_shell_is_refused() {
 fn an_input_is_a_path_the_repository_has_a_directory_s_ending_in_a_slash() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    fs::create_dir_all(root.join("docs/connectors/alpha")).unwrap();
-    fs::write(root.join("docs/perf.md"), "Figures.\n").unwrap();
-    let declared: Vec<String> = [
-        "docs/connectors/alpha",
-        "docs/connectors/alpha/",
-        "docs/perf.md",
-    ]
-    .map(str::to_owned)
-    .to_vec();
+    fs::create_dir_all(root.join("docs/connectors/alpha/perf")).unwrap();
+    let paper = "docs/connectors/alpha/perf/destination.md";
+    fs::write(root.join(paper), "Figures.\n").unwrap();
+    let declared: Vec<String> = ["docs/connectors/alpha", "docs/connectors/alpha/", paper]
+        .map(str::to_owned)
+        .to_vec();
     assert_eq!(
         inputs(root, "nurt-connector-alpha", &declared).unwrap(),
-        [
-            "docs/connectors/alpha/",
-            "docs/connectors/alpha/",
-            "docs/perf.md"
-        ]
+        ["docs/connectors/alpha/", "docs/connectors/alpha/", paper]
     );
     let missing = ["docs/connectors/beta/".to_owned()];
     let refused = inputs(root, "nurt-connector-alpha", &missing).unwrap_err();
