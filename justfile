@@ -383,14 +383,16 @@ bench-check *args:
 # a bench its package does not have. Built as a release builds, on the CPUs `cores` lists, every
 # CPU this process may use by default, saved as criterion's baseline named after the commit, in
 # criterion's directory for the package and the bench, with the commit, the machine, its load and
-# its governors. Its server is the bench's own, the testkit's bench server of its database, of the
-# major NURT_<DATABASE>_VERSION names, Postgres's 18 where it names none, whose settings the bench
-# prints; it runs on the CPUs `server` lists, by default every online CPU outside `cores`. The
-# server's work is in its own container, which `perf stat` and `strace` of the bench's process
-# would not count, so neither runs. A round starts only where the one-minute load average is 1.0
-# or less, and the recipe refuses where it is above; a machine that never quiets sets
-# NURT_BENCH_LOAD_LIMIT to the load it accepts, and the record names that. Linux only, which can
-# hold a process to chosen CPUs; the record is `target/bench/<package>-<bench>-<commit>.txt`
+# the governors of the CPUs of the bench and its server, counted together, as `12 of the bench's
+# and the server's CPUs: governor …`. Its server is the bench's own, the testkit's bench server of
+# its database, of the major NURT_<DATABASE>_VERSION names, Postgres's 18 where it names none,
+# whose settings the bench prints; it runs on the CPUs `server` lists, by default every online CPU
+# outside `cores`. The server's work is in its own container, which `perf stat` and `strace` of
+# the bench's process would not count, so neither runs. A round starts only where the one-minute
+# load average is 1.0 or less, and the recipe refuses where it is above; a machine that never
+# quiets sets NURT_BENCH_LOAD_LIMIT to the load it accepts, and the record names that. Linux only,
+# which can hold a process to chosen CPUs; the record is
+# `target/bench/<package>-<bench>-<commit>.txt`
 bench $connector $bench $cores="" $filter="" $server="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -439,7 +441,7 @@ bench $connector $bench $cores="" $filter="" $server="":
         for cpu in "${cpus[@]}" "${apart[@]}"; do
             policy=/sys/devices/system/cpu/cpu$cpu/cpufreq
             echo "governor $(cat "$policy/scaling_governor" 2>/dev/null || echo unknown), energy preference $(cat "$policy/energy_performance_preference" 2>/dev/null || echo unknown)"
-        done | sort | uniq -c | sed 's/^ *\([0-9]*\) /CPUs: \1, /'
+        done | sort | uniq -c | sed "s/^ *\([0-9]*\) /\1 of the bench's and the server's CPUs: /"
         echo "load before: $(cut -d' ' -f1-3 /proc/loadavg)${NURT_BENCH_LOAD_LIMIT:+, the limit raised to $NURT_BENCH_LOAD_LIMIT by NURT_BENCH_LOAD_LIMIT}"
     } | tee "$record"
     taskset -c "$cores" "$exe" --bench --noplot --save-baseline "$commit" ${filter:+"$filter"} | tee -a "$record"
