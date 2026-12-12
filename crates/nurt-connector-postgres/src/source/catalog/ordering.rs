@@ -157,7 +157,7 @@ pub(crate) async fn orderings(
     let rows = tx
         .query(ORDERINGS, &[&relations, &names])
         .await
-        .map_err(connect::failed("reading the columns' orderings"))?;
+        .map_err(connect::source_failed("reading the columns' orderings"))?;
     let operators = rows
         .iter()
         .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4)))

@@ -51,7 +51,7 @@ async fn discovered(database: &Database, settings: Value) -> Result<Vec<Table>, 
     let mut client = Dialer::new(&config.connection)?.dial(&purpose()).await?;
     let tx = begin(&mut client)
         .await
-        .map_err(connect::failed("reading the catalog"))?;
+        .map_err(connect::source_failed("reading the catalog"))?;
     discover(&tx, &config, MAX_CATALOG_STREAMS).await
 }
 

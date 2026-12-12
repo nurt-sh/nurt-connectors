@@ -764,9 +764,11 @@ impl Lab {
     }
 
     /// Prints, where the cases were timed, the shares and scaling of the cases that ran; then
-    /// removes the bench's own server.
-    fn finish(self) {
+    /// drops the databases the runs were copied from, and only then removes the bench's own
+    /// server, which their drop needs.
+    fn finish(mut self) {
         self.summary();
+        self.starts.clear();
         if let Some(Server::Own(postgres)) = &self.server {
             self.runtime.block_on(postgres.remove());
         }

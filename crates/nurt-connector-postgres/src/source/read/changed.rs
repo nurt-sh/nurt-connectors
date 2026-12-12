@@ -10,7 +10,7 @@ use nurt_connector::{ConnectorError, Result, in_quotes};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, Transaction};
 
-use crate::connect::failed_on;
+use crate::connect::source_failed_on;
 use crate::source::catalog::ordering::{self, ColumnKey, Ordering};
 use crate::source::catalog::{self, Table, UNPOPULATED};
 use crate::source::query;
@@ -135,7 +135,7 @@ pub(super) async fn resolved(tx: &Transaction<'_>, table: &Table, subject: &str)
     let row = tx
         .query_one(RESOLVED, &[&catalog::in_sql(&table.schema, &table.name)])
         .await
-        .map_err(failed_on(subject, "finding the table by its name"))?;
+        .map_err(source_failed_on(subject, "finding the table by its name"))?;
     let named = catalog::named(&table.schema, &table.name);
     match row.get::<_, Option<u32>>(0) {
         Some(oid) if oid == table.oid => Ok(()),

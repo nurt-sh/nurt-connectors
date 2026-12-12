@@ -251,6 +251,35 @@ async fn a_write_a_server_does_not_take_is_tried_again() {
         error.to_string().starts_with("creating: 25006: "),
         "{error}"
     );
+    assert_eq!(error.hint(), None);
+}
+
+/// A write the server refuses in a transaction of the source's, each read only, is the source's
+/// own statement's, which every attempt would send again: `Config`, saying what to read instead.
+#[tokio::test]
+async fn a_write_refused_in_a_transaction_of_the_sources_is_its_own() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let client = dial(&configuration(&database, "localhost", &trusting(&database)))
+        .await
+        .expect("a connection");
+    let error = client
+        .batch_execute("BEGIN READ ONLY; CREATE TABLE t (id int)")
+        .await
+        .map_err(crate::connect::source_failed("creating"))
+        .expect_err("a write in a read-only transaction");
+    assert_eq!(error.kind(), ConnectorErrorKind::Config);
+    assert_eq!(error.code(), Some("view_writes"));
+    assert!(
+        error.to_string().starts_with("creating: 25006: "),
+        "{error}"
+    );
+    assert_eq!(
+        error.hint(),
+        Some("read a table, or a view whose query only reads")
+    );
 }
 
 #[tokio::test]

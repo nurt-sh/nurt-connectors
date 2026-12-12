@@ -28,7 +28,7 @@ use super::catalog::{self, Table, TableKind};
 use super::part::{self, PARTITION_INVALID, Range};
 use super::query::{self, Text};
 use super::snapshot;
-use crate::connect::{VALUE_REFUSED, commit, failed_on};
+use crate::connect::{VALUE_REFUSED, commit, source_failed_on};
 
 /// The bytes of a table a range reads, about: a split reads a table in one range a `RANGE_BYTES`
 /// of its size, as `pg_table_size` counts it, where no bench gives the source another size.
@@ -259,7 +259,7 @@ pub(crate) async fn planned(
     // its commit ends it as a rollback: nothing may run in it between the split and the commit.
     let committed = commit(tx, ticket)
         .await
-        .map_err(failed_on(&subject, "ending the plan"))?;
+        .map_err(source_failed_on(&subject, "ending the plan"))?;
     pooled.release(committed);
     if fresh && ranges.len() < 2 {
         return Ok(vec![Partition::new(whole)]);
@@ -368,7 +368,7 @@ async fn split(
             &[&table.schema, &table.name, lead, &inherited, &table.oid],
         )
         .await
-        .map_err(failed_on(subject, "reading the table's statistics"))?;
+        .map_err(source_failed_on(subject, "reading the table's statistics"))?;
     let (histogram, size): (Option<Vec<String>>, i64) = (row.get(0), row.get(1));
     let bytes = u64::try_from(size).unwrap_or_default();
     // A table too small for two ranges is read whole, whatever its leaves hold.
@@ -418,7 +418,10 @@ async fn leaves(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<Ve
     let rows = tx
         .query(LEAVES, &[&table.oid, lead])
         .await
-        .map_err(failed_on(subject, "reading its partitions' statistics"))?;
+        .map_err(source_failed_on(
+            subject,
+            "reading its partitions' statistics",
+        ))?;
     let mut histograms = Vec::with_capacity(rows.len());
     for row in rows {
         let (bounds, size): (Vec<String>, i64) = (row.get(0), row.get(1));
@@ -487,7 +490,10 @@ async fn rank(
     let rows = tx
         .query(&statement, &[&Text(&array)])
         .await
-        .map_err(failed_on(subject, "ordering the bounds of its ranges"))?;
+        .map_err(source_failed_on(
+            subject,
+            "ordering the bounds of its ranges",
+        ))?;
     let ranked = rows.iter().map(|row| (row.get(0), row.get(1)));
     placed(bounds.len(), ranked).at(subject)
 }

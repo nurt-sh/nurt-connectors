@@ -5,6 +5,13 @@ nightly := "nightly-2026-09-20"
 # The engine's repository, and where `just engine` keeps the commit Cargo.toml pins
 engine_repository := "https://github.com/nurt-sh/nurt"
 
+# The revision a branch's changes are read against where a recipe is given none: `origin/main`
+# where that ref exists, as in a clone of the repository and in each of its worktrees, whose local
+# `main` lags it, and `main` where it does not, as in a fork whose remote has another name. Never
+# the branch's upstream, which a pushed branch tracks as itself. Every run of `just` reads it, so
+# it prints nothing, and is `main` outside a repository
+default_base := `git rev-parse --verify --quiet origin/main > /dev/null 2>&1 && echo origin/main || echo main`
+
 # What a test runs under while mutants are tested: an address space of 6 GiB. A mutant that
 # allocates without end aborts its test there, which catches it, where filling the machine would
 # end the tests beside it and the run with them
@@ -81,13 +88,12 @@ compile-checks *packages:
 
 # Print what a change against `base` reaches, the jobs a pull request runs for it, and the recipes
 # that run the same by hand (ADR 0007). The change is this branch's commits since it meets `base`
-# (`main`, or `origin/main` where `main` is not a local branch), with what is not committed and
-# files not yet added; where `head` names a revision, it is that revision's commits alone
-affected base="main" head="":
+# (`origin/main`, or `main` where there is no `origin/main`), with what is not committed and files
+# not yet added; where `head` names a revision, it is that revision's commits alone
+affected base=default_base head="":
     #!/usr/bin/env bash
     set -euo pipefail
     base="{{ base }}" head="{{ head }}"
-    git rev-parse --verify --quiet "$base" > /dev/null || base="origin/$base"
     cargo run --quiet -p xtask -- plan --base "$base" ${head:+--head "$head"}
 
 # The plan of a CI run (ADR 0007): `event` is `pull-request`, `main` or `nightly`, `base` the
@@ -107,13 +113,12 @@ plan event base="" format="github":
 pins:
     pinact run --check --verify-comment
 
-# Check the commits of this branch against `main` (NURT_BASE names another base) with the rules of
-# committed.toml; where `main` is not a local branch, `origin/main` is the base
+# Check the commits of this branch since it meets `origin/main`, or `main` where there is no
+# `origin/main` (NURT_BASE names another base), with the rules of committed.toml
 commits:
     #!/usr/bin/env bash
     set -euo pipefail
-    base="${NURT_BASE:-main}"
-    git rev-parse --verify --quiet "$base" > /dev/null || base="origin/$base"
+    base="${NURT_BASE:-{{ default_base }}}"
     committed "$(git merge-base "$base" HEAD)..HEAD"
 
 # Check every workspace's locked dependencies, the fuzzing crate's and the examples' included, for
@@ -383,14 +388,17 @@ bench-check *args:
 # a bench its package does not have. Built as a release builds, on the CPUs `cores` lists, every
 # CPU this process may use by default, saved as criterion's baseline named after the commit, in
 # criterion's directory for the package and the bench, with the commit, the machine, its load and
-# its governors. Its server is the bench's own, the testkit's bench server of its database, of the
-# major NURT_<DATABASE>_VERSION names, Postgres's 18 where it names none, whose settings the bench
-# prints; it runs on the CPUs `server` lists, by default every online CPU outside `cores`. The
-# server's work is in its own container, which `perf stat` and `strace` of the bench's process
-# would not count, so neither runs. A round starts only where the one-minute load average is 1.0
-# or less, and the recipe refuses where it is above; a machine that never quiets sets
-# NURT_BENCH_LOAD_LIMIT to the load it accepts, and the record names that. Linux only, which can
-# hold a process to chosen CPUs; the record is `target/bench/<package>-<bench>-<commit>.txt`
+# the governors of the CPUs of the bench and its server, counted together, as `12 of the bench's
+# and the server's CPUs: governor …`. Its server is the bench's own, the testkit's bench server of
+# its database, of the major NURT_<DATABASE>_VERSION names, Postgres's 18 where it names none,
+# whose settings the bench prints; it runs on the CPUs `server` lists, by default every online CPU
+# outside `cores`. The server's work is in its own container, which `perf stat` and `strace` of
+# the bench's process would not count, so neither runs. A round starts only where the one-minute
+# load average is 1.0 or less, and the recipe refuses where it is above; a machine that never
+# quiets sets NURT_BENCH_LOAD_LIMIT to the load it accepts, and the record names that. The recipe
+# fails, its record written, where the bench's stderr, kept in `target/bench/stderr.log`, holds a
+# failure of the testkit's. Linux only, which can hold a process to chosen CPUs; the record is
+# `target/bench/<package>-<bench>-<commit>.txt`
 bench $connector $bench $cores="" $filter="" $server="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -439,11 +447,18 @@ bench $connector $bench $cores="" $filter="" $server="":
         for cpu in "${cpus[@]}" "${apart[@]}"; do
             policy=/sys/devices/system/cpu/cpu$cpu/cpufreq
             echo "governor $(cat "$policy/scaling_governor" 2>/dev/null || echo unknown), energy preference $(cat "$policy/energy_performance_preference" 2>/dev/null || echo unknown)"
-        done | sort | uniq -c | sed 's/^ *\([0-9]*\) /CPUs: \1, /'
+        done | sort | uniq -c | sed "s/^ *\([0-9]*\) /\1 of the bench's and the server's CPUs: /"
         echo "load before: $(cut -d' ' -f1-3 /proc/loadavg)${NURT_BENCH_LOAD_LIMIT:+, the limit raised to $NURT_BENCH_LOAD_LIMIT by NURT_BENCH_LOAD_LIMIT}"
     } | tee "$record"
-    taskset -c "$cores" "$exe" --bench --noplot --save-baseline "$commit" ${filter:+"$filter"} | tee -a "$record"
+    # The bench's stderr is shown as it runs, and kept: the testkit says each failure of its own
+    # there. Only a timed run removes a server of the bench's own, so only here does a database
+    # dropped after its server fails to be dropped
+    { taskset -c "$cores" "$exe" --bench --noplot --save-baseline "$commit" ${filter:+"$filter"} 2>&1 1>&3 | tee target/bench/stderr.log >&2; } 3>&1 | tee -a "$record"
     echo "load after: $(cut -d' ' -f1-3 /proc/loadavg)" | tee -a "$record"
+    if grep -q '^connectors-testkit: ' target/bench/stderr.log; then
+        echo "the testkit failed in the bench's run, as target/bench/stderr.log keeps it: the record's figures stand, and the failure is the bench's to mend" >&2
+        exit 1
+    fi
 
 # Measure line and branch coverage of the code that ships of each package named, or of each that
 # declares its floors (`coverage`), with its integration tests among those that run, its tests,
@@ -474,19 +489,19 @@ coverage *packages:
         just engine coverage-gate "target/coverage/$package.json" --lines "$lines" --branches "$branches"
     done
 
-# Mutation testing over this branch's changes against `base`, uncommitted ones and files not yet
-# added under `crates/` among them, in `jobs` parallel builds, with one Postgres server (the
-# testkit's binary starts it) shared by every mutant's tests; incremental builds are what make
-# rebuilding per mutant cheap. Each changed crate's mutants run its own tests, under nextest as
-# `test` runs them, each test in a process of its own, with nextest's `mutants` profile
-# (.config/nextest.toml), which bounds each test and leaves the fault tests (`faults::`) out,
-# whose 200,000-row loads would make each mutant's run long: the paths they load keep their own
-# tests, `commit::faults::` and `writer::faults::`, which run. It leaves the source's continuous
-# run (`source::loads::followed::`) out too, which waits 90 s for the engine to plan its streams
-# again; the source's incremental loads run. `test` and CI run both, and nightly repeats the
-# fault tests. A mutant that a failure not its own counted caught fails the run, as
-# scripts/untested.sh tells it from the run's logs and the server's
-mutants-diff base="main" jobs="4":
+# Mutation testing over this branch's changes since it meets `base` (`origin/main`, or `main` where
+# there is no `origin/main`), uncommitted ones and files not yet added under `crates/` among them,
+# in `jobs` parallel builds, with one Postgres server (the testkit's binary starts it) shared by
+# every mutant's tests; incremental builds are what make rebuilding per mutant cheap. Each changed
+# crate's mutants run its own tests, under nextest as `test` runs them, each test in a process of
+# its own, with nextest's `mutants` profile (.config/nextest.toml), which bounds each test and
+# leaves the fault tests (`faults::`) out, whose 200,000-row loads would make each mutant's run
+# long: the paths they load keep their own tests, `commit::faults::` and `writer::faults::`, which
+# run. It leaves the source's continuous run (`source::loads::followed::`) out too, which waits
+# 90 s for the engine to plan its streams again; the source's incremental loads run. `test` and
+# CI run both, and nightly repeats the fault tests. A mutant that a failure not its own counted
+# caught fails the run, as scripts/untested.sh tells it from the run's logs and the server's
+mutants-diff base=default_base jobs="4":
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p target/mutants
@@ -551,5 +566,6 @@ mutants crate *args:
 ci: lint pins test bench-check certify shipped examples coverage
 
 # Everything to run before pushing: all that the pull-request workflow runs, and mutation testing
-# of the change, which CI does not repeat
-ready base="main": ci (mutants-diff base)
+# of the change since it meets `base`, which CI does not repeat; `commits`, which `ci` runs,
+# reads its base from NURT_BASE, and both default to `origin/main`, or `main` where there is none
+ready base=default_base: ci (mutants-diff base)

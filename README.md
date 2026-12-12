@@ -33,7 +33,7 @@ Install the tools with `mise install --locked`, then:
 |---|---|
 | `just lint` | the lockfiles, `STYLE.md` and the documents' links to the engine against the pin, each example's image against the testkit's, rustfmt, taplo, typos, the engine's own lint, clippy, cargo-deny, rustdoc, cargo-hack over each feature, actionlint, shellcheck, and `committed` over the branch |
 | `just pins` | that each action in the workflows is pinned to the commit of the version beside it |
-| `just affected [base] [head]` | what a change against `base` (`main` by default) reaches, the jobs a pull request runs for it, and the recipes that run the same by hand |
+| `just affected [base] [head]` | what a change against `base` (`origin/main` by default, or `main` where there is no `origin/main`) reaches, the jobs a pull request runs for it, and the recipes that run the same by hand |
 | `just compile-checks [packages]` | clippy, rustdoc and cargo-hack over each feature, of the packages named or of every one |
 | `just test [packages]` | unit, integration and doc tests, of the packages named, such as `postgres` or `testkit`, or of every one |
 | `just faults [packages] [times]` | the fault tests, repeated (20 times by default), stopping at the first failure |
@@ -44,11 +44,11 @@ Install the tools with `mise install --locked`, then:
 | `just shipped [packages]` | that each shipped binary, built as a release builds it, holds no surface of a test or of certification, by the engine's check of what ships, and that it builds |
 | `just examples [examples]` | the examples' workspace: clippy and docs, and each example run as its README shows |
 | `just coverage [packages]` | line and branch coverage of each connector's code, held to the floors it declares |
-| `just mutants-diff` | mutation testing of the change, files not yet added included |
+| `just mutants-diff [base]` | mutation testing of the change against `base`, as `affected` defaults it, files not yet added included |
 | `just mutants <package>` | mutation testing of a whole crate, which nightly runs in shards |
 | `just fuzz <target> [seconds]` | one fuzz target, from its corpus and seeds, for a number of seconds (60 by default); needs nightly Rust and `cargo-fuzz` |
 | `just ci` | everything the pull-request workflow runs: lint, pins, test, bench-check, certify, shipped, examples and coverage |
-| `just ready` | before a push: `just ci` and mutants-diff |
+| `just ready [base]` | before a push: `just ci` and mutants-diff against `base`; `committed`, in `just lint`, reads its base from `NURT_BASE`, with the same default |
 | `just engine <args>` | one of the engine's `xtask` commands, run from the pinned commit |
 
 `just --list` shows every recipe. Integration tests that need a database start one in a container,

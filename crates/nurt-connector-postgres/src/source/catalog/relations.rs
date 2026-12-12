@@ -8,7 +8,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::{Row, Transaction};
 
 use super::{TableKind, in_sql, named, queries};
-use crate::connect::{failed, transient};
+use crate::connect::{source_failed, source_transient};
 
 /// A relation of the catalog: a table, a partitioned table, a view or a materialized view.
 #[derive(Debug)]
@@ -143,15 +143,15 @@ pub(super) async fn refused(
     };
     let running = format!("running the view {} for no row", named(schema, name));
     let Some(code) = error.code().cloned() else {
-        return Err(failed(&running)(error));
+        return Err(source_failed(&running)(error));
     };
-    if transient(code.code()) {
-        return Err(failed(running)(error));
+    if source_transient(code.code()) {
+        return Err(source_failed(running)(error));
     }
-    let said = failed("it is a view whose query the server refuses")(error);
+    let said = source_failed("it is a view whose query the server refuses")(error);
     tx.batch_execute("ROLLBACK TO SAVEPOINT nurt_view; RELEASE SAVEPOINT nurt_view")
         .await
-        .map_err(failed(&running))?;
+        .map_err(source_failed(&running))?;
     let why = if code == SqlState::INSUFFICIENT_PRIVILEGE {
         "it is a view whose query the role may not run: the view reads its tables as its owner, \
          or as the role where it is security_invoker, which may not select from one of them, or \
@@ -172,7 +172,7 @@ pub(super) async fn exists(tx: &Transaction<'_>, oid: u32) -> Result<bool> {
     let row = tx
         .query_one(queries::EXISTS, &[&oid])
         .await
-        .map_err(failed("reading a view"))?;
+        .map_err(source_failed("reading a view"))?;
     Ok(row.get(0))
 }
 

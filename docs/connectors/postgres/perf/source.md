@@ -113,7 +113,7 @@ the rest.
   cores (12–15, up to 3.3 GHz, without L3 cache); 31 GiB of memory; an NVMe disk of 2 TB, encrypted
   by LUKS, with btrfs under Docker's data root; Linux 7.2.15 (Omarchy); Docker 29.9.2; rustc
   1.98.1; mains power. Governor `powersave` with energy preference `balance_performance` on every
-  CPU, which each round's record prints.
+  CPU, which each round's record prints for the twelve CPUs of the bench and its server.
 - **Running.** `just bench postgres source 0-3 "" 4-11`: the bench's process on the four
   performance cores and the server's container on the eight efficient cores, the four low-power
   cores left to the rest of the machine. Release profile, `lto = "fat"`, `codegen-units = 1`. Criterion, ten samples

@@ -611,12 +611,13 @@ impl Lab {
     }
 
     /// Prints, where the cases were timed, each of `cases`' median, its rows a second and its share
-    /// of its baseline; then removes the bench's own server.
+    /// of its baseline; then drops the table's database, and only then removes the bench's own
+    /// server, which the drop needs.
     #[expect(
         clippy::print_stdout,
         reason = "criterion reports each case's time; its share of its baseline is printed beside"
     )]
-    fn finish(self, cases: &[Case]) {
+    fn finish(mut self, cases: &[Case]) {
         if timed() {
             let took = |case: &Case| median(self.last(*case)?.iter().map(|run| run.took));
             let rows = f64::from(u32::try_from(self.rows).expect("a few million rows"));
@@ -638,6 +639,7 @@ impl Lab {
                 );
             }
         }
+        drop(self.database.take());
         if let Some(Server::Own(postgres)) = &self.server {
             self.runtime.block_on(postgres.remove());
         }

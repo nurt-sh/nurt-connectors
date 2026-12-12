@@ -51,7 +51,7 @@ pub(crate) async fn stands(
     let rows = tx
         .query(queries::STANDING, &[&oids])
         .await
-        .map_err(connect::failed("reading the tables"))?;
+        .map_err(connect::source_failed("reading the tables"))?;
     for (table, row) in held.iter().zip(&rows) {
         let named = catalog::named(&table.schema, &table.name);
         if !row.get::<_, bool>(9) {

@@ -165,7 +165,7 @@ pub(crate) async fn discover(
     let rows = tx
         .query(queries::RELATIONS, &[&config.schemas])
         .await
-        .map_err(connect::failed("discovering the tables"))?;
+        .map_err(connect::source_failed("discovering the tables"))?;
     let mut relations = rows
         .iter()
         .map(relations::relation)
@@ -235,7 +235,7 @@ async fn usable(tx: &Transaction<'_>, schemas: &[String]) -> Result<()> {
     let rows = tx
         .query(queries::SCHEMAS, &[&schemas])
         .await
-        .map_err(connect::failed("reading the schemas"))?;
+        .map_err(connect::source_failed("reading the schemas"))?;
     for row in rows {
         let (schema, usage): (String, Option<bool>) = (row.get(0), row.get(1));
         // None where the schema does not exist, or was dropped since the snapshot began.
@@ -269,7 +269,7 @@ where
     let rows = client
         .query(queries::COLUMNS, &[&tables])
         .await
-        .map_err(connect::failed("reading the columns"))?;
+        .map_err(connect::source_failed("reading the columns"))?;
     let mut attributes = Vec::with_capacity(rows.len());
     for row in rows {
         let collation = queries::Collated::of(&row).collation()?;
@@ -474,7 +474,7 @@ async fn ordered(tx: &Transaction<'_>, table: &Table, cursor: usize) -> Result<(
         Some(code) if *code == SqlState::UNDEFINED_TABLE || *code == SqlState::UNDEFINED_COLUMN => {
             Err(vanished(&named(&table.schema, &table.name)))
         }
-        _ => Err(connect::failed("ordering by the cursor")(error)),
+        _ => Err(connect::source_failed("ordering by the cursor")(error)),
     }
 }
 

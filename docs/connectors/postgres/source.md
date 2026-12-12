@@ -216,13 +216,15 @@ the SDK's placeholder. Each code but
 
 The source runs each view for no row as it discovers, and leaves out a view the server refuses to
 run for a reason of the view's own: a missing privilege, a value its query cannot compute, a
-table its query names that is gone, a feature the server does not support. It logs a warning
-naming the view and the class of the refusal's `SQLSTATE`, and a `tables` entry naming the view
-is `table_missing`, with the server's reason. A refusal a retry mends fails the connection as
-transient instead, naming the view: a lock not had in time, a statement past its timeout, a
-server out of resources, a deadlock or a serialization failure, and a connection lost, whether
-the source's own, one ended by the server's administrator, or one the view's query opens to a
-foreign server.
+table its query names that is gone, a feature the server does not support, or a write, which the
+source's read-only transaction refuses. It logs a warning naming the view and the class of the
+refusal's `SQLSTATE`, and a `tables` entry naming the view is `table_missing`, with the server's
+reason. A refusal a retry mends fails the connection as transient instead, naming the view: a
+lock not had in time, a statement past its timeout, a server out of resources, a deadlock or a
+serialization failure, and a connection lost, whether the source's own, one ended by the
+server's administrator, or one the view's query opens to a foreign server. A view whose query
+writes only as it reads a row, as one that takes a sequence's next value does, runs for no row
+and is found: each read of it is refused, `view_writes` ([refused reads](#refused-reads)).
 
 The source reads the catalog in one snapshot, which still holds a relation dropped after it
 began. A table, a view or a schema dropped so, before discovery reads the relations, fails the
@@ -626,6 +628,7 @@ refusal, its hint says how.
 | `partition_invalid` | `Data` | A partition no plan of the stream names; at a plan, a state that names one, or ranges that overlap, or a partition other than `cursor:<tag>:<column>` of a table read by its cursor column, as of another cursor column, naming the partition it is read in; or one written under another ordering of its columns, a column renamed, retyped or given another collation since, naming them as they stand. A state's, or one of another ordering, hints to reset the stream |
 | `schema_missing` | `Config` | The table's schema was renamed after the read's check and before its `COPY` |
 | `value_refused` | `Data` | The server could not compute a value of a row the read reads, as of a view whose query divides by zero for it: a data exception, told by its `SQLSTATE` and the name of its condition, as `22012 division_by_zero`, since the server's words may quote a value |
+| `view_writes` | `Config` | The table is a view whose query writes, or takes a sequence's next value, which the read's read-only transaction refuses, `25006`, in the server's words, as `cannot execute nextval() in a read-only transaction`; every read would meet it again. Its hint: read a table, or a view whose query only reads |
 
 A refusal a retry mends is `Transient`, with the connection's codes, which [errors](#errors)
 lists: a lock not had within `timeouts.lock`, as where a change of the table holds a stronger
@@ -704,6 +707,7 @@ an `Internal` error.
 | `unknown_stream` (SDK) | `Config` | A read or a plan of a stream the source's catalog does not hold, which only a fault of the engine's asks for | Report it, with the run's report |
 | `value_unrepresentable` (SDK) | `Data` | A value the column's type holds and the type it is read as does not, as an infinite date ([types](#types)) | List the column in its table's `as_text` |
 | `value_refused` | `Data` | The server could not compute a value of a row a read reads, as of a view whose query divides by zero for it: a data exception, told by its `SQLSTATE` and condition; or a value past a limit of the server's own, `54000 program_limit_exceeded`, in the server's words | Mend the view's query, or leave its stream out of the pipeline |
+| `view_writes` | `Config` | A read of a view whose query writes, or takes a sequence's next value, which the read's read-only transaction refuses, `25006`, in the server's words: every read would meet it again | Read a table, or a view whose query only reads; or leave the view's stream out of the pipeline |
 | `limit_exceeded` (SDK) | `Config`; `Data` as a read meets it | As the source connects: `batch_rows` past 1,048,576, or more tables than a catalog holds, 65,536. As it reads: a row larger than a frame less 64 KiB and 768 bytes a column, or a cursor value a read ends at past the cursors whoever takes the read takes. Its error carries the limit and what passed it | Lower `batch_rows`; list fewer schemas in `schemas`; leave a row's largest columns out with the stream's `exclude`; name a cursor column of shorter values |
 | `lock_timeout` | `Transient` | A lock not had within `timeouts.lock`, as where a change of the table holds a stronger one | Raise `timeouts.lock`, or change tables apart from reads |
 | `statement_timeout` | `Transient` | A statement past `timeouts.statement`, which a read lifts for its own transaction, or one cancelled, as `pg_cancel_backend` cancels it | Raise `timeouts.statement` |
@@ -713,7 +717,6 @@ an `Internal` error.
 | `disk_full` | `Transient` | The server's disk is full, as the temporary files a sort spills can fill it | Free the server's disk |
 | `out_of_resources` | `Transient` | The server is out of memory, out of the shared memory it keeps locks in, or past another limit it is configured with | Lower `readers`, or give the server more |
 | `transaction_aborted` | `Transient` | A statement sent into a transaction an earlier error aborted, where the driver lost that error | Nothing: the retry mends it |
-| `server_read_only` | `Transient` | A statement the server refuses in a read-only transaction: a read of a view whose query writes, or takes a sequence's next value, which each retry meets again until the retry policy ends the run | Leave the view's stream out of the pipeline |
 | None | `Internal` | A refusal of the server's that no code names, as `XX000 internal_error`; the driver's own failure, as a login whose messages are not the protocol's; or the source's own internal error: a bug, or a change behind the source that no other kind tells | Read the message, which names the `SQLSTATE` where the server refused, and report the rest |
 
 The engine refuses what a pipeline asks of the source in codes of its own: a stream read

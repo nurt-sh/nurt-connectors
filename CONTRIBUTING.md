@@ -44,6 +44,12 @@ at that commit, and applies here as it does there. This file holds what is this 
 
   The run is then not evidence: find the cause, and run it again. `just untested-check` checks
   the scans.
+- A recipe that reads a change reads the branch's commits since it meets a base: `affected`,
+  `mutants-diff` and `ready` take it, and `commits` reads `NURT_BASE`. Each defaults to
+  `origin/main`, which a worktree's local `main` lags, or to `main` where there is no
+  `origin/main`, as on a fork whose remote has another name; never to the branch's upstream,
+  which a pushed branch tracks as itself. CI runs none of them: it gives `committed` and its plan
+  their bases itself.
 - CI runs what a change reaches ([ADR 0007](docs/adr/0007-ci-runs-what-a-change-reaches.md)):
   each package holding or reading a changed path and each built on one, with the checks of the
   whole repository, or everything where the change touches a file every package's checks read.
@@ -100,10 +106,13 @@ at that commit, and applies here as it does there. This file holds what is this 
 - `just bench <connector> <bench>`, such as `just bench postgres source`, times one bench of a
   connector, named as the other recipes name a package, and refuses a bench its package does not
   have; the record is `target/bench/<package>-<bench>-<commit>.txt`, and criterion's own data
-  `target/criterion/<package>/<bench>`. It refuses to start where the one-minute load average is
-  above 1.0, so that a measured round starts on a quiet machine; `NURT_BENCH_LOAD_LIMIT` raises
-  the limit for one that never quiets, and the record names it. Three variables steer the Postgres
-  benches alone, and name Postgres. `NURT_POSTGRES_BENCH_DELAY_US` has each run of the
+  `target/criterion/<package>/<bench>`. It fails, its record written, where the bench's stderr,
+  which it keeps in `target/bench/stderr.log`, holds a failure of the testkit's, as a database
+  dropped after the bench's own server was removed. It refuses to start where the one-minute
+  load average is above 1.0, so that a measured round starts on a quiet machine;
+  `NURT_BENCH_LOAD_LIMIT` raises the limit for one that never quiets, and the record names it.
+  Three variables steer the Postgres benches alone, and name Postgres.
+  `NURT_POSTGRES_BENCH_DELAY_US` has each run of the
   destination's bench reach its server through the testkit's proxy, which holds each message that
   many microseconds each way, as a network's latency would. The runtime's timer has a
   millisecond's granularity: a hold ends no sooner than the end of the millisecond its delay falls

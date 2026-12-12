@@ -39,7 +39,7 @@ use super::cursor::{self, Position};
 use super::part::Part;
 use super::query::{self, Query, SET_BOUNDS, Text};
 use super::snapshot;
-use crate::connect::{commit, failed_on};
+use crate::connect::{commit, source_failed_on};
 use crate::types::{BatchLimits, Decoder};
 use changed::{Changed, MADE_AGAIN, changed, confirmed, lost, resolved};
 
@@ -108,7 +108,7 @@ pub(crate) async fn read(
     stoppable(out, async {
         tx.batch_execute(UNTIMED)
             .await
-            .map_err(failed_on(&subject, "lifting the session's timeouts"))
+            .map_err(source_failed_on(&subject, "lifting the session's timeouts"))
     })
     .await?;
     if nullable && let Some(nulls) = query::nulls(table) {
@@ -140,7 +140,7 @@ pub(crate) async fn read(
     let committed = stoppable(out, async {
         commit(tx, ticket)
             .await
-            .map_err(failed_on(&subject, "ending the read"))
+            .map_err(source_failed_on(&subject, "ending the read"))
     })
     .await?;
     pooled.release(committed);
@@ -193,8 +193,8 @@ async fn copying(
     let named = catalog::named(&table.schema, &table.name);
     match changed(table, error.code(), query.bounds.is_some()) {
         Some(Changed::Lost(why)) => Err(catalog::changed(&named, why)),
-        Some(Changed::Unnamed) => Ok(Err(failed_on(subject, "reading the rows")(error))),
-        None => Err(failed_on(subject, "reading the rows")(error)),
+        Some(Changed::Unnamed) => Ok(Err(source_failed_on(subject, "reading the rows")(error))),
+        None => Err(source_failed_on(subject, "reading the rows")(error)),
     }
 }
 
@@ -209,11 +209,11 @@ async fn nulled(tx: &Transaction<'_>, table: &Table, nulls: &str, subject: &str)
         if let Some(why) = lost(table, error.code()) {
             return catalog::changed(&catalog::named(&table.schema, &table.name), why);
         }
-        failed_on(subject, "asking whether the cursor column holds a null")(error)
+        source_failed_on(subject, "asking whether the cursor column holds a null")(error)
     })?;
     if row
         .try_get::<_, bool>(0)
-        .map_err(failed_on(subject, "reading the answer"))?
+        .map_err(source_failed_on(subject, "reading the answer"))?
     {
         return Err(cursor::null(table));
     }
@@ -253,7 +253,7 @@ async fn bounded(
             .map(|text| text as &(dyn ToSql + Sync))
             .collect();
         let failed = |error| {
-            let failed = failed_on(subject, "checking where the read resumes")(error);
+            let failed = source_failed_on(subject, "checking where the read resumes")(error);
             query::refusing_values(failed, || cursor::unread(table))
         };
         let checked = match tx.query_one(&query::within(table, part), &parameters).await {
@@ -276,13 +276,13 @@ async fn bounded(
     }
     tx.execute(SET_BOUNDS, &[&bounds])
         .await
-        .map_err(failed_on(subject, "setting the read's bounds"))?;
+        .map_err(source_failed_on(subject, "setting the read's bounds"))?;
     if let Some(check) = check {
         tx.batch_execute(check).await.map_err(|error| {
             if let Some(why) = lost(table, error.code()) {
                 return catalog::changed(&catalog::named(&table.schema, &table.name), why);
             }
-            let failed = failed_on(subject, "checking where the read resumes")(error);
+            let failed = source_failed_on(subject, "checking where the read resumes")(error);
             query::refusing_values(failed, || cursor::unread(table))
         })?;
     }
@@ -354,7 +354,7 @@ impl<'a> Pushing<'a> {
             let Some(chunk) = chunk else {
                 return Ok(read_any);
             };
-            let chunk = chunk.map_err(failed_on(self.subject, "reading the rows"))?;
+            let chunk = chunk.map_err(source_failed_on(self.subject, "reading the rows"))?;
             let mut answered = self.decoded(decoder.push(chunk))?;
             while let Some(batch) = answered {
                 self.taken(out, batch).await?;
