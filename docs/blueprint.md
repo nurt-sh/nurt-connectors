@@ -180,3 +180,6 @@ where a second connector needs the like, it adds its own line beside Postgres's:
   placements and its server's variables, and `xtask`'s tests hold this repository's
   declarations, Postgres's among them, beside fixtures of their own: each stays true beside a
   second connector, which need edit none of them.
+
+No check holds a package's declared nextest selections (`certify`, `shipped`, `faults`, `soak`)
+equal to the names the shared filters select its tests by.
