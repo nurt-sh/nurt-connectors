@@ -35,18 +35,27 @@ Then comes change data capture, opened by its four spikes.
 
 ## For a later connector
 
-Copy the layout and the checks, then each line's files in turn:
+Copy the layout and the checks, then each line's files in turn. The layout puts what belongs to
+one connector under its name, so that a shared file needs no edit for it and no two connectors
+meet in a name, a path or a variable; [CONTRIBUTING](../CONTRIBUTING.md#layout) says where each
+thing lies, and the plan and the recipes find each there by its directory, never by a package's
+name:
 
 - the workspace, its lints, `justfile`, `mise.toml`, `deny.toml`, `xtask` and the workflows,
   which mirror the engine's, with `STYLE.md` checked against the engine's at the commit the
   workspace names;
 - `crates/connectors-testkit`, which holds only what a second connector would also use, and
-  takes a module of its own for another system's server;
+  takes a module of its own for another system's server, with its script in
+  `scripts/<database>/`;
 - a crate cut as [ADR 0002](adr/0002-one-crate-a-connector.md) says, its tests where they reach
-  what they test, and its manifest's `[package.metadata.nurt.ci]`, which is all the workflows
-  read of it (below);
+  what they test, its benches, which `just bench <name> <bench>` times, and its manifest's
+  `[package.metadata.nurt.ci]`, which is all the workflows read of it (below);
 - an example in `examples/rust`, its README's console block checked by its test;
-- a guide in `docs/connectors/<name>`, its type table checked by a test.
+- a guide in `docs/connectors/<name>`, its type table checked by a test, and its perf papers in
+  its `perf/`;
+- its fuzz targets in `fuzz/fuzz_targets/<name>/`, each named `<name>_<target>`, and their seeds
+  in `fuzz/seeds/<name>/`;
+- each variable whose meaning is its own named after it, `NURT_<NAME>_*`.
 
 A connector meets the checklist line by line, and a line it cannot meet is a gap to close,
 named here, not a line to drop.

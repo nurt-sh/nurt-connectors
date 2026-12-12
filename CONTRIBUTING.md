@@ -168,13 +168,41 @@ Use only these words for these concepts, in code, docs, logs and errors.
 The engine's lint rejects a list of banned words in comments; the list is in the engine's
 `xtask/src/rules.rs`.
 
+## Layout
+
+The repository is laid out for hundreds of connectors: what belongs to one connector lies under
+its name, a file the connectors share needs no edit for another, and no two connectors meet in a
+name, a path or a variable. Below, `<name>` is the connector's, `postgres` in
+`nurt-connector-postgres`, and `<database>` the system its tests start a server of, as its
+manifest's `database` names it.
+
+| What | Where |
+|---|---|
+| The crate | `crates/nurt-connector-<name>/` ([ADR 0002](docs/adr/0002-one-crate-a-connector.md)), its benches in its `benches/` |
+| The user's guide | `docs/connectors/<name>/`, which the connector's tests read, so a change to it runs them |
+| Perf papers | `docs/connectors/<name>/perf/`, one a bench, named after it, which no test reads |
+| Decision records | a connector's in `docs/connectors/<name>/adr/`, and the repository's own in `docs/adr/`, where Postgres's still are |
+| Examples | `examples/<name>/<example>/`, each run through the `nurt` CLI and the shipped binary, and one Rust example of embedding the engine in `examples/rust/`; Postgres's are still in `examples/rust/` |
+| Fuzz targets | `fuzz/fuzz_targets/<name>/<target>.rs`, named `<name>_<target>`, as cargo-fuzz needs a name unique, and their seeds in `fuzz/seeds/<name>/<target>/` |
+| Scripts | `scripts/<database>/server.sh`, which the recipes source for each database the tests need; a script of no one system stays in `scripts/` |
+| Benches' records | `target/bench/<package>-<bench>-<commit>.txt`, which `just bench <name> <bench>` writes |
+| Variables | `NURT_<NAME>_*` for one whose meaning is the connector's own, which its code alone reads, as `NURT_POSTGRES_BENCH_SOURCE_ORDER`; `NURT_<DATABASE>_VERSION`, `NURT_REQUIRE_<DATABASE>` and `NURT_TEST_<DATABASE>_*` for its database's server, which the testkit reads; a name of no connector only for one that a shared recipe or CI sets for every package with the part it steers, and that each reads alike, as `NURT_CHECK_BENCHES`, `NURT_CHECK_SHIPPED` and `NURT_SOAK_SECONDS`, which Postgres's tests are the first to read |
+
+Shared configuration selects by convention, never by a connector's package name: the plan reads
+what each package declares in its manifest, and a guide, a perf paper, a fuzz target or a server's
+script by the directory it is in; the recipes take a connector by its name; and `xtask` refuses a
+fuzz target outside its connector's directory. What a shared file still names of Postgres is
+listed in the [blueprint](docs/blueprint.md#what-a-connector-declares-and-what-still-names-postgres),
+each a gap for the next connector to close.
+
 ## Definition of done
 
 A change is done when `just ready` passes, with no lint allowance lacking a reason (use
 `#[expect(.., reason = "..")]`), its public items are documented, its tests are behavioral and
 cover every defect it fixes, and it uses the vocabulary above.
 
-A connector is done when each line holds. Postgres is the first to meet it.
+A connector is done when each line holds, each of its files where [the layout](#layout) puts it.
+Postgres is the first to meet it.
 
 1. One crate, `nurt-connector-<name>`, with the module cut of the Postgres connector's; one
    shipped binary whose `main` only serves; one certify binary behind a feature.
