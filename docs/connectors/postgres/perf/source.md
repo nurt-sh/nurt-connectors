@@ -114,9 +114,9 @@ the rest.
   by LUKS, with btrfs under Docker's data root; Linux 7.2.15 (Omarchy); Docker 29.9.2; rustc
   1.98.1; mains power. Governor `powersave` with energy preference `balance_performance` on every
   CPU, which each round's record prints.
-- **Running.** `just bench source 0-3 "" 4-11`: the bench's process on the four performance cores
-  and the server's container on the eight efficient cores, the four low-power cores left to the
-  rest of the machine. Release profile, `lto = "fat"`, `codegen-units = 1`. Criterion, ten samples
+- **Running.** `just bench postgres source 0-3 "" 4-11`: the bench's process on the four
+  performance cores and the server's container on the eight efficient cores, the four low-power
+  cores left to the rest of the machine. Release profile, `lto = "fat"`, `codegen-units = 1`. Criterion, ten samples
   of one run each after one warm-up run; one server a round. A script outside the repository
   built the bench once, at `91901feb`, and started each round once, for 30 s sampled every 5 s,
   the one-minute load average had stayed at or under 0.90, the laptop had been on mains and every
@@ -124,10 +124,10 @@ the rest.
   round ended; no limit was raised.
 - **Rounds.** Four, on 2026-12-12, one after another:
   - round 1, every case in its order;
-  - round 2, every case in reverse, `NURT_BENCH_SOURCE_ORDER=reverse`;
+  - round 2, every case in reverse, `NURT_POSTGRES_BENCH_SOURCE_ORDER=reverse`;
   - rounds 3 and 4, forward and then reverse, the cases of the defaults the rules named in rounds
-    1 and 2 beside those of the defaults, `NURT_BENCH_SOURCE_DEFAULTS=8192,8,32` and the filter
-    `^snapshot/(whole/(8192|65536)|bare-whole|ranges/32MiB/4/65536|bare-ranges/32MiB/(4|8)|ranges/32MiB/8/8192)$`,
+    1 and 2 beside those of the defaults, `NURT_POSTGRES_BENCH_SOURCE_DEFAULTS=8192,8,32` and the
+    filter `^snapshot/(whole/(8192|65536)|bare-whole|ranges/32MiB/4/65536|bare-ranges/32MiB/(4|8)|ranges/32MiB/8/8192)$`,
     seven cases ([What the rules gave](#what-the-rules-gave)).
 
   A round run before them on the laptop's battery, at energy preference `balance_power`, is not
