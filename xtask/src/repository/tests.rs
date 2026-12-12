@@ -49,23 +49,33 @@ fn the_examples_and_the_fuzz_targets_are_each_their_connector_s() {
         ["connectors-testkit", "nurt-connector-postgres"]
     );
     assert_eq!(repository.server_of(example).unwrap().database, "postgres");
+    // Each target is the package's its connector's directory names, whichever connector it is.
     for target in &repository.fuzz_targets {
+        let (connector, _) = target.name.split_once('_').unwrap();
         let owner = repository
             .fuzzed_by(&target.name)
             .map(|package| package.name.as_str());
-        assert_eq!(owner, Some("nurt-connector-postgres"), "{target:?}");
+        let named = repository
+            .named(connector)
+            .map(|package| package.name.as_str());
+        assert_eq!(owner, named, "{target:?}");
         assert!(
-            target.path.starts_with("fuzz/fuzz_targets/postgres/"),
+            target
+                .path
+                .starts_with(&format!("fuzz/fuzz_targets/{connector}/")),
             "{target:?}"
         );
     }
-    assert_eq!(
-        repository.fuzz_options,
-        [
-            "fuzz/fuzz_targets/postgres/copy_decode.options",
-            "fuzz/fuzz_targets/postgres/login.options"
-        ]
-    );
+    for target in ["postgres_copy_decode", "postgres_config", "postgres_login"] {
+        let owner = repository
+            .fuzzed_by(target)
+            .map(|package| package.name.as_str());
+        assert_eq!(owner, Some("nurt-connector-postgres"), "{target}");
+    }
+    for options in ["copy_decode", "login"] {
+        let options = format!("fuzz/fuzz_targets/postgres/{options}.options");
+        assert!(repository.fuzz_options.contains(&options), "{options}");
+    }
     assert!(repository.python.is_empty());
 }
 
