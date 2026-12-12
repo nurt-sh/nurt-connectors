@@ -34,12 +34,29 @@ fmt:
     cargo fmt --all --manifest-path examples/rust/Cargo.toml
     taplo fmt
 
-# Run every static check CI runs, apart from the pins' (`pins`), which CI runs in a job of its own
-lint: checks commits
+# Run every static check that needs no credential, which CI runs, apart from the pins' (`pins`),
+# which CI runs in a job of its own: those of the whole repository, the compile checks of every
+# package, which build and run the workspace's and its dependencies' code, and the branch's
+# commits. Each runs whatever an earlier one found, and the recipe fails at the end naming each
+# that failed (scripts/steps.sh). The compile checks are skipped, and named so, where a lockfile
+# is behind its manifests: their cargo commands would bring it up to date, and hide what `locked`
+# found
+lint:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source scripts/steps.sh
+    step just global-checks
+    if just locked > /dev/null 2>&1; then
+        step just compile-checks
+    else
+        skip "just compile-checks" "a lockfile is behind its manifests, which its cargo commands would rewrite"
+    fi
+    step just commits
+    steps_end lint
 
 # Fail when a workspace's lockfile, the fuzzing crate's and the examples' included, is behind its
-# manifests. It runs before any other cargo command, since each would bring the lockfile up to
-# date instead
+# manifests. It runs before any cargo command that resolves the workspace, since each would bring
+# the lockfile up to date instead; `lock` does that on purpose
 locked:
     cargo metadata --locked --format-version 1 > /dev/null
     cargo metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
@@ -54,27 +71,32 @@ lock:
     cargo metadata --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
     cargo metadata --format-version 1 --manifest-path examples/rust/Cargo.toml > /dev/null
 
-# Every static check that needs no credential: those of the whole repository, then the compile
-# checks of every package. These build and run the workspace's and its dependencies' code
-checks: global-checks compile-checks
-
 # The static checks of the whole repository, which every CI run runs, whatever it changes: the
 # lockfiles, STYLE.md and the links to the engine, each example's image, the formatting of each
 # workspace's Rust, the fuzzing crate's and the examples' included, and of TOML, typos, the
-# engine's lint, the advisories, the workflows and the scripts
-global-checks: locked style-check compose-check
-    cargo fmt --all --check
-    cargo fmt --all --check --manifest-path fuzz/Cargo.toml
-    cargo fmt --all --check --manifest-path examples/rust/Cargo.toml
-    taplo fmt --check
-    typos
-    just engine lint --root .
-    just deny
-    actionlint
-    shellcheck .github/sandbox.sh .github/server.sh .github/required.sh
-    shellcheck --shell=bash scripts/*/server.sh scripts/select.sh scripts/untested.sh
-    shellcheck -x scripts/untested-check.sh
-    just untested-check
+# engine's lint, the advisories, the workflows and the scripts. Each runs whatever an earlier one
+# found, and the recipe fails at the end naming each that failed (scripts/steps.sh); none after
+# `locked` brings a lockfile up to date
+global-checks:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source scripts/steps.sh
+    step just locked
+    step just style-check
+    step just compose-check
+    step cargo fmt --all --check
+    step cargo fmt --all --check --manifest-path fuzz/Cargo.toml
+    step cargo fmt --all --check --manifest-path examples/rust/Cargo.toml
+    step taplo fmt --check
+    step typos
+    step just engine lint --root .
+    step just --no-deps deny
+    step actionlint
+    step shellcheck .github/sandbox.sh .github/server.sh .github/required.sh
+    step shellcheck --shell=bash scripts/*/server.sh scripts/select.sh scripts/steps.sh scripts/untested.sh
+    step shellcheck -x scripts/untested-check.sh
+    step just untested-check
+    steps_end global-checks
 
 # Check the mutation recipes' scans (scripts/untested.sh): each fails on a log holding any one of
 # its phrases, every database's among them, on a run whose logs cannot be read and on a server's
@@ -86,16 +108,20 @@ untested-check:
 
 # Clippy with every warning an error, rustdoc and cargo-hack over each feature, of the packages
 # named, each by its name or its connector's (`just compile-checks postgres`), or of every package
-# where none is. CI runs it on each system over the packages a change reaches (ADR 0007)
+# where none is, each whatever an earlier one found, the recipe failing at the end naming each
+# that failed (scripts/steps.sh). CI runs it on each system over the packages a change reaches
+# (ADR 0007)
 [positional-arguments]
 compile-checks *packages:
     #!/usr/bin/env bash
     set -euo pipefail
     source scripts/select.sh compile "$@"
     [[ ${#rest[@]} -eq 0 ]] || { echo "${rest[0]} is no package of the workspace" >&2; exit 2; }
-    cargo clippy "${package_flags[@]}" --all-targets --all-features -- -D warnings
-    RUSTDOCFLAGS="-D warnings" cargo doc "${package_flags[@]}" --no-deps --all-features
-    RUSTFLAGS="-D warnings" cargo hack check "${package_flags[@]}" --each-feature --no-dev-deps
+    source scripts/steps.sh
+    step cargo clippy "${package_flags[@]}" --all-targets --all-features -- -D warnings
+    step env RUSTDOCFLAGS="-D warnings" cargo doc "${package_flags[@]}" --no-deps --all-features
+    step env RUSTFLAGS="-D warnings" cargo hack check "${package_flags[@]}" --each-feature --no-dev-deps
+    steps_end compile-checks
 
 # Print what a change against `base` reaches, the jobs a pull request runs for it, and the recipes
 # that run the same by hand (ADR 0007). The change is this branch's commits since it meets `base`
