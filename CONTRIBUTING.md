@@ -125,7 +125,9 @@ at that commit, and applies here as it does there. This file holds what is this 
   defaults reads them; a set its rules do not weigh fails the bench before any case runs.
   `NURT_POSTGRES_BENCH_SOURCE_ORDER=reverse` runs the source's cases in reverse order, as the
   second of a pair of rounds runs them, and any other value fails it before any case runs.
-  `just bench-check` runs the source's bench once more with both set.
+  Run as tests, as `just bench-check` runs it, which sets neither, the source's bench takes
+  either that is unset as `8192,2,16` and `reverse`, so its check runs the cases that set adds,
+  and lists every case in reverse, through the same reading as a timed round's.
 - Nextest's profiles are in `.config/nextest.toml`: `default` by hand, `ci` in every CI and
   nightly job that runs this workspace's tests, and `mutants` for each mutant's. Each ends a hung
   test, and its `server` group runs at most 24 tests at once, which the one server's 500
