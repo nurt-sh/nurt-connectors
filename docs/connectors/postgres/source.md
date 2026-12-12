@@ -10,9 +10,12 @@ primary key, in ranges of its key read in parallel, each in a transaction of its
 its configuration gives a cursor column incrementally, each read past the last value the one
 before it read. The connector's binary serves the source beside the destination, so a host places
 it as it places the destination ([Placement](#placement)), and a program embeds it as
-`nurt_connector_postgres::PostgresSource`.
+`nurt_connector_postgres::PostgresSource`. Every error it returns is in [errors](#errors), with
+its code and what to do.
 
-It supports Postgres 15 to 19, as the PostgreSQL project builds them, on Linux and macOS.
+It supports Postgres 15 to 19, as the PostgreSQL project builds them, on Linux and macOS. The
+example [`postgres-query`](../../../examples/rust/postgres-query) reads a table into SQLite with
+it, in full and then incrementally by its cursor column.
 
 ## Setting up
 
@@ -67,7 +70,8 @@ TLS, the login and the database's encoding, then in one snapshot of the catalog:
 - each column the source found still bears its name, its type, as its domains resolve it, and
   its collation, and holds no nulls where it held none, and the primary key is the same, or
   `stream_changed`, whether or not `tables` names the column. A collation is compared by what it
-  is, its provider, whether it is deterministic, and its locale, never by its name. A column added
+  is, its provider, whether it is deterministic, its locale and its ICU rules, never by its name.
+  A column added
   since, which a read of the columns found never meets, one made `NOT NULL`, one retyped to a
   domain over its type, or from one, and one whose collation was renamed, pass. A column of the
   key or the cursor, which a read orders by, is refused where the source's classing of its order
@@ -111,19 +115,27 @@ source:
 ```
 
 The connection's fields are [the destination's](destination.md#the-connection), with the same
-defaults and refusals. Beside them:
+defaults and refusals: `host`, `port`, `database`, `user` and `password`, or `dsn` in their place;
+`tls.mode`, `tls.ca`, `tls.client_cert` and `tls.client_key`; `login.channel_binding`,
+`login.allow_md5` and `login.allow_cleartext`; `timeouts.connect`, `timeouts.statement`,
+`timeouts.lock` and `timeouts.idle_in_transaction`; and `allow_plaintext`. A read waits at most
+`timeouts.lock` for its table's lock, and then lifts `timeouts.statement` and
+`timeouts.idle_in_transaction` for its own transaction ([reading a table](#reading-a-table)).
+Beside them:
 
 | Field | Default | What it is |
 |---|---|---|
-| `schemas` | every schema but the system's | The schemas whose tables are discovered, each named as the catalog keeps it |
-| `tables` | none | Settings of tables, by schema and then by table, each named as the catalog keeps it |
+| `schemas` | every schema but the system's | The schemas whose tables are discovered, each named as the catalog keeps it: at least one, and none of the system's |
+| `tables` | none | Settings of tables, by schema and then by table, each named as the catalog keeps it. An entry is refused as the source connects where it finds no stream, `table_missing`, even one of no setting, `orders: {}` |
 | `tables.<schema>.<table>.cursor` | none | The column the table is read incrementally by, [in full and past the last value read](#a-cursor-column): it must be of a type Postgres orders, by a default btree ordering whose operators a statement can name, which the source checks as it connects, and may be declared to hold nulls, as a view's column always is, though a read refuses a null it finds in it |
 | `tables.<schema>.<table>.as_text` | none | The columns read as their exact text, whatever their type ([types](types.md#reading-a-table)) |
-| `readers` | `4` | The most connections reading at once: of tables, and of the ranges of a table's key, which the engine reads in parallel |
+| `readers` | `4` | The most connections reading at once, from 1 to 65,535: of tables, and of the ranges of a table's key, which the engine reads in parallel |
 | `batch_rows` | `65536` | The most rows a batch holds, from 1 to 1,048,576, the engine's limit |
 
-`schemas` lists at least one schema, and none of the system's: one whose name starts with `pg_`,
-or `information_schema`.
+A schema of the system's is one whose name starts with `pg_`, or `information_schema`. A field
+the configuration does not have, or a value of the wrong kind or out of its range, as `readers: 0`,
+is refused as the SDK refuses it, `config_invalid`, naming the field and never its value; the
+other refusals of a configuration are in [errors](#errors).
 
 A name is matched exactly, as the catalog keeps it: `Orders` is not `orders`, and a table named
 `a.b` is the entry `a.b` under its schema, not a schema `a`.
@@ -218,20 +230,8 @@ would be anyway. A schema that `schemas` lists, dropped so, is `schema_missing`,
 again would find it. A relation dropped after discovery read it is in the catalog as found, and
 `check` then says `stream_changed`, a `Config` error (above).
 
-The configuration's own refusals come before any connection, each a `Config` error:
-
-| Code | Where |
-|---|---|
-| The connection's | As [the destination's](destination.md#refused-configurations) |
-| `limit_exceeded` | `batch_rows` past the engine's limit |
-| `schemas_empty` | `schemas` lists no schema; its hint: list one, or leave `schemas` out to read every schema but the system's |
-| `schema_reserved` | `schemas` lists a schema of the system's |
-| `name_invalid` | `schemas` or `tables` names something by a name that holds a NUL, which no Postgres name does |
-
-`limit_exceeded`, in both tables, is the SDK's code, `nurt_connector`'s, of a size or a count
-past a limit, which every connector refuses alike with, and its error carries the limit and what
-passed it: `batch_rows` itself; or the catalog's streams, which the error names by `schemas`, the
-setting that narrows them.
+The configuration's own refusals come before any connection, each a `Config` error, as
+[errors](#errors) lists them.
 
 ## Reading a table
 
@@ -288,8 +288,8 @@ which at most `readers` are open at once. In turn, it:
    row a bounded read of a table with a column of a domain reads for its bounds
    ([below](#ranges-of-a-key)), and the cursor column, by which a read reads whether or not the
    stream excludes it;
-4. decodes the rows into batches as they come, pushing each as it fills without the key's and
-   the cursor's text, which name a refused row, the rank of the row's cursor value, and the
+4. decodes the rows into batches as they come, pushing each as it fills without the key's text,
+   which names a refused row, the cursor's text, the rank of the row's cursor value, and the
    `tableoid`. A read that read no row then asks which relation the table's name finds now, and
    the transaction ends as the rows do, before the last batch is pushed.
 
@@ -320,8 +320,9 @@ and leaves out what Arrow keeps beside the values, as a bitmap of nulls, which h
 room for, so the engine takes each batch whole. A row may take a frame of values less what a
 frame keeps beside them, 64 KiB and 768 bytes a column, so every row the read takes the engine
 takes too; a larger one is refused as the read meets it, `limit_exceeded`, naming its column and
-its key. The key's and the cursor's text, which the read selects and never pushes, count toward
-the batch, which holds them, and not toward the row, which the engine takes without them.
+its key, or, of a table with no key, its column alone. The key's and the cursor's text, which the
+read selects and never pushes, count toward the batch, which holds them, and not toward the row,
+which the engine takes without them.
 
 ### Ranges of a key
 
@@ -329,9 +330,10 @@ A partition's rows are a function of its id alone
 ([ADR 0010](../../adr/0010-key-ranges-carry-their-bounds.md)). A range is a stretch of the key's
 leading column, from its low bound, inclusive, to its high bound, exclusive, either of which may
 be open, and its id carries both after the tag of the key's ordering: `r:<tag>:<low>:<high>`,
-each bound the column's text, its type's output, with each byte that is not printable ASCII, and
-`%` and `:`, written `%` and two hex digits, and an open end empty, as
-`r:0b951a851022f304:1000:2000` and `r:0b951a851022f304::1000` for a key `k` of `integer`.
+each bound the column's text, its type's output, with each byte that is not printable ASCII, the
+space among them, and `%` and `:`, written `%` and two upper-case hex digits, as `%20` for a
+space, and an open end empty, as `r:0b951a851022f304:1000:2000` and `r:0b951a851022f304::1000`
+for a key `k` of `integer`.
 
 **Each id carries the tag of its ordering.** A key's bound, or a cursor's value, means something
 only under the ordering of the columns it was written under: their types as their domains resolve
@@ -339,17 +341,18 @@ them, their typmods and their collations. So the id of every partition a table i
 ordering carries its tag, 16 hex digits after the id's kind: `r:<tag>:…`, the whole of a table read
 by its key, `whole:<tag>`, and `cursor:<tag>:<column>`. The tag is FNV-1a 64 of what the catalog
 holds of each column: its name, its type's schema, name and typmod, and what its collation is, its
-provider, whether it is deterministic, and its locale, `LC_COLLATE` and `LC_CTYPE` for libc's alone,
-read for the database's default collation from the database, never the collation's name nor text the
-server renders, as [ADR 0010](../../adr/0010-key-ranges-carry-their-bounds.md) lists the fields. Two
-databases whose default is defined by the same fields give a column of it one tag: an ICU or builtin
-database's default is the named collation of its locale, whatever libc locale the database has
-beside it. A stream's state written before a column was renamed, retyped or given another collation
-names partitions no plan of the table names, and is refused, `partition_invalid`, before any read,
-naming the columns as they stand now, its hint to reset the stream, so a new full read reads the
-table from its start. So is a retype that keeps the order, as `integer` to `bigint` or `varchar(10)` to
-`varchar(20)`; a state carried to a database whose default collation is defined by other fields, of
-a key or a cursor of the default collation, though some order alike: a libc locale spelled
+provider, whether it is deterministic, its locale, `LC_COLLATE` and `LC_CTYPE` for libc's alone,
+and its ICU rules, read for the database's default collation from the database, never the
+collation's name nor text the server renders, as
+[ADR 0010](../../adr/0010-key-ranges-carry-their-bounds.md) lists the fields. Two databases whose
+default is defined by the same fields give a column of it one tag: an ICU or builtin database's
+default is the named collation of its locale, whatever libc locale the database has beside it. A
+stream's state written before a column was renamed, retyped or given another collation names
+partitions no plan of the table names, and is refused, `partition_invalid`, before any read, its
+hint to reset the stream, so a new full read reads the table from its start. So is a retype that
+keeps the order, as `integer` to `bigint` or `varchar(10)` to `varchar(20)`; a state carried to a
+database whose default collation is defined by other fields, of a key or a cursor of the default
+collation, though some order alike: a libc locale spelled
 otherwise, as `en_US.utf8` and `en_US.UTF-8`, and a collation of code-point order named otherwise,
 as libc's `C` and `POSIX`, `ucs_basic` and `pg_c_utf8`; a state of a `ucs_basic` column carried
 across an upgrade that made the collation another provider's, as from Postgres 15 to 19; a state of
@@ -359,7 +362,11 @@ and a state written before ids carried their tag. That holds of every key and cu
 orders, since it orders one only by what the tag holds: a key of a type whose order hangs on
 anything else, as `jsonb`'s on the database's default collation, or a `citext`'s of another
 collation on the default's lower-casing, is read whole, and a cursor of one is refused (below).
-A source that stays connected refuses the change at each read and at `check`, `stream_changed`.
+The refusal names the columns as they stand now, but where the table is now read another way, as
+by a cursor column renamed, or whole, its key retyped to a type the source does not order: it
+then names the partition the table is read in, or says no plan names the partition the state
+holds. A source that stays connected refuses the change at each read and at `check`,
+`stream_changed`.
 
 A collation's provider may come to order otherwise under the same fields: an upgrade of ICU or of
 the C library, which Postgres warns of as a mismatch of the collation's version, or
@@ -413,8 +420,10 @@ it never splits again from statistics, which may have moved since. Postgres orde
 by the column's own type. A state that names a partition no plan of the table names, its whole
 beside ranges, ranges that overlap, or a stretch between two whose bounds no id holds, is
 refused, `partition_invalid`, before any read, its hint to reset the stream, so a new full read
-splits it again. A plan takes the table's lock and reads its catalog as a read does, and refuses it where
-`check` would.
+splits it again. A plan that splits the table, or names the ranges its state holds, takes the
+table's lock and reads its catalog as a read does, and refuses it where `check` would; the plan of
+a table read whole, by its cursor column, or as the single partition `whole:<tag>` its state names,
+reads nothing of the server, and its read refuses what `check` would.
 
 **When a table is not split**, or is split unevenly:
 
@@ -598,8 +607,9 @@ read by without a word.
 Each refusal of a read, or of a plan, names its table, quoted as the SDK quotes a name, as
 `"public"."orders"`, and quotes no value but the key of a refused row, and the id of a partition
 no plan names. `permission_denied`, `schema_missing`, `value_unrepresentable` and
-`limit_exceeded` are the SDK's codes, `nurt_connector`'s; the rest are the source's own. Where the
-user can mend a refusal, its hint says how.
+`limit_exceeded` are the SDK's codes, `nurt_connector`'s, and `value_refused` its connection's,
+which it shares with the destination; the rest are the source's own. Where the user can mend a
+refusal, its hint says how.
 
 | Code | Kind | Where |
 |---|---|---|
@@ -611,12 +621,91 @@ user can mend a refusal, its hint says how.
 | `cursor_null` | `Data` | The cursor column of a table read by it holds a null, which a read past a value never reads; its hint: make the column `NOT NULL`, fill its nulls, or name another cursor column |
 | `partition_invalid` | `Data` | A partition no plan of the stream names; at a plan, a state that names one, or ranges that overlap, or a partition other than `cursor:<tag>:<column>` of a table read by its cursor column, as of another cursor column, naming the partition it is read in; or one written under another ordering of its columns, a column renamed, retyped or given another collation since, naming them as they stand. A state's, or one of another ordering, hints to reset the stream |
 | `schema_missing` | `Config` | The table's schema was renamed after the read's check and before its `COPY` |
+| `value_refused` | `Data` | The server could not compute a value of a row the read reads, as of a view whose query divides by zero for it: a data exception, told by its `SQLSTATE` and the name of its condition, as `22012 division_by_zero`, since the server's words may quote a value |
 
-A refusal a retry mends is `Transient`, with [the destination's codes](destination.md#errors): a
-lock not had within `timeouts.lock`, as where a change of the table holds a stronger lock, is
-`lock_timeout`; a transaction past a `transaction_timeout` a role or a database sets, which the
-read lifts only once it has its lock and has read the catalog, is `transaction_timeout`; and a
-connection lost is `connection_lost`.
+A refusal a retry mends is `Transient`, with the connection's codes, which [errors](#errors)
+lists: a lock not had within `timeouts.lock`, as where a change of the table holds a stronger
+lock, is `lock_timeout`; a transaction past a `transaction_timeout` a role or a database sets,
+which the read lifts only once it has its lock and has read the catalog, is
+`transaction_timeout`; and a connection lost is `connection_lost`.
+
+## Types
+
+Each column is read as its Postgres type's row of [the read table](types.md#reading-a-table)
+says, its domains resolved, or as its exact text where its table's `as_text` lists it. A value is
+read as itself or refused: one the column's type holds and the type it is read as does not, as an
+infinite date, is refused, `value_unrepresentable`, naming its column and its row's key, as
+[values a read refuses](types.md#values-a-read-refuses) lists them.
+
+## Errors
+
+An error's kind tells the engine what to do, and its code tells an operator what happened. Where
+the operator can mend it, its hint says how, apart from its message. A message names the schema,
+the table or the column it is about, each quoted as the SDK quotes a name, as
+`"public"."orders"`, and quotes no value but the key of a refused row and the id of a partition no
+plan names: no error, nor its hint, holds a secret or any part of a connection string. Postgres's
+own message is kept only where its class names schema objects and conditions, and any other is
+described by its `SQLSTATE` and the name of its condition, as on [the destination's
+page](destination.md#errors); a refused login is told by its `SQLSTATE` and condition alone,
+since the server words it with the role or the database.
+
+A `Transient` error is one a retry mends: the engine retries the run in a new attempt while its
+retry policy allows, each partition read again from the cursor the engine committed. Every other
+kind, `Config`, `Auth`, `Data` and `Internal`, ends the run. A code marked SDK is
+`nurt_connector`'s, which every connector refuses alike with; the rest are the source's own, or
+its connection's, which it shares with the destination. In the order a run meets them:
+
+| Code | Kind | What it means | What to do |
+|---|---|---|---|
+| `config_invalid` (SDK) | `Config` | A field the configuration does not have, or a value of the wrong kind or out of its range, as `readers: 0` | Mend the field the message names ([configuration](#configuration)) |
+| `connection_missing` | `Config` | Neither `dsn` nor `host` is given, or neither names a user | Give `host` and `user`, or a `dsn` that names both |
+| `connection_ambiguous` | `Config` | A `dsn` beside a field of the connection; a `dsn` whose `sslmode` is weaker than `tls.mode`; `tls.ca` with `tls.mode` `require`; TLS material, or `login.channel_binding` `require`, with `tls.mode` `disable` | As its hint says: give one of the `dsn` and the fields, drop the `sslmode`, or use `verify-ca` or `verify-full` |
+| `dsn_invalid` | `Config` | A `dsn` that is not a `postgres://` or `postgresql://` URL, or holds a parameter other than one `sslmode` | Write it as [the connection](destination.md#the-connection) says |
+| `plaintext_refused` | `Config` | `tls.mode` `disable` without `allow_plaintext` | Give the server a certificate; or, for a server on a network you trust alone, set `allow_plaintext` |
+| `tls_ca_missing` | `Config` | `tls.mode` `verify-ca` without `tls.ca` | Set `tls.ca`, or use `verify-full` |
+| `client_identity_incomplete` | `Config` | `tls.client_cert` without `tls.client_key`, or the reverse | Give both |
+| `tls_material_invalid` | `Config` | TLS material that is not PEM of the kind its field holds | Give its PEM text, or a `${file:…}` reference to it |
+| `schemas_empty` | `Config` | `schemas` lists no schema | List one, or leave `schemas` out to read every schema but the system's |
+| `schema_reserved` | `Config` | `schemas` lists a schema of the system's | Leave it out: discovery reads none |
+| `name_invalid` | `Config` | `schemas` or `tables` names something by a name that holds a NUL, which no Postgres name does | Name it as the catalog keeps it |
+| `connection_lost` | `Transient` | The server could not be reached, or not within `timeouts.connect`, or the connection ended: lost, its backend terminated, or the server shutting down or starting | Where it lasts, check the host, the port and the network between |
+| `too_many_connections` | `Transient` | The server holds as many connections as it allows | Lower `readers`, or raise the server's `max_connections` |
+| `tls_unavailable` | `Config` | The server offers no TLS where the configuration requires it | Turn the server's `ssl` on |
+| `tls_untrusted` | `Config` | The server's certificate does not verify: against the roots it is checked against, or, under `verify-full`, for the host name dialled | Name the roots that sign it in `tls.ca`, and reach the server by a name its certificate holds |
+| `tls_handshake_failed` | `Config` | The server ended the TLS handshake: it refused the client's certificate, or shares no protocol version with the connector | Present a certificate the server's CA signs |
+| `login_method_refused` | `Auth` | The server asked for an MD5 login, or for the password in the clear, which `login` does not allow | Store the role's password as `SCRAM-SHA-256`, or allow the method by name |
+| `login_failed` | `Auth` | The server refused the login, told by its `SQLSTATE` and condition alone, as `28P01 invalid_password`: a wrong password, no line of `pg_hba.conf` that admits it, a login by certificate without the certificate; or the server asked for a password the configuration lacks | Check the role, its password and the server's `pg_hba.conf` |
+| `database_missing` | `Config` | The database does not exist | Name one that does |
+| `server_encoding_unsupported` | `Config` | The database stores text in an encoding other than UTF-8 | Read a database that stores UTF-8 |
+| `search_path_overridden` | `Config` | The session's bare names reach a schema other than `pg_catalog`, which the source's sessions set, as behind a pooler in transaction mode | Connect directly, or through a pooler in session mode |
+| `permission_denied` (SDK) | `Auth` | The role may not do what the source needs: log in, lacking `CONNECT` on the database; use a schema `schemas` lists; or, since the source connected, use a table's schema, select from the table, or read it past the row-level security that binds it | The `GRANT` its hint gives, which ends `TO <role>` for you to name the role; for row-level security, `BYPASSRLS` or the table's security turned off ([the role](#the-role)) |
+| `schema_missing` (SDK) | `Config` | A schema `schemas` lists does not exist; or a table's schema was renamed after a read's check and before its `COPY` | Name the schema as the catalog keeps it; for a schema renamed, connect the source again |
+| `table_missing` (SDK) | `Config` | An entry of `tables` finds no stream, and the message says why ([refused discoveries](#refused-discoveries)) | Name a table discovery finds, or give the role what discovery needs of it |
+| `column_missing` (SDK) | `Config` | An entry's `cursor` or `as_text` names a column its table does not have | Name the column as the catalog keeps it |
+| `cursor_unordered` | `Config` | An entry's `cursor` is of a type Postgres does not order, or the source does not ([refused discoveries](#refused-discoveries)) | Name a column of a type with a default btree ordering, or of another type |
+| `stream_name_invalid` (SDK) | `Config` | A table's name, or its schema's, holds a character no stream's name may | Rename it, or revoke the role's `SELECT` on it |
+| `partition_id_invalid` (SDK) | `Config` | An entry's `cursor` whose name takes its partition's id past 256 bytes | Name a cursor column of a shorter name |
+| `stream_changed` | `Config`; `Transient` as the source connects | A table no longer stands as the source found it, or a read could no longer read it whole ([what `check` verifies](#what-check-verifies), [refused reads](#refused-reads)); or, as the source connects, a relation dropped while discovery read the catalog | Connect the source again, as a new run of its pipeline does; the engine retries one that is `Transient` |
+| `cursor_invalid` | `Data` | A cursor no read of the partition sends, as a stream's state may carry: any, of a table read whole; a key of another count of columns than the key, one its columns' types do not read, or one outside the partition's range; a cursor value its column's type does not read | Reset the stream, so a new full read reads the table from its start |
+| `cursor_null` | `Data` | The cursor column holds a null, which no read past a value reads | Make the column `NOT NULL`, fill its nulls, or name another cursor column |
+| `partition_invalid` | `Data` | A stream's state names a partition no plan of the table names, or ranges that overlap; or one written under another ordering of its key or its cursor, a column renamed, retyped or given another collation since | Reset the stream, so a new full read reads the table from its start |
+| `value_unrepresentable` (SDK) | `Data` | A value the column's type holds and the type it is read as does not, as an infinite date ([types](#types)) | List the column in its table's `as_text` |
+| `value_refused` | `Data` | The server could not compute a value of a row a read reads, as of a view whose query divides by zero for it: a data exception, told by its `SQLSTATE` and condition | Mend the view's query, or leave its stream out of the pipeline |
+| `limit_exceeded` (SDK) | `Config`; `Data` as a read meets it | As the source connects: `batch_rows` past 1,048,576, or more tables than a catalog holds, 65,536. As it reads: a row larger than a frame less 64 KiB and 768 bytes a column, or a cursor value a read ends at past the cursors whoever takes the read takes. Its error carries the limit and what passed it | Lower `batch_rows`; list fewer schemas in `schemas`; leave a row's largest columns out with the stream's `exclude`; name a cursor column of shorter values |
+| `lock_timeout` | `Transient` | A lock not had within `timeouts.lock`, as where a change of the table holds a stronger one | Raise `timeouts.lock`, or change tables apart from reads |
+| `statement_timeout` | `Transient` | A statement past `timeouts.statement`, which a read lifts for its own transaction, or one cancelled, as `pg_cancel_backend` cancels it | Raise `timeouts.statement` |
+| `transaction_timeout` | `Transient` | A transaction past the `transaction_timeout` a role or a database sets, on Postgres 17 and later, which a read lifts only once it has its lock and has read the catalog | Raise the role's or the database's `transaction_timeout`, or unset it |
+| `serialization_failed` | `Transient` | The server cancelled a statement to let another go on, as a standby does whose replay conflicts with a read | On a standby, set `hot_standby_feedback`, or raise `max_standby_streaming_delay` |
+| `deadlock` | `Transient` | The server aborted the transaction to break a deadlock | Nothing: the retry mends it |
+| `disk_full` | `Transient` | The server's disk is full, as the temporary files a sort spills can fill it | Free the server's disk |
+| `out_of_resources` | `Transient` | The server is out of memory, out of the shared memory it keeps locks in, or past another limit it is configured with | Lower `readers`, or give the server more |
+| `transaction_aborted` | `Transient` | A statement sent into a transaction an earlier error aborted, where the driver lost that error | Nothing: the retry mends it |
+| `server_read_only` | `Transient` | A statement the server refuses in a read-only transaction: a read of a view whose query writes, or takes a sequence's next value, which each retry meets again until the retry policy ends the run | Leave the view's stream out of the pipeline |
+| None | `Internal` | A refusal of the server's that no code names, as `XX000 internal_error`, or the driver's own: a bug, or a change behind the source that no other kind tells | Read the message, which names the `SQLSTATE` |
+
+The engine refuses what a pipeline asks of the source in codes of its own: a stream read
+incrementally whose table `tables` gives no cursor column, `read_mode_unsupported`, as the run
+starts, and a plan of more partitions than an attempt reads at once, `plan_invalid`.
 
 ## Placement
 
