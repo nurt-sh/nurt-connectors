@@ -52,19 +52,32 @@ async fn bare(database: &Database) -> Client {
     client
 }
 
-/// Makes `t` in `database` through `client`, its [`ROWS`] rows keyed by `k` from 1, analysed:
-/// its bytes, as `pg_table_size` counts them.
+/// Makes `t` in `database` through `client`, its [`ROWS`] rows keyed by `k` from 1, vacuumed,
+/// frozen and analysed before any read, autovacuum off for it: its bytes, as `pg_table_size`
+/// counts them, which a split divides, and which no read of it changes after.
+///
+/// A table no vacuum has visited has no visibility map, and Postgres 19 makes one as a read
+/// passes its pages, as 15 to 18 do not: its bytes would grow between two plans with a read
+/// between them, and split it otherwise.
 async fn table(client: &Client) -> u64 {
     client
         .batch_execute(
-            "CREATE TABLE t (k bigint PRIMARY KEY, pad text); \
-             INSERT INTO t SELECT i, repeat('x', 100) FROM generate_series(1, 30000) AS i; \
-             ANALYZE t",
+            "CREATE TABLE t (k bigint PRIMARY KEY, pad text) WITH (autovacuum_enabled = false); \
+             INSERT INTO t SELECT i, repeat('x', 100) FROM generate_series(1, 30000) AS i",
         )
         .await
         .expect("the table");
+    client
+        .batch_execute("VACUUM (FREEZE, ANALYZE) t")
+        .await
+        .expect("the table settles");
+    sized(client).await
+}
+
+/// The bytes of `t`, as `pg_table_size` counts them, its forks among them.
+async fn sized(client: &Client) -> u64 {
     let size: i64 = client
-        .query_one("SELECT pg_table_size('t')", &[])
+        .query_one("SELECT pg_catalog.pg_table_size('public.t')", &[])
         .await
         .expect("its size")
         .get(0);
@@ -215,7 +228,9 @@ async fn a_plan_s_statements_run_bare_read_every_row_once_a_message_a_row() {
     let database = postgres.database().await;
     let mut client = bare(&database).await;
     let size = table(&client).await;
-    let range_bytes = NonZeroU64::new(size.div_ceil(3)).expect("a table of some bytes");
+    // Two and a half ranges' bytes, which a split reads in three, a fifth of the table from where
+    // it would read two or four.
+    let range_bytes = NonZeroU64::new(size * 2 / 5).expect("a table of some bytes");
     let sent = statements(&config(&database), range_bytes)
         .await
         .expect("the statements");
@@ -236,6 +251,7 @@ async fn a_plan_s_statements_run_bare_read_every_row_once_a_message_a_row() {
         named,
         "the factory's source reads the ranges the statements read"
     );
+    assert_eq!(sized(&client).await, size, "both plans split one table");
 }
 
 #[tokio::test]
@@ -247,9 +263,10 @@ async fn a_range_of_a_table_s_bytes_or_more_reads_it_whole_as_the_default_reads_
     let mut client = bare(&database).await;
     let size = table(&client).await;
     assert!(size < RANGE_BYTES.get(), "a table the default reads whole");
+    // Twice the table's bytes, which a split reads whole whatever the table's bytes do up to it.
     let whole = statements(
         &config(&database),
-        NonZeroU64::new(size).expect("some bytes"),
+        NonZeroU64::new(2 * size).expect("some bytes"),
     )
     .await
     .expect("the statements");
@@ -272,4 +289,5 @@ async fn a_range_of_a_table_s_bytes_or_more_reads_it_whole_as_the_default_reads_
         let plan = planned(factory, &database, &read.stream).await;
         assert_eq!(plan, slice::from_ref(&read.partition));
     }
+    assert_eq!(sized(&client).await, size, "every plan reads one table");
 }

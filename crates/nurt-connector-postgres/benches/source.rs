@@ -67,7 +67,9 @@
 //!   they are fewer: those of its name the server counts in the case's database, opened since the
 //!   case connected.
 //! - A plan names the partitions its case names: one for `whole`, and 16, 8 and 4 ranges for range
-//!   sizes of 16, 32 and 64 MiB.
+//!   sizes of 16, 32 and 64 MiB. Every plan of a range size, and every baseline's statements of
+//!   it, name the same partitions, those the first of them named: the source and its baseline
+//!   read one split of one table, run after run.
 //! - A baseline's `COPY`s send one message a row and one for each read's trailer, as the seam's
 //!   test holds the server to; every run of a case the same bytes as its first; and the bytes of
 //!   their rows, each read's header and trailer left out, those of one `COPY` of the whole table,
@@ -145,6 +147,7 @@ mod mixed;
 #[path = "source/table.rs"]
 mod table;
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -155,7 +158,7 @@ use connectors_testkit::bench::{Memory, MemoryEvents};
 use connectors_testkit::{Database, Postgres};
 use criterion::{Criterion, SamplingMode, Throughput};
 use nurt::Cores;
-use nurt_connector::{ConnectContext, Source, StreamName, StreamState};
+use nurt_connector::{ConnectContext, PartitionId, Source, StreamName, StreamState};
 use nurt_connector_postgres::bench::{self, APPLICATION_NAME, SET_BOUNDS, Statements};
 use tokio::runtime::Runtime;
 use tokio_postgres::Client;
@@ -282,6 +285,9 @@ struct Lab {
     began: BTreeMap<Case, Option<MemoryEvents>>,
     /// The shapes whose first statement's plan was printed.
     explained: BTreeSet<Shape>,
+    /// The partitions the first plan or baseline's statements of each range size named, by its
+    /// bytes, which every later one of the size must name.
+    splits: BTreeMap<u64, Vec<PartitionId>>,
 }
 
 impl Lab {
@@ -312,6 +318,7 @@ impl Lab {
             runs: BTreeMap::new(),
             began: BTreeMap::new(),
             explained: BTreeSet::new(),
+            splits: BTreeMap::new(),
         }
     }
 
@@ -382,10 +389,12 @@ impl Lab {
         }
         if !self.readers.contains_key(&case) {
             let reader = self.runtime.block_on(reader(&database, case, self.scale));
-            if let Reader::Bare { statements, .. } = &reader
-                && self.explained.insert(case.shape())
-            {
-                self.runtime.block_on(explain(&database, case, statements));
+            if let Reader::Bare { statements, .. } = &reader {
+                let named = statements.reads.iter().map(|read| read.partition.clone());
+                split_held(&mut self.splits, (case, self.scale), named.collect());
+                if self.explained.insert(case.shape()) {
+                    self.runtime.block_on(explain(&database, case, statements));
+                }
             }
             self.readers.insert(case, reader);
             reset_peak();
@@ -401,8 +410,10 @@ impl Lab {
             whole,
             memory,
             rows,
+            scale,
             engine,
             readers,
+            splits,
             ..
         } = self;
         let database = database.as_ref().expect("a case runs where a server does");
@@ -421,7 +432,8 @@ impl Lab {
                     },
                 ) => {
                     let read = (&*source, &*stream, *engine);
-                    let run = source_run(read, (shape, batch_rows), *rows, memory).await;
+                    let (run, named) = source_run(read, (shape, batch_rows), *rows, memory).await;
+                    split_held(splits, (case, *scale), named);
                     let held = backends(database, since).await;
                     let readers = shape.partitions().min(usize::from(shape.readers()));
                     assert_eq!(
@@ -635,13 +647,14 @@ fn spent(before: Option<Duration>) -> Option<Duration> {
 
 /// One run of a source case, `shape` read in batches of `batch_rows` rows at most by `source`,
 /// planned before its time, of `stream`, as `engine` reads, from the table of `rows` rows, checked
-/// once it is done, the server's memory sampled from `memory` where it is given.
+/// once it is done, the server's memory sampled from `memory` where it is given; and the
+/// partitions its plan named.
 async fn source_run(
     (source, stream, engine): (&Arc<dyn Source>, &StreamName, Engine),
     (shape, batch_rows): (Shape, u32),
     rows: i64,
     memory: Option<&Memory>,
-) -> Run {
+) -> (Run, Vec<PartitionId>) {
     let planning = Instant::now();
     let plan = source
         .plan(stream, &StreamState::default())
@@ -674,7 +687,7 @@ async fn source_run(
         let size = usize::try_from(batch_rows).expect("a batch size");
         assert_eq!(largest, size, "the largest batch {shape:?} reads");
     }
-    Run {
+    let run = Run {
         took,
         plan: Some(plan_took),
         reads: reads.iter().max().copied().zip(reads.iter().min().copied()),
@@ -683,6 +696,36 @@ async fn source_run(
         largest,
         cpu,
         held,
+    };
+    let named = plan
+        .partitions
+        .iter()
+        .map(|partition| partition.id().clone());
+    (run, named.collect())
+}
+
+/// Holds `named`, the partitions a plan, or a baseline's statements, of `case` name, its range
+/// size divided by `scale`, to those the first of that size in `splits` named, and records them
+/// where none did: a source and its baseline read one split of one table, run after run.
+///
+/// # Panics
+///
+/// Where they differ.
+fn split_held(
+    splits: &mut BTreeMap<u64, Vec<PartitionId>>,
+    (case, scale): (Case, u64),
+    named: Vec<PartitionId>,
+) {
+    let size = case.shape().range_bytes(scale).get();
+    match splits.entry(size) {
+        Entry::Vacant(vacant) => {
+            vacant.insert(named);
+        }
+        Entry::Occupied(first) => assert_eq!(
+            *first.get(),
+            named,
+            "the partitions {case:?} names, against those its range size named first"
+        ),
     }
 }
 
