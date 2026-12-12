@@ -1,0 +1,10 @@
+# The libFuzzer options of `postgres_login`, which `just fuzz` passes after its own, one a line as
+# libFuzzer's command line takes it.
+#
+# The target is handed inputs of at most 64 KiB: a count of cuts, the cuts and a stream.
+-max_len=65536
+# Of an input it holds the cuts and, in four runs of the inspector, nine bytes each: the 8 KiB
+# limit on an authentication message is the most any input can make a follower hold, and 1 MiB is
+# far above that and far below the 2 GiB a message's length can name, so an allocation of that
+# size in one call is the inspector buffering what a length says, and is a finding.
+-malloc_limit_mb=1

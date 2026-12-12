@@ -192,16 +192,13 @@ compose-check:
 # Fuzz one target for a number of seconds, for example `just fuzz postgres_config 60`. A target
 # `<connector>_<name>` is `fuzz/fuzz_targets/<connector>/<name>.rs`, as `xtask` holds every target
 # to, and it runs from its corpus, `fuzz/corpus/<connector>/<name>`, which keeps what it finds, and
-# the seeds `fuzz/seeds/<connector>/<name>` holds for it, if any. `postgres_copy_decode` is handed
-# inputs of at most 64 KiB, a header, columns, cuts and a stream, from which it holds at most the
-# stream, a batch of 32 rows and the buffers that grow to hold them, none near 2 MiB: an
-# allocation of that size in one call is the decoder allocating what a field's length says, which
-# no input of that size holds, and is a finding. `postgres_login` is handed the same, a count of
-# cuts, the cuts and a stream, from which it holds the cuts and, in four runs of the inspector,
-# nine bytes each: the 8 KiB limit on an authentication message is the most any input can make a
-# follower hold, and 1 MiB is far above that and far below the 2 GiB a message's length can name,
-# so an allocation of that size in one call is the inspector buffering what a length says, and is
-# a finding
+# the seeds `fuzz/seeds/<connector>/<name>` holds for it, if any. The libFuzzer options a target
+# needs, such as the most bytes an input holds and the largest allocation it may make in one call,
+# are in `fuzz/fuzz_targets/<connector>/<name>.options` beside it, where it needs any: one a line,
+# `-<name>=<value>` as libFuzzer's command line takes it, after the recipe's `-max_total_time`,
+# which the file may not give, and the reason for each in the comments between them, each line
+# starting with `#`. `xtask` refuses an options file of no target. The run prints the options
+# before it starts
 fuzz target seconds="60":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -211,13 +208,29 @@ fuzz target seconds="60":
         echo "$target is no fuzz target: <connector>_<name> is fuzz/fuzz_targets/<connector>/<name>.rs, and fuzz/fuzz_targets/$dir.rs is not there" >&2
         exit 2
     }
+    options=(-max_total_time={{ seconds }})
+    given="fuzz/fuzz_targets/$dir.options"
+    if [[ -f "$fuzz/fuzz_targets/$dir.options" ]]; then
+        while IFS= read -r line || [[ -n $line ]]; do
+            case $line in
+                '' | '#'*) ;;
+                -max_total_time=*)
+                    echo "$given gives -max_total_time, which the recipe's seconds give" >&2
+                    exit 2
+                    ;;
+                -[a-z]*=*) options+=("$line") ;;
+                *)
+                    echo "$given holds \"$line\": a line is a libFuzzer option, -<name>=<value>, or a comment starting with #" >&2
+                    exit 2
+                    ;;
+            esac
+        done < "$fuzz/fuzz_targets/$dir.options"
+    fi
+    echo "fuzz: $target with ${options[*]}" >&2
     rustup toolchain install {{ nightly }} --profile minimal
     corpora=("$fuzz/corpus/$dir")
     mkdir -p "${corpora[0]}"
     if [[ -d "$fuzz/seeds/$dir" ]]; then corpora+=("$fuzz/seeds/$dir"); fi
-    options=(-max_total_time={{ seconds }})
-    if [[ $target == postgres_copy_decode ]]; then options+=(-max_len=65536 -malloc_limit_mb=2); fi
-    if [[ $target == postgres_login ]]; then options+=(-max_len=65536 -malloc_limit_mb=1); fi
     cd fuzz
     cargo +{{ nightly }} fuzz run "$target" --target "$(rustc -vV | sed -n 's/host: //p')" "${corpora[@]}" -- "${options[@]}"
 
