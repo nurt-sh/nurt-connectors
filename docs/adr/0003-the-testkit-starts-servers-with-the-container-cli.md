@@ -47,7 +47,7 @@ clear through the testkit's proxy, which reads the protocol. One container serve
 
 **One server for a whole run,** since a server a test process keeps would be a server a test.
 `just test`, `just faults`, `just soak`, `just certify`, `just examples`, `just bench-check`,
-`just coverage`, `just mutants-diff` and `just mutants` source `scripts/postgres-server.sh`,
+`just coverage`, `just mutants-diff` and `just mutants` source `scripts/postgres/server.sh`,
 which starts the testkit's binary, `connectors-testkit-postgres`, once. It starts the container
 as `Postgres::shared` would and prints `NURT_TEST_POSTGRES_URL` and `NURT_TEST_POSTGRES_CA`, the
 URL of its superuser and its CA; every test process then reaches that server instead of starting

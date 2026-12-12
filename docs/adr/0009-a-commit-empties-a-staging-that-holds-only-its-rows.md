@@ -7,7 +7,7 @@ Status: accepted, 2026-12-06.
 A commit publishes what flushes staged, then removes it from staging. Deleting a million staged
 rows by the staging predicate took 0.29–0.34 s of a commit of about 1.2 s, wrote each row to the
 WAL again, at `wal_level = logical` whole, and left the rows dead for autovacuum
-([the record](../perf/postgres-destination.md)). Postgres's `TRUNCATE` removes a table's rows in
+([the record](../connectors/postgres/perf/destination.md)). Postgres's `TRUNCATE` removes a table's rows in
 a time of its own whatever they are, by giving the table a new file. It commits and rolls back
 with its transaction, changes no index, and takes an `ACCESS EXCLUSIVE` lock.
 

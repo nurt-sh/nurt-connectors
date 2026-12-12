@@ -2,7 +2,7 @@
 //! and this tool, two examples, three fuzz targets and a Python connector.
 
 use crate::needs::{Floors, Needs, Platform, Server};
-use crate::repository::{Example, Package, Repository};
+use crate::repository::{Bench, Example, FuzzTarget, Package, Repository};
 
 /// Postgres at the majors the testkit runs.
 pub(crate) fn postgres() -> Server {
@@ -46,20 +46,21 @@ fn package(name: &str, dir: &str, uses: &[&str], needs: Needs) -> Package {
         name: name.to_owned(),
         dir: dir.to_owned(),
         uses: uses.iter().map(|used| (*used).to_owned()).collect(),
-        benches: false,
+        benches: Vec::new(),
         library: true,
         needs,
     }
 }
 
-/// Alpha, a Postgres connector with every part, its guide among its inputs and a bench.
+/// Alpha, a Postgres connector with every part, a page of its guide and a perf paper among its
+/// inputs, and a bench.
 fn alpha() -> Package {
     let needs = Needs {
         server: Some(postgres()),
         sandbox: true,
         inputs: vec![
-            "docs/connectors/alpha/".to_owned(),
-            "docs/perf/alpha-destination.md".to_owned(),
+            "docs/connectors/alpha/types.md".to_owned(),
+            "docs/connectors/alpha/perf/destination.md".to_owned(),
         ],
         certify: Some(arguments("test(/^certify::/)")),
         shipped: Some(arguments("test(/^shipped::/)")),
@@ -81,7 +82,10 @@ fn alpha() -> Package {
         &["connectors-testkit"],
         needs,
     );
-    alpha.benches = true;
+    alpha.benches = vec![Bench {
+        name: "destination".to_owned(),
+        features: vec!["bench".to_owned()],
+    }];
     alpha
 }
 
@@ -140,10 +144,20 @@ pub(crate) fn repository() -> Repository {
             ),
             example("gamma-copy", &["nurt-connector-gamma"]),
         ],
-        fuzz_targets: ["alpha_config", "alpha_decode", "beta_decode"]
-            .map(str::to_owned)
-            .to_vec(),
+        fuzz_targets: vec![
+            fuzz_target("alpha", "config"),
+            fuzz_target("alpha", "decode"),
+            fuzz_target("beta", "decode"),
+        ],
         python: vec!["sheets".to_owned()],
+    }
+}
+
+/// The fuzz target `<connector>_<name>`, in its connector's directory.
+pub(crate) fn fuzz_target(connector: &str, name: &str) -> FuzzTarget {
+    FuzzTarget {
+        name: format!("{connector}_{name}"),
+        path: format!("fuzz/fuzz_targets/{connector}/{name}.rs"),
     }
 }
 

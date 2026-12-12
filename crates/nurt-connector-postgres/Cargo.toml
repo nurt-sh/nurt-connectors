@@ -62,16 +62,16 @@ name = "nurt-connector-postgres-certify"
 required-features = ["certify"]
 
 # The destination's appends, merge and changes, and its appends in shares at once, each beside its
-# bare baseline: `just bench destination` times them, and `just bench-check` runs each once as a
-# test.
+# bare baseline: `just bench postgres destination` times them, and `just bench-check` runs each
+# once as a test.
 [[bench]]
 name = "destination"
 harness = false
 required-features = ["bench"]
 
 # The source's snapshot, read whole and in ranges of its key, at each batch size, number of readers
-# and range size its rules weigh, each beside the same statements run bare: `just bench source`
-# times them, and `just bench-check` runs each once as a test.
+# and range size its rules weigh, each beside the same statements run bare: `just bench postgres
+# source` times them, and `just bench-check` runs each once as a test.
 [[bench]]
 name = "source"
 harness = false

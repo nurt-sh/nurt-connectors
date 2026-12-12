@@ -56,7 +56,7 @@ global-checks: locked style-check compose-check
     just deny
     actionlint
     shellcheck .github/sandbox.sh .github/server.sh .github/required.sh
-    shellcheck --shell=bash scripts/postgres-server.sh scripts/select.sh scripts/untested.sh
+    shellcheck --shell=bash scripts/*/server.sh scripts/select.sh scripts/untested.sh
     shellcheck -x scripts/untested-check.sh
     just untested-check
 
@@ -184,30 +184,37 @@ compose-check:
         }
     done
 
-# Fuzz one target for a number of seconds, for example `just fuzz postgres_config 60`, from its
-# corpus, which keeps what it finds, and the seeds `fuzz/seeds/<target>` holds for it, if any.
-# `postgres_copy_decode` is handed inputs of at most 64 KiB, a header, columns, cuts and a stream,
-# from which it holds at most the stream, a batch of 32 rows and the buffers that grow to hold
-# them, none near 2 MiB: an allocation of that size in one call is the decoder allocating what a
-# field's length says, which no input of that size holds, and is a finding. `postgres_login` is
-# handed the same, a count of cuts, the cuts and a stream, from which it holds the cuts and, in four
-# runs of the inspector, nine bytes each: the 8 KiB limit on an authentication message is the
-# most any input can make a follower hold, and 1 MiB is far above that and far below the 2 GiB a
-# message's length can name, so an allocation of that size in one call is the inspector buffering
-# what a length says, and is a finding
+# Fuzz one target for a number of seconds, for example `just fuzz postgres_config 60`. A target
+# `<connector>_<name>` is `fuzz/fuzz_targets/<connector>/<name>.rs`, as `xtask` holds every target
+# to, and it runs from its corpus, `fuzz/corpus/<connector>/<name>`, which keeps what it finds, and
+# the seeds `fuzz/seeds/<connector>/<name>` holds for it, if any. `postgres_copy_decode` is handed
+# inputs of at most 64 KiB, a header, columns, cuts and a stream, from which it holds at most the
+# stream, a batch of 32 rows and the buffers that grow to hold them, none near 2 MiB: an
+# allocation of that size in one call is the decoder allocating what a field's length says, which
+# no input of that size holds, and is a finding. `postgres_login` is handed the same, a count of
+# cuts, the cuts and a stream, from which it holds the cuts and, in four runs of the inspector,
+# nine bytes each: the 8 KiB limit on an authentication message is the most any input can make a
+# follower hold, and 1 MiB is far above that and far below the 2 GiB a message's length can name,
+# so an allocation of that size in one call is the inspector buffering what a length says, and is
+# a finding
 fuzz target seconds="60":
     #!/usr/bin/env bash
     set -euo pipefail
+    fuzz="{{ justfile_directory() }}/fuzz" target="{{ target }}"
+    dir=${target/_//}
+    [[ -f "$fuzz/fuzz_targets/$dir.rs" ]] || {
+        echo "$target is no fuzz target: <connector>_<name> is fuzz/fuzz_targets/<connector>/<name>.rs, and fuzz/fuzz_targets/$dir.rs is not there" >&2
+        exit 2
+    }
     rustup toolchain install {{ nightly }} --profile minimal
-    corpora=("{{ justfile_directory() }}/fuzz/corpus/{{ target }}")
+    corpora=("$fuzz/corpus/$dir")
     mkdir -p "${corpora[0]}"
-    seeds="{{ justfile_directory() }}/fuzz/seeds/{{ target }}"
-    if [[ -d "$seeds" ]]; then corpora+=("$seeds"); fi
+    if [[ -d "$fuzz/seeds/$dir" ]]; then corpora+=("$fuzz/seeds/$dir"); fi
     options=(-max_total_time={{ seconds }})
-    if [[ "{{ target }}" == postgres_copy_decode ]]; then options+=(-max_len=65536 -malloc_limit_mb=2); fi
-    if [[ "{{ target }}" == postgres_login ]]; then options+=(-max_len=65536 -malloc_limit_mb=1); fi
+    if [[ $target == postgres_copy_decode ]]; then options+=(-max_len=65536 -malloc_limit_mb=2); fi
+    if [[ $target == postgres_login ]]; then options+=(-max_len=65536 -malloc_limit_mb=1); fi
     cd fuzz
-    cargo +{{ nightly }} fuzz run {{ target }} --target "$(rustc -vV | sed -n 's/host: //p')" "${corpora[@]}" -- "${options[@]}"
+    cargo +{{ nightly }} fuzz run "$target" --target "$(rustc -vV | sed -n 's/host: //p')" "${corpora[@]}" -- "${options[@]}"
 
 # Run the test suite of the packages named, each by its name, its connector's or as `testkit`
 # (`just test postgres`), or of every package where none is, against one server of each database
@@ -257,7 +264,7 @@ faults *args:
 
 # Build what `soak` runs for the packages named, or for each that declares a soak: the testkit's
 # binary that starts each server they need, `connectors-testkit-<database>`, which
-# `scripts/<database>-server.sh` runs, and the tests that select the soak. Nightly runs this under
+# `scripts/<database>/server.sh` runs, and the tests that select the soak. Nightly runs this under
 # a limit of its own, so that the soak's limit holds the soak alone
 [positional-arguments]
 soak-build *packages:
@@ -358,10 +365,10 @@ examples *args: locked
 # test, against one server for the whole run as `test` has it, so a bench that breaks fails. Each
 # case of the destination's loads a million rows, and each of the source's reads a table it makes
 # of 110,000, so a bench runs its cases only where NURT_CHECK_BENCHES=1 asks, as here: a run of the
-# benches without it, as `cargo test --benches`, returns at once. The source's bench then runs
-# once more with NURT_BENCH_SOURCE_DEFAULTS naming a set of other defaults, so the cases that set
-# adds run too, and NURT_BENCH_SOURCE_ORDER listing its cases in reverse. The arguments after the
-# packages go to nextest
+# benches without it, as `cargo test --benches`, returns at once. Each bench named `source` then
+# runs once more, with NURT_POSTGRES_BENCH_SOURCE_DEFAULTS naming a set of other defaults, so the
+# cases that set adds to the Postgres source's run too, and NURT_POSTGRES_BENCH_SOURCE_ORDER listing
+# its cases in reverse. The arguments after the packages go to nextest
 [positional-arguments]
 bench-check *args:
     #!/usr/bin/env bash
@@ -369,35 +376,30 @@ bench-check *args:
     source scripts/select.sh bench "$@"
     start_servers
     NURT_CHECK_BENCHES=1 cargo nextest run "${package_flags[@]}" --all-features --benches -E 'kind(bench)' ${rest[@]+"${rest[@]}"}
-    NURT_CHECK_BENCHES=1 NURT_BENCH_SOURCE_DEFAULTS=8192,2,16 NURT_BENCH_SOURCE_ORDER=reverse cargo nextest run "${package_flags[@]}" --all-features --benches -E 'kind(bench) & binary(source)' --no-tests pass ${rest[@]+"${rest[@]}"}
+    NURT_CHECK_BENCHES=1 NURT_POSTGRES_BENCH_SOURCE_DEFAULTS=8192,2,16 NURT_POSTGRES_BENCH_SOURCE_ORDER=reverse cargo nextest run "${package_flags[@]}" --all-features --benches -E 'kind(bench) & binary(source)' --no-tests pass ${rest[@]+"${rest[@]}"}
 
-# The package whose manifest declares the bench `name`, and the features it builds with
-[private]
-bench-package name:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    manifest=$(awk -v name="{{ name }}" '/^\[\[bench\]\]/ { bench = 1; next } /^\[/ { bench = 0 } bench && $0 == "name = \"" name "\"" { print FILENAME }' crates/*/Cargo.toml)
-    [[ -n $manifest ]] || { echo "{{ name }} is not a bench of any crate" >&2; exit 2; }
-    features=$(grep -q '^bench = ' "$manifest" && echo "--features bench" || true)
-    echo "$(basename "$(dirname "$manifest")") $features"
-
-# Measure a bench as every recorded figure is measured: built as a release builds, on the CPUs
-# `cores` lists, every CPU this process may use by default, saved as criterion's baseline named
-# after the commit, with the commit, the machine, its load and its governors. Its Postgres server
-# is the bench's own, the testkit's bench server, of the major NURT_POSTGRES_VERSION names, 18
-# where it names none, whose settings the bench prints; it runs on the CPUs `server` lists, by
-# default every online CPU outside `cores`. The server's work is in its own container, which `perf
-# stat` and `strace` of the bench's process would not count, so neither runs. A round starts only
-# where the one-minute load average is 1.0 or less, and the recipe refuses where it is above; a
-# machine that never quiets sets NURT_BENCH_LOAD_LIMIT to the load it accepts, and the record
-# names that. Linux only, which can hold a process to chosen CPUs; the record is in `target/bench`
-bench $name $cores="" $filter="" $server="":
+# Measure a bench of a connector as every recorded figure is measured: `just bench postgres source`
+# names the connector as the other recipes take it, by its package's name or its own, and refuses
+# a bench its package does not have. Built as a release builds, on the CPUs `cores` lists, every
+# CPU this process may use by default, saved as criterion's baseline named after the commit, in
+# criterion's directory for the package and the bench, with the commit, the machine, its load and
+# its governors. Its server is the bench's own, the testkit's bench server of its database, of the
+# major NURT_<DATABASE>_VERSION names, Postgres's 18 where it names none, whose settings the bench
+# prints; it runs on the CPUs `server` lists, by default every online CPU outside `cores`. The
+# server's work is in its own container, which `perf stat` and `strace` of the bench's process
+# would not count, so neither runs. A round starts only where the one-minute load average is 1.0
+# or less, and the recipe refuses where it is above; a machine that never quiets sets
+# NURT_BENCH_LOAD_LIMIT to the load it accepts, and the record names that. Linux only, which can
+# hold a process to chosen CPUs; the record is `target/bench/<package>-<bench>-<commit>.txt`
+bench $connector $bench $cores="" $filter="" $server="":
     #!/usr/bin/env bash
     set -euo pipefail
     [[ "$(uname -s)" == Linux ]] || { echo "just bench runs only on Linux, which can hold a process to chosen CPUs" >&2; exit 2; }
+    source scripts/select.sh bench "$connector"
+    [[ $named -eq 1 ]] || { echo "$connector is no package of the workspace with a bench" >&2; exit 2; }
+    package=${packages[0]}
+    features=$(xtask bench "$package" "$bench")
     [[ -n $cores ]] || cores=$(taskset -cp $$ | sed 's/.*: //')
-    found=$(just --quiet bench-package "$name")
-    read -r package features <<< "$found"
     list='^[0-9]{1,4}(-[0-9]{1,4})?(,[0-9]{1,4}(-[0-9]{1,4})?)*$'
     [[ $cores =~ $list ]] || { echo "cores must be a CPU list such as 0-3" >&2; exit 2; }
     [[ -z $server || $server =~ $list ]] || { echo "server must be a CPU list such as 4-11" >&2; exit 2; }
@@ -416,9 +418,11 @@ bench $name $cores="" $filter="" $server="":
     mkdir -p target/bench
     changed=$(git status --porcelain --untracked-files=no)
     commit=$(git rev-parse --short=12 HEAD)${changed:+-changed}
-    record="target/bench/$name-$commit.txt"
-    cargo bench --package "$package" $features --bench "$name" --no-run 2> target/bench/build.log || { cat target/bench/build.log >&2; exit 1; }
-    exe=$(sed -n "s|^ *Executable .* (\(.*/deps/$name-[0-9a-f]*\))\$|\1|p" target/bench/build.log | tail -1)
+    record="target/bench/$package-$bench-$commit.txt"
+    cargo bench --package "$package" ${features:+--features "$features"} --bench "$bench" --no-run 2> target/bench/build.log || { cat target/bench/build.log >&2; exit 1; }
+    exe=$(sed -n "s|^ *Executable .* (\(.*/deps/$bench-[0-9a-f]*\))\$|\1|p" target/bench/build.log | tail -1)
+    # Criterion's own, apart from every other package's and bench's, whose cases may share names
+    export CRITERION_HOME="${CARGO_TARGET_DIR:-target}/criterion/$package/$bench"
     expand() { local part parts; IFS=, read -ra parts <<< "$1"; for part in "${parts[@]}"; do seq "${part%-*}" "${part#*-}"; done; }
     mapfile -t cpus < <(expand "$cores")
     if [[ -z $server ]]; then
@@ -428,10 +432,10 @@ bench $name $cores="" $filter="" $server="":
     [[ -z $server ]] || export NURT_BENCH_SERVER_CORES=$server
     quiet
     {
-        echo "bench $name${filter:+ matching $filter}, commit $(git rev-parse HEAD)${changed:+ with uncommitted changes}"
+        echo "bench $bench of $package${filter:+ matching $filter}, commit $(git rev-parse HEAD)${changed:+ with uncommitted changes}"
         echo "$(rustc -V), $(uname -sr)"
         echo "CPUs $cores ($(taskset -c "$cores" nproc) of $(nproc --all)): $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //')"
-        echo "the Postgres server: CPUs ${server:-$cores}"
+        echo "the server: CPUs ${server:-$cores}"
         for cpu in "${cpus[@]}" "${apart[@]}"; do
             policy=/sys/devices/system/cpu/cpu$cpu/cpufreq
             echo "governor $(cat "$policy/scaling_governor" 2>/dev/null || echo unknown), energy preference $(cat "$policy/energy_performance_preference" 2>/dev/null || echo unknown)"

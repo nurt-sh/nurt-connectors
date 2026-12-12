@@ -38,11 +38,11 @@ path. Each path selects what reads it:
 |---|---|
 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `mise.toml`, `mise.lock`, `justfile`, `clippy.toml`, `.cargo/`, `.config/`, `.github/workflows/`, `.github/sandbox.sh`, `.github/server.sh`, `.github/required.sh`, `scripts/` and `xtask/` | everything |
 | a package's directory, or a path among the `inputs` it declares | that package |
-| `docs/connectors/<connector>/`, a connector's guide | the connector the directory names, as a recipe takes its name; everything where it names no package |
+| `docs/connectors/<connector>/`, a connector's guide, but its perf papers in `perf/` | the connector the directory names, as a recipe takes its name; everything where it names no package |
 | the rest of `docs/`, the root's Markdown files, `LICENSE`, `deny.toml`, `committed.toml`, `_typos.toml`, `taplo.toml`, `rustfmt.toml`, `.gitignore`, `.github/pull_request_template.md` and `examples/README.md` | no package: only the checks of the whole repository read them, which every run runs |
 | an example's directory under `examples/rust/` | that example |
 | the examples' workspace's own files, its manifest and lockfile | every example |
-| `fuzz/fuzz_targets/<target>.rs` and `fuzz/seeds/<target>/` | that fuzz target |
+| `fuzz/fuzz_targets/<connector>/<name>.rs` and `fuzz/seeds/<connector>/<name>/` | that fuzz target, `<connector>_<name>` |
 | the fuzzing workspace's own files | every fuzz target |
 | `python/` | nothing: the plan fails, as no CI covers `python/` yet |
 | any other path, such as a crate's directory no package holds any more | everything |
@@ -73,9 +73,10 @@ runs everything, and so does a base git cannot read.
 - The documents are read by the checks of the whole repository, typos and the links to the
   engine, but a connector's tests read its guide, whose type table and grants they check. Each
   guide is `docs/connectors/<connector>/` and reaches its connector by that name, with no
-  declaration to forget; a guide whose directory names no package runs everything. A package
-  declares any other path its tests read among its `inputs`, and the example's README lies in the
-  example's directory.
+  declaration to forget; a guide whose directory names no package runs everything. The
+  connector's perf papers, in the guide's `perf/`, are read by no test, and reach no package. A
+  package declares any other path its tests read among its `inputs`, and the example's README lies
+  in the example's directory.
 - An example is its own: a change to it runs it, and not its connector. A fuzz target is its
   own too: a change to it names it for its connector's nightly fuzzing and for `just fuzz`. No
   pull-request job builds a fuzz target, as none did before, so a change that breaks one, in the
@@ -96,14 +97,14 @@ sandbox, unseen.
 | Key | What it says | Where it is not given |
 |---|---|---|
 | `platforms` | `linux`, `macos`: the systems its tests and compile checks run on | refused |
-| `database`, `majors`, `default-major` | the server its tests start, which `scripts/<database>-server.sh` starts and `NURT_<DATABASE>_VERSION` picks the major of; every major the package supports, oldest first; and the major a run of one server takes | no server |
+| `database`, `majors`, `default-major` | the server its tests start, which `scripts/<database>/server.sh` starts and `NURT_<DATABASE>_VERSION` picks the major of; every major the package supports, oldest first; and the major a run of one server takes | no server |
 | `sandbox` | whether its tests spawn a binary in the sandbox nurt ships, which a job on Linux then makes, and `NURT_REQUIRE_SANDBOX` requires | refused |
 | `inputs` | the paths outside its directory and its guide that its tests read, each of which the repository must have, a directory with its `/` or without | none |
 | `certify`, `shipped`, `faults`, `soak` | the nextest arguments that select each part's tests; `shipped` runs in certification's job | the part is not run |
 | `ships`, `surfaces` | the binaries the package ships, and its features that add a test's or certification's surface, which the engine's `xtask shipped` checks a build of the package alone against, beside the engine's own; given with `shipped` alone, which needs `ships` and takes `surfaces` where the package adds any | `ships` refused with `shipped`; `surfaces` none, as without `shipped` |
 | `coverage` | `{ lines, branches }`, the floors of its own code's coverage | not measured |
 | `mutants` | the shards nightly cuts its mutation testing into | not run |
-| `fuzz` | the targets of `fuzz/` that fuzz its code, each declared by one package | none |
+| `fuzz` | the targets of `fuzz/` that fuzz its code, each declared by one package and named `<connector>_<name>` after its file, `fuzz/fuzz_targets/<connector>/<name>.rs`, in the directory of the declaring package's connector | none |
 
 A bench is not declared: a package with a bench target runs `bench-check`. What reaches a shell, a
 job's name or a variable's name is checked when it is read: a database is a lower-case word, a

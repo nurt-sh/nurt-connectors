@@ -1,7 +1,7 @@
 use std::fs;
 
-use super::{Repository, inputs};
-use crate::testing::repository;
+use super::{FuzzTarget, Repository, inputs};
+use crate::testing::{fuzz_target, repository};
 
 /// The repository this crate is in, as the plan reads it.
 fn this_one() -> Repository {
@@ -24,7 +24,18 @@ fn every_package_of_the_workspace_declares_its_needs() {
         ["connectors-testkit"],
         "the testkit, as a dev-dependency"
     );
-    assert!(postgres.benches && postgres.library);
+    assert!(postgres.library);
+    let mut benches: Vec<(&str, &[String])> = postgres
+        .benches
+        .iter()
+        .map(|bench| (bench.name.as_str(), bench.features.as_slice()))
+        .collect();
+    benches.sort_unstable();
+    let bench = ["bench".to_owned()];
+    assert_eq!(
+        benches,
+        [("destination", &bench[..]), ("source", &bench[..])]
+    );
     assert!(!repository.package("xtask").unwrap().library);
 }
 
@@ -40,9 +51,13 @@ fn the_examples_and_the_fuzz_targets_are_each_their_connector_s() {
     assert_eq!(repository.server_of(example).unwrap().database, "postgres");
     for target in &repository.fuzz_targets {
         let owner = repository
-            .fuzzed_by(target)
+            .fuzzed_by(&target.name)
             .map(|package| package.name.as_str());
-        assert_eq!(owner, Some("nurt-connector-postgres"), "{target}");
+        assert_eq!(owner, Some("nurt-connector-postgres"), "{target:?}");
+        assert!(
+            target.path.starts_with("fuzz/fuzz_targets/postgres/"),
+            "{target:?}"
+        );
     }
     assert!(repository.python.is_empty());
 }
@@ -50,7 +65,7 @@ fn the_examples_and_the_fuzz_targets_are_each_their_connector_s() {
 #[test]
 fn a_fuzz_target_declared_by_no_package_or_by_two_is_refused() {
     let mut undeclared = repository();
-    undeclared.fuzz_targets.push("delta_decode".to_owned());
+    undeclared.fuzz_targets.push(fuzz_target("delta", "decode"));
     let refused = undeclared.check().unwrap_err().to_string();
     assert!(
         refused.contains("delta_decode is declared by 0 packages"),
@@ -80,6 +95,39 @@ fn a_fuzz_target_declared_by_no_package_or_by_two_is_refused() {
 }
 
 #[test]
+fn a_fuzz_target_is_its_connector_s_by_its_name_and_its_directory() {
+    let refused = |moved: FuzzTarget| {
+        let mut moved_out = repository();
+        moved_out.fuzz_targets[2] = moved;
+        moved_out.check().unwrap_err().to_string()
+    };
+    // Beta's beta_decode in alpha's directory, flat, or as a module's file; then a target of
+    // beta's named after gamma, in gamma's directory.
+    for path in [
+        "fuzz/fuzz_targets/alpha/decode.rs",
+        "fuzz/fuzz_targets/beta_decode.rs",
+        "fuzz/fuzz_targets/beta/decode/main.rs",
+    ] {
+        let error = refused(FuzzTarget {
+            name: "beta_decode".to_owned(),
+            path: path.to_owned(),
+        });
+        assert!(
+            error.contains("where a target <connector>_<name> is"),
+            "{path}: {error}"
+        );
+    }
+    let mut renamed = repository();
+    renamed.packages[2].needs.fuzz = vec!["gamma_decode".to_owned()];
+    renamed.fuzz_targets[2] = fuzz_target("gamma", "decode");
+    let error = renamed.check().unwrap_err().to_string();
+    assert!(
+        error.contains("which does not name nurt-connector-beta"),
+        "{error}"
+    );
+}
+
+#[test]
 fn an_example_whose_packages_start_two_databases_is_refused() {
     let mut mixed = repository();
     mixed.examples[0]
@@ -100,22 +148,15 @@ fn a_name_unfit_for_a_shell_is_refused() {
 fn an_input_is_a_path_the_repository_has_a_directory_s_ending_in_a_slash() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    fs::create_dir_all(root.join("docs/connectors/alpha")).unwrap();
-    fs::write(root.join("docs/perf.md"), "Figures.\n").unwrap();
-    let declared: Vec<String> = [
-        "docs/connectors/alpha",
-        "docs/connectors/alpha/",
-        "docs/perf.md",
-    ]
-    .map(str::to_owned)
-    .to_vec();
+    fs::create_dir_all(root.join("docs/connectors/alpha/perf")).unwrap();
+    let paper = "docs/connectors/alpha/perf/destination.md";
+    fs::write(root.join(paper), "Figures.\n").unwrap();
+    let declared: Vec<String> = ["docs/connectors/alpha", "docs/connectors/alpha/", paper]
+        .map(str::to_owned)
+        .to_vec();
     assert_eq!(
         inputs(root, "nurt-connector-alpha", &declared).unwrap(),
-        [
-            "docs/connectors/alpha/",
-            "docs/connectors/alpha/",
-            "docs/perf.md"
-        ]
+        ["docs/connectors/alpha/", "docs/connectors/alpha/", paper]
     );
     let missing = ["docs/connectors/beta/".to_owned()];
     let refused = inputs(root, "nurt-connector-alpha", &missing).unwrap_err();

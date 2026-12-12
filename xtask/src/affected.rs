@@ -9,7 +9,7 @@ mod tests;
 
 use std::collections::BTreeSet;
 
-use crate::repository::{EXAMPLES, FUZZ, PYTHON, Repository};
+use crate::repository::{EXAMPLES, FUZZ, FUZZ_SEEDS, FUZZ_TARGETS, PYTHON, Repository};
 
 /// Files that every package's checks read, a change to which runs everything: the workspace's
 /// manifest and lockfile, the toolchain, the tools, the recipes, clippy's configuration and the
@@ -63,6 +63,9 @@ const GLOBAL_DIRS: &[&str] = &["docs/"];
 /// The directory of the connectors' guides, each `<connector>/` in it read by the tests of the
 /// connector it names, whose tables and grants they check.
 const GUIDES: &str = "docs/connectors/";
+
+/// The directory in a connector's guide that holds its perf papers, which no test reads.
+const PAPERS: &str = "perf/";
 
 /// What one changed path selects.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,16 +129,18 @@ pub(crate) fn reach(repository: &Repository, path: &str) -> Reach {
             });
     }
     if let Some(rest) = path.strip_prefix(FUZZ) {
-        let target = rest
-            .strip_prefix("fuzz_targets/")
-            .and_then(|file| file.strip_suffix(".rs"))
-            .or_else(|| rest.strip_prefix("seeds/")?.split('/').next());
-        return match target {
-            Some(target) if repository.fuzz_targets.iter().any(|known| known == target) => {
-                Reach::FuzzTarget(target.to_owned())
-            }
-            _ => Reach::Fuzz,
+        let has = |target: &String| {
+            repository
+                .fuzz_targets
+                .iter()
+                .any(|known| &known.name == target)
         };
+        return rest
+            .strip_prefix(FUZZ_TARGETS)
+            .or_else(|| rest.strip_prefix(FUZZ_SEEDS))
+            .and_then(fuzzed)
+            .filter(has)
+            .map_or(Reach::Fuzz, Reach::FuzzTarget);
     }
     if let Some(rest) = path.strip_prefix(PYTHON) {
         return match rest.split_once('/') {
@@ -146,10 +151,23 @@ pub(crate) fn reach(repository: &Repository, path: &str) -> Reach {
     Reach::Everything
 }
 
-/// The connector whose guide `path` lies in, as the directory under [`GUIDES`] names it.
+/// The connector whose guide `path` lies in, as the directory under [`GUIDES`] names it; none for
+/// a perf paper, under the guide's [`PAPERS`].
 fn guided(path: &str) -> Option<&str> {
-    let (connector, _) = path.strip_prefix(GUIDES)?.split_once('/')?;
-    Some(connector)
+    let (connector, page) = path.strip_prefix(GUIDES)?.split_once('/')?;
+    (!page.starts_with(PAPERS)).then_some(connector)
+}
+
+/// The fuzz target `<connector>_<name>` that `under`, a path below [`FUZZ_TARGETS`] or
+/// [`FUZZ_SEEDS`], belongs to: its file, `<connector>/<name>.rs`, or a path in
+/// `<connector>/<name>/`, its seeds or its file's modules; none for a path of neither form.
+fn fuzzed(under: &str) -> Option<String> {
+    let (connector, rest) = under.split_once('/')?;
+    let name = match rest.split_once('/') {
+        Some((dir, _)) => dir,
+        None => rest.strip_suffix(".rs")?,
+    };
+    Some(format!("{connector}_{name}"))
 }
 
 /// Whether `path` lies under one of `dirs`, each ending in `/`.
@@ -182,7 +200,11 @@ impl Affected {
             everything: why,
             packages: repository.packages.iter().map(|p| p.name.clone()).collect(),
             examples: repository.examples.iter().map(|e| e.name.clone()).collect(),
-            fuzz: repository.fuzz_targets.iter().cloned().collect(),
+            fuzz: repository
+                .fuzz_targets
+                .iter()
+                .map(|t| t.name.clone())
+                .collect(),
             python: repository.python.iter().cloned().collect(),
             python_paths: Vec::new(),
         }
@@ -236,10 +258,10 @@ impl Affected {
         }
         for target in &repository.fuzz_targets {
             let fuzzed = repository
-                .fuzzed_by(target)
+                .fuzzed_by(&target.name)
                 .is_some_and(|package| affected.packages.contains(&package.name));
             if all_fuzz || fuzzed {
-                affected.fuzz.insert(target.clone());
+                affected.fuzz.insert(target.name.clone());
             }
         }
         if all_python {

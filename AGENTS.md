@@ -16,6 +16,8 @@ vocabulary and the definition of done, which `just lint` enforces in part.
 - Docs describe what is: a change rewrites the sections of a guide, the blueprint or a perf paper
   that it alters, and a comparison with an earlier commit goes in the pull request
   (CONTRIBUTING.md).
+- What belongs to one connector lives under its name, and shared configuration finds it by
+  convention, never by a connector's name (CONTRIBUTING.md § Layout).
 - Run `just ready` before you push: everything CI runs (`just ci`) and mutation testing of your
   change. A mutant counts as caught only where a test of its code failed, and the first failure
   ends a mutant's tests. So `just mutants-diff` and `just mutants` fail, naming what they read

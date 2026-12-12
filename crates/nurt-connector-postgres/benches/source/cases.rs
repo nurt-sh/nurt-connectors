@@ -152,7 +152,7 @@ impl Case {
 /// The variable that names a set of other defaults, `<batch_rows>,<readers>,<MiB>`, each a
 /// candidate of its rule, whose cases the bench adds beside the sweeps: what the rule for two or
 /// more moved defaults reads.
-pub(crate) const DEFAULTS: &str = "NURT_BENCH_SOURCE_DEFAULTS";
+pub(crate) const DEFAULTS: &str = "NURT_POSTGRES_BENCH_SOURCE_DEFAULTS";
 
 /// A set of defaults: a batch size, readers and a range size in MiB, each a candidate of its rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,7 +219,7 @@ fn defaults() -> Option<Defaults> {
 
 /// The variable that, set to `reverse`, runs the cases in reverse order, as the second of a pair
 /// of rounds runs them, so a drift within a round falls on other knobs in each.
-pub(crate) const ORDER: &str = "NURT_BENCH_SOURCE_ORDER";
+pub(crate) const ORDER: &str = "NURT_POSTGRES_BENCH_SOURCE_ORDER";
 
 /// Whether [`ORDER`] asks for the cases in reverse order.
 ///

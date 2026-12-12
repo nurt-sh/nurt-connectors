@@ -71,6 +71,9 @@ enum Command {
     /// Print the coverage floors a package declares, and the pattern of the files its coverage
     /// leaves out.
     Coverage { package: String },
+    /// Print the features a package's bench needs, joined by commas, refusing a bench the package
+    /// does not have.
+    Bench { package: String, bench: String },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -96,6 +99,7 @@ fn main() -> anyhow::Result<()> {
         Command::Arguments { part, package } => select::arguments(&repository, part, &package)?,
         Command::Ships { package } => select::ships(&repository, &package)?,
         Command::Coverage { package } => select::coverage(&repository, &package)?,
+        Command::Bench { package, bench } => select::bench(&repository, &package, &bench)?,
     };
     io::stdout().write_all(printed.as_bytes())?;
     Ok(())

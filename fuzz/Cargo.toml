@@ -16,21 +16,21 @@ serde_json = "1.0.157"
 
 [[bin]]
 name = "postgres_copy_decode"
-path = "fuzz_targets/postgres_copy_decode.rs"
+path = "fuzz_targets/postgres/copy_decode.rs"
 test = false
 doc = false
 bench = false
 
 [[bin]]
 name = "postgres_config"
-path = "fuzz_targets/postgres_config.rs"
+path = "fuzz_targets/postgres/config.rs"
 test = false
 doc = false
 bench = false
 
 [[bin]]
 name = "postgres_login"
-path = "fuzz_targets/postgres_login.rs"
+path = "fuzz_targets/postgres/login.rs"
 test = false
 doc = false
 bench = false

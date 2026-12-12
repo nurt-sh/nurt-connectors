@@ -31,7 +31,7 @@ questions](#limits-and-open-questions) says why, and what is open.
 ## The system under test
 
 What the destination does, as far as it bears on time. The
-[guide](../connectors/postgres/destination.md) and the decision records hold the rest.
+[guide](../destination.md) and the decision records hold the rest.
 
 - **Staging by binary `COPY`.** A table writer buffers its batches and stages them at its flush,
   in one transaction on a connection of the destination's pool, which holds at most `writers`
@@ -41,13 +41,13 @@ What the destination does, as far as it bears on time. The
   binary)` into the staging table beside the table, each row led by four fields: the pipeline,
   epoch, segment and generation that staged it. The encoder writes Arrow's arrays straight into
   Postgres's binary form, in messages of 1 MiB
-  ([ADR 0005](../adr/0005-staging-by-binary-copy-through-stage-bulk.md)).
+  ([ADR 0005](../../../adr/0005-staging-by-binary-copy-through-stage-bulk.md)).
 - **The staging table's index.** While a table appends, the engine's planner indexes its staging
   table by when its rows were staged, a B-tree of `(_nurt_epoch, _nurt_segment)`,
   `_nurt_segment__…`: every staged row is inserted into it, and a commit that deletes from
   staging finds its rows by it. A dialect cannot choose its kind. A keyed table and its staging
   are indexed by the key instead. A session makes a table's indexes once
-  ([ADR 0004](../adr/0004-a-session-owns-one-connection-and-writers-share-a-pool.md)). An open
+  ([ADR 0004](../../../adr/0004-a-session-owns-one-connection-and-writers-share-a-pool.md)). An open
   drops from its pipeline's stagings the destination's index by pipeline, epoch and segment,
   `_nurt_staged__…`, where one carries it. The figures of
   [Loading at once](#loading-at-once) and
@@ -78,7 +78,7 @@ What the destination does, as far as it bears on time. The
   A commit publishes all its tables in one transaction, on one connection and one backend.
 - **A commit's clear.** Once every table is published, the commit clears each staging of what it
   published, in the order of its table's name
-  ([ADR 0009](../adr/0009-a-commit-empties-a-staging-that-holds-only-its-rows.md)). A staging
+  ([ADR 0009](../../../adr/0009-a-commit-empties-a-staging-that-holds-only-its-rows.md)). A staging
   whose records name fewer than 10 000 of the commit's rows, or that the catalog records another
   segment of, as one staged after the commit, is deleted from: a delete a generation, by the
   staging index or the key, each checked against its records, which leaves each row dead for
@@ -91,7 +91,7 @@ What the destination does, as far as it bears on time. The
   merge empties its staging, and each change stream's commit, of a thousand rows, deletes.
 - **Analyze.** A commit that staged rows into a table that merges runs `ANALYZE` on that table's
   staging, in its transaction, before it publishes, so Postgres plans the publish from the rows
-  the commit staged ([ADR 0006](../adr/0006-a-merging-commit-analyzes-its-staging.md)). An
+  the commit staged ([ADR 0006](../../../adr/0006-a-merging-commit-analyzes-its-staging.md)). An
   append's staging is never analyzed: its publish reads the staged rows once, by a scan of a
   staging that holds only them, by the index otherwise. A change stream's statements after its
   computation read rows the computation wrote after the analysis.
@@ -99,7 +99,7 @@ What the destination does, as far as it bears on time. The
   whose text is the same from one use to the next, whose plan reads no statistics and whose
   values are the destination's own, and runs them by name. A transaction's statements that do not
   read one another's answers are sent at once, in one round trip
-  ([ADR 0008](../adr/0008-statements-kept-prepared-and-sent-in-flights.md)).
+  ([ADR 0008](../../../adr/0008-statements-kept-prepared-and-sent-in-flights.md)).
   - A flush whose batches share their columns takes six round trips: the pool's check of its idle
     connection; `START`; the lock with the owner and column reads; the `COPY`'s start; its data,
     its end and each segment's record; and `COMMIT`. Each further run of batches of other
@@ -119,16 +119,16 @@ What the destination does, as far as it bears on time. The
     catalog stands, of which it creates nothing.
 
   A test counts each through a proxy
-  ([`trips.rs`](../../crates/nurt-connector-postgres/tests/it/trips.rs)). No test counts a
+  ([`trips.rs`](../../../../crates/nurt-connector-postgres/tests/it/trips.rs)). No test counts a
   table writer's open, or a change stream's flush and commit.
 - **JIT off.** Each connection turns Postgres's JIT off
-  ([Connections](../connectors/postgres/destination.md#connections)).
+  ([Connections](../destination.md#connections)).
 - **Replica identity.** Every table the destination creates is given `REPLICA IDENTITY FULL` in
   the transaction that creates it. At `wal_level = replica`, the image's default and the bench
   server's, that costs nothing. At `logical`, Postgres logs the whole old row of each row deleted
   from or updated in such a table: each staged row once more, as a commit that deletes it from
   staging rather than empty the staging publishes it
-  ([Publications](../connectors/postgres/destination.md#publications)). An open first reads the
+  ([Publications](../destination.md#publications)). An open first reads the
   tables of the schema without an identity, and the staged indexes it drops, in one round trip;
   where there are none, that read is all it does.
 
@@ -226,16 +226,17 @@ What the destination does, as far as it bears on time. The
   of 2 TB, encrypted by LUKS, with btrfs (`compress=zstd:3`) under Docker's data root and so under
   the server's volume; Linux 7.2.15 (Omarchy); Docker 29.9.2 (overlayfs, cgroup v2); rustc 1.98.1;
   mains power. Governor `powersave` with energy preference `balance_performance` on every CPU.
-- **Running.** `just bench destination 0-3 "" 4-11`: the bench's process on the four performance
-  cores, as the engine's records run, and the server's container on the eight efficient cores
-  (`--cpuset-cpus 4-11`), the four low-power cores left to the rest of the machine. Release
-  profile, `lto = "fat"`, `codegen-units = 1`. Criterion, ten samples of one run each after one
-  warm-up run. Each round runs every case, those of [Loading at once](#loading-at-once) after the
-  others, on one server a round. A script outside the repository built the bench before them, and
-  started each round once the one-minute load average had stayed under 1.0 for 30 s; no limit
-  was raised. Every figure here is of two rounds, by the owner's call; those of
-  [Behind a network's latency](#behind-a-networks-latency) ran apart, as that section says. Every
-  run loads beside the readings [Loading at once](#loading-at-once) names.
+- **Running.** `just bench postgres destination 0-3 "" 4-11`: the bench's process on the four
+  performance cores, as the engine's records run, and the server's container on the eight
+  efficient cores (`--cpuset-cpus 4-11`), the four low-power cores left to the rest of the
+  machine. Release profile, `lto = "fat"`, `codegen-units = 1`. Criterion, ten samples of one run
+  each after one warm-up run. Each round runs every case, those of
+  [Loading at once](#loading-at-once) after the others, on one server a round. A script outside
+  the repository built the bench before them, and started each round once the one-minute load
+  average had stayed under 1.0 for 30 s; no limit was raised. Every figure here is of two rounds,
+  by the owner's call; those of [Behind a network's latency](#behind-a-networks-latency) ran
+  apart, as that section says. Every run loads beside the readings
+  [Loading at once](#loading-at-once) names.
 - **Load.** The one-, five- and fifteen-minute load averages were 0.74, 1.23 and 2.03, and 0.83,
   1.90 and 2.46, as the two rounds of [Results](#results) started, and the one-minute 3.06 and
   3.65 as they ended. A load average counts the bench's own work, its server's among it, as it
@@ -760,7 +761,7 @@ staging; and the commits.
 ## Limits and open questions
 
 - **An append moves a third of a bare `COPY` or less, under the plan's bar of half.** The
-  [plan](../superpowers/plans/2026-12-03-repository-and-postgres-destination.md) makes an append
+  [plan](../../../superpowers/plans/2026-12-03-repository-and-postgres-destination.md) makes an append
   under half of its bare `COPY`, or a merge under a third of its baseline, a finding. Both appends
   are findings, at 35 % and 21 %; the merge, at 85 %, is none. Two things hold an append down,
   by [An append](#an-append):
@@ -779,7 +780,7 @@ staging; and the commits.
 - **Staging is logged.** A one-commit append wrote 0.35 GiB of WAL, a bare `COPY` of the same
   rows 0.11 GiB ([Results](#results)). Unlogged staging would write less,
   but the engine's planner writes the staging table's `CREATE TABLE`
-  ([ADR 0005](../adr/0005-staging-by-binary-copy-through-stage-bulk.md)).
+  ([ADR 0005](../../../adr/0005-staging-by-binary-copy-through-stage-bulk.md)).
 - **An open's round trips.** Behind a network, a load of few commits pays mostly its opening. A
   session's open takes 50 round trips at main; how to send fewer, and what a table writer's open
   takes, are open.
@@ -795,7 +796,7 @@ staging; and the commits.
 - **The sequential read's margin is thin.** An append's publish reads a staging that holds only
   its rows in their order because a rule fixed before the figures kept it: its commit fell 51 ms
   against the 50 ms asked, in two rounds whose shift from one to the other was about as large
-  as that ([ADR 0009](../adr/0009-a-commit-empties-a-staging-that-holds-only-its-rows.md)).
+  as that ([ADR 0009](../../../adr/0009-a-commit-empties-a-staging-that-holds-only-its-rows.md)).
 - **A commit's length with N.** The commit of N tables grows with the stagings it empties, and
   that of eight table writers in one table is shorter than that of one. The commit rule asks for
   both to be examined before the other rules are read; this paper names the round trips of the
@@ -820,7 +821,7 @@ staging; and the commits.
   it stays correct, and costs the speed-up alone, its commit as long as a delete's. The lock
   never waits, so an autovacuum, which gives way only to a lock request that has waited
   `deadlock_timeout`, never gives way to it
-  ([ADR 0009](../adr/0009-a-commit-empties-a-staging-that-holds-only-its-rows.md)). In the two
+  ([ADR 0009](../../../adr/0009-a-commit-empties-a-staging-that-holds-only-its-rows.md)). In the two
   rounds of [Results](#results) it did so in none of the runs of the appends or the merge, but
   in up to four runs of ten of `parallel/writers/1` and `/2`, `parallel/tables/2` and
   `parallel/pipelines/1`, `/2` and `/4`, which the bench counts and names. A staging's
@@ -833,19 +834,19 @@ The cases, timed, each round on a machine whose one-minute load average is at mo
 recipe checks (`NURT_BENCH_LOAD_LIMIT` raises the limit, and the record names it):
 
 ```sh
-just bench destination 0-3 "" 4-11
+just bench postgres destination 0-3 "" 4-11
 ```
 
 Run three times. The bench runs on CPUs 0–3 and its server on 4–11, and the record of each run,
 with its commit, machine, load and governors, is written to
-`target/bench/destination-<commit>.txt`.
+`target/bench/nurt-connector-postgres-destination-<commit>.txt`.
 
 The cases that commit often, or merge, through the proxy with no hold and then at 500 µs each
 way, two rounds each, as here:
 
 ```sh
-NURT_BENCH_DELAY_US=0 just bench destination 0-3 'append/1000000/10000|changes/|merge/' 4-11
-NURT_BENCH_DELAY_US=500 just bench destination 0-3 'append/1000000/10000|changes/|merge/' 4-11
+NURT_POSTGRES_BENCH_DELAY_US=0 just bench postgres destination 0-3 'append/1000000/10000|changes/|merge/' 4-11
+NURT_POSTGRES_BENCH_DELAY_US=500 just bench postgres destination 0-3 'append/1000000/10000|changes/|merge/' 4-11
 ```
 
 Each case once, as a test, against the tests' shared server, each printing its readings and

@@ -8,9 +8,10 @@
 #
 # It sets `packages`, the names selected, `package_flags`, a `-p` for each, `library_flags`, a
 # `-p` for each with a library, and `rest`, the arguments left; it defines `start_servers`, which
-# starts one server of each database their tests need for the whole run, and `declared`, which
-# reads the nextest arguments a package declares for a part into `declared_arguments`. Where no
-# package has the part, it says so and the recipe ends, having nothing to run.
+# starts one server of each database their tests need for the whole run, sourcing
+# `scripts/<database>/server.sh`, and `declared`, which reads the nextest arguments a package
+# declares for a part into `declared_arguments`. Where no package has the part, it says so and the
+# recipe ends, having nothing to run.
 #
 # macOS's own bash is 3.2, which has no `mapfile` and takes an empty array's `"${a[@]}"` for an
 # unset variable under `set -u`: an array that may be empty is expanded as `${a[@]+"${a[@]}"}`.
@@ -36,7 +37,7 @@ start_servers() {
     local server
     for server in ${servers[@]+"${servers[@]}"}; do
         # shellcheck disable=SC1090 # a script a database, which the selection names
-        source "scripts/$server-server.sh"
+        source "scripts/$server/server.sh"
     done
 }
 

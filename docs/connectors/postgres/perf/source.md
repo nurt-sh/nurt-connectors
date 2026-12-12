@@ -57,7 +57,7 @@ the rest.
 - **The table.** 2,200,000 rows of the engine's passthrough bench's ten mixed columns, three 64-bit
   integers, two floats, two short strings, a timestamp, a boolean and a 32-bit integer, named,
   typed and valued as the engine's fixtures make them, built through `nurt-testkit` as the
-  [destination's bench](../../../perf/postgres-destination.md#method) builds its rows. They are
+  [destination's bench](destination.md#method) builds its rows. They are
   copied in by binary `COPY` in the key's order, keyed by `id` once filled, then frozen, analysed
   and checkpointed as the server's superuser, once a round: 258,080,768 bytes as `pg_table_size`
   counts it, 246.12 MiB, 246.03 MiB of it its main fork, its key's index 47.15 MiB, 101 bounds in
@@ -114,9 +114,9 @@ the rest.
   by LUKS, with btrfs under Docker's data root; Linux 7.2.15 (Omarchy); Docker 29.9.2; rustc
   1.98.1; mains power. Governor `powersave` with energy preference `balance_performance` on every
   CPU, which each round's record prints.
-- **Running.** `just bench source 0-3 "" 4-11`: the bench's process on the four performance cores
-  and the server's container on the eight efficient cores, the four low-power cores left to the
-  rest of the machine. Release profile, `lto = "fat"`, `codegen-units = 1`. Criterion, ten samples
+- **Running.** `just bench postgres source 0-3 "" 4-11`: the bench's process on the four
+  performance cores and the server's container on the eight efficient cores, the four low-power
+  cores left to the rest of the machine. Release profile, `lto = "fat"`, `codegen-units = 1`. Criterion, ten samples
   of one run each after one warm-up run; one server a round. A script outside the repository
   built the bench once, at `91901feb`, and started each round once, for 30 s sampled every 5 s,
   the one-minute load average had stayed at or under 0.90, the laptop had been on mains and every
@@ -124,10 +124,10 @@ the rest.
   round ended; no limit was raised.
 - **Rounds.** Four, on 2026-12-12, one after another:
   - round 1, every case in its order;
-  - round 2, every case in reverse, `NURT_BENCH_SOURCE_ORDER=reverse`;
+  - round 2, every case in reverse, `NURT_POSTGRES_BENCH_SOURCE_ORDER=reverse`;
   - rounds 3 and 4, forward and then reverse, the cases of the defaults the rules named in rounds
-    1 and 2 beside those of the defaults, `NURT_BENCH_SOURCE_DEFAULTS=8192,8,32` and the filter
-    `^snapshot/(whole/(8192|65536)|bare-whole|ranges/32MiB/4/65536|bare-ranges/32MiB/(4|8)|ranges/32MiB/8/8192)$`,
+    1 and 2 beside those of the defaults, `NURT_POSTGRES_BENCH_SOURCE_DEFAULTS=8192,8,32` and the
+    filter `^snapshot/(whole/(8192|65536)|bare-whole|ranges/32MiB/4/65536|bare-ranges/32MiB/(4|8)|ranges/32MiB/8/8192)$`,
     seven cases ([What the rules gave](#what-the-rules-gave)).
 
   A round run before them on the laptop's battery, at energy preference `balance_power`, is not
@@ -355,20 +355,21 @@ Each round on a machine whose one-minute load average is at most 1.0, which the 
 reverse:
 
 ```sh
-just bench source 0-3 "" 4-11
-NURT_BENCH_SOURCE_ORDER=reverse just bench source 0-3 "" 4-11
+just bench postgres source 0-3 "" 4-11
+NURT_POSTGRES_BENCH_SOURCE_ORDER=reverse just bench postgres source 0-3 "" 4-11
 ```
 
 The bench runs on CPUs 0–3 and its server on 4–11, and the record of each run, with its commit,
-machine, load and governors, is written to `target/bench/source-<commit>.txt`, which the next run
-at the same commit writes over: copy each away before the next.
+machine, load and governors, is written to
+`target/bench/nurt-connector-postgres-source-<commit>.txt`, which the next run at the same commit
+writes over: copy each away before the next.
 
 The defaults the rules named in rounds 1 and 2 beside the defaults, as in rounds 3 and 4:
 
 ```sh
 filter='^snapshot/(whole/(8192|65536)|bare-whole|ranges/32MiB/4/65536|bare-ranges/32MiB/(4|8)|ranges/32MiB/8/8192)$'
-NURT_BENCH_SOURCE_DEFAULTS=8192,8,32 just bench source 0-3 "$filter" 4-11
-NURT_BENCH_SOURCE_DEFAULTS=8192,8,32 NURT_BENCH_SOURCE_ORDER=reverse just bench source 0-3 "$filter" 4-11
+NURT_POSTGRES_BENCH_SOURCE_DEFAULTS=8192,8,32 just bench postgres source 0-3 "$filter" 4-11
+NURT_POSTGRES_BENCH_SOURCE_DEFAULTS=8192,8,32 NURT_POSTGRES_BENCH_SOURCE_ORDER=reverse just bench postgres source 0-3 "$filter" 4-11
 ```
 
 Each case once, as a test, against the tests' shared server, on a table of a twentieth of the rows,

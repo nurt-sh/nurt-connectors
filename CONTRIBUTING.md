@@ -16,10 +16,11 @@ at that commit, and applies here as it does there. This file holds what is this 
   `fix(postgres): release the connection on a failed commit`. Subjects are imperative,
   lowercase, at most 72 characters. Details go in the body, wrapped at 72.
 - Keep commits small and focused. Every fixed defect gets a regression test in the same change.
-- Docs describe what is, the guides, the blueprint and the perf papers in `docs/perf` among them:
-  how things stand at the commit they are in, not how they came to be. A change that alters what
-  a doc describes rewrites the sections it touches to the new state, and a comparison with an
-  earlier commit, such as a figure before and after, goes in the pull request, not the doc.
+- Docs describe what is, the guides, the blueprint and each connector's perf papers in
+  `docs/connectors/<name>/perf` among them: how things stand at the commit they are in, not how
+  they came to be. A change that alters what a doc describes rewrites the sections it touches to
+  the new state, and a comparison with an earlier commit, such as a figure before and after, goes
+  in the pull request, not the doc.
 - Run `just ready` before pushing: everything CI runs, which is `just ci` (`just lint`,
   `just pins`, `just test`, `just bench-check`, `just certify`, `just shipped`, `just examples`
   and `just coverage`), and mutation testing of your change, which CI does not repeat.
@@ -96,22 +97,26 @@ at that commit, and applies here as it does there. This file holds what is this 
   neither is set in CI. `NURT_CONTAINER_RUNTIME` names the container command to start servers
   with, `docker` and then `podman` where it is not set. `NURT_BENCH_SERVER_CORES` is the CPU list
   a bench's server runs on, which `just bench` sets from its `server` argument.
-- `just bench` refuses to start where the one-minute load average is above 1.0, so that a
-  measured round starts on a quiet machine; `NURT_BENCH_LOAD_LIMIT` raises the limit for one that
-  never quiets, and the record names it. `NURT_BENCH_DELAY_US` has each run of the destination's
-  bench reach its server through the testkit's proxy, which holds each message that many
-  microseconds each way, as a network's latency would. The runtime's timer has a millisecond's
-  granularity: a hold ends no sooner than the end of the millisecond its delay falls in, so a
-  round trip pays more than twice the delay. `0` takes the proxy's path with no hold and no
-  timer, which measures the proxy's copying alone. The run prints the
-  delay, and beside it the median and 90th percentile of 200 round trips of `SELECT 1` through
-  the proxy, the latency its runs were measured under; the record names both.
-  `NURT_BENCH_SOURCE_DEFAULTS`, `<batch_rows>,<readers>,<MiB>`, names a set of other defaults
-  whose `whole` and `ranges` cases, each beside its bare case, the source's bench adds to its own,
-  as its rule for two or more moved defaults reads them; a set its rules do not weigh fails the
-  bench before any case runs. `NURT_BENCH_SOURCE_ORDER=reverse` runs the source's cases in reverse
-  order, as the second of a pair of rounds runs them, and any other value fails it before any case
-  runs. `just bench-check` runs the source's bench once more with both set.
+- `just bench <connector> <bench>`, such as `just bench postgres source`, times one bench of a
+  connector, named as the other recipes name a package, and refuses a bench its package does not
+  have; the record is `target/bench/<package>-<bench>-<commit>.txt`, and criterion's own data
+  `target/criterion/<package>/<bench>`. It refuses to start where the one-minute load average is
+  above 1.0, so that a measured round starts on a quiet machine; `NURT_BENCH_LOAD_LIMIT` raises
+  the limit for one that never quiets, and the record names it. Three variables steer the Postgres
+  benches alone, and name Postgres. `NURT_POSTGRES_BENCH_DELAY_US` has each run of the
+  destination's bench reach its server through the testkit's proxy, which holds each message that
+  many microseconds each way, as a network's latency would. The runtime's timer has a
+  millisecond's granularity: a hold ends no sooner than the end of the millisecond its delay falls
+  in, so a round trip pays more than twice the delay. `0` takes the proxy's path with no hold and
+  no timer, which measures the proxy's copying alone. The run prints the delay, and beside it the
+  median and 90th percentile of 200 round trips of `SELECT 1` through the proxy, the latency its
+  runs were measured under; the record names both. `NURT_POSTGRES_BENCH_SOURCE_DEFAULTS`,
+  `<batch_rows>,<readers>,<MiB>`, names a set of other defaults whose `whole` and `ranges` cases,
+  each beside its bare case, the source's bench adds to its own, as its rule for two or more moved
+  defaults reads them; a set its rules do not weigh fails the bench before any case runs.
+  `NURT_POSTGRES_BENCH_SOURCE_ORDER=reverse` runs the source's cases in reverse order, as the
+  second of a pair of rounds runs them, and any other value fails it before any case runs.
+  `just bench-check` runs the source's bench once more with both set.
 - Nextest's profiles are in `.config/nextest.toml`: `default` by hand, `ci` in every CI and
   nightly job that runs this workspace's tests, and `mutants` for each mutant's. Each ends a hung
   test, and its `server` group runs at most 24 tests at once, which the one server's 500
@@ -163,13 +168,41 @@ Use only these words for these concepts, in code, docs, logs and errors.
 The engine's lint rejects a list of banned words in comments; the list is in the engine's
 `xtask/src/rules.rs`.
 
+## Layout
+
+The repository is laid out for hundreds of connectors: what belongs to one connector lies under
+its name, a file the connectors share needs no edit for another, and no two connectors meet in a
+name, a path or a variable. Below, `<name>` is the connector's, `postgres` in
+`nurt-connector-postgres`, and `<database>` the system its tests start a server of, as its
+manifest's `database` names it.
+
+| What | Where |
+|---|---|
+| The crate | `crates/nurt-connector-<name>/` ([ADR 0002](docs/adr/0002-one-crate-a-connector.md)), its benches in its `benches/` |
+| The user's guide | `docs/connectors/<name>/`, which the connector's tests read, so a change to it runs them |
+| Perf papers | `docs/connectors/<name>/perf/`, one a bench, named after it, which no test reads |
+| Decision records | a connector's in `docs/connectors/<name>/adr/`, and the repository's own in `docs/adr/`, where Postgres's still are |
+| Examples | `examples/<name>/<example>/`, each run through the `nurt` CLI and the shipped binary, and one Rust example of embedding the engine in `examples/rust/`; Postgres's are still in `examples/rust/` |
+| Fuzz targets | `fuzz/fuzz_targets/<name>/<target>.rs`, named `<name>_<target>`, as cargo-fuzz needs a name unique, and their seeds in `fuzz/seeds/<name>/<target>/` |
+| Scripts | `scripts/<database>/server.sh`, which the recipes source for each database the tests need; a script of no one system stays in `scripts/` |
+| Benches' records | `target/bench/<package>-<bench>-<commit>.txt`, which `just bench <name> <bench>` writes |
+| Variables | `NURT_<NAME>_*` for one whose meaning is the connector's own, which its code alone reads, as `NURT_POSTGRES_BENCH_SOURCE_ORDER`; `NURT_<DATABASE>_VERSION`, `NURT_REQUIRE_<DATABASE>` and `NURT_TEST_<DATABASE>_*` for its database's server, which the testkit reads; a name of no connector only for one that a shared recipe or CI sets for every package with the part it steers, and that each reads alike, as `NURT_CHECK_BENCHES`, `NURT_CHECK_SHIPPED` and `NURT_SOAK_SECONDS`, which Postgres's tests are the first to read |
+
+Shared configuration selects by convention, never by a connector's package name: the plan reads
+what each package declares in its manifest, and a guide, a perf paper, a fuzz target or a server's
+script by the directory it is in; the recipes take a connector by its name; and `xtask` refuses a
+fuzz target outside its connector's directory. What a shared file still names of Postgres is
+listed in the [blueprint](docs/blueprint.md#what-a-connector-declares-and-what-still-names-postgres),
+each a gap for the next connector to close.
+
 ## Definition of done
 
 A change is done when `just ready` passes, with no lint allowance lacking a reason (use
 `#[expect(.., reason = "..")]`), its public items are documented, its tests are behavioral and
 cover every defect it fixes, and it uses the vocabulary above.
 
-A connector is done when each line holds. Postgres is the first to meet it.
+A connector is done when each line holds, each of its files where [the layout](#layout) puts it.
+Postgres is the first to meet it.
 
 1. One crate, `nurt-connector-<name>`, with the module cut of the Postgres connector's; one
    shipped binary whose `main` only serves; one certify binary behind a feature.
@@ -186,8 +219,8 @@ A connector is done when each line holds. Postgres is the first to meet it.
    to every row once.
 8. A secret scan: no credential in any error, log, span or report, checked by a test that plants
    one at every boundary.
-9. Benchmarks with a bare-system baseline, and a record in `docs/perf` with its machine, method,
-   commit and range.
+9. Benchmarks with a bare-system baseline, and a record in `docs/connectors/<name>/perf` with its
+   machine, method, commit and range.
 10. Examples that run with one command, print what their README shows, and are tested.
 11. A user's guide: setup of the system, least-privilege grants, every configuration field, the
     type table, and the limits.
