@@ -185,6 +185,40 @@ async fn a_view_the_server_refuses_to_run_is_left_out() {
     }
 }
 
+/// A view whose query writes as the server plans it, as one over a function declared immutable
+/// that takes a sequence's next value, which the planner runs for its constant, is refused in
+/// discovery's read-only transaction, `25006`, as the view's own, and left out: never a failure
+/// of discovery that a retry would meet again. A `tables` entry naming it says the server's
+/// reason.
+#[tokio::test]
+async fn a_view_whose_planning_writes_is_left_out() {
+    let Some((_, database)) = database().await else {
+        return;
+    };
+    // The sequence is named with its schema: a bare name of the source's sessions reaches the
+    // system's catalog alone.
+    owned(
+        &database,
+        "CREATE TABLE plain (i integer); \
+         CREATE SEQUENCE counter; \
+         CREATE FUNCTION taken() RETURNS bigint LANGUAGE plpgsql IMMUTABLE \
+             AS $$ BEGIN RETURN pg_catalog.nextval('public.counter'); END $$; \
+         CREATE VIEW taking AS SELECT taken() AS n",
+    )
+    .await;
+    let tables = discovered(&database, json!({})).await.expect("discovery");
+    assert_eq!(names(&tables), [("public", "plain")]);
+    let settings = json!({"tables": {"public": {"taking": {}}}});
+    refused(
+        discovered(&database, settings).await,
+        "table_missing",
+        &[
+            "\"public\".\"taking\"",
+            "whose query the server refuses: 25006",
+        ],
+    );
+}
+
 /// A view whose query ends the session, as one whose planning terminates its own backend, fails
 /// the connection, as transient: a view is left out only where the server refuses its statement.
 #[tokio::test]
