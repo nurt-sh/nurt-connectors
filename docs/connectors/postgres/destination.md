@@ -339,7 +339,7 @@ instead: it never waits to empty, and so never empties rows it did not read, who
 a flush of the table waits for the commit to end, which is milliseconds after the emptying, and
 for a table that merges also its count, a scan of the whole staging under the lock, about 45 ms
 in a commit of a million staged rows on the server of the
-[performance paper](../../perf/postgres-destination.md#a-merge); the flush then stages into the
+[performance paper](perf/destination.md#a-merge); the flush then stages into the
 emptied table. A flush of another table does not wait.
 
 Emptying rests on a commit's transaction reading each statement on a snapshot of its own, as at

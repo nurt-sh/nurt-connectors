@@ -57,7 +57,7 @@ the rest.
 - **The table.** 2,200,000 rows of the engine's passthrough bench's ten mixed columns, three 64-bit
   integers, two floats, two short strings, a timestamp, a boolean and a 32-bit integer, named,
   typed and valued as the engine's fixtures make them, built through `nurt-testkit` as the
-  [destination's bench](../../../perf/postgres-destination.md#method) builds its rows. They are
+  [destination's bench](destination.md#method) builds its rows. They are
   copied in by binary `COPY` in the key's order, keyed by `id` once filled, then frozen, analysed
   and checkpointed as the server's superuser, once a round: 258,080,768 bytes as `pg_table_size`
   counts it, 246.12 MiB, 246.03 MiB of it its main fork, its key's index 47.15 MiB, 101 bounds in

@@ -16,10 +16,11 @@ at that commit, and applies here as it does there. This file holds what is this 
   `fix(postgres): release the connection on a failed commit`. Subjects are imperative,
   lowercase, at most 72 characters. Details go in the body, wrapped at 72.
 - Keep commits small and focused. Every fixed defect gets a regression test in the same change.
-- Docs describe what is, the guides, the blueprint and the perf papers in `docs/perf` among them:
-  how things stand at the commit they are in, not how they came to be. A change that alters what
-  a doc describes rewrites the sections it touches to the new state, and a comparison with an
-  earlier commit, such as a figure before and after, goes in the pull request, not the doc.
+- Docs describe what is, the guides, the blueprint and each connector's perf papers in
+  `docs/connectors/<name>/perf` among them: how things stand at the commit they are in, not how
+  they came to be. A change that alters what a doc describes rewrites the sections it touches to
+  the new state, and a comparison with an earlier commit, such as a figure before and after, goes
+  in the pull request, not the doc.
 - Run `just ready` before pushing: everything CI runs, which is `just ci` (`just lint`,
   `just pins`, `just test`, `just bench-check`, `just certify`, `just shipped`, `just examples`
   and `just coverage`), and mutation testing of your change, which CI does not repeat.
@@ -186,8 +187,8 @@ A connector is done when each line holds. Postgres is the first to meet it.
    to every row once.
 8. A secret scan: no credential in any error, log, span or report, checked by a test that plants
    one at every boundary.
-9. Benchmarks with a bare-system baseline, and a record in `docs/perf` with its machine, method,
-   commit and range.
+9. Benchmarks with a bare-system baseline, and a record in `docs/connectors/<name>/perf` with its
+   machine, method, commit and range.
 10. Examples that run with one command, print what their README shows, and are tested.
 11. A user's guide: setup of the system, least-privilege grants, every configuration field, the
     type table, and the limits.
