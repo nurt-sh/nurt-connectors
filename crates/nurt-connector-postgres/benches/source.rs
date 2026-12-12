@@ -95,14 +95,14 @@
 //!
 //! For the source on the engine's own runtime as its CLI builds it on the bench's CPUs, two
 //! workers on four. Each reads the same two rounds, the first running the cases in their order and
-//! the second in reverse, `NURT_BENCH_SOURCE_ORDER=reverse`, so a drift within a round falls on
-//! other knobs in each and shows in their ranges. A case's figure in a round is criterion's median
-//! of its ten timed runs, the mean of the 5th and the 6th, which the bench prints too; its figure is
-//! the mean of its two rounds' figures; and its rows a second are the table's rows over that
-//! figure. Each knob is swept alone, around the current defaults, and no candidate moves a default
-//! unless the ranges of their rounds are apart, the candidate's slowest round faster than the
-//! default's fastest. The source's paper, `docs/connectors/postgres/perf/source.md`, reads them on
-//! its rounds.
+//! the second in reverse, `NURT_POSTGRES_BENCH_SOURCE_ORDER=reverse`, so a drift within a round
+//! falls on other knobs in each and shows in their ranges. A case's figure in a round is
+//! criterion's median of its ten timed runs, the mean of the 5th and the 6th, which the bench
+//! prints too; its figure is the mean of its two rounds' figures; and its rows a second are the
+//! table's rows over that figure. Each knob is swept alone, around the current defaults, and no
+//! candidate moves a default unless the ranges of their rounds are apart, the candidate's slowest
+//! round faster than the default's fastest. The source's paper,
+//! `docs/connectors/postgres/perf/source.md`, reads them on its rounds.
 //!
 //! - `batch_rows`: of 8,192, 16,384 and 65,536, 65,536 stays unless a candidate is within 3 % of
 //!   the best rows a second both in `whole` and in `ranges/32MiB/4`, its slowest round faster than
@@ -122,13 +122,14 @@
 //!   beyond the ranges of their rounds, and otherwise only the rule of the largest gain moves its
 //!   default.
 //!
-//! The new defaults' cases come from the same build: `NURT_BENCH_SOURCE_DEFAULTS` names a set of
-//! them, `<batch_rows>,<readers>,<MiB>`, such as `16384,2,32`, each a candidate of its rule, and
-//! the bench adds that set's `whole/<batch_rows>` and `ranges/<MiB>MiB/<readers>/<batch_rows>`,
+//! The new defaults' cases come from the same build: `NURT_POSTGRES_BENCH_SOURCE_DEFAULTS` names a
+//! set of them, `<batch_rows>,<readers>,<MiB>`, such as `16384,2,32`, each a candidate of its rule,
+//! and the bench adds that set's `whole/<batch_rows>` and `ranges/<MiB>MiB/<readers>/<batch_rows>`,
 //! each beside its bare case, where the sweeps do not hold them already, after the sweeps' cases.
 //! A value that names no such set, or a value no rule weighs, fails the bench before any case
-//! runs, as does a `NURT_BENCH_SOURCE_ORDER` of any value but `reverse`. `just bench-check` runs
-//! the bench once more with both set, so the cases the set adds run as tests.
+//! runs, as does a `NURT_POSTGRES_BENCH_SOURCE_ORDER` of any value but `reverse`.
+//! `just bench-check` runs the bench once more with both set, so the cases the set adds run as
+//! tests.
 //!
 //! Timed (`--bench`, without `--test`, as `just bench postgres source` runs them), the cases run
 //! against a server of the bench's own, which the testkit starts with its bench settings. As a

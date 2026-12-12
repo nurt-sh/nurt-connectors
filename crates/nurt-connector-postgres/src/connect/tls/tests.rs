@@ -53,7 +53,7 @@ fn a_ca_the_tls_client_reads_no_certificate_of_is_refused() {
 
 /// What marks the process [`a_system_with_no_roots_checks_no_server`] starts of its own test
 /// binary, whose environment names an empty file as the system's roots.
-const ROOTLESS: &str = "NURT_TEST_ROOTLESS";
+const ROOTLESS: &str = "NURT_POSTGRES_TEST_ROOTLESS";
 
 #[test]
 fn a_system_with_no_roots_checks_no_server() {

@@ -365,10 +365,10 @@ examples *args: locked
 # test, against one server for the whole run as `test` has it, so a bench that breaks fails. Each
 # case of the destination's loads a million rows, and each of the source's reads a table it makes
 # of 110,000, so a bench runs its cases only where NURT_CHECK_BENCHES=1 asks, as here: a run of the
-# benches without it, as `cargo test --benches`, returns at once. The source's bench then runs
-# once more with NURT_BENCH_SOURCE_DEFAULTS naming a set of other defaults, so the cases that set
-# adds run too, and NURT_BENCH_SOURCE_ORDER listing its cases in reverse. The arguments after the
-# packages go to nextest
+# benches without it, as `cargo test --benches`, returns at once. Each bench named `source` then
+# runs once more, with NURT_POSTGRES_BENCH_SOURCE_DEFAULTS naming a set of other defaults, so the
+# cases that set adds to the Postgres source's run too, and NURT_POSTGRES_BENCH_SOURCE_ORDER listing
+# its cases in reverse. The arguments after the packages go to nextest
 [positional-arguments]
 bench-check *args:
     #!/usr/bin/env bash
@@ -376,7 +376,7 @@ bench-check *args:
     source scripts/select.sh bench "$@"
     start_servers
     NURT_CHECK_BENCHES=1 cargo nextest run "${package_flags[@]}" --all-features --benches -E 'kind(bench)' ${rest[@]+"${rest[@]}"}
-    NURT_CHECK_BENCHES=1 NURT_BENCH_SOURCE_DEFAULTS=8192,2,16 NURT_BENCH_SOURCE_ORDER=reverse cargo nextest run "${package_flags[@]}" --all-features --benches -E 'kind(bench) & binary(source)' --no-tests pass ${rest[@]+"${rest[@]}"}
+    NURT_CHECK_BENCHES=1 NURT_POSTGRES_BENCH_SOURCE_DEFAULTS=8192,2,16 NURT_POSTGRES_BENCH_SOURCE_ORDER=reverse cargo nextest run "${package_flags[@]}" --all-features --benches -E 'kind(bench) & binary(source)' --no-tests pass ${rest[@]+"${rest[@]}"}
 
 # Measure a bench of a connector as every recorded figure is measured: `just bench postgres source`
 # names the connector as the other recipes take it, by its package's name or its own, and refuses

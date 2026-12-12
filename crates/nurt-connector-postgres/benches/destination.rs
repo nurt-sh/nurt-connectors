@@ -16,18 +16,16 @@
 //! `10000` flushes and commits after each batch. A load is timed from its session's open to its
 //! last commit's answer, the table's creation included where it appends, and its parts apart: the
 //! setup, to its table writer's open, its writes and flushes, and its commits, each from its call
-//! to its answer; a baseline from its
-//! transaction's start to its commit's answer, its table made before it, and its bytes encoded once
-//! before any run, both outside its time. Both reach the server in the clear, and where
-//! `NURT_BENCH_DELAY_US` is set, through the testkit's proxy, which holds each message for that
-//! many microseconds each way, as a network's latency would: a round trip pays the delay twice,
-//! however many statements it carries. The runtime's timer has a millisecond's granularity: a
-//! hold ends no sooner than the end of the millisecond its delay falls in, so a round trip pays
-//! more than twice the delay. `0` takes the proxy's path with no hold and no timer, so it measures
-//! the proxy's copying alone. The timed
-//! run prints the delay with the server's settings, and beside it the median and 90th percentile
-//! of [`ROUND_TRIPS`] round trips of `SELECT 1` through the proxy: the latency its runs were
-//! measured under.
+//! to its answer; a baseline from its transaction's start to its commit's answer, its table made
+//! before it, and its bytes encoded once before any run, both outside its time. Both reach the
+//! server in the clear, and where `NURT_POSTGRES_BENCH_DELAY_US` is set, through the testkit's
+//! proxy, which holds each message for that many microseconds each way, as a network's latency
+//! would: a round trip pays the delay twice, however many statements it carries. The runtime's
+//! timer has a millisecond's granularity: a hold ends no sooner than the end of the millisecond its
+//! delay falls in, so a round trip pays more than twice the delay. `0` takes the proxy's path with
+//! no hold and no timer, so it measures the proxy's copying alone. The timed run prints the delay
+//! with the server's settings, and beside it the median and 90th percentile of [`ROUND_TRIPS`]
+//! round trips of `SELECT 1` through the proxy: the latency its runs were measured under.
 //!
 //! Each run takes a database of its own, copied from one that holds what it starts from: the
 //! merge's table is the destination's merge of a million rows; the changes' table is created by
@@ -194,7 +192,7 @@ const CHECK: &str = "NURT_CHECK_BENCHES";
 /// The variable that names the delay, in microseconds, a proxy holds each message of a run for,
 /// each way, `0` for none, which measures the proxy's own cost; where it is unset, a run reaches
 /// its server directly.
-const DELAY: &str = "NURT_BENCH_DELAY_US";
+const DELAY: &str = "NURT_POSTGRES_BENCH_DELAY_US";
 
 /// The round trips of `SELECT 1` through a delayed run's proxy that tell the latency it runs
 /// under.

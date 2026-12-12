@@ -845,8 +845,8 @@ The cases that commit often, or merge, through the proxy with no hold and then a
 way, two rounds each, as here:
 
 ```sh
-NURT_BENCH_DELAY_US=0 just bench postgres destination 0-3 'append/1000000/10000|changes/|merge/' 4-11
-NURT_BENCH_DELAY_US=500 just bench postgres destination 0-3 'append/1000000/10000|changes/|merge/' 4-11
+NURT_POSTGRES_BENCH_DELAY_US=0 just bench postgres destination 0-3 'append/1000000/10000|changes/|merge/' 4-11
+NURT_POSTGRES_BENCH_DELAY_US=500 just bench postgres destination 0-3 'append/1000000/10000|changes/|merge/' 4-11
 ```
 
 Each case once, as a test, against the tests' shared server, each printing its readings and
