@@ -68,8 +68,10 @@ global-checks: locked style-check compose-check
     just untested-check
 
 # Check the mutation recipes' scans (scripts/untested.sh): each fails on a log holding any one of
-# its phrases, on a run whose logs cannot be read and on a server's log that is missing, and
-# passes on clean ones
+# its phrases, every database's among them, on a run whose logs cannot be read and on a server's
+# log that is missing or cannot be had, and passes on clean ones; and each database's server
+# script, `scripts/<database>/server.sh`, has the phrases of its server beside it and defines what
+# reads its log
 untested-check:
     bash scripts/untested-check.sh
 
@@ -192,16 +194,13 @@ compose-check:
 # Fuzz one target for a number of seconds, for example `just fuzz postgres_config 60`. A target
 # `<connector>_<name>` is `fuzz/fuzz_targets/<connector>/<name>.rs`, as `xtask` holds every target
 # to, and it runs from its corpus, `fuzz/corpus/<connector>/<name>`, which keeps what it finds, and
-# the seeds `fuzz/seeds/<connector>/<name>` holds for it, if any. `postgres_copy_decode` is handed
-# inputs of at most 64 KiB, a header, columns, cuts and a stream, from which it holds at most the
-# stream, a batch of 32 rows and the buffers that grow to hold them, none near 2 MiB: an
-# allocation of that size in one call is the decoder allocating what a field's length says, which
-# no input of that size holds, and is a finding. `postgres_login` is handed the same, a count of
-# cuts, the cuts and a stream, from which it holds the cuts and, in four runs of the inspector,
-# nine bytes each: the 8 KiB limit on an authentication message is the most any input can make a
-# follower hold, and 1 MiB is far above that and far below the 2 GiB a message's length can name,
-# so an allocation of that size in one call is the inspector buffering what a length says, and is
-# a finding
+# the seeds `fuzz/seeds/<connector>/<name>` holds for it, if any. The libFuzzer options a target
+# needs, such as the most bytes an input holds and the largest allocation it may make in one call,
+# are in `fuzz/fuzz_targets/<connector>/<name>.options` beside it, where it needs any: one a line,
+# `-<name>=<value>` as libFuzzer's command line takes it, after the recipe's `-max_total_time`,
+# which the file may not give, and the reason for each in the comments between them, each line
+# starting with `#`. `xtask` refuses an options file of no target. The run prints the options
+# before it starts
 fuzz target seconds="60":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -211,13 +210,29 @@ fuzz target seconds="60":
         echo "$target is no fuzz target: <connector>_<name> is fuzz/fuzz_targets/<connector>/<name>.rs, and fuzz/fuzz_targets/$dir.rs is not there" >&2
         exit 2
     }
+    options=(-max_total_time={{ seconds }})
+    given="fuzz/fuzz_targets/$dir.options"
+    if [[ -f "$fuzz/fuzz_targets/$dir.options" ]]; then
+        while IFS= read -r line || [[ -n $line ]]; do
+            case $line in
+                '' | '#'*) ;;
+                -max_total_time=*)
+                    echo "$given gives -max_total_time, which the recipe's seconds give" >&2
+                    exit 2
+                    ;;
+                -[a-z]*=*) options+=("$line") ;;
+                *)
+                    echo "$given holds \"$line\": a line is a libFuzzer option, -<name>=<value>, or a comment starting with #" >&2
+                    exit 2
+                    ;;
+            esac
+        done < "$fuzz/fuzz_targets/$dir.options"
+    fi
+    echo "fuzz: $target with ${options[*]}" >&2
     rustup toolchain install {{ nightly }} --profile minimal
     corpora=("$fuzz/corpus/$dir")
     mkdir -p "${corpora[0]}"
     if [[ -d "$fuzz/seeds/$dir" ]]; then corpora+=("$fuzz/seeds/$dir"); fi
-    options=(-max_total_time={{ seconds }})
-    if [[ $target == postgres_copy_decode ]]; then options+=(-max_len=65536 -malloc_limit_mb=2); fi
-    if [[ $target == postgres_login ]]; then options+=(-max_len=65536 -malloc_limit_mb=1); fi
     cd fuzz
     cargo +{{ nightly }} fuzz run "$target" --target "$(rustc -vV | sed -n 's/host: //p')" "${corpora[@]}" -- "${options[@]}"
 
@@ -370,10 +385,10 @@ examples *args: locked
 # test, against one server for the whole run as `test` has it, so a bench that breaks fails. Each
 # case of the destination's loads a million rows, and each of the source's reads a table it makes
 # of 110,000, so a bench runs its cases only where NURT_CHECK_BENCHES=1 asks, as here: a run of the
-# benches without it, as `cargo test --benches`, returns at once. Each bench named `source` then
-# runs once more, with NURT_POSTGRES_BENCH_SOURCE_DEFAULTS naming a set of other defaults, so the
-# cases that set adds to the Postgres source's run too, and NURT_POSTGRES_BENCH_SOURCE_ORDER listing
-# its cases in reverse. The arguments after the packages go to nextest
+# benches without it, as `cargo test --benches`, returns at once. Run so, a bench stands in of its
+# own accord for the variables of its own that its timed rounds set, such as a set of other
+# defaults and the order of its cases, so the recipe sets nothing but NURT_CHECK_BENCHES. The
+# arguments after the packages go to nextest
 [positional-arguments]
 bench-check *args:
     #!/usr/bin/env bash
@@ -381,7 +396,6 @@ bench-check *args:
     source scripts/select.sh bench "$@"
     start_servers
     NURT_CHECK_BENCHES=1 cargo nextest run "${package_flags[@]}" --all-features --benches -E 'kind(bench)' ${rest[@]+"${rest[@]}"}
-    NURT_CHECK_BENCHES=1 NURT_POSTGRES_BENCH_SOURCE_DEFAULTS=8192,2,16 NURT_POSTGRES_BENCH_SOURCE_ORDER=reverse cargo nextest run "${package_flags[@]}" --all-features --benches -E 'kind(bench) & binary(source)' --no-tests pass ${rest[@]+"${rest[@]}"}
 
 # Measure a bench of a connector as every recorded figure is measured: `just bench postgres source`
 # names the connector as the other recipes take it, by its package's name or its own, and refuses
@@ -491,16 +505,17 @@ coverage *packages:
 
 # Mutation testing over this branch's changes since it meets `base` (`origin/main`, or `main` where
 # there is no `origin/main`), uncommitted ones and files not yet added under `crates/` among them,
-# in `jobs` parallel builds, with one Postgres server (the testkit's binary starts it) shared by
-# every mutant's tests; incremental builds are what make rebuilding per mutant cheap. Each changed
-# crate's mutants run its own tests, under nextest as `test` runs them, each test in a process of
-# its own, with nextest's `mutants` profile (.config/nextest.toml), which bounds each test and
-# leaves the fault tests (`faults::`) out, whose 200,000-row loads would make each mutant's run
-# long: the paths they load keep their own tests, `commit::faults::` and `writer::faults::`, which
-# run. It leaves the source's continuous run (`source::loads::followed::`) out too, which waits
-# 90 s for the engine to plan its streams again; the source's incremental loads run. `test` and
-# CI run both, and nightly repeats the fault tests. A mutant that a failure not its own counted
-# caught fails the run, as scripts/untested.sh tells it from the run's logs and the server's
+# in `jobs` parallel builds, with one server of each database the tests need, as `test` starts
+# them, shared by every mutant's tests; incremental builds are what make rebuilding per mutant
+# cheap. Each changed crate's mutants run its own tests, under nextest as `test` runs them, each
+# test in a process of its own, with nextest's `mutants` profile (.config/nextest.toml), which
+# bounds each test and leaves every package's fault tests (`faults::`) out, whose 200,000-row loads
+# would make each mutant's run long: the paths they load keep their own tests, as Postgres's
+# `commit::faults::` and `writer::faults::`, which run. It leaves the Postgres source's continuous
+# run (`source::loads::followed::`) out too, which waits 90 s for the engine to plan its streams
+# again; the source's incremental loads run. `test` and CI run both, and nightly repeats the fault tests. A mutant that a failure
+# not its own counted caught fails the run, as scripts/untested.sh tells it from the run's logs
+# and the log of each server, which its database's script reads
 mutants-diff base=default_base jobs="4":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -527,11 +542,8 @@ mutants-diff base=default_base jobs="4":
             untested "target/mutants/$crate" || failed=1
         fi
     done
-    # The Postgres server's own log, where the selection's tests needed one
-    if [[ " ${servers[*]-} " == *" postgres "* ]] \
-        && ! { server_log target/mutants/server.log && untested_server target/mutants/server.log; }; then
-        failed=1
-    fi
+    # The own log of the server of each database the selection's tests needed
+    untested_servers target/mutants || failed=1
     exit "$failed"
 
 # Mutation testing of a crate that declares its shards (`mutants`), whole, against the tests of
@@ -554,12 +566,8 @@ mutants crate *args:
     CARGO_INCREMENTAL=1 cargo mutants --package "$package" --output "target/mutants/$package" {{ args }} \
         -- --profile mutants --no-tests pass || failed=1
     untested "target/mutants/$package" || failed=1
-    # The Postgres server's own log, where the package's tests needed one
-    if [[ " ${servers[*]-} " == *" postgres "* ]] \
-        && ! { server_log "target/mutants/$package/server.log" \
-            && untested_server "target/mutants/$package/server.log"; }; then
-        failed=1
-    fi
+    # The own log of the server of each database the package's tests needed
+    untested_servers "target/mutants/$package" || failed=1
     exit "$failed"
 
 # Everything the pull-request workflow runs

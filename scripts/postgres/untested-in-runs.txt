@@ -1,0 +1,15 @@
+# The phrases of a mutant's log, or the baseline's, that show a failure of the Postgres server its
+# tests reach, not of the mutant: one a line, each matched as it is written (scripts/untested.sh).
+#
+# The testkit's own failures to reach its server or make a database.
+connecting to the Postgres server failed
+connecting to the database failed
+setting up a test database failed
+reading the server's version failed
+making a role of the testkit failed
+# The server's words for running out of shared memory or connections, and for a crash of one of
+# its processes, which ends every session of the server.
+could not resize shared memory segment
+out of shared memory
+too many clients already
+crash of another server process

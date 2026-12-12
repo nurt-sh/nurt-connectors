@@ -1,3 +1,10 @@
+# The overrides and filters select a package's tests by the conventions of their names, never by
+# the package's: a package's integration tests are one binary, `it`, whose top modules name the
+# parts shared configuration selects, `certify::`, `wire::`, `secrets::`, `faults::`, `soak::` and
+# `shipped::`, and the tests cut at every wait by the engine's harness are in a module named
+# `cancel` (CONTRIBUTING.md § Layout). The two filters that name a package select tests no
+# convention can: its own longest and its source's continuous run.
+
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 6 }
 leak-timeout = "500ms"
@@ -14,10 +21,10 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 [test-groups]
 server = { max-threads = 24 }
 
-# The soak loads for as long as `NURT_SOAK_SECONDS` says: it runs alone, outside the group, and is
+# A soak loads for as long as `NURT_SOAK_SECONDS` says: it runs alone, outside the group, and is
 # reported as slow, never terminated. What it saw is printed when it passes too.
 [[profile.default.overrides]]
-filter = "package(nurt-connector-postgres) & binary(it) & test(/^soak::/)"
+filter = "binary(it) & test(/^soak::/)"
 threads-required = "num-test-threads"
 test-group = "@global"
 slow-timeout = { period = "60s" }
@@ -27,40 +34,50 @@ success-output = "immediate"
 filter = "all()"
 test-group = "server"
 
-# The check of the shipped binary builds a release of it, with fat LTO and one codegen unit:
+# The check of a shipped binary builds a release of it, with fat LTO and one codegen unit:
 # minutes on a cold cache.
 [[profile.default.overrides]]
-filter = "package(nurt-connector-postgres) & binary(it) & test(/^shipped::/)"
+filter = "binary(it) & test(/^shipped::/)"
 slow-timeout = { period = "120s", terminate-after = 10 }
 
-# The tests that run longest: certification in process, spawned and listening, the secret scan,
-# the differential test and the drawn round trips of the types, each 30 to 50 s here beside the
-# rest of the suite on sixteen threads; and each case of a bench, which loads a million rows, or
-# reads a table it makes of 110,000, up to 40 s.
+# The tests that run longest: certification in process, spawned and listening, and the secret
+# scan, each 30 to 50 s here beside the rest of the suite on sixteen threads; and each case of a
+# bench, which loads a million rows, or reads a table it makes of 110,000, up to 40 s.
 [[profile.default.overrides]]
-filter = "kind(bench) | (package(nurt-connector-postgres) & ((binary(it) & test(/^(certify|wire|secrets|loads::differential)::/)) | (kind(lib) & test(/^types::tests::server::drawn::/))))"
+filter = "kind(bench) | (binary(it) & test(/^(certify|wire|secrets)::/))"
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+# The Postgres connector's own as long: its differential test, and the drawn round trips of its
+# types.
+[[profile.default.overrides]]
+filter = "package(nurt-connector-postgres) & ((binary(it) & test(/^loads::differential::/)) | (kind(lib) & test(/^types::tests::server::drawn::/)))"
 slow-timeout = { period = "60s", terminate-after = 5 }
 
 [[profile.ci.overrides]]
-filter = "kind(bench) | (package(nurt-connector-postgres) & ((binary(it) & test(/^(certify|wire|secrets|loads::differential)::/)) | (kind(lib) & test(/^types::tests::server::drawn::/))))"
+filter = "kind(bench) | (binary(it) & test(/^(certify|wire|secrets)::/))"
+slow-timeout = { period = "120s", terminate-after = 5 }
+
+[[profile.ci.overrides]]
+filter = "package(nurt-connector-postgres) & ((binary(it) & test(/^loads::differential::/)) | (kind(lib) & test(/^types::tests::server::drawn::/)))"
 slow-timeout = { period = "120s", terminate-after = 5 }
 
 # Mutation testing: a test hung on its mutant is terminated, which fails it and catches the
 # mutant, and a mutant is caught by its first failing test, the rest terminated at once. Each of
 # cargo-mutants' jobs runs four tests at a time, so `just mutants-diff`'s four jobs run sixteen.
 # The fault tests' loads, of 200,000 rows and more, each with its fault, a server restarted among
-# them, would make each mutant's run long: the paths they load keep their own tests,
-# `commit::faults::` and `writer::faults::`, which run. So would the source's continuous run,
-# which waits 90 s for the engine to plan its streams again, every 60 s, an interval the facade
-# does not set: the incremental loads read what it reads again. The source's other loads run, its
-# load of 200,000 rows a plan splits by their bytes among them: each takes seconds, and each is
-# a read through the facade a mutant of the read path fails.
+# them, would make each mutant's run long, so every package's `faults::` is left out: the paths
+# they load keep their own tests, as Postgres's `commit::faults::` and `writer::faults::`, which
+# run. So would the Postgres source's continuous run, which waits 90 s for the engine to plan its
+# streams again, every 60 s, an interval the facade does not set: the incremental loads read what
+# it reads again. The source's other loads run, its load of 200,000 rows a plan splits by their
+# bytes among them: each takes seconds, and each is a read through the facade a mutant of the read
+# path fails.
 [profile.mutants]
 test-threads = 4
 slow-timeout = { period = "60s", terminate-after = 3 }
 leak-timeout = "500ms"
 fail-fast = { max-fail = 1, terminate = "immediate" }
-default-filter = "not (package(nurt-connector-postgres) & binary(it) & test(/^(faults|source::loads::followed)::/))"
+default-filter = "not ((binary(it) & test(/^faults::/)) | (package(nurt-connector-postgres) & binary(it) & test(/^source::loads::followed::/)))"
 
 # The cancellation tests on the real clock cut a call at each time it waits for the server, and
 # must reach every wait their measured runs reached. A run on a busier machine finds more answers
@@ -69,5 +86,5 @@ default-filter = "not (package(nurt-connector-postgres) & binary(it) & test(/^(f
 # run that tested nothing. Each runs alone in its mutant's tests, so none of that run's tests
 # loads the machine beside it.
 [[profile.mutants.overrides]]
-filter = "package(nurt-connector-postgres) & kind(lib) & test(/^destination::session::tests::cancel::/)"
+filter = "test(/(^|::)cancel::/)"
 threads-required = "num-test-threads"

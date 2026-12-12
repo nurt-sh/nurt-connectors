@@ -200,13 +200,37 @@ impl Defaults {
     }
 }
 
-/// The set of other defaults [`DEFAULTS`] names, where it is set.
+/// What the list of the cases is read from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Listing {
+    /// [`DEFAULTS`] and [`ORDER`] alone, as a timed round reads them.
+    Named,
+    /// The same, the cases run once each as tests, [`CHECKED_DEFAULTS`] and [`CHECKED_ORDER`]
+    /// standing in for either that is unset.
+    Checked,
+}
+
+/// What a run of the cases as tests stands in for [`DEFAULTS`] with, where it is unset: a set of
+/// other defaults, read by the parse a set a timed round names is read by, so the cases a set
+/// adds run as tests.
+const CHECKED_DEFAULTS: &str = "8192,2,16";
+
+/// What a run of the cases as tests stands in for [`ORDER`] with, where it is unset: every case in
+/// reverse, as the second round of a pair lists them.
+const CHECKED_ORDER: &str = "reverse";
+
+/// The set of other defaults [`DEFAULTS`] names, or, where it is unset and `listing` is
+/// [`Listing::Checked`], that of [`CHECKED_DEFAULTS`].
 ///
 /// # Panics
 ///
 /// Where it names no set of the rules' candidates, so the bench stops before any case runs.
-fn defaults() -> Option<Defaults> {
-    let named = env::var(DEFAULTS).ok()?;
+fn defaults(listing: Listing) -> Option<Defaults> {
+    let named = match env::var(DEFAULTS) {
+        Ok(named) => named,
+        Err(_) if listing == Listing::Checked => CHECKED_DEFAULTS.to_owned(),
+        Err(_) => return None,
+    };
     let defaults = Defaults::parse(&named).unwrap_or_else(|| {
         panic!(
             "{DEFAULTS} must name a set of defaults, <batch_rows>,<readers>,<MiB>, each a \
@@ -221,36 +245,44 @@ fn defaults() -> Option<Defaults> {
 /// of rounds runs them, so a drift within a round falls on other knobs in each.
 pub(crate) const ORDER: &str = "NURT_POSTGRES_BENCH_SOURCE_ORDER";
 
-/// Whether [`ORDER`] asks for the cases in reverse order.
+/// Whether [`ORDER`] asks for the cases in reverse order, or, where it is unset and `listing` is
+/// [`Listing::Checked`], [`CHECKED_ORDER`] does.
 ///
 /// # Panics
 ///
 /// Where it is set to anything but `reverse`, so the bench stops before any case runs.
-fn reversed() -> bool {
-    match env::var(ORDER) {
-        Err(_) => false,
-        Ok(order) if order == "reverse" => true,
-        Ok(order) => panic!("{ORDER} must be reverse, or be unset; it is {order:?}"),
-    }
+fn reversed(listing: Listing) -> bool {
+    let order = match env::var(ORDER) {
+        Ok(order) => order,
+        Err(_) if listing == Listing::Checked => CHECKED_ORDER.to_owned(),
+        Err(_) => return false,
+    };
+    assert!(
+        order == "reverse",
+        "{ORDER} must be reverse, or be unset; it is {order:?}"
+    );
+    true
 }
 
 /// The cases, in the order [`ORDER`] asks for, each sweep's around the defaults, then, where
 /// [`DEFAULTS`] names a set of other defaults, that set's the sweeps do not hold; in their own
 /// order each baseline after the first case it is the baseline of.
 ///
+/// The variables are read as `listing` says.
+///
 /// # Panics
 ///
 /// Where [`DEFAULTS`] names no set of the rules' candidates, or [`ORDER`] no order.
-pub(crate) fn cases() -> Vec<Case> {
-    let mut cases = forward();
-    if reversed() {
+pub(crate) fn cases(listing: Listing) -> Vec<Case> {
+    let mut cases = forward(listing);
+    if reversed(listing) {
         cases.reverse();
     }
     cases
 }
 
-/// The cases in their own order, as [`cases`] lists them.
-fn forward() -> Vec<Case> {
+/// The cases in their own order, as [`cases`] lists them for `listing`.
+fn forward(listing: Listing) -> Vec<Case> {
     let ranged = |mib, readers| Shape::Ranges { mib, readers };
     let default = ranged(RANGE_SIZES[0].0, READERS);
     let mut cases = Vec::new();
@@ -275,7 +307,7 @@ fn forward() -> Vec<Case> {
         });
         cases.push(Case::Bare(shape));
     }
-    let added = defaults().into_iter().flat_map(Defaults::cases);
+    let added = defaults(listing).into_iter().flat_map(Defaults::cases);
     for case in added {
         if !cases.contains(&case) {
             cases.push(case);

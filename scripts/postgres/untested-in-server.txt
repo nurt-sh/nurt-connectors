@@ -1,0 +1,10 @@
+# The phrases of the Postgres server's own log, which `postgres_server_log` of server.sh reads
+# from its container, that make a run no evidence: one a line, each matched as it is written
+# (scripts/untested.sh). A process of the server killed, its shared memory, connections or disk run
+# out, or the server in recovery after a crash.
+terminated by signal
+could not resize shared memory segment
+out of shared memory
+too many clients already
+No space left on device
+in recovery mode

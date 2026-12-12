@@ -28,19 +28,17 @@ at that commit, and applies here as it does there. This file holds what is this 
   A mutant counts as caught only where a test of its code failed, and the first failure ends a
   mutant's tests. So `just mutants-diff` and `just mutants` fail, naming what they read
   (`scripts/untested.sh`), where:
-  - a mutant's log, or the baseline's, holds a phrase of the testkit's own failure to reach its
-    server or make a database ("connecting to the Postgres server failed", "connecting to the
-    database failed", "setting up a test database failed", "reading the server's version
-    failed", "making a role of the testkit failed"), the server's words for running out of
-    shared memory or connections, or for a crash ("could not resize shared memory segment", "out
-    of shared memory", "too many clients already", "crash of another server process"), or the
-    cancellation harness's for a wait no run reached ("which must be cut");
-  - the server's own log for the run, read from its container, holds "terminated by signal",
-    "could not resize shared memory segment", "out of shared memory", "too many clients
-    already", "No space left on device" or "in recovery mode";
-  - the run left no baseline log, a log cannot be read, or, where its tests need a Postgres
-    server, the recipe started none whose log it can read, as where `NURT_TEST_POSTGRES_URL`
-    names one.
+  - a mutant's log, or the baseline's, holds a phrase of `scripts/untested-in-runs.txt`, the
+    engine's cancellation harness's for a wait no run reached, or of a database's
+    `scripts/<database>/untested-in-runs.txt`, the testkit's own failures to reach that server or
+    make a database there, and the server's words for running out of shared memory or
+    connections, or for a crash;
+  - the own log of a server the run's tests needed, which its script reads from its container
+    (`<database>_server_log`, in `scripts/<database>/server.sh`), holds a phrase of
+    `scripts/<database>/untested-in-server.txt`: a process of the server killed, its shared
+    memory, connections or disk run out, or the server in recovery;
+  - the run left no baseline log, a log cannot be read, or the recipe started no server whose log
+    it can read of a database the run's tests need, as where `NURT_TEST_POSTGRES_URL` names one.
 
   The run is then not evidence: find the cause, and run it again. `just untested-check` checks
   the scans.
@@ -125,19 +123,22 @@ at that commit, and applies here as it does there. This file holds what is this 
   defaults reads them; a set its rules do not weigh fails the bench before any case runs.
   `NURT_POSTGRES_BENCH_SOURCE_ORDER=reverse` runs the source's cases in reverse order, as the
   second of a pair of rounds runs them, and any other value fails it before any case runs.
-  `just bench-check` runs the source's bench once more with both set.
+  Run as tests, as `just bench-check` runs it, which sets neither, the source's bench takes
+  either that is unset as `8192,2,16` and `reverse`, so its check runs the cases that set adds,
+  and lists every case in reverse, through the same reading as a timed round's.
 - Nextest's profiles are in `.config/nextest.toml`: `default` by hand, `ci` in every CI and
   nightly job that runs this workspace's tests, and `mutants` for each mutant's. Each ends a hung
   test, and its `server` group runs at most 24 tests at once, which the one server's 500
-  connections hold.
+  connections hold. Their overrides and filters find a package's tests by the names
+  [the layout](#layout) gives them, in any package.
 - `just mutants-diff` runs each mutant's tests under nextest's `mutants` profile, which leaves
-  the fault tests (`faults::`) out, whose loads of 200,000 rows and more would make each run
-  long, and the source's continuous run (`source::loads::followed::`), which waits 90 s for the
-  engine to plan its streams again. `just test`, CI and nightly run them; the paths they load
-  keep their own tests, `commit::faults::` and `writer::faults::`, and the source's incremental
-  loads. It reads the branch's changes against `base` and any file under `crates/` not yet
-  added. The profile runs each cancellation test on the real clock (`cancel::`) alone: a load
-  that rises beside one can fail it as a wait no run reached, which tests no mutant.
+  every package's fault tests (`faults::`) out, whose loads of 200,000 rows and more would make
+  each run long, and the Postgres source's continuous run (`source::loads::followed::`), which
+  waits 90 s for the engine to plan its streams again. `just test`, CI and nightly run them; the
+  paths they load keep their own tests, Postgres's `commit::faults::` and `writer::faults::`, and
+  the source's incremental loads. It reads the branch's changes against `base` and any file under
+  `crates/` not yet added. The profile runs each cancellation test on the real clock (`cancel::`)
+  alone: a load that rises beside one can fail it as a wait no run reached, which tests no mutant.
 - The engine is pinned to one commit, named once in `Cargo.toml` for this repository's
   workspaces, the fuzzing crate's through its path dependency. The examples are a workspace of
   their own, as a user's project is, and name the engine themselves in `examples/rust/Cargo.toml`.
@@ -188,21 +189,27 @@ manifest's `database` names it.
 | What | Where |
 |---|---|
 | The crate | `crates/nurt-connector-<name>/` ([ADR 0002](docs/adr/0002-one-crate-a-connector.md)), its benches in its `benches/` |
+| Tests | a crate's integration tests in one binary, `tests/it/`, whose top modules name the parts that nextest's profiles and the manifest's declarations select by name in any package: `certify::` and `wire::`, certification in process and over the wire, and `secrets::`, the secret scan, which take the longest limits; `faults::`, which each mutant's run leaves out; `soak::`, which runs alone; and `shipped::`, the check of the shipped binary. The tests a call is cut in at every wait by the engine's harness are in a module named `cancel`, which each mutant's run runs alone. What a crate's `tests/` holds, the binaries of `tests/bin/` among it, is test code, which mutation testing leaves out |
 | The user's guide | `docs/connectors/<name>/`, which the connector's tests read, so a change to it runs them |
 | Perf papers | `docs/connectors/<name>/perf/`, one a bench, named after it, which no test reads |
 | Decision records | a connector's in `docs/connectors/<name>/adr/`, and the repository's own in `docs/adr/`, where Postgres's still are |
 | Examples | `examples/<name>/<example>/`, each run through the `nurt` CLI and the shipped binary, and one Rust example of embedding the engine in `examples/rust/`; Postgres's are still in `examples/rust/` |
-| Fuzz targets | `fuzz/fuzz_targets/<name>/<target>.rs`, named `<name>_<target>`, as cargo-fuzz needs a name unique, and their seeds in `fuzz/seeds/<name>/<target>/` |
-| Scripts | `scripts/<database>/server.sh`, which the recipes source for each database the tests need; a script of no one system stays in `scripts/` |
+| Fuzz targets | `fuzz/fuzz_targets/<name>/<target>.rs`, named `<name>_<target>`, as cargo-fuzz needs a name unique; the libFuzzer options a target needs, if any, in `fuzz/fuzz_targets/<name>/<target>.options` beside it, one a line with the reason for each in `#` comments, which `just fuzz` reads; and their seeds in `fuzz/seeds/<name>/<target>/` |
+| Scripts | `scripts/<database>/server.sh`, which the recipes source for each database the tests need, and which defines `<database>_server_log`, the reader of its server's log for the mutation recipes' scan; beside it, the phrases of its server's failures that scan reads, `untested-in-runs.txt` and `untested-in-server.txt`, which `just untested-check` requires; a script of no one system stays in `scripts/` |
 | Benches' records | `target/bench/<package>-<bench>-<commit>.txt`, which `just bench <name> <bench>` writes |
 | Variables | `NURT_<NAME>_*` for one whose meaning is the connector's own, which its code alone reads, as `NURT_POSTGRES_BENCH_SOURCE_ORDER`; `NURT_<DATABASE>_VERSION`, `NURT_REQUIRE_<DATABASE>` and `NURT_TEST_<DATABASE>_*` for its database's server, which the testkit reads; a name of no connector only for one that a shared recipe or CI sets for every package with the part it steers, and that each reads alike, as `NURT_CHECK_BENCHES`, `NURT_CHECK_SHIPPED` and `NURT_SOAK_SECONDS`, which Postgres's tests are the first to read |
 
 Shared configuration selects by convention, never by a connector's package name: the plan reads
-what each package declares in its manifest, and a guide, a perf paper, a fuzz target or a server's
-script by the directory it is in; the recipes take a connector by its name; and `xtask` refuses a
-fuzz target outside its connector's directory. What a shared file still names of Postgres is
-listed in the [blueprint](docs/blueprint.md#what-a-connector-declares-and-what-still-names-postgres),
-each a gap for the next connector to close.
+what each package declares in its manifest, and a guide, a perf paper, a fuzz target and its
+options, or a server's script and its phrases by the directory each is in; the recipes take a
+connector by its name, and a bench run as tests runs its own variants; nextest's profiles and the
+mutation tests' configuration find tests by the names above. Each convention is checked where it
+can be: `xtask` refuses a fuzz target outside its connector's directory and a file of options
+beside no target, `just fuzz` an options line of another form, and `just untested-check` a
+server's script without its phrases or the reader of its log. What a shared file still names of
+Postgres is listed in the
+[blueprint](docs/blueprint.md#what-a-connector-declares-and-what-still-names-postgres), each with
+why no convention selects it.
 
 ## Definition of done
 

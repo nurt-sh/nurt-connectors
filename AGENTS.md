@@ -22,19 +22,17 @@ vocabulary and the definition of done, which `just lint` enforces in part.
   change. A mutant counts as caught only where a test of its code failed, and the first failure
   ends a mutant's tests. So `just mutants-diff` and `just mutants` fail, naming what they read
   (`scripts/untested.sh`), where:
-  - a mutant's log, or the baseline's, holds a phrase of the testkit's own failure to reach its
-    server or make a database ("connecting to the Postgres server failed", "connecting to the
-    database failed", "setting up a test database failed", "reading the server's version
-    failed", "making a role of the testkit failed"), the server's words for running out of
-    shared memory or connections, or for a crash ("could not resize shared memory segment", "out
-    of shared memory", "too many clients already", "crash of another server process"), or the
-    cancellation harness's for a wait no run reached ("which must be cut");
-  - the server's own log for the run, read from its container, holds "terminated by signal",
-    "could not resize shared memory segment", "out of shared memory", "too many clients
-    already", "No space left on device" or "in recovery mode";
-  - the run left no baseline log, a log cannot be read, or, where its tests need a Postgres
-    server, the recipe started none whose log it can read, as where `NURT_TEST_POSTGRES_URL`
-    names one.
+  - a mutant's log, or the baseline's, holds a phrase of `scripts/untested-in-runs.txt`, the
+    engine's cancellation harness's for a wait no run reached, or of a database's
+    `scripts/<database>/untested-in-runs.txt`, the testkit's own failures to reach that server or
+    make a database there, and the server's words for running out of shared memory or
+    connections, or for a crash;
+  - the own log of a server the run's tests needed, which its script reads from its container
+    (`<database>_server_log`, in `scripts/<database>/server.sh`), holds a phrase of
+    `scripts/<database>/untested-in-server.txt`: a process of the server killed, its shared
+    memory, connections or disk run out, or the server in recovery;
+  - the run left no baseline log, a log cannot be read, or the recipe started no server whose log
+    it can read of a database the run's tests need, as where `NURT_TEST_POSTGRES_URL` names one.
 
   The run is then not evidence: find the cause, and run it again. `just untested-check` checks
   the scans.

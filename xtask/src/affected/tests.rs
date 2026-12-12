@@ -149,9 +149,11 @@ fn an_example_s_files_reach_it_alone_and_its_workspace_s_files_every_example() {
 
 #[test]
 fn a_fuzz_target_s_files_reach_it_alone_and_its_workspace_s_files_every_target() {
-    // A target's file in its connector's directory, a module of that file, and its seeds.
+    // A target's file in its connector's directory, its options beside it, a module of that file,
+    // and its seeds.
     for path in [
         "fuzz/fuzz_targets/alpha/decode.rs",
+        "fuzz/fuzz_targets/alpha/decode.options",
         "fuzz/fuzz_targets/alpha/decode/header.rs",
         "fuzz/seeds/alpha/decode/header-only",
     ] {
@@ -167,6 +169,8 @@ fn a_fuzz_target_s_files_reach_it_alone_and_its_workspace_s_files_every_target()
         "fuzz/fuzz_targets/shared.rs",
         "fuzz/fuzz_targets/alpha/shared.rs",
         "fuzz/fuzz_targets/alpha_decode.rs",
+        "fuzz/fuzz_targets/alpha_decode.options",
+        "fuzz/fuzz_targets/alpha/missing.options",
         "fuzz/seeds/alpha_decode/header-only",
     ] {
         let workspace = affected(&[path]);

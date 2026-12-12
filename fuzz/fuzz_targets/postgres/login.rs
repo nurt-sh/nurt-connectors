@@ -1,9 +1,9 @@
 //! Following any bytes as the server's side of a login, cut at any points, under each choice of
 //! what the configuration allows, never panics, holds nothing that grows with the input (the
-//! allocation limit `just fuzz` sets, which a follower that held a message's length would trip),
-//! and comes to the same verdict however the bytes are cut: the connection ends, or does not, at
-//! the same place, for the same reason, and with the same knowledge of whether a password was
-//! asked for.
+//! allocation limit `just fuzz` reads from `login.options` beside this file, which a follower that
+//! held a message's length would trip), and comes to the same verdict however the bytes are cut:
+//! the connection ends, or does not, at the same place, for the same reason, and with the same
+//! knowledge of whether a password was asked for.
 //!
 //! The verdict is the policy's, read from the stream by a parser of its own: a request for
 //! cleartext or MD5 that is not allowed ends the connection, and one that is, or one for `SASL`,

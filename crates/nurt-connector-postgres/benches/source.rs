@@ -128,15 +128,17 @@
 //! each beside its bare case, where the sweeps do not hold them already, after the sweeps' cases.
 //! A value that names no such set, or a value no rule weighs, fails the bench before any case
 //! runs, as does a `NURT_POSTGRES_BENCH_SOURCE_ORDER` of any value but `reverse`.
-//! `just bench-check` runs the bench once more with both set, so the cases the set adds run as
-//! tests.
 //!
 //! Timed (`--bench`, without `--test`, as `just bench postgres source` runs them), the cases run
 //! against a server of the bench's own, which the testkit starts with its bench settings. As a
 //! test, each runs once against the tests' shared server where `NURT_CHECK_BENCHES=1` asks for it,
 //! as `just bench-check` does, on a table of a twentieth of the rows, each ranged case's range size
 //! a twentieth of its own, so each plans the partitions it plans when timed; it returns at once
-//! otherwise, or where no server can run.
+//! otherwise, or where no server can run. Run as tests, the bench stands in for either variable
+//! that is unset as though `NURT_POSTGRES_BENCH_SOURCE_DEFAULTS=8192,2,16` and
+//! `NURT_POSTGRES_BENCH_SOURCE_ORDER=reverse` were set, so its check lists every case, those the
+//! set adds among them, `ranges/16MiB/2/8192` and `bare-ranges/16MiB/2`, in reverse, through the
+//! same reading of a set and of the order as a timed round's.
 
 #![forbid(unsafe_code)]
 
@@ -170,7 +172,7 @@ use tokio::runtime::Runtime;
 use tokio_postgres::Client;
 
 use bare::Copied;
-use cases::{BATCH_ROWS, Case, READERS, Shape, cases, defaults_hold};
+use cases::{BATCH_ROWS, Case, Listing, READERS, Shape, cases, defaults_hold};
 use driven::Engine;
 use memory::{SAMPLED_EVERY, Sampling, cpu_time, peak_resident, reset_peak};
 use table::{Facts, ROWS, SCALE, TABLE, config, facts, make};
@@ -185,6 +187,12 @@ const SAMPLES: usize = 10;
 /// for it, and `--test` beside it, as `cargo bench -- --test` passes, runs each once.
 fn timed() -> bool {
     env::args().any(|arg| arg == "--bench") && !env::args().any(|arg| arg == "--test")
+}
+
+/// Whether the cases run once each as tests, against the tests' shared server: where they are
+/// not timed, and `NURT_CHECK_BENCHES=1` asks for them.
+fn checked() -> bool {
+    !timed() && env::var(CHECK).as_deref() == Ok("1")
 }
 
 /// The server the cases run against.
@@ -209,7 +217,7 @@ impl Server {
         if timed() {
             let own = runtime.block_on(Postgres::bench());
             Self::Own(own.expect("a timed bench needs a server of its own, in a container"))
-        } else if env::var(CHECK).as_deref() == Ok("1") {
+        } else if checked() {
             runtime
                 .block_on(Postgres::shared())
                 .map_or(Self::Absent, Self::Shared)
@@ -1005,7 +1013,11 @@ async fn describe(postgres: &Postgres) {
 fn main() {
     defaults_hold();
     // Read before anything runs, so a set of defaults the rules do not weigh stops the bench first.
-    let cases = cases();
+    let cases = cases(if checked() {
+        Listing::Checked
+    } else {
+        Listing::Named
+    });
     let mut criterion = Criterion::default().configure_from_args();
     let mut lab = Lab::new();
     let mut group = criterion.benchmark_group("snapshot");

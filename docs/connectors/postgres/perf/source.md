@@ -373,7 +373,8 @@ NURT_POSTGRES_BENCH_SOURCE_DEFAULTS=8192,8,32 NURT_POSTGRES_BENCH_SOURCE_ORDER=r
 ```
 
 Each case once, as a test, against the tests' shared server, on a table of a twentieth of the rows,
-each printing its readings, which nextest shows with `--no-capture`:
+with the two the set `8192,2,16` adds, each printing its readings, which nextest shows with
+`--no-capture`:
 
 ```sh
 just bench-check postgres --no-capture

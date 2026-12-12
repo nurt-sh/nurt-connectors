@@ -1,7 +1,8 @@
 //! Reading any bytes as binary COPY data, cut at any points, for any columns, never panics,
-//! allocates within the input's own size (libFuzzer's `-malloc_limit_mb`, set by `just fuzz`) and
-//! answers only batches that are valid to the last byte of their buffers, whose values take no
-//! more bytes than a batch aims at, but a batch of one row, which takes no more than a row may.
+//! allocates within the input's own size (libFuzzer's `-malloc_limit_mb`, which `just fuzz` reads
+//! from `copy_decode.options` beside this file, with why it is what it is) and answers only
+//! batches that are valid to the last byte of their buffers, whose values take no more bytes than
+//! a batch aims at, but a batch of one row, which takes no more than a row may.
 
 #![forbid(unsafe_code)]
 #![no_main]
