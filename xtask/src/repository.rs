@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use anyhow::{Context as _, ensure};
+use anyhow::{Context as _, bail, ensure};
 use cargo_metadata::{Metadata, MetadataCommand, Package as Manifest, TargetKind};
 
 use crate::needs::{self, Needs, Server};
@@ -18,6 +18,14 @@ pub(crate) const EXAMPLES: &str = "examples/rust/";
 
 /// The directory of the fuzz targets' workspace, relative to the repository root.
 pub(crate) const FUZZ: &str = "fuzz/";
+
+/// The directory of the fuzz targets' files in [`FUZZ`], each connector's in a directory of its
+/// own: `<connector>/<name>.rs` is the target `<connector>_<name>`.
+pub(crate) const FUZZ_TARGETS: &str = "fuzz_targets/";
+
+/// The directory of the fuzz targets' seeds in [`FUZZ`], laid out as [`FUZZ_TARGETS`] is:
+/// `<connector>/<name>/` holds the seeds of the target `<connector>_<name>`.
+pub(crate) const FUZZ_SEEDS: &str = "seeds/";
 
 /// The directory each Python connector has a directory of its own in, relative to the root.
 pub(crate) const PYTHON: &str = "python/";
@@ -47,13 +55,22 @@ pub(crate) struct Example {
     pub(crate) uses: Vec<String>,
 }
 
+/// A target of the fuzzing workspace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FuzzTarget {
+    /// Its name, `<connector>_<name>`, which cargo-fuzz needs unique.
+    pub(crate) name: String,
+    /// Its file, relative to the repository root.
+    pub(crate) path: String,
+}
+
 /// What a plan reads of the repository.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Repository {
     pub(crate) packages: Vec<Package>,
     pub(crate) examples: Vec<Example>,
     /// The targets of the fuzzing workspace.
-    pub(crate) fuzz_targets: Vec<String>,
+    pub(crate) fuzz_targets: Vec<FuzzTarget>,
     /// The Python connectors, each the name of its directory under [`PYTHON`].
     pub(crate) python: Vec<String>,
 }
@@ -92,23 +109,10 @@ impl Repository {
                 });
             }
         }
-        let mut fuzz_targets = Vec::new();
-        if root.join(FUZZ).join("Cargo.toml").is_file() {
-            let workspace = metadata(root, &format!("{FUZZ}Cargo.toml"))?;
-            for manifest in workspace.workspace_packages() {
-                fuzz_targets.extend(
-                    manifest
-                        .targets
-                        .iter()
-                        .filter(|target| target.kind.contains(&TargetKind::Bin))
-                        .map(|target| target.name.clone()),
-                );
-            }
-        }
         let repository = Self {
             packages,
             examples,
-            fuzz_targets,
+            fuzz_targets: fuzz_targets(root)?,
             python: python(root)?,
         };
         repository.check()?;
@@ -152,15 +156,15 @@ impl Repository {
     }
 
     /// Checks that names are fit for a shell and a job's name, that each fuzz target is declared
-    /// by exactly one package and each declared target is one, and that the packages an example
-    /// uses start one database at most.
+    /// by exactly one package, in the directory of that package's connector, and each declared
+    /// target is one, and that the packages an example uses start one database at most.
     pub(crate) fn check(&self) -> anyhow::Result<()> {
         let named = self
             .packages
             .iter()
             .map(|package| &package.name)
             .chain(self.examples.iter().map(|example| &example.name))
-            .chain(&self.fuzz_targets)
+            .chain(self.fuzz_targets.iter().map(|target| &target.name))
             .chain(&self.python);
         for name in named {
             ensure!(
@@ -169,22 +173,12 @@ impl Repository {
             );
         }
         for target in &self.fuzz_targets {
-            let declaring: Vec<&str> = self
-                .packages
-                .iter()
-                .filter(|package| package.needs.fuzz.contains(target))
-                .map(|package| package.name.as_str())
-                .collect();
-            ensure!(
-                declaring.len() == 1,
-                "the fuzz target {target} is declared by {} packages, not one: {declaring:?}",
-                declaring.len()
-            );
+            self.check_fuzz_target(target)?;
         }
         for package in &self.packages {
             for target in &package.needs.fuzz {
                 ensure!(
-                    self.fuzz_targets.contains(target),
+                    self.fuzz_targets.iter().any(|known| &known.name == target),
                     "{} declares the fuzz target {target}, which {FUZZ} does not have",
                     package.name
                 );
@@ -203,6 +197,45 @@ impl Repository {
                 example.name
             );
         }
+        Ok(())
+    }
+
+    /// Checks that `target` is declared by exactly one package, and that a target
+    /// `<connector>_<name>` is `<connector>/<name>.rs` below [`FUZZ_TARGETS`], its connector
+    /// naming that package.
+    ///
+    /// The connector is what precedes the first `_`, so `just fuzz` finds a target's files from its
+    /// name alone.
+    fn check_fuzz_target(&self, target: &FuzzTarget) -> anyhow::Result<()> {
+        let name = &target.name;
+        let declaring: Vec<&str> = self
+            .packages
+            .iter()
+            .filter(|package| package.needs.fuzz.contains(name))
+            .map(|package| package.name.as_str())
+            .collect();
+        ensure!(
+            declaring.len() == 1,
+            "the fuzz target {name} is declared by {} packages, not one: {declaring:?}",
+            declaring.len()
+        );
+        let laid_out = name.split_once('_').filter(|(connector, rest)| {
+            target.path == format!("{FUZZ}{FUZZ_TARGETS}{connector}/{rest}.rs")
+        });
+        let Some((connector, _)) = laid_out else {
+            bail!(
+                "the fuzz target {name} is {}, where a target <connector>_<name> is \
+                 {FUZZ}{FUZZ_TARGETS}<connector>/<name>.rs",
+                target.path
+            );
+        };
+        ensure!(
+            self.named(connector)
+                .is_some_and(|package| package.name == declaring[0]),
+            "the fuzz target {name} is in the directory of {connector}, which does not name {}, \
+             the package that declares it",
+            declaring[0]
+        );
         Ok(())
     }
 }
@@ -264,6 +297,32 @@ fn has_target(package: &Manifest, kind: &TargetKind) -> bool {
         .targets
         .iter()
         .any(|target| target.kind.contains(kind))
+}
+
+/// The targets of the fuzzing workspace of the repository at `root`, where it has one: each binary
+/// of its packages, with its file.
+fn fuzz_targets(root: &Path) -> anyhow::Result<Vec<FuzzTarget>> {
+    if !root.join(FUZZ).join("Cargo.toml").is_file() {
+        return Ok(Vec::new());
+    }
+    let workspace = metadata(root, &format!("{FUZZ}Cargo.toml"))?;
+    let mut targets = Vec::new();
+    for manifest in workspace.workspace_packages() {
+        for target in &manifest.targets {
+            if !target.kind.contains(&TargetKind::Bin) {
+                continue;
+            }
+            let file = target
+                .src_path
+                .strip_prefix(&workspace.workspace_root)
+                .with_context(|| format!("the fuzz target {} lies outside {FUZZ}", target.name))?;
+            targets.push(FuzzTarget {
+                name: target.name.clone(),
+                path: format!("{FUZZ}{file}"),
+            });
+        }
+    }
+    Ok(targets)
 }
 
 /// The Python connectors of the repository at `root`: each directory under [`PYTHON`] that holds

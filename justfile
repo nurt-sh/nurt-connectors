@@ -184,30 +184,37 @@ compose-check:
         }
     done
 
-# Fuzz one target for a number of seconds, for example `just fuzz postgres_config 60`, from its
-# corpus, which keeps what it finds, and the seeds `fuzz/seeds/<target>` holds for it, if any.
-# `postgres_copy_decode` is handed inputs of at most 64 KiB, a header, columns, cuts and a stream,
-# from which it holds at most the stream, a batch of 32 rows and the buffers that grow to hold
-# them, none near 2 MiB: an allocation of that size in one call is the decoder allocating what a
-# field's length says, which no input of that size holds, and is a finding. `postgres_login` is
-# handed the same, a count of cuts, the cuts and a stream, from which it holds the cuts and, in four
-# runs of the inspector, nine bytes each: the 8 KiB limit on an authentication message is the
-# most any input can make a follower hold, and 1 MiB is far above that and far below the 2 GiB a
-# message's length can name, so an allocation of that size in one call is the inspector buffering
-# what a length says, and is a finding
+# Fuzz one target for a number of seconds, for example `just fuzz postgres_config 60`. A target
+# `<connector>_<name>` is `fuzz/fuzz_targets/<connector>/<name>.rs`, as `xtask` holds every target
+# to, and it runs from its corpus, `fuzz/corpus/<connector>/<name>`, which keeps what it finds, and
+# the seeds `fuzz/seeds/<connector>/<name>` holds for it, if any. `postgres_copy_decode` is handed
+# inputs of at most 64 KiB, a header, columns, cuts and a stream, from which it holds at most the
+# stream, a batch of 32 rows and the buffers that grow to hold them, none near 2 MiB: an
+# allocation of that size in one call is the decoder allocating what a field's length says, which
+# no input of that size holds, and is a finding. `postgres_login` is handed the same, a count of
+# cuts, the cuts and a stream, from which it holds the cuts and, in four runs of the inspector,
+# nine bytes each: the 8 KiB limit on an authentication message is the most any input can make a
+# follower hold, and 1 MiB is far above that and far below the 2 GiB a message's length can name,
+# so an allocation of that size in one call is the inspector buffering what a length says, and is
+# a finding
 fuzz target seconds="60":
     #!/usr/bin/env bash
     set -euo pipefail
+    fuzz="{{ justfile_directory() }}/fuzz" target="{{ target }}"
+    dir=${target/_//}
+    [[ -f "$fuzz/fuzz_targets/$dir.rs" ]] || {
+        echo "$target is no fuzz target: <connector>_<name> is fuzz/fuzz_targets/<connector>/<name>.rs, and fuzz/fuzz_targets/$dir.rs is not there" >&2
+        exit 2
+    }
     rustup toolchain install {{ nightly }} --profile minimal
-    corpora=("{{ justfile_directory() }}/fuzz/corpus/{{ target }}")
+    corpora=("$fuzz/corpus/$dir")
     mkdir -p "${corpora[0]}"
-    seeds="{{ justfile_directory() }}/fuzz/seeds/{{ target }}"
-    if [[ -d "$seeds" ]]; then corpora+=("$seeds"); fi
+    if [[ -d "$fuzz/seeds/$dir" ]]; then corpora+=("$fuzz/seeds/$dir"); fi
     options=(-max_total_time={{ seconds }})
-    if [[ "{{ target }}" == postgres_copy_decode ]]; then options+=(-max_len=65536 -malloc_limit_mb=2); fi
-    if [[ "{{ target }}" == postgres_login ]]; then options+=(-max_len=65536 -malloc_limit_mb=1); fi
+    if [[ $target == postgres_copy_decode ]]; then options+=(-max_len=65536 -malloc_limit_mb=2); fi
+    if [[ $target == postgres_login ]]; then options+=(-max_len=65536 -malloc_limit_mb=1); fi
     cd fuzz
-    cargo +{{ nightly }} fuzz run {{ target }} --target "$(rustc -vV | sed -n 's/host: //p')" "${corpora[@]}" -- "${options[@]}"
+    cargo +{{ nightly }} fuzz run "$target" --target "$(rustc -vV | sed -n 's/host: //p')" "${corpora[@]}" -- "${options[@]}"
 
 # Run the test suite of the packages named, each by its name, its connector's or as `testkit`
 # (`just test postgres`), or of every package where none is, against one server of each database

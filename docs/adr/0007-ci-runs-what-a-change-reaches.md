@@ -42,7 +42,7 @@ path. Each path selects what reads it:
 | the rest of `docs/`, the root's Markdown files, `LICENSE`, `deny.toml`, `committed.toml`, `_typos.toml`, `taplo.toml`, `rustfmt.toml`, `.gitignore`, `.github/pull_request_template.md` and `examples/README.md` | no package: only the checks of the whole repository read them, which every run runs |
 | an example's directory under `examples/rust/` | that example |
 | the examples' workspace's own files, its manifest and lockfile | every example |
-| `fuzz/fuzz_targets/<target>.rs` and `fuzz/seeds/<target>/` | that fuzz target |
+| `fuzz/fuzz_targets/<connector>/<name>.rs` and `fuzz/seeds/<connector>/<name>/` | that fuzz target, `<connector>_<name>` |
 | the fuzzing workspace's own files | every fuzz target |
 | `python/` | nothing: the plan fails, as no CI covers `python/` yet |
 | any other path, such as a crate's directory no package holds any more | everything |
@@ -104,7 +104,7 @@ sandbox, unseen.
 | `ships`, `surfaces` | the binaries the package ships, and its features that add a test's or certification's surface, which the engine's `xtask shipped` checks a build of the package alone against, beside the engine's own; given with `shipped` alone, which needs `ships` and takes `surfaces` where the package adds any | `ships` refused with `shipped`; `surfaces` none, as without `shipped` |
 | `coverage` | `{ lines, branches }`, the floors of its own code's coverage | not measured |
 | `mutants` | the shards nightly cuts its mutation testing into | not run |
-| `fuzz` | the targets of `fuzz/` that fuzz its code, each declared by one package | none |
+| `fuzz` | the targets of `fuzz/` that fuzz its code, each declared by one package and named `<connector>_<name>` after its file, `fuzz/fuzz_targets/<connector>/<name>.rs`, in the directory of the declaring package's connector | none |
 
 A bench is not declared: a package with a bench target runs `bench-check`. What reaches a shell, a
 job's name or a variable's name is checked when it is read: a database is a lower-case word, a

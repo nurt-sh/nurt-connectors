@@ -1,7 +1,7 @@
 use std::fs;
 
-use super::{Repository, inputs};
-use crate::testing::repository;
+use super::{FuzzTarget, Repository, inputs};
+use crate::testing::{fuzz_target, repository};
 
 /// The repository this crate is in, as the plan reads it.
 fn this_one() -> Repository {
@@ -40,9 +40,13 @@ fn the_examples_and_the_fuzz_targets_are_each_their_connector_s() {
     assert_eq!(repository.server_of(example).unwrap().database, "postgres");
     for target in &repository.fuzz_targets {
         let owner = repository
-            .fuzzed_by(target)
+            .fuzzed_by(&target.name)
             .map(|package| package.name.as_str());
-        assert_eq!(owner, Some("nurt-connector-postgres"), "{target}");
+        assert_eq!(owner, Some("nurt-connector-postgres"), "{target:?}");
+        assert!(
+            target.path.starts_with("fuzz/fuzz_targets/postgres/"),
+            "{target:?}"
+        );
     }
     assert!(repository.python.is_empty());
 }
@@ -50,7 +54,7 @@ fn the_examples_and_the_fuzz_targets_are_each_their_connector_s() {
 #[test]
 fn a_fuzz_target_declared_by_no_package_or_by_two_is_refused() {
     let mut undeclared = repository();
-    undeclared.fuzz_targets.push("delta_decode".to_owned());
+    undeclared.fuzz_targets.push(fuzz_target("delta", "decode"));
     let refused = undeclared.check().unwrap_err().to_string();
     assert!(
         refused.contains("delta_decode is declared by 0 packages"),
@@ -76,6 +80,39 @@ fn a_fuzz_target_declared_by_no_package_or_by_two_is_refused() {
             .unwrap_err()
             .to_string()
             .contains("does not have")
+    );
+}
+
+#[test]
+fn a_fuzz_target_is_its_connector_s_by_its_name_and_its_directory() {
+    let refused = |moved: FuzzTarget| {
+        let mut moved_out = repository();
+        moved_out.fuzz_targets[2] = moved;
+        moved_out.check().unwrap_err().to_string()
+    };
+    // Beta's beta_decode in alpha's directory, flat, or as a module's file; then a target of
+    // beta's named after gamma, in gamma's directory.
+    for path in [
+        "fuzz/fuzz_targets/alpha/decode.rs",
+        "fuzz/fuzz_targets/beta_decode.rs",
+        "fuzz/fuzz_targets/beta/decode/main.rs",
+    ] {
+        let error = refused(FuzzTarget {
+            name: "beta_decode".to_owned(),
+            path: path.to_owned(),
+        });
+        assert!(
+            error.contains("where a target <connector>_<name> is"),
+            "{path}: {error}"
+        );
+    }
+    let mut renamed = repository();
+    renamed.packages[2].needs.fuzz = vec!["gamma_decode".to_owned()];
+    renamed.fuzz_targets[2] = fuzz_target("gamma", "decode");
+    let error = renamed.check().unwrap_err().to_string();
+    assert!(
+        error.contains("which does not name nurt-connector-beta"),
+        "{error}"
     );
 }
 

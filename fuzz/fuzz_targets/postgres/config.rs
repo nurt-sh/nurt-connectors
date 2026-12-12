@@ -62,10 +62,10 @@ fn said() -> &'static str {
     static SAID: OnceLock<String> = OnceLock::new();
     SAID.get_or_init(|| {
         let sources = [
-            include_str!("../../crates/nurt-connector-postgres/src/config.rs"),
-            include_str!("../../crates/nurt-connector-postgres/src/config/login.rs"),
-            include_str!("../../crates/nurt-connector-postgres/src/config/tls.rs"),
-            include_str!("../../crates/nurt-connector-postgres/src/source/config.rs"),
+            include_str!("../../../crates/nurt-connector-postgres/src/config.rs"),
+            include_str!("../../../crates/nurt-connector-postgres/src/config/login.rs"),
+            include_str!("../../../crates/nurt-connector-postgres/src/config/tls.rs"),
+            include_str!("../../../crates/nurt-connector-postgres/src/source/config.rs"),
         ];
         let mut said = String::new();
         for source in sources {

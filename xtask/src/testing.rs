@@ -2,7 +2,7 @@
 //! and this tool, two examples, three fuzz targets and a Python connector.
 
 use crate::needs::{Floors, Needs, Platform, Server};
-use crate::repository::{Example, Package, Repository};
+use crate::repository::{Example, FuzzTarget, Package, Repository};
 
 /// Postgres at the majors the testkit runs.
 pub(crate) fn postgres() -> Server {
@@ -141,10 +141,20 @@ pub(crate) fn repository() -> Repository {
             ),
             example("gamma-copy", &["nurt-connector-gamma"]),
         ],
-        fuzz_targets: ["alpha_config", "alpha_decode", "beta_decode"]
-            .map(str::to_owned)
-            .to_vec(),
+        fuzz_targets: vec![
+            fuzz_target("alpha", "config"),
+            fuzz_target("alpha", "decode"),
+            fuzz_target("beta", "decode"),
+        ],
         python: vec!["sheets".to_owned()],
+    }
+}
+
+/// The fuzz target `<connector>_<name>`, in its connector's directory.
+pub(crate) fn fuzz_target(connector: &str, name: &str) -> FuzzTarget {
+    FuzzTarget {
+        name: format!("{connector}_{name}"),
+        path: format!("fuzz/fuzz_targets/{connector}/{name}.rs"),
     }
 }
 

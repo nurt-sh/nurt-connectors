@@ -149,18 +149,25 @@ fn an_example_s_files_reach_it_alone_and_its_workspace_s_files_every_example() {
 
 #[test]
 fn a_fuzz_target_s_files_reach_it_alone_and_its_workspace_s_files_every_target() {
+    // A target's file in its connector's directory, a module of that file, and its seeds.
     for path in [
-        "fuzz/fuzz_targets/alpha_decode.rs",
-        "fuzz/seeds/alpha_decode/header-only",
+        "fuzz/fuzz_targets/alpha/decode.rs",
+        "fuzz/fuzz_targets/alpha/decode/header.rs",
+        "fuzz/seeds/alpha/decode/header-only",
     ] {
         let target = affected(&[path]);
         assert_eq!(target.fuzz, set(&["alpha_decode"]), "{path}");
         assert!(target.packages.is_empty(), "{path}");
     }
+    // Beside the workspace's files, a path that names no target, a shared file or one outside a
+    // connector's directory, reaches every target.
     for path in [
         "fuzz/Cargo.toml",
         "fuzz/Cargo.lock",
         "fuzz/fuzz_targets/shared.rs",
+        "fuzz/fuzz_targets/alpha/shared.rs",
+        "fuzz/fuzz_targets/alpha_decode.rs",
+        "fuzz/seeds/alpha_decode/header-only",
     ] {
         let workspace = affected(&[path]);
         assert_eq!(
