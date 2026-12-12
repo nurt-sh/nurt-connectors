@@ -24,7 +24,7 @@ use tokio::sync::watch;
 use tokio_postgres::Client;
 
 use super::destination::loads::host;
-use super::{config, within};
+use super::{ID, config, within};
 
 /// The seed of the log's messages.
 const SEED: u64 = 23;
@@ -78,7 +78,7 @@ fn following(database: &Database) -> nurt::PipelineBuilder {
         .config(json!({ "seed": SEED, "group": "soak", "streams": streams }));
     let mut config = config(database);
     config["writers"] = json!(WRITERS);
-    let destination = Side::new(Connector::new("sh.nurt.postgres")).config(config);
+    let destination = Side::new(Connector::new(ID)).config(config);
     Pipeline::builder("soak", source, destination)
         .stream(Stream::new(STREAMS[0]).read(ReadMode::Incremental))
         .stream(

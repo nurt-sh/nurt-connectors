@@ -51,13 +51,7 @@ use self::panicking::{Panicking, Telling};
 use self::planted::{Plant, Planted, Scanned};
 use self::sink::{Heard, Watched};
 use super::destination::loads::generator;
-use super::within;
-
-/// The id the destination answers to, in process and from its binary.
-const ID: &str = "sh.nurt.postgres";
-
-/// The shipped binary, as the test build builds it.
-const SHIPPED: &str = env!("CARGO_BIN_EXE_nurt-connector-postgres");
+use super::{ID, SHIPPED, within};
 
 /// The binary that panics once its session is open, built with the `panicking` feature alone.
 const PANICKING: &str = env!("CARGO_BIN_EXE_nurt-connector-postgres-panicking");

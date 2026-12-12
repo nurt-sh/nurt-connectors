@@ -30,7 +30,7 @@ use tokio_postgres::{Client, Transaction};
 
 use super::{CONNECTION_LOST, Ending, Faulted, committed_in, failure, failures, faulted};
 use crate::destination::loads::{destination, generated, generated_rows, generator, host};
-use crate::{plain, run, succeeded};
+use crate::{ID, plain, run, succeeded};
 
 /// The seed of the generated rows.
 const SEED: u64 = 16;
@@ -81,7 +81,7 @@ fn merging(destination: Side, rows: u64) -> PipelineBuilder {
 
 /// The destination, reaching the database `proxy` stands in front of through it.
 fn through(proxy: &Proxy) -> Side {
-    Side::new(Connector::new("sh.nurt.postgres")).config(plain(&proxy.database()))
+    Side::new(Connector::new(ID)).config(plain(&proxy.database()))
 }
 
 /// A failure of the destination that a new attempt may mend, coded `code`.
@@ -363,7 +363,7 @@ async fn the_server_stalls_past_the_statement_timeout() {
     let statement = STALLED_STATEMENT_TIMEOUT.as_secs();
     let mut config = plain(&proxy.database());
     config["timeouts"] = json!({ "statement": format!("{statement}s") });
-    let destination = Side::new(Connector::new("sh.nurt.postgres")).config(config);
+    let destination = Side::new(Connector::new(ID)).config(config);
     let fault = |ending| hold_a_copy_past_the_timeout(&proxy, &database, ending);
     let injected = Box::pin(faulted(&host(), merging(destination, ROWS), fault)).await;
     let outcome = succeeded(injected.outcome);

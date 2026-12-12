@@ -33,7 +33,7 @@ use nurt_connector_reference::{
 use nurt_testkit::draw::mix;
 use serde_json::{Value, json};
 
-use crate::{config, run, succeeded, within};
+use crate::{ID, config, run, succeeded, within};
 
 /// A host running the reference sources and the destination in its own process.
 pub(crate) fn host() -> Host {
@@ -48,7 +48,7 @@ pub(crate) fn host() -> Host {
 
 /// The destination, loading into `database`.
 pub(crate) fn destination(database: &Database) -> Side {
-    Side::new(Connector::new("sh.nurt.postgres")).config(config(database))
+    Side::new(Connector::new(ID)).config(config(database))
 }
 
 /// The generator under `seed`, making `streams`, each a name and how many rows it holds, in four

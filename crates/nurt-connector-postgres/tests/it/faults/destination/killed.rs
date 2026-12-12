@@ -13,7 +13,7 @@ use nurt_host::CONNECTOR_LOST;
 use super::{ROWS, converged, holding_the_first_commit, merging, transient};
 use crate::destination::loads::{destination, host};
 use crate::faults::{Ending, Spawned, failures, faulted, kill_every_spawned, spawning};
-use crate::{config, found, run, succeeded};
+use crate::{ID, config, found, run, succeeded};
 
 /// Kills every connector the run's host spawned, each with its whole process group, while the
 /// run's first commit waits to publish, then lets the commit's connection go on once each is seen
@@ -41,7 +41,7 @@ async fn the_connector_is_killed_during_a_run() {
     let found = found();
     let (kills, spawned) = (Kills::new(), Spawned::default());
     let in_process = Host::new().source::<GeneratorSource>();
-    let spawned_side = Side::new(Connector::new("sh.nurt.postgres")).config(config(&database));
+    let spawned_side = Side::new(Connector::new(ID)).config(config(&database));
     let (killing, side) = spawning(in_process, spawned_side, (found.path(), &kills, &spawned));
     // One attempt: the kill ends the run, and the next run is the next attempt.
     let once = merging(side, ROWS).retry(Retry::new().max_attempts(1));
