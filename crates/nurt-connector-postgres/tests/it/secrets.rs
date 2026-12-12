@@ -50,7 +50,8 @@ use tempfile::TempDir;
 use self::panicking::{Panicking, Telling};
 use self::planted::{Plant, Planted, Scanned};
 use self::sink::{Heard, Watched};
-use super::loads::{generator, within};
+use super::destination::loads::generator;
+use super::within;
 
 /// The id the destination answers to, in process and from its binary.
 const ID: &str = "sh.nurt.postgres";

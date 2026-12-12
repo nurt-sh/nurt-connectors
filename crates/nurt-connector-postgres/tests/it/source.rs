@@ -3,8 +3,8 @@
 //! engine's facade into both destinations, in each read mode and write mode (`loads`); and every
 //! type read by it and loaded by the destination (`round_trip`).
 //!
-//! Its reads ended by faults, which load more rows, are in the top-level `faults` module, whose
-//! filter the mutation profile leaves out.
+//! Its certification, its secret scan and its reads ended by faults (`faults::source`) are in the
+//! top-level modules of those names, which the shared configuration selects by name.
 
 mod incremental;
 mod loads;

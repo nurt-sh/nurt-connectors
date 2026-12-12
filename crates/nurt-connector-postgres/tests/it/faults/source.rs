@@ -4,7 +4,7 @@
 //! `COMMIT`, after a commit of rows the run read landed; then the engine's next attempt, or the
 //! next run, resumes from what landed.
 //!
-//! These are `faults::reads::`, not `source::faults::`: the package's `faults` CI metadata and
+//! These are `faults::source::`, not `source::faults::`: the package's `faults` CI metadata and
 //! the `mutants` profile of `.config/nextest.toml` select the fault tests by `^faults::`, which is
 //! anchored, so a fault of the source's under `source::` would run with each mutant's tests and
 //! not in the fault jobs that repeat them.
@@ -56,9 +56,8 @@ use tokio_postgres::Client;
 use super::{
     CONNECTION_LOST, Ending, Spawned, committed_in, failures, faulted, kill_every_spawned, spawning,
 };
-use crate::loads::{destination, run, succeeded};
-use crate::placements::found;
-use crate::{FILLED_ROWS, ID, config, filled, plain};
+use crate::destination::loads::destination;
+use crate::{FILLED_ROWS, ID, config, filled, found, plain, run, succeeded};
 
 /// How many rows the source's table holds.
 const ROWS: u64 = FILLED_ROWS;

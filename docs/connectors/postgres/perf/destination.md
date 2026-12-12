@@ -119,8 +119,8 @@ What the destination does, as far as it bears on time. The
     catalog stands, of which it creates nothing.
 
   A test counts each through a proxy
-  ([`trips.rs`](../../../../crates/nurt-connector-postgres/tests/it/trips.rs)). No test counts a
-  table writer's open, or a change stream's flush and commit.
+  ([`trips.rs`](../../../../crates/nurt-connector-postgres/tests/it/destination/trips.rs)). No
+  test counts a table writer's open, or a change stream's flush and commit.
 - **JIT off.** Each connection turns Postgres's JIT off
   ([Connections](../destination.md#connections)).
 - **Replica identity.** Every table the destination creates is given `REPLICA IDENTITY FULL` in
@@ -859,7 +859,7 @@ just bench-check postgres --no-capture
 The round trips of a flush, a commit and an open:
 
 ```sh
-just test postgres -- trips::
+just test postgres -- destination::trips::
 ```
 
 ### The probes of staging

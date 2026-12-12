@@ -17,14 +17,13 @@ mod nested;
 mod publications;
 mod shared;
 
-use std::future::IntoFuture;
 use std::ops::Range;
 use std::time::Duration;
 
 use connectors_testkit::{Database, Postgres};
 use nurt::{
-    Commit, Connector, Event, EventKind, Host, Outcome, Pipeline, PipelineBuilder, ReadMode,
-    RunStatus, Side, StopMode, Stream, Until, WriteMode,
+    Commit, Connector, Event, EventKind, Host, Pipeline, ReadMode, RunStatus, Side, StopMode,
+    Stream, Until, WriteMode,
 };
 use nurt_connector::PartitionId;
 use nurt_connector_postgres::PostgresDestination;
@@ -34,10 +33,10 @@ use nurt_connector_reference::{
 use nurt_testkit::draw::mix;
 use serde_json::{Value, json};
 
-use super::config;
+use crate::{config, run, succeeded, within};
 
 /// A host running the reference sources and the destination in its own process.
-pub(super) fn host() -> Host {
+pub(crate) fn host() -> Host {
     Host::new()
         .source::<GeneratorSource>()
         .source::<ChangesSource>()
@@ -48,42 +47,13 @@ pub(super) fn host() -> Host {
 }
 
 /// The destination, loading into `database`.
-pub(super) fn destination(database: &Database) -> Side {
+pub(crate) fn destination(database: &Database) -> Side {
     Side::new(Connector::new("sh.nurt.postgres")).config(config(database))
-}
-
-/// `work`, which must end within two minutes.
-///
-/// A run computes on its host's pool, beyond the test's runtime, so each wait is bounded on the
-/// real clock.
-pub(super) async fn within<F: IntoFuture>(work: F) -> F::Output {
-    tokio::time::timeout(Duration::from_secs(120), work)
-        .await
-        .expect("it ends within two minutes")
-}
-
-/// Builds `builder` on `host`, and runs the pipeline once to its end.
-pub(super) async fn run(host: &Host, builder: PipelineBuilder) -> Outcome {
-    let pipeline = within(builder.build(host))
-        .await
-        .expect("the pipeline builds");
-    within(pipeline.start()).await
-}
-
-/// `outcome`, of a run that succeeded.
-pub(super) fn succeeded(outcome: Outcome) -> Outcome {
-    assert_eq!(
-        outcome.status(),
-        RunStatus::Succeeded,
-        "{:?}",
-        outcome.error
-    );
-    outcome
 }
 
 /// The generator under `seed`, making `streams`, each a name and how many rows it holds, in four
 /// partitions.
-pub(super) fn generator(seed: u64, streams: &[(&str, u64)]) -> Side {
+pub(crate) fn generator(seed: u64, streams: &[(&str, u64)]) -> Side {
     let streams: Vec<Value> = streams
         .iter()
         .map(|(name, rows)| {
@@ -95,11 +65,11 @@ pub(super) fn generator(seed: u64, streams: &[(&str, u64)]) -> Side {
 }
 
 /// A row of a generated table: its id, value and name.
-pub(super) type Generated = (i64, i64, String);
+pub(crate) type Generated = (i64, i64, String);
 
 /// The rows the generator makes of `ids` under `seed`, as it documents them: each id, the
 /// `SplitMix64` hash of the seed and the id, which the testkit's `mix` is, and `row-<id>`.
-pub(super) fn generated(seed: u64, ids: Range<u64>) -> Vec<Generated> {
+pub(crate) fn generated(seed: u64, ids: Range<u64>) -> Vec<Generated> {
     ids.map(|id| {
         let value = mix(seed ^ id).cast_signed();
         (id.cast_signed(), value, format!("row-{id}"))
@@ -108,7 +78,7 @@ pub(super) fn generated(seed: u64, ids: Range<u64>) -> Vec<Generated> {
 }
 
 /// Each row of the generated table `table` in `database`, by id and value.
-pub(super) async fn generated_rows(database: &Database, table: &str) -> Vec<Generated> {
+pub(crate) async fn generated_rows(database: &Database, table: &str) -> Vec<Generated> {
     let sql = format!("SELECT id, value, name FROM \"{table}\" ORDER BY id, value");
     database
         .admin()

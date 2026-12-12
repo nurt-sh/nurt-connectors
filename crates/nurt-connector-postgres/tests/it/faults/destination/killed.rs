@@ -10,13 +10,10 @@ use nurt_connector::wire::TRANSPORT;
 use nurt_connector_reference::GeneratorSource;
 use nurt_host::CONNECTOR_LOST;
 
-use super::{
-    Ending, ROWS, Spawned, converged, failures, faulted, holding_the_first_commit,
-    kill_every_spawned, merging, spawning, transient,
-};
-use crate::config;
-use crate::loads::{destination, host, run, succeeded};
-use crate::placements::found;
+use super::{ROWS, converged, holding_the_first_commit, merging, transient};
+use crate::destination::loads::{destination, host};
+use crate::faults::{Ending, Spawned, failures, faulted, kill_every_spawned, spawning};
+use crate::{config, found, run, succeeded};
 
 /// Kills every connector the run's host spawned, each with its whole process group, while the
 /// run's first commit waits to publish, then lets the commit's connection go on once each is seen

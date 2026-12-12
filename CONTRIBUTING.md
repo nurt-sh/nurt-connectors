@@ -130,15 +130,16 @@ at that commit, and applies here as it does there. This file holds what is this 
   nightly job that runs this workspace's tests, and `mutants` for each mutant's. Each ends a hung
   test, and its `server` group runs at most 24 tests at once, which the one server's 500
   connections hold. Their overrides and filters find a package's tests by the names
-  [the layout](#layout) gives them, in any package.
+  [the layout of its tests](#integration-tests) gives them, in any package.
 - `just mutants-diff` runs each mutant's tests under nextest's `mutants` profile, which leaves
   every package's fault tests (`faults::`) out, whose loads of 200,000 rows and more would make
   each run long, and the Postgres source's continuous run (`source::loads::followed::`), which
   waits 90 s for the engine to plan its streams again. `just test`, CI and nightly run them; the
-  paths they load keep their own tests, Postgres's `commit::faults::` and `writer::faults::`, and
-  the source's incremental loads. It reads the branch's changes against `base` and any file under
-  `crates/` not yet added. The profile runs each cancellation test on the real clock (`cancel::`)
-  alone: a load that rises beside one can fail it as a wait no run reached, which tests no mutant.
+  paths they load keep their own tests, Postgres's `destination::commit::faults::` and
+  `destination::writer::faults::`, and the source's incremental loads. It reads the branch's
+  changes against `base` and any file under `crates/` not yet added. The profile runs each
+  cancellation test on the real clock (`cancel::`) alone: a load that rises beside one can fail it
+  as a wait no run reached, which tests no mutant.
 - The repository holds three workspaces, each with a lockfile: this one, `Cargo.lock`; the
   fuzzing crate's, `fuzz/Cargo.lock`; and the examples', `examples/rust/Cargo.lock`, the last two
   reaching the connectors by path, so a dependency a connector adds, drops or changes changes what
@@ -195,7 +196,7 @@ manifest's `database` names it.
 | What | Where |
 |---|---|
 | The crate | `crates/nurt-connector-<name>/` ([ADR 0002](docs/adr/0002-one-crate-a-connector.md)), its benches in its `benches/` |
-| Tests | a crate's integration tests in one binary, `tests/it/`, whose top modules name the parts that nextest's profiles and the manifest's declarations select by name in any package: `certify::` and `wire::`, certification in process and over the wire, and `secrets::`, the secret scan, which take the longest limits; `faults::`, which each mutant's run leaves out; `soak::`, which runs alone; and `shipped::`, the check of the shipped binary. The tests a call is cut in at every wait by the engine's harness are in a module named `cancel`, which each mutant's run runs alone. What a crate's `tests/` holds, the binaries of `tests/bin/` among it, is test code, which mutation testing leaves out |
+| Tests | a crate's integration tests in one binary, `tests/it/`, laid out by role and by the parts shared configuration selects, as [below](#integration-tests). The tests a call is cut in at every wait by the engine's harness are in a module named `cancel`, which each mutant's run runs alone. What a crate's `tests/` holds, the binaries of `tests/bin/` among it, is test code, which mutation testing leaves out |
 | The user's guide | `docs/connectors/<name>/`, which the connector's tests read, so a change to it runs them |
 | Perf papers | `docs/connectors/<name>/perf/`, one a bench, named after it, which no test reads |
 | Decision records | a connector's in `docs/connectors/<name>/adr/`, and the repository's own in `docs/adr/`, where Postgres's still are |
@@ -208,14 +209,45 @@ manifest's `database` names it.
 Shared configuration selects by convention, never by a connector's package name: the plan reads
 what each package declares in its manifest, and a guide, a perf paper, a fuzz target and its
 options, or a server's script and its phrases by the directory each is in; the recipes take a
-connector by its name, and a bench run as tests runs its own variants; nextest's profiles and the
-mutation tests' configuration find tests by the names above. Each convention is checked where it
-can be: `xtask` refuses a fuzz target outside its connector's directory and a file of options
+connector by its name, and a bench run as tests runs its own variants; nextest's profiles, the
+mutation tests' configuration and each manifest's declarations find tests by the names of their
+modules, which the layout of a crate's tests below gives them. Each convention is checked where
+it can be: `xtask` refuses a fuzz target outside its connector's directory and a file of options
 beside no target, `just fuzz` an options line of another form, and `just untested-check` a
 server's script without its phrases or the reader of its log. What a shared file still names of
 Postgres is listed in the
 [blueprint](docs/blueprint.md#what-a-connector-declares-and-what-still-names-postgres), each with
 why no convention selects it.
+
+### Integration tests
+
+A crate's integration tests are one binary, `tests/it/`, and a test's path in it is its name to
+nextest, as `destination::commit::merges::a_merge_keeps_one_row_a_key`. Its top modules are of
+two kinds, and where a test goes follows from what it tests:
+
+- **A role's own tests** are in the module of the role's name, `destination::` and `source::`,
+  or in a module beneath it for each part of the role, as `destination::commit::` and
+  `source::reads::`. A connector of one role has the one.
+- **The parts shared configuration selects by name** stay at the top level, each holding what it
+  holds of either role: `certify::` and `wire::`, certification in process and over the wire, and
+  `secrets::`, the secret scan, which take the longest limits; `faults::`, which `just faults`
+  and nightly's fault jobs repeat and each mutant's run leaves out; `soak::`, which runs alone;
+  and `shipped::`, the check of the shipped binary. Each is found by its name anchored at the top,
+  as `test(/^faults::/)`, so a fault test of the source's under `source::` would run in each
+  mutant's run and in none of the jobs that repeat the fault tests; and an unanchored name would
+  take in a role's own tests of that name, as `destination::commit::faults::`, which load little
+  and run in each mutant's run. A part that holds both roles' tests in files of their own holds
+  each role's in a module of its name, as `faults::destination::` and `faults::source::`; one
+  that holds them in one file names each test's role, as
+  `certify::the_source_is_certified_in_process`.
+
+What both roles' tests use is in the crate root, `tests/it/main.rs`: for Postgres, the
+configuration of a database, a table filled to be split, the shipped binary and a pipeline run
+through the engine's facade. What one role's tests use is in that role's module, where a part
+reaches it, as `faults::destination::` reaches `destination::loads::`. A filter that names a test
+no convention selects names its package and the test's whole path, as nextest's profiles name
+Postgres's `destination::loads::differential::` and the mutants profile its
+`source::loads::followed::`.
 
 ## Definition of done
 

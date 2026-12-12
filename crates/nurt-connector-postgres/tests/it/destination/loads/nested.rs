@@ -6,7 +6,8 @@ use nurt::{Connector, Nested, Pipeline, Side, Stream};
 use nurt_testkit::canon::{self, Canon};
 use serde_json::{Value, json};
 
-use super::{columns, destination, host, run, succeeded};
+use super::{columns, destination, host};
+use crate::{run, succeeded};
 
 /// The memory source, holding two rows of the stream `events`: one with an object and an array of
 /// objects that hold an array, the other with an empty array.

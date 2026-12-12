@@ -26,7 +26,7 @@ use nurt_connector::{
 use nurt_connector_postgres::PostgresDestination;
 use serde_json::Value;
 
-use super::config;
+use crate::config;
 
 /// The pipeline the tests commit for, unless they name another.
 const PIPELINE: &str = "committing";

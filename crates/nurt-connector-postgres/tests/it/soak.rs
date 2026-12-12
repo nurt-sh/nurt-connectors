@@ -23,8 +23,8 @@ use serde_json::json;
 use tokio::sync::watch;
 use tokio_postgres::Client;
 
-use super::config;
-use super::loads::{host, within};
+use super::destination::loads::host;
+use super::{config, within};
 
 /// The seed of the log's messages.
 const SEED: u64 = 23;

@@ -50,10 +50,12 @@ features of its own that the crate declares, fails where a build of the shipped 
 holds any surface of a test or of certification, and a test builds it as a release builds it.
 
 **Tests where they can reach what they test.** `tests/it` holds the tests through the public
-surface: the destination through the SDK's factory, pipelines through the facade, and the
-binaries. A test of a crate-private item is in the crate, in `<module>/tests.rs`, and its tests
-that need a server in `<module>/tests/server.rs` and below, so the engine's lint and the
-coverage measure see every test as a test.
+surface: each role through the SDK's factory, pipelines through the facade, and the binaries,
+each role's own tests in a module of its name, beside the parts the shared configuration selects
+by name ([CONTRIBUTING](../../CONTRIBUTING.md#integration-tests)). A test of a crate-private
+item is in the crate, in `<module>/tests.rs`, and its tests that need a server in
+`<module>/tests/server.rs` and below, so the engine's lint and the coverage measure see every
+test as a test.
 
 **The repository's layout mirrors the engine's.** The crates are in `crates/`, beside
 `connectors-testkit`, which holds only what a second connector would also use: a server in a

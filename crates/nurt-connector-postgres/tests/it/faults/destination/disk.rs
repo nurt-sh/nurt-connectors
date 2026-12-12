@@ -4,8 +4,10 @@
 use connectors_testkit::Postgres;
 use nurt::{Retry, RunStatus};
 
-use super::{Ending, SEED, TABLE, committed_in, converged, failures, faulted, merging, transient};
-use crate::loads::{destination, generated, generated_rows, host, run, succeeded};
+use super::{SEED, TABLE, converged, merging, transient};
+use crate::destination::loads::{destination, generated, generated_rows, host};
+use crate::faults::{Ending, committed_in, failures, faulted};
+use crate::{run, succeeded};
 
 /// The code of an error of a server whose disk is full.
 const DISK_FULL: &str = "disk_full";

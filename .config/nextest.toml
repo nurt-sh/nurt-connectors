@@ -1,9 +1,10 @@
 # The overrides and filters select a package's tests by the conventions of their names, never by
 # the package's: a package's integration tests are one binary, `it`, whose top modules name the
 # parts shared configuration selects, `certify::`, `wire::`, `secrets::`, `faults::`, `soak::` and
-# `shipped::`, and the tests cut at every wait by the engine's harness are in a module named
-# `cancel` (CONTRIBUTING.md § Layout). The two filters that name a package select tests no
-# convention can: its own longest and its source's continuous run.
+# `shipped::`, beside a module for each role's own tests, `destination::` and `source::`, and the
+# tests cut at every wait by the engine's harness are in a module named `cancel`
+# (CONTRIBUTING.md § Layout). The two filters that name a package select tests no convention can:
+# its own longest and its source's continuous run.
 
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 6 }
@@ -50,7 +51,7 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 # The Postgres connector's own as long: its differential test, and the drawn round trips of its
 # types.
 [[profile.default.overrides]]
-filter = "package(nurt-connector-postgres) & ((binary(it) & test(/^loads::differential::/)) | (kind(lib) & test(/^types::tests::server::drawn::/)))"
+filter = "package(nurt-connector-postgres) & ((binary(it) & test(/^destination::loads::differential::/)) | (kind(lib) & test(/^types::tests::server::drawn::/)))"
 slow-timeout = { period = "60s", terminate-after = 5 }
 
 [[profile.ci.overrides]]
@@ -58,7 +59,7 @@ filter = "kind(bench) | (binary(it) & test(/^(certify|wire|secrets)::/))"
 slow-timeout = { period = "120s", terminate-after = 5 }
 
 [[profile.ci.overrides]]
-filter = "package(nurt-connector-postgres) & ((binary(it) & test(/^loads::differential::/)) | (kind(lib) & test(/^types::tests::server::drawn::/)))"
+filter = "package(nurt-connector-postgres) & ((binary(it) & test(/^destination::loads::differential::/)) | (kind(lib) & test(/^types::tests::server::drawn::/)))"
 slow-timeout = { period = "120s", terminate-after = 5 }
 
 # Mutation testing: a test hung on its mutant is terminated, which fails it and catches the
@@ -66,12 +67,12 @@ slow-timeout = { period = "120s", terminate-after = 5 }
 # cargo-mutants' jobs runs four tests at a time, so `just mutants-diff`'s four jobs run sixteen.
 # The fault tests' loads, of 200,000 rows and more, each with its fault, a server restarted among
 # them, would make each mutant's run long, so every package's `faults::` is left out: the paths
-# they load keep their own tests, as Postgres's `commit::faults::` and `writer::faults::`, which
-# run. So would the Postgres source's continuous run, which waits 90 s for the engine to plan its
-# streams again, every 60 s, an interval the facade does not set: the incremental loads read what
-# it reads again. The source's other loads run, its load of 200,000 rows a plan splits by their
-# bytes among them: each takes seconds, and each is a read through the facade a mutant of the read
-# path fails.
+# they load keep their own tests, as Postgres's `destination::commit::faults::` and
+# `destination::writer::faults::`, which run. So would the Postgres source's continuous run, which
+# waits 90 s for the engine to plan its streams again, every 60 s, an interval the facade does not
+# set: the incremental loads read what it reads again. The source's other loads run, its load of
+# 200,000 rows a plan splits by their bytes among them: each takes seconds, and each is a read
+# through the facade a mutant of the read path fails.
 [profile.mutants]
 test-threads = 4
 slow-timeout = { period = "60s", terminate-after = 3 }

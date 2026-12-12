@@ -12,7 +12,7 @@
 //! `items` is sparse, its pages filled to a tenth, so that its 40 MB of pages split while each of
 //! the sixteen loads of the full read reads 3.5 MB of text. A table whose rows fill its pages, so
 //! that a plan splits it by their bytes, as it splits a user's, is loaded once here, `wide`, and by
-//! each read the faults end (`faults::reads`), and read range by range in `source::ranges`, a
+//! each read the faults end (`faults::source`), and read range by range in `source::ranges`, a
 //! million rows of it in `a_large_table_splits_into_ranges_that_cover_every_row_once`.
 
 mod followed;
@@ -31,8 +31,7 @@ use nurt_connector_reference::SqliteDestination;
 use serde_json::{Value, json};
 
 use super::{SHOP, configured, connect, stream};
-use crate::loads::{run, succeeded};
-use crate::{ID, config, filled};
+use crate::{ID, config, filled, run, succeeded};
 
 /// What makes the tables of [`SHOP`].
 ///
