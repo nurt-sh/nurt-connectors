@@ -2,8 +2,8 @@
 
 A Postgres table read into SQLite: first in full, replacing SQLite's table, then incrementally,
 each read reading only the rows changed since the read before it, by the table's cursor column,
-and merging them into SQLite by the table's primary key. The table is `public.orders`, whose
-`updated_at` each change sets:
+and merging them into SQLite by the table's primary key. The table is the example's own,
+`public.nurt_example_orders`, whose `updated_at` each insert and each update sets:
 
 | Read | Mode | What it does |
 |---|---|---|
@@ -26,14 +26,15 @@ docker compose --file examples/rust/postgres-query/compose.yaml up --detach --wa
 ```
 
 Then run the program from `examples/rust`. It writes the SQLite database the document names,
-`/tmp/postgres-query/orders.db`, in a directory only you may write, as the SQLite destination
-requires. It names the server by the connection string compose's settings make: its user,
-password and database are throwaway values of this example's own. The first run builds the
-connector, nurt and their dependencies, which `-q` keeps quiet:
+`/tmp/postgres-query/orders.db`, in a directory only you may write, which `mkdir -m 700` makes:
+the SQLite destination refuses a directory its group or others may write, which a plain
+`mkdir` makes under a umask such as `0002`. It names the server by the connection string
+compose's settings make: its user, password and database are throwaway values of this example's
+own. The first run builds the connector, nurt and their dependencies, which `-q` keeps quiet:
 
 ```console
 $ cd examples/rust
-$ mkdir -p /tmp/postgres-query
+$ mkdir -m 700 -p /tmp/postgres-query
 $ export POSTGRES_QUERY_DSN=postgres://shop:example-password@127.0.0.1:54330/shop
 $ cargo run -q -p postgres-query
 Full read, replacing: Succeeded, committed 1000 rows
@@ -45,13 +46,15 @@ Incremental read, merging: Succeeded, nothing new since the last read
 SQLite holds 1010 orders, 5 shipped
 ```
 
-The program makes `public.orders` afresh, 1,000 orders placed a day ago, then:
+**The program drops the table `public.nurt_example_orders`, where the database holds one, and
+makes it again**, with 1,000 orders placed a day ago; it touches no other table. Then:
 
 - **The full read** reads every row from the start of the table, fills a new generation of
-  SQLite's `public__orders` with them, and swaps it in at its commit. Its cursor ends at the last
-  `updated_at` it read.
-- **The changes**, between the reads, place ten orders and ship five, each setting `updated_at`
-  to the time of its change, past every value read before.
+  SQLite's `public__nurt_example_orders` with them, and swaps it in at its commit. Its cursor
+  ends at the last `updated_at` it read.
+- **The changes**, between the reads, place ten orders in one statement and ship five in
+  another, each statement setting the `updated_at` of its rows to its own time, past every value
+  read before: the ten placed share one value, and the five shipped another.
 - **The first incremental read** reads the rows past the full read's last value, the fifteen
   changed, and merges them by `id`, the primary key the source found: the ten new orders are
   added, and the five shipped replace their old rows. SQLite holds 1,010 orders.
@@ -69,12 +72,16 @@ the role or the database.
 
 ### The cursor column
 
-`tables: { public: { orders: { cursor: updated_at } } }` gives the table its cursor column, which
-the source checks Postgres orders as it connects. A read by it reads the rows in `updated_at`'s
-order, then `id`'s, and the next read reads past the last value this one read. What that
-assumes, as [the source's guide](../../../docs/connectors/postgres/source.md#a-cursor-column)
-says:
+`tables: { public: { nurt_example_orders: { cursor: updated_at } } }` gives the table its cursor
+column, which the source checks Postgres orders as it connects. A read by it reads the rows in
+`updated_at`'s order, then `id`'s, and the next read reads past the last value this one read.
+Rows of one `updated_at` share a cursor value, and no checkpoint falls between them, so a read cut
+short reads them all again, never some of them. What a read by a cursor column assumes, as
+[the source's guide](../../../docs/connectors/postgres/source.md#a-cursor-column) says:
 
+- **Every change sets it.** `DEFAULT now()` sets `updated_at` on an insert alone: an update that
+  leaves it as it was is never read. Every writer of the table must set it, as `SHIPPED` in
+  [`src/main.rs`](src/main.rs) does, or a `BEFORE UPDATE` trigger can set it for them.
 - **Values only grow.** A row committed with a value at or below the last one read is never read:
   a change whose transaction takes `now()` before another commits a later value, and commits after
   that value is read, is passed over.
@@ -87,16 +94,17 @@ SQLite's table, drops those.
 
 ### What SQLite holds
 
-The table lands as `public__orders`, its schema and its name joined by `__`, beside the
-destination's own tables, each named with the prefix `_nurt_`, its staging among them. Each row
-carries the epoch of the load that wrote it and when that load started, `_nurt_load_epoch` and
-`_nurt_loaded_at`; a row the merge wrote carries its sequence too, `_nurt_seq`, by which a merge
-keeps the newest row read for a key, and a row of the full read's, which the merge has not
+The table lands as `public__nurt_example_orders`, its schema and its name joined by `__`, beside
+the destination's own tables, each named with the prefix `_nurt_`, its staging among them. Each
+row carries the epoch of the load that wrote it and when that load started, `_nurt_load_epoch`
+and `_nurt_loaded_at`; a row the merge wrote carries its sequence too, `_nurt_seq`, by which a
+merge keeps the newest row read for a key, and a row of the full read's, which the merge has not
 touched since, carries none. This shows the shipped orders, each written by the first
 incremental read, at a later epoch than the full read's:
 
 ```sh
-sqlite3 /tmp/postgres-query/orders.db 'SELECT id, status, _nurt_load_epoch FROM public__orders WHERE id <= 5'
+sqlite3 /tmp/postgres-query/orders.db \
+  'SELECT id, status, _nurt_load_epoch FROM public__nurt_example_orders WHERE id <= 5'
 ```
 
 ### The connection and the role
@@ -108,11 +116,13 @@ no error, log line or report of the connector shows it.
 The server compose starts has no certificate and listens on this machine's loopback alone, so the
 document connects in the clear, with `tls: { mode: disable }`, which the connector refuses unless
 `allow_plaintext: true` says so too. Against any other server, leave `tls` out: its default,
-`verify-full`, checks the server's certificate against the system's roots and its host name.
+`verify-full`, checks the server's certificate against the system's roots and its host name. The
+program's own connection, which makes and changes the table, uses no TLS at all: it is for the
+server compose starts alone. A deployment has no such connection, and sets the document's `tls`.
 
 The container's user owns the database, which the program needs to make and change the table.
 The source itself writes nothing: on a database of your own, give its role `CONNECT` on the
-database, `USAGE` on the schema `public` and `SELECT` on `public.orders`, and nothing more, as
+database, `USAGE` on the schema `public` and `SELECT` on the table, and nothing more, as
 [the guide's role](../../../docs/connectors/postgres/source.md#the-role) shows, with what `check`
 verifies of it.
 
@@ -131,11 +141,12 @@ cargo build --release -p nurt-connector-postgres
 cp target/release/nurt-connector-postgres "${XDG_DATA_HOME:-$HOME/.local/share}/nurt/connectors/"
 ```
 
-From `examples/rust`, with the server started, the directory made and the variable exported as
-above:
+From `examples/rust`, with the server started, the table made by a run of the program, the
+directory made and the variable exported as above:
 
 ```sh
-nurt run postgres-query/nurt.yaml --allow-network --writable /tmp/postgres-query --allow-env POSTGRES_QUERY_DSN
+nurt run postgres-query/nurt.yaml \
+  --allow-network --writable /tmp/postgres-query --allow-env POSTGRES_QUERY_DSN
 ```
 
 Each run reads the rows changed since the last, and its first, from no cursor, reads the whole
@@ -153,8 +164,9 @@ runs the connectors with your own access.
 testkit starts in a container, on a database of its own, and a SQLite database in a directory of
 its own, and checks that each run prints what the console block above shows. It checks that the
 console block's connection string reaches the server compose starts, and that the directory it
-makes is where the document writes; that a run without a connection string exits 1; and that
-a run whose login the server refuses exits 1 naming its `SQLSTATE` and no part of the connection.
-Where no container can start, the tests that need a server return early, unless
-`NURT_REQUIRE_POSTGRES=1` makes them fail. `just examples`, from the repository's root, runs them
-with the other checks of the examples' workspace.
+makes is where the document writes, for its user alone; that a run without a connection string
+exits 1; and that a run whose login the server refuses exits 1 naming its `SQLSTATE` and no part
+of the connection. No assertion of it prints what the program wrote to its error output, nor a
+connection string. Where no container can start, the tests that need a server return early,
+unless `NURT_REQUIRE_POSTGRES=1` makes them fail. `just examples`, from the repository's root, runs
+them with the other checks of the examples' workspace.

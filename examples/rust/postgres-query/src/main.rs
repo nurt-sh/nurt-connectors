@@ -4,6 +4,7 @@
 //! SQLite holds after each read.
 
 use std::error::Error;
+use std::io;
 
 use nurt::{Access, Document, Host, Pipeline, ReadMode, WriteMode};
 use nurt_connector_postgres::PostgresSource;
@@ -18,46 +19,60 @@ const DSN: &str = "POSTGRES_QUERY_DSN";
 /// The pipeline, as `nurt run` reads it from the file beside this program.
 const DOCUMENT: &str = include_str!("../nurt.yaml");
 
-/// Makes the table the pipeline reads, afresh: 1,000 orders placed a day ago, each changed a
-/// second after the order before it, with the index a read by `updated_at` wants.
+/// Drops the example's own table, and makes it again: 1,000 orders placed a day ago, each changed
+/// a second after the order before it, with the index a read by `updated_at` wants.
+///
+/// `updated_at` takes the time of an insert by default; an update sets it itself.
 const TABLE: &str = "\
-    DROP TABLE IF EXISTS public.orders; \
-    CREATE TABLE public.orders ( \
+    DROP TABLE IF EXISTS public.nurt_example_orders; \
+    CREATE TABLE public.nurt_example_orders ( \
         id bigint PRIMARY KEY, \
         customer text NOT NULL, \
         status text NOT NULL DEFAULT 'placed', \
         total numeric(10, 2) NOT NULL, \
         updated_at timestamptz NOT NULL DEFAULT now()); \
-    CREATE INDEX orders_updated_at ON public.orders (updated_at, id); \
-    INSERT INTO public.orders (id, customer, total, updated_at) \
+    CREATE INDEX nurt_example_orders_updated_at \
+        ON public.nurt_example_orders (updated_at, id); \
+    INSERT INTO public.nurt_example_orders (id, customer, total, updated_at) \
         SELECT i, 'customer ' || i % 100, i * 1.25, \
             now() - interval '1 day' + i * interval '1 second' \
         FROM generate_series(1, 1000) AS i";
 
-/// Ten orders placed after the full read, each at the time it is placed.
+/// Ten orders placed after the full read, in one statement, so all ten take its time as their
+/// `updated_at`.
 const PLACED: &str = "\
-    INSERT INTO public.orders (id, customer, total) \
+    INSERT INTO public.nurt_example_orders (id, customer, total) \
         SELECT i, 'customer ' || i % 100, i * 1.25 FROM generate_series(1001, 1010) AS i";
 
-/// Five orders shipped after the full read, each changed at the time it ships.
+/// Five orders shipped after the full read, in one statement, which sets their `updated_at` to its
+/// time: an update that left it alone would never be read.
 const SHIPPED: &str = "\
-    UPDATE public.orders SET status = 'shipped', updated_at = now() WHERE id <= 5";
+    UPDATE public.nurt_example_orders SET status = 'shipped', updated_at = now() WHERE id <= 5";
 
 /// Counts the orders SQLite holds, and those of them shipped, in the table the SQLite destination
-/// lands the stream `public.orders` in: its schema and its name joined by `__`.
-const HELD: &str =
-    "SELECT count(*), count(*) FILTER (WHERE status = 'shipped') FROM public__orders";
+/// lands the stream `public.nurt_example_orders` in: its schema and its name joined by `__`.
+const HELD: &str = "SELECT count(*), count(*) FILTER (WHERE status = 'shipped') \
+    FROM public__nurt_example_orders";
 
 /// `error`, of the program's own connection to Postgres while it did `what`, as a message that
 /// holds no part of the connection string: the server's words may name the role or the database
-/// a login was refused for, so a refusal is told by its `SQLSTATE` alone.
+/// a login was refused for, so a refusal is told by its `SQLSTATE` alone, and a connection that
+/// failed by the driver's own line and the kind of its I/O failure, as `connection refused`.
 fn said(what: &'static str) -> impl Fn(tokio_postgres::Error) -> String {
-    move |error| match error.as_db_error() {
-        Some(refused) => format!(
-            "{what}: the server refused it, SQLSTATE {}",
-            refused.code().code()
-        ),
-        None => format!("{what}: {error}"),
+    move |error| {
+        if let Some(refused) = error.as_db_error() {
+            return format!(
+                "{what}: the server refused it, SQLSTATE {}",
+                refused.code().code()
+            );
+        }
+        let failed = error
+            .source()
+            .and_then(|cause| cause.downcast_ref::<io::Error>());
+        match failed.map(io::Error::kind) {
+            Some(kind) if kind != io::ErrorKind::Other => format!("{what}: {error}: {kind}"),
+            _ => format!("{what}: {error}"),
+        }
     }
 }
 
@@ -95,6 +110,9 @@ async fn read(host: &Host, document: Document, told: &str) -> Result<(), Box<dyn
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let dsn = std::env::var(DSN).map_err(|_| format!("{DSN} names no connection string"))?;
+    // The program's own connection, which makes and changes the table, is to the server compose
+    // starts, on this machine's loopback, so it uses no TLS. The source's connection is the
+    // document's, whose `tls` is what a deployment sets.
     let (client, connection) = tokio_postgres::connect(&dsn, NoTls)
         .await
         .map_err(said("connecting to Postgres"))?;

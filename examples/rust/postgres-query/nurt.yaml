@@ -16,13 +16,13 @@ source:
     schemas: [public]
     tables:
       public:
-        orders: { cursor: updated_at }
+        nurt_example_orders: { cursor: updated_at }
   access: { network: true }
 destination:
   connector: sh.nurt.sqlite
   config: { path: /tmp/postgres-query/orders.db }
   access: { write: [/tmp/postgres-query] }
 streams:
-  - name: public.orders
+  - name: public.nurt_example_orders
     read: incremental
     write: merge
