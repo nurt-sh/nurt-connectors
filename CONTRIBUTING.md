@@ -139,15 +139,21 @@ at that commit, and applies here as it does there. This file holds what is this 
   the source's incremental loads. It reads the branch's changes against `base` and any file under
   `crates/` not yet added. The profile runs each cancellation test on the real clock (`cancel::`)
   alone: a load that rises beside one can fail it as a wait no run reached, which tests no mutant.
+- The repository holds three workspaces, each with a lockfile: this one, `Cargo.lock`; the
+  fuzzing crate's, `fuzz/Cargo.lock`; and the examples', `examples/rust/Cargo.lock`, the last two
+  reaching the connectors by path, so a dependency a connector adds, drops or changes changes what
+  each resolves. `just lock` brings the three up to their manifests, moving no dependency the
+  change does not, and the change commits them; `just locked`, the first check of `just lint` and
+  of CI, fails while one is behind.
 - The engine is pinned to one commit, named once in `Cargo.toml` for this repository's
   workspaces, the fuzzing crate's through its path dependency. The examples are a workspace of
   their own, as a user's project is, and name the engine themselves in `examples/rust/Cargo.toml`.
   The build holds that naming equal: at another commit `nurt-connector` is another crate, whose
   traits the connector does not implement, so the examples do not compile, and `just locked`
-  fails first where their lockfile was not brought along. A change of the pin moves both, and
-  `STYLE.md` and every document's `nurt-sh/nurt/blob/<commit>` link with them, in one commit:
-  `just style-check` fails while `STYLE.md` differs, or a link or the examples' `rev` names
-  another commit.
+  fails first where their lockfile was not brought along, as `just lock` brings it. A change of
+  the pin moves both, and `STYLE.md` and every document's `nurt-sh/nurt/blob/<commit>` link with
+  them, in one commit: `just style-check` fails while `STYLE.md` differs, or a link or the
+  examples' `rev` names another commit.
 
 ## Vocabulary
 

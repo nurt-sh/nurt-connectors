@@ -45,6 +45,15 @@ locked:
     cargo metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
     cargo metadata --locked --format-version 1 --manifest-path examples/rust/Cargo.toml > /dev/null
 
+# Bring every workspace's lockfile, the fuzzing crate's and the examples' included, up to its
+# manifests after a dependency is added, removed or changed, the engine's pin among them, as
+# `locked` checks them: each resolves what its manifests ask anew and keeps every other dependency
+# at the version it locks, as `cargo update` would not
+lock:
+    cargo metadata --format-version 1 > /dev/null
+    cargo metadata --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
+    cargo metadata --format-version 1 --manifest-path examples/rust/Cargo.toml > /dev/null
+
 # Every static check that needs no credential: those of the whole repository, then the compile
 # checks of every package. These build and run the workspace's and its dependencies' code
 checks: global-checks compile-checks
