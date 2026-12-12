@@ -21,7 +21,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use nurt_connector::limits::MAX_CATALOG_STREAMS;
 use nurt_connector::prelude::*;
 
-use crate::connect::{Dialer, Pool, Purpose, commit, failed};
+use crate::connect::{Dialer, Pool, Purpose, commit, source_failed};
 use catalog::Table;
 use stream::QueriedTable;
 
@@ -76,10 +76,10 @@ impl SourceConnector for PostgresSource {
         let mut client = self.dialer.dial(&purpose()).await?;
         let tx = catalog::begin(&mut client)
             .await
-            .map_err(failed("reading the catalog"))?;
+            .map_err(source_failed("reading the catalog"))?;
         let held: Vec<&Table> = self.streams.iter().map(QueriedTable::table).collect();
         catalog::holds(&tx, &held).await?;
-        tx.rollback().await.map_err(failed("ending a check"))
+        tx.rollback().await.map_err(source_failed("ending a check"))
     }
 
     fn streams(&self) -> Streams<Self> {
@@ -103,11 +103,11 @@ impl PostgresSource {
         let ticket = pooled.ticket();
         let tx = catalog::begin(&mut pooled)
             .await
-            .map_err(failed("reading the catalog"))?;
+            .map_err(source_failed("reading the catalog"))?;
         let tables = catalog::discover(&tx, &config, most).await?;
         let committed = commit(tx, ticket)
             .await
-            .map_err(failed("ending the catalog's read"))?;
+            .map_err(source_failed("ending the catalog's read"))?;
         pooled.release(committed);
         let streams = tables
             .into_iter()

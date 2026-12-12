@@ -16,7 +16,7 @@ use tokio_postgres::{Client, Transaction};
 
 use super::catalog::{self, Stood, Table};
 use super::query::{self, Base};
-use crate::connect::failed_on;
+use crate::connect::source_failed_on;
 
 /// The transaction [`taken`] opens, and what it found of its table there.
 pub(super) struct Taken<'a> {
@@ -39,7 +39,7 @@ pub(super) async fn taken<'a>(
 ) -> Result<Taken<'a>> {
     let tx = catalog::begin(client)
         .await
-        .map_err(failed_on(subject, "starting the transaction"))?;
+        .map_err(source_failed_on(subject, "starting the transaction"))?;
     locked(&tx, table, subject).await?;
     let stood = checked(&tx, table, subject).await?;
     let nullable = table.cursor.as_ref().is_some_and(|cursor| {
@@ -71,7 +71,7 @@ async fn locked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()
         return Ok(());
     };
     let answered = error.code().is_some();
-    let refused = failed_on(subject, "locking the table")(error);
+    let refused = source_failed_on(subject, "locking the table")(error);
     if !answered {
         return Err(refused);
     }

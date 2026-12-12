@@ -1,11 +1,12 @@
 pub(crate) mod server;
 
 use futures_util::FutureExt as _;
+use nurt_connector::ConnectorErrorKind;
 use nurt_connector::ConnectorErrorKind::{Auth, Config, Data, Internal, Transient};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
-use super::errors::{Failure, Objects, classify};
+use super::errors::{Failure, Objects, Side, classify, classify_for, source_transient};
 use super::{Dialer, Purpose};
 use crate::ConnectionConfig;
 
@@ -17,9 +18,10 @@ fn server<'a>(sqlstate: &'a str, message: &'a str) -> Failure<'a> {
     }
 }
 
-#[test]
-fn the_sqlstate_map() {
-    let table = [
+/// The destination's map of the server's refusals, and a connection's as it opens: each
+/// `SQLSTATE`'s kind and code.
+fn sqlstate_map() -> Vec<(&'static str, ConnectorErrorKind, Option<&'static str>)> {
+    vec![
         ("08000", Transient, Some("connection_lost")),
         ("08006", Transient, Some("connection_lost")),
         ("57P01", Transient, Some("connection_lost")),
@@ -69,12 +71,64 @@ fn the_sqlstate_map() {
         ("57P04", Internal, None),
         ("P0001", Internal, None),
         ("X", Internal, None),
-    ];
-    for (sqlstate, kind, code) in table {
+    ]
+}
+
+#[test]
+fn the_sqlstate_map() {
+    for (sqlstate, kind, code) in sqlstate_map() {
         let error = classify("running a statement", server(sqlstate, "the text"));
         assert_eq!(error.kind(), kind, "{sqlstate}");
         assert_eq!(error.code(), code, "{sqlstate}");
+        assert_eq!(error.hint(), None, "{sqlstate}");
     }
+}
+
+/// The source's map is the destination's but for a write the server refuses in a read-only
+/// transaction: each of the source's transactions is read only, so the write is its own
+/// statement's, a read of a view whose query writes, which every read meets again. It is
+/// `Config`, never retried, and its hint says what to read instead.
+#[test]
+fn the_sources_map_is_the_destinations_but_for_a_write_refused() {
+    for (sqlstate, kind, code) in sqlstate_map() {
+        let error = classify_for(
+            Side::Source,
+            "reading the rows",
+            server(sqlstate, "the text"),
+        );
+        let expected = if sqlstate == "25006" {
+            (
+                Config,
+                Some("view_writes"),
+                Some("read a table, or a view whose query only reads"),
+            )
+        } else {
+            (kind, code, None)
+        };
+        assert_eq!(
+            (error.kind(), error.code(), error.hint()),
+            expected,
+            "{sqlstate}"
+        );
+        assert_eq!(
+            source_transient(sqlstate),
+            expected.0 == Transient,
+            "{sqlstate}"
+        );
+    }
+    // The server's words of a write it refuses name the statement, and no value.
+    let error = classify_for(
+        Side::Source,
+        "reading the rows",
+        server(
+            "25006",
+            "cannot execute nextval() in a read-only transaction",
+        ),
+    );
+    assert_eq!(
+        error.to_string(),
+        "reading the rows: 25006: cannot execute nextval() in a read-only transaction"
+    );
 }
 
 /// A statement its connection kept prepared, refused for what it was prepared against, is stale.

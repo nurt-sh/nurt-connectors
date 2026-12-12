@@ -11,6 +11,9 @@
 //! A server's refusal of a login is worded with the role or the database the connection logs in
 //! as, parts of a connection string, whatever its class: it is described by its `SQLSTATE` and
 //! condition alone ([`Failure::Refused`]).
+//!
+//! One refusal means one thing to the source and another to the destination, which [`Side`]
+//! tells apart: a write the server refuses in a read-only transaction, `25006`.
 
 use std::{error::Error as _, io};
 
@@ -60,6 +63,9 @@ pub(crate) const DATABASE_MISSING: &str = "database_missing";
 pub(crate) const VALUE_REFUSED: &str = "value_refused";
 /// The code of a server that takes no write, as a standby does until it is promoted.
 pub(crate) const SERVER_READ_ONLY: &str = "server_read_only";
+/// The code of a view whose query writes, or takes a sequence's next value, which the source's
+/// read-only transaction refuses at every read.
+pub(crate) const VIEW_WRITES: &str = "view_writes";
 /// The code of a table that a view or another object depends on, which the statement would drop.
 pub(crate) const TABLE_HAS_DEPENDENTS: &str = "table_has_dependents";
 /// The code of a server certificate that does not verify.
@@ -128,6 +134,22 @@ const CLASSES: [(&str, &str); 12] = [
 /// every login needs.
 const INSUFFICIENT_PRIVILEGE: &str = "42501";
 
+/// What to do about a view whose query writes.
+const VIEW_WRITES_HINT: &str = "read a table, or a view whose query only reads";
+
+/// Which side of a pipeline a statement runs for, which decides what a write the server refuses
+/// in a read-only transaction is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Side {
+    /// The source, each of whose transactions is read only: a write refused in one is its own
+    /// statement's, a read of a view whose query writes or takes a sequence's next value, which
+    /// every read meets again.
+    Source,
+    /// The destination, whose transactions write, or a connection of either side as it opens: a
+    /// write refused is the server's, which takes none, as a standby until it is promoted.
+    Destination,
+}
+
 /// The schema objects a server names in fields of their own, which hold identifiers and no value.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Objects<'a> {
@@ -162,10 +184,24 @@ pub(super) enum Failure<'a> {
     Driver(&'a str),
 }
 
-/// `error` as the connector's error for `what` was being done, which the message starts with.
+/// `error` as the connector's error for `what` was being done, which the message starts with: by
+/// the destination, or by a connection of either side as it opens.
 pub(crate) fn failed(what: impl AsRef<str>) -> impl Fn(Error) -> ConnectorError {
+    failed_for(Side::Destination, what)
+}
+
+/// `error` as the source's error for `what` it was doing, which the message starts with: as
+/// [`failed`] has it, but that a write the server refuses is the source's own statement's,
+/// `Config` coded `view_writes`.
+pub(crate) fn source_failed(what: impl AsRef<str>) -> impl Fn(Error) -> ConnectorError {
+    failed_for(Side::Source, what)
+}
+
+/// `error` as `side`'s error for `what` was being done, which the message starts with.
+fn failed_for(side: Side, what: impl AsRef<str>) -> impl Fn(Error) -> ConnectorError {
     move |error| match error.as_db_error() {
-        Some(db) => classify(
+        Some(db) => classify_for(
+            side,
             what.as_ref(),
             Failure::Server {
                 sqlstate: db.code().code(),
@@ -186,20 +222,20 @@ pub(crate) fn failed(what: impl AsRef<str>) -> impl Fn(Error) -> ConnectorError 
     }
 }
 
-/// `error` as [`failed`] has it for `what` was being done, named by `subject`, as `table
-/// "public"."orders"`, which the message starts with.
-pub(crate) fn failed_on<'a>(
+/// `error` as [`source_failed`] has it for `what` the source was doing, named by `subject`, as
+/// `table "public"."orders"`, which the message starts with.
+pub(crate) fn source_failed_on<'a>(
     subject: &'a str,
     what: &'a str,
 ) -> impl Fn(Error) -> ConnectorError + 'a {
-    move |error| failed(what)(error).context(subject)
+    move |error| source_failed(what)(error).context(subject)
 }
 
-/// Whether the server's refusal `sqlstate` is one a retry mends, as [`failed`] classes it: a
-/// connection lost, a lock or a statement past its timeout, a server out of resources, a deadlock
-/// or a serialization failure.
-pub(crate) fn transient(sqlstate: &str) -> bool {
-    kind_and_code(sqlstate).0 == ConnectorErrorKind::Transient
+/// Whether the server's refusal `sqlstate` of a statement of the source's is one a retry mends, as
+/// [`source_failed`] classes it: a connection lost, a lock or a statement past its timeout, a
+/// server out of resources, a deadlock or a serialization failure.
+pub(crate) fn source_transient(sqlstate: &str) -> bool {
+    kind_and_code(sqlstate, Side::Source).0 == ConnectorErrorKind::Transient
 }
 
 /// Whether a statement its connection kept prepared, refused with `sqlstate`, was refused for
@@ -249,8 +285,8 @@ pub(super) fn described(error: &Error) -> String {
     }
 }
 
-/// The kind and the code of an error the server answered `sqlstate` to.
-fn kind_and_code(sqlstate: &str) -> (ConnectorErrorKind, Option<&'static str>) {
+/// The kind and the code of an error the server answered `sqlstate` to, on `side`.
+fn kind_and_code(sqlstate: &str, side: Side) -> (ConnectorErrorKind, Option<&'static str>) {
     use ConnectorErrorKind::{Auth, Config, Data, Internal, Transient};
     match (sqlstate, class(sqlstate)) {
         ("57P01" | "57P02" | "57P03", _) | (_, "08") => (Transient, Some(CONNECTION_LOST)),
@@ -265,7 +301,10 @@ fn kind_and_code(sqlstate: &str) -> (ConnectorErrorKind, Option<&'static str>) {
         // An earlier error is classified where it arrives, so this comes only where the driver
         // lost that error: the transaction is dead, and a new attempt runs it again.
         ("25P02", _) => (Transient, Some(TRANSACTION_ABORTED)),
-        ("25006", _) => (Transient, Some(SERVER_READ_ONLY)),
+        ("25006", _) => match side {
+            Side::Source => (Config, Some(VIEW_WRITES)),
+            Side::Destination => (Transient, Some(SERVER_READ_ONLY)),
+        },
         (_, "28") => (Auth, Some(LOGIN_FAILED)),
         (INSUFFICIENT_PRIVILEGE, _) => (Auth, Some(PERMISSION_DENIED)),
         ("3D000", _) => (Config, Some(DATABASE_MISSING)),
@@ -296,8 +335,13 @@ fn condition(sqlstate: &str) -> &'static str {
         .unwrap_or("error")
 }
 
-/// The error for `what` that `failure` came to.
+/// The error for `what` that `failure` came to, as the destination's or a connection's.
 pub(super) fn classify(what: &str, failure: Failure<'_>) -> ConnectorError {
+    classify_for(Side::Destination, what, failure)
+}
+
+/// The error for `what` that `failure` came to on `side`.
+pub(super) fn classify_for(side: Side, what: &str, failure: Failure<'_>) -> ConnectorError {
     use ConnectorErrorKind::{Internal, Transient};
     let (kind, code, message, hint) = match failure {
         Failure::Lost(text) => (
@@ -312,7 +356,7 @@ pub(super) fn classify(what: &str, failure: Failure<'_>) -> ConnectorError {
             message,
             objects,
         } => {
-            let (kind, code) = kind_and_code(sqlstate);
+            let (kind, code) = kind_and_code(sqlstate, side);
             let text = if TEXT_CLASSES.contains(&class(sqlstate)) {
                 format!("{what}: {sqlstate}: {message}")
             } else {
@@ -322,10 +366,11 @@ pub(super) fn classify(what: &str, failure: Failure<'_>) -> ConnectorError {
                     named_objects(objects)
                 )
             };
-            (kind, code, text, None)
+            let hint = (code == Some(VIEW_WRITES)).then_some(VIEW_WRITES_HINT);
+            (kind, code, text, hint)
         }
         Failure::Refused(sqlstate) => {
-            let (kind, code) = kind_and_code(sqlstate);
+            let (kind, code) = kind_and_code(sqlstate, side);
             let said = format!("{what}: {sqlstate} {}", condition(sqlstate));
             if sqlstate == INSUFFICIENT_PRIVILEGE {
                 let text = format!(

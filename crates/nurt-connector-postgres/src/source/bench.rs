@@ -11,7 +11,7 @@ use super::cursor::Position;
 use super::part::Part;
 use super::{PostgresSource, catalog, purpose, query, ranges, snapshot};
 use crate::bench::Read;
-use crate::connect::{commit, failed_on};
+use crate::connect::{commit, source_failed_on};
 
 impl PostgresSource {
     /// The source, its tables split one range a `range_bytes` of their size, in place of
@@ -47,7 +47,7 @@ impl PostgresSource {
                 let read = query::query(table, &part, &Position::Start, &excluded, base);
                 let committed = commit(tx, ticket)
                     .await
-                    .map_err(failed_on(&subject, "ending the read"))?;
+                    .map_err(source_failed_on(&subject, "ending the read"))?;
                 pooled.release(committed);
                 reads.push(Read {
                     stream: table.stream.clone(),

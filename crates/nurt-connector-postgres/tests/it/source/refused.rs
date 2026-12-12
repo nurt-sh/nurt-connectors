@@ -1,6 +1,7 @@
 //! What a read refuses before it sends anything: a table that no longer stands as the source
 //! found it, or that the role may no longer read whole, refused as `check` refuses it, and what
-//! `check` lets through read as found; and a cursor or a partition no plan of the stream gives.
+//! `check` lets through read as found; a view whose query writes; and a cursor or a partition no
+//! plan of the stream gives.
 
 use std::time::Duration;
 
@@ -13,8 +14,8 @@ use tokio::time;
 
 use super::{
     CHANGED, CONNECT_AGAIN, UNCHANGED, Unreadable, arrow_and_checkpoints, batches, begun,
-    connected, granted, named_once, names, planned_ids, range, reader, reader_settings, stream,
-    unreadable, waiting_for_a_lock, whole,
+    connected, given, granted, named_once, names, planned_ids, range, reader, reader_settings,
+    stream, unreadable, waiting_for_a_lock, whole,
 };
 
 /// A table changed since the source connected only as [`UNCHANGED`] says is read as `check` lets
@@ -366,6 +367,49 @@ async fn a_relation_the_role_may_no_longer_read_whole_is_refused_as_check_refuse
         assert_eq!(checked.to_string(), message, "a read refuses as check does");
         assert_eq!(checked.hint(), Some(hint), "a read hints as check does");
     }
+}
+
+/// A view whose query takes a sequence's next value, a write the source's read-only transaction
+/// refuses, is a stream, as discovery runs its query for no row; its read is refused before any
+/// row as the view's own, `view_writes`, a `Config` error, since every read would meet it again,
+/// its hint saying what to read instead.
+#[tokio::test]
+async fn a_view_whose_query_writes_is_refused_as_the_views_own() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    // A view's query runs its functions as the role that reads it, which the grant lets take the
+    // sequence's next value: the server refuses a privilege the role lacks before the write.
+    given(
+        &database,
+        &format!(
+            "CREATE SEQUENCE counter; \
+             CREATE VIEW counted AS SELECT pg_catalog.nextval('counter') AS n; \
+             GRANT USAGE ON SEQUENCE counter TO \"{}\"",
+            database.user
+        ),
+        &["counted"],
+    )
+    .await;
+    let source = connected(&database, json!({})).await;
+    let error = Drain::new(whole(&*source, "public", "counted").await)
+        .run(&*source)
+        .await
+        .refused();
+    named_once(&error, "public", "counted");
+    assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
+    assert_eq!(error.code(), Some("view_writes"), "{error}");
+    let message = error.to_string();
+    assert!(
+        message.contains("25006: cannot execute nextval() in a read-only transaction"),
+        "{message}"
+    );
+    assert_eq!(
+        error.hint(),
+        Some("read a table, or a view whose query only reads"),
+        "{message}"
+    );
 }
 
 /// A whole read starts at its start: a cursor past a key or a value, which no read of it sends, is
