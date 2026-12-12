@@ -1,6 +1,6 @@
 use std::fs;
 
-use super::{FuzzTarget, Repository, inputs};
+use super::{FuzzTarget, Repository, fuzz_options, inputs};
 use crate::testing::{fuzz_target, repository};
 
 /// The repository this crate is in, as the plan reads it.
@@ -59,6 +59,13 @@ fn the_examples_and_the_fuzz_targets_are_each_their_connector_s() {
             "{target:?}"
         );
     }
+    assert_eq!(
+        repository.fuzz_options,
+        [
+            "fuzz/fuzz_targets/postgres/copy_decode.options",
+            "fuzz/fuzz_targets/postgres/login.options"
+        ]
+    );
     assert!(repository.python.is_empty());
 }
 
@@ -124,6 +131,57 @@ fn a_fuzz_target_is_its_connector_s_by_its_name_and_its_directory() {
     assert!(
         error.contains("which does not name nurt-connector-beta"),
         "{error}"
+    );
+}
+
+#[test]
+fn a_fuzz_target_s_options_lie_beside_its_file() {
+    repository().check().unwrap();
+    // Options of a target that is not there, beside no file, in no connector's directory, and in
+    // a directory of their target's name.
+    for options in [
+        "fuzz/fuzz_targets/alpha/missing.options",
+        "fuzz/fuzz_targets/alpha_decode.options",
+        "fuzz/fuzz_targets/alpha/decode/main.options",
+    ] {
+        let mut stray = repository();
+        stray.fuzz_options.push(options.to_owned());
+        let refused = stray.check().unwrap_err().to_string();
+        assert!(
+            refused.contains(&format!(
+                "{options} holds the libFuzzer options of no fuzz target"
+            )),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn every_file_of_options_below_the_targets_is_found_at_any_depth() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(
+        fuzz_options(root).unwrap().is_empty(),
+        "no fuzzing workspace"
+    );
+    let targets = root.join("fuzz/fuzz_targets");
+    fs::create_dir_all(targets.join("alpha/decode/deep")).unwrap();
+    for file in [
+        "alpha/decode.rs",
+        "alpha/decode.options",
+        "alpha/decode/deep/stray.options",
+        "stray.options",
+        "alpha/notes.txt",
+    ] {
+        fs::write(targets.join(file), "-max_len=64\n").unwrap();
+    }
+    assert_eq!(
+        fuzz_options(root).unwrap(),
+        [
+            "fuzz/fuzz_targets/alpha/decode.options",
+            "fuzz/fuzz_targets/alpha/decode/deep/stray.options",
+            "fuzz/fuzz_targets/stray.options",
+        ]
     );
 }
 

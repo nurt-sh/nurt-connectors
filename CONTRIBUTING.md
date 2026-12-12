@@ -192,7 +192,7 @@ manifest's `database` names it.
 | Perf papers | `docs/connectors/<name>/perf/`, one a bench, named after it, which no test reads |
 | Decision records | a connector's in `docs/connectors/<name>/adr/`, and the repository's own in `docs/adr/`, where Postgres's still are |
 | Examples | `examples/<name>/<example>/`, each run through the `nurt` CLI and the shipped binary, and one Rust example of embedding the engine in `examples/rust/`; Postgres's are still in `examples/rust/` |
-| Fuzz targets | `fuzz/fuzz_targets/<name>/<target>.rs`, named `<name>_<target>`, as cargo-fuzz needs a name unique, and their seeds in `fuzz/seeds/<name>/<target>/` |
+| Fuzz targets | `fuzz/fuzz_targets/<name>/<target>.rs`, named `<name>_<target>`, as cargo-fuzz needs a name unique; the libFuzzer options a target needs, if any, in `fuzz/fuzz_targets/<name>/<target>.options` beside it, one a line with the reason for each in `#` comments, which `just fuzz` reads; and their seeds in `fuzz/seeds/<name>/<target>/` |
 | Scripts | `scripts/<database>/server.sh`, which the recipes source for each database the tests need; a script of no one system stays in `scripts/` |
 | Benches' records | `target/bench/<package>-<bench>-<commit>.txt`, which `just bench <name> <bench>` writes |
 | Variables | `NURT_<NAME>_*` for one whose meaning is the connector's own, which its code alone reads, as `NURT_POSTGRES_BENCH_SOURCE_ORDER`; `NURT_<DATABASE>_VERSION`, `NURT_REQUIRE_<DATABASE>` and `NURT_TEST_<DATABASE>_*` for its database's server, which the testkit reads; a name of no connector only for one that a shared recipe or CI sets for every package with the part it steers, and that each reads alike, as `NURT_CHECK_BENCHES`, `NURT_CHECK_SHIPPED` and `NURT_SOAK_SECONDS`, which Postgres's tests are the first to read |
@@ -200,7 +200,7 @@ manifest's `database` names it.
 Shared configuration selects by convention, never by a connector's package name: the plan reads
 what each package declares in its manifest, and a guide, a perf paper, a fuzz target or a server's
 script by the directory it is in; the recipes take a connector by its name; and `xtask` refuses a
-fuzz target outside its connector's directory. What a shared file still names of Postgres is
+fuzz target outside its connector's directory, and a file of options beside no target. What a shared file still names of Postgres is
 listed in the [blueprint](docs/blueprint.md#what-a-connector-declares-and-what-still-names-postgres),
 each a gap for the next connector to close.
 

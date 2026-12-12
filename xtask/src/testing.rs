@@ -1,5 +1,5 @@
 //! A repository the tests of several modules share, built in code: three connectors, the testkit
-//! and this tool, two examples, three fuzz targets and a Python connector.
+//! and this tool, two examples, three fuzz targets, the options of one, and a Python connector.
 
 use crate::needs::{Floors, Needs, Platform, Server};
 use crate::repository::{Bench, Example, FuzzTarget, Package, Repository};
@@ -149,6 +149,7 @@ pub(crate) fn repository() -> Repository {
             fuzz_target("alpha", "decode"),
             fuzz_target("beta", "decode"),
         ],
+        fuzz_options: vec!["fuzz/fuzz_targets/alpha/decode.options".to_owned()],
         python: vec!["sheets".to_owned()],
     }
 }

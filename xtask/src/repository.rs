@@ -6,7 +6,7 @@ mod tests;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, bail, ensure};
 use cargo_metadata::{Metadata, MetadataCommand, Package as Manifest, TargetKind};
@@ -26,6 +26,11 @@ pub(crate) const FUZZ_TARGETS: &str = "fuzz_targets/";
 /// The directory of the fuzz targets' seeds in [`FUZZ`], laid out as [`FUZZ_TARGETS`] is:
 /// `<connector>/<name>/` holds the seeds of the target `<connector>_<name>`.
 pub(crate) const FUZZ_SEEDS: &str = "seeds/";
+
+/// The ending of the file of a fuzz target's libFuzzer options, beside its file in
+/// [`FUZZ_TARGETS`]: `<connector>/<name>.options` holds those `just fuzz` runs
+/// `<connector>/<name>.rs` with.
+pub(crate) const FUZZ_OPTIONS: &str = ".options";
 
 /// The directory each Python connector has a directory of its own in, relative to the root.
 pub(crate) const PYTHON: &str = "python/";
@@ -80,6 +85,9 @@ pub(crate) struct Repository {
     pub(crate) examples: Vec<Example>,
     /// The targets of the fuzzing workspace.
     pub(crate) fuzz_targets: Vec<FuzzTarget>,
+    /// Each file of libFuzzer options below [`FUZZ_TARGETS`], at any depth, relative to the
+    /// repository root.
+    pub(crate) fuzz_options: Vec<String>,
     /// The Python connectors, each the name of its directory under [`PYTHON`].
     pub(crate) python: Vec<String>,
 }
@@ -122,6 +130,7 @@ impl Repository {
             packages,
             examples,
             fuzz_targets: fuzz_targets(root)?,
+            fuzz_options: fuzz_options(root)?,
             python: python(root)?,
         };
         repository.check()?;
@@ -165,8 +174,9 @@ impl Repository {
     }
 
     /// Checks that names are fit for a shell and a job's name, that each fuzz target is declared
-    /// by exactly one package, in the directory of that package's connector, and each declared
-    /// target is one, and that the packages an example uses start one database at most.
+    /// by exactly one package, in the directory of that package's connector, each declared target
+    /// is one, and each file of options lies beside a target's file, and that the packages an
+    /// example uses start one database at most.
     pub(crate) fn check(&self) -> anyhow::Result<()> {
         let named = self
             .packages
@@ -183,6 +193,19 @@ impl Repository {
         }
         for target in &self.fuzz_targets {
             self.check_fuzz_target(target)?;
+        }
+        for options in &self.fuzz_options {
+            let beside = options
+                .strip_suffix(FUZZ_OPTIONS)
+                .map(|stem| format!("{stem}.rs"));
+            ensure!(
+                self.fuzz_targets
+                    .iter()
+                    .any(|target| Some(&target.path) == beside.as_ref()),
+                "{options} holds the libFuzzer options of no fuzz target: those of a target \
+                 <connector>_<name> are {FUZZ}{FUZZ_TARGETS}<connector>/<name>{FUZZ_OPTIONS}, \
+                 beside its file"
+            );
         }
         for package in &self.packages {
             for target in &package.needs.fuzz {
@@ -345,6 +368,47 @@ fn fuzz_targets(root: &Path) -> anyhow::Result<Vec<FuzzTarget>> {
         }
     }
     Ok(targets)
+}
+
+/// The files of libFuzzer options of the repository at `root`, relative to it: each file below
+/// [`FUZZ_TARGETS`] of the fuzzing workspace whose name ends in [`FUZZ_OPTIONS`], at any depth, so
+/// one that lies beside no target's file is found wherever it is.
+fn fuzz_options(root: &Path) -> anyhow::Result<Vec<String>> {
+    let dir = root.join(FUZZ).join(FUZZ_TARGETS);
+    let mut found = Vec::new();
+    if dir.is_dir() {
+        files_ending(&dir, FUZZ_OPTIONS, &mut found)?;
+    }
+    let mut options = Vec::new();
+    for path in found {
+        let relative = path
+            .strip_prefix(root)
+            .ok()
+            .and_then(Path::to_str)
+            .with_context(|| format!("{} is no UTF-8 path below the root", path.display()))?;
+        options.push(relative.to_owned());
+    }
+    options.sort();
+    Ok(options)
+}
+
+/// Adds to `found` each file below `dir`, at any depth, whose name ends in `ending`.
+fn files_ending(dir: &Path, ending: &str, found: &mut Vec<PathBuf>) -> anyhow::Result<()> {
+    for entry in fs::read_dir(dir).with_context(|| format!("listing {}", dir.display()))? {
+        let path = entry
+            .with_context(|| format!("listing {}", dir.display()))?
+            .path();
+        if path.is_dir() {
+            files_ending(&path, ending, found)?;
+        } else if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(ending))
+        {
+            found.push(path);
+        }
+    }
+    Ok(())
 }
 
 /// The Python connectors of the repository at `root`: each directory under [`PYTHON`] that holds

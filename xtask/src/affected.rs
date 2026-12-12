@@ -9,7 +9,9 @@ mod tests;
 
 use std::collections::BTreeSet;
 
-use crate::repository::{EXAMPLES, FUZZ, FUZZ_SEEDS, FUZZ_TARGETS, PYTHON, Repository};
+use crate::repository::{
+    EXAMPLES, FUZZ, FUZZ_OPTIONS, FUZZ_SEEDS, FUZZ_TARGETS, PYTHON, Repository,
+};
 
 /// Files that every package's checks read, a change to which runs everything: the workspace's
 /// manifest and lockfile, the toolchain, the tools, the recipes, clippy's configuration and the
@@ -159,13 +161,16 @@ fn guided(path: &str) -> Option<&str> {
 }
 
 /// The fuzz target `<connector>_<name>` that `under`, a path below [`FUZZ_TARGETS`] or
-/// [`FUZZ_SEEDS`], belongs to: its file, `<connector>/<name>.rs`, or a path in
-/// `<connector>/<name>/`, its seeds or its file's modules; none for a path of neither form.
+/// [`FUZZ_SEEDS`], belongs to: its file, `<connector>/<name>.rs`, its libFuzzer options beside
+/// it, `<connector>/<name>.options`, or a path in `<connector>/<name>/`, its seeds or its file's
+/// modules; none for a path of none of these forms.
 fn fuzzed(under: &str) -> Option<String> {
     let (connector, rest) = under.split_once('/')?;
     let name = match rest.split_once('/') {
         Some((dir, _)) => dir,
-        None => rest.strip_suffix(".rs")?,
+        None => rest
+            .strip_suffix(".rs")
+            .or_else(|| rest.strip_suffix(FUZZ_OPTIONS))?,
     };
     Some(format!("{connector}_{name}"))
 }
