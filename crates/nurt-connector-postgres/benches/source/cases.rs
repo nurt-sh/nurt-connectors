@@ -266,8 +266,9 @@ fn reversed(listing: Listing) -> bool {
 
 /// The cases, in the order [`ORDER`] asks for, each sweep's around the defaults, then, where
 /// [`DEFAULTS`] names a set of other defaults, that set's the sweeps do not hold; in their own
-/// order each baseline after the first case it is the baseline of. The variables are read as
-/// `listing` says.
+/// order each baseline after the first case it is the baseline of.
+///
+/// The variables are read as `listing` says.
 ///
 /// # Panics
 ///
