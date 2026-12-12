@@ -1,5 +1,6 @@
 //! What the cases hold of memory: the server's, sampled from its container's cgroup while a run
-//! loads, and this process's peak, as the kernel counts its resident set.
+//! loads or reads, and this process's peak, as the kernel counts its resident set; and the CPU
+//! time this process takes.
 
 use std::fs;
 use std::sync::Arc;
@@ -10,7 +11,7 @@ use connectors_testkit::bench::Memory;
 use tokio::task::JoinHandle;
 use tokio::time::{self, MissedTickBehavior};
 
-/// How often the server's memory is sampled while a run loads.
+/// How often the server's memory is sampled while a run loads or reads.
 pub(crate) const SAMPLED_EVERY: Duration = Duration::from_millis(10);
 
 /// The server's memory, sampled every [`SAMPLED_EVERY`] until it is stopped.

@@ -35,8 +35,8 @@ slow-timeout = { period = "120s", terminate-after = 10 }
 
 # The tests that run longest: certification in process, spawned and listening, the secret scan,
 # the differential test and the drawn round trips of the types, each 30 to 50 s here beside the
-# rest of the suite on sixteen threads; and each case of a bench, which loads a million rows, up
-# to 40 s.
+# rest of the suite on sixteen threads; and each case of a bench, which loads a million rows, or
+# reads a table it makes of 110,000, up to 40 s.
 [[profile.default.overrides]]
 filter = "kind(bench) | (package(nurt-connector-postgres) & ((binary(it) & test(/^(certify|wire|secrets|loads::differential)::/)) | (kind(lib) & test(/^types::tests::server::drawn::/))))"
 slow-timeout = { period = "60s", terminate-after = 5 }

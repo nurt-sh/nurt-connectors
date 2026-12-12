@@ -25,6 +25,7 @@ nurt-certify = { git = "https://github.com/nurt-sh/nurt", rev = "646d751d2054014
 nurt-host = { git = "https://github.com/nurt-sh/nurt", rev = "646d751d20540140b6e3c90752f3e46d1d0bab1c" }                # the host that spawns a connector or reaches it over TLS, for tests
 nurt-connector-reference = { git = "https://github.com/nurt-sh/nurt", rev = "646d751d20540140b6e3c90752f3e46d1d0bab1c" } # the reference connectors, which tests pair with a connector under test
 nurt-testkit = { git = "https://github.com/nurt-sh/nurt", rev = "646d751d20540140b6e3c90752f3e46d1d0bab1c" }             # drawn data and the value model, for tests
+nurt-engine = { git = "https://github.com/nurt-sh/nurt", rev = "646d751d20540140b6e3c90752f3e46d1d0bab1c" }              # the engine's configuration: the in-process limits and read concurrency of `EngineConfig`'s defaults, which the source's bench holds a read to
 
 # What the testkit, the connector's dialing and the tests that use them build on.
 tokio = { version = "1.53.3", default-features = false } # async runtime: the container CLI's child processes, the waits for a server, the connector's sockets, timeouts and pool, and the tests' tasks

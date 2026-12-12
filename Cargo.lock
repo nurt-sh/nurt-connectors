@@ -2008,6 +2008,7 @@ dependencies = [
  "nurt-certify",
  "nurt-connector",
  "nurt-connector-reference",
+ "nurt-engine",
  "nurt-host",
  "nurt-testkit",
  "parking_lot",

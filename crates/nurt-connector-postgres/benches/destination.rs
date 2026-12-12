@@ -153,8 +153,10 @@
 mod cleared;
 #[path = "destination/loads.rs"]
 mod loads;
-#[path = "destination/memory.rs"]
+#[path = "shared/memory.rs"]
 mod memory;
+#[path = "shared/mixed.rs"]
+mod mixed;
 #[path = "destination/parallel.rs"]
 mod parallel;
 #[path = "destination/rows.rs"]
@@ -462,9 +464,10 @@ impl Server {
     }
 }
 
-/// Whether criterion times the cases, rather than running each once as a test.
+/// Whether criterion times the cases, rather than running each once as a test: `--bench` asks
+/// for it, and `--test` beside it, as `cargo bench -- --test` passes, runs each once.
 fn timed() -> bool {
-    env::args().any(|arg| arg == "--bench")
+    env::args().any(|arg| arg == "--bench") && !env::args().any(|arg| arg == "--test")
 }
 
 /// The delay [`DELAY`] names, where it is set.

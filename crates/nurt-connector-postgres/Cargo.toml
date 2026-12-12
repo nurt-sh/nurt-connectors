@@ -36,8 +36,10 @@ mutants = 8
 fuzz = ["postgres_copy_decode", "postgres_config", "postgres_login"]
 
 [features]
-# What the benches reach: rows as one binary COPY in the destination's encoding, which their bare
-# baselines send, through `bench`. A build without it holds none of that.
+# What the benches reach, through `bench`: rows as one binary COPY in the destination's encoding,
+# which their bare baselines send and the source's bench loads its table with; the source split one
+# range a size the bench names; and the statements the source sends, which the source's bare
+# baselines send alone. A build without it holds none of that.
 bench = []
 # What the fuzz targets in `fuzz/` reach: the COPY decoder and the configuration's resolution,
 # through `fuzzing`. A build without it holds none of that.
@@ -64,6 +66,14 @@ required-features = ["certify"]
 # test.
 [[bench]]
 name = "destination"
+harness = false
+required-features = ["bench"]
+
+# The source's snapshot, read whole and in ranges of its key, at each batch size, number of readers
+# and range size its rules weigh, each beside the same statements run bare: `just bench source`
+# times them, and `just bench-check` runs each once as a test.
+[[bench]]
+name = "source"
 harness = false
 required-features = ["bench"]
 
@@ -114,6 +124,7 @@ nurt = { workspace = true, features = [
 ] } # runs pipelines from the source and into the destination, in process, spawned and listening, as an embedder does
 nurt-certify.workspace = true # certifies the binaries spawned and listening, as the source and as the destination, reading back through the certify binary
 nurt-connector-reference.workspace = true # the sources the pipelines load from, the memory destination the secret scan's reads of the source load into, and the SQLite destination the differential test holds the dialect to
+nurt-engine.workspace = true # `EngineConfig`'s in-process limits and read concurrency at its defaults, which the source's bench holds a read to: the limits, the partitions read at once and the events each buffers
 nurt-host.workspace = true # whether the sandbox a host spawns the binary in can be made here
 nurt-testkit.workspace = true # drawn batches of every type and encoding, what their values mean, and a listening binary's certificates
 proptest.workspace = true # the type table's and the differential test's properties

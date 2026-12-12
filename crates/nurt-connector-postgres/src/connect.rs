@@ -99,6 +99,15 @@ impl Dialer {
         self.timeouts.connect
     }
 
+    /// The settings a connection of `purpose` runs as it opens, as [`dial`](Self::dial) runs
+    /// them, its check of its client among them, one batch of statements: what a bench's bare
+    /// baseline sets its own sessions with, on a server that checks its clients, as Linux's do.
+    #[cfg(feature = "bench")]
+    pub(crate) fn session(&self, purpose: &Purpose) -> String {
+        let settings = settings(purpose, &self.timeouts);
+        format!("{settings}; {}", client_check(CLIENT_CHECK_MILLISECONDS))
+    }
+
     /// A connection whose driver task is spawned and ends with it.
     pub(crate) async fn dial(&self, purpose: &Purpose) -> Result<Client> {
         let dialed = async {
@@ -344,8 +353,7 @@ const CLIENT_CHECK_MILLISECONDS: i64 = 5_000;
 /// it can: a server whose platform cannot tell that a connection closed refuses the setting as
 /// `invalid_parameter_value`, and the session goes on without it.
 async fn check_client(client: &Client, milliseconds: i64) -> Result<()> {
-    let statement = format!("SET client_connection_check_interval TO {milliseconds}");
-    match client.batch_execute(&statement).await {
+    match client.batch_execute(&client_check(milliseconds)).await {
         Ok(()) => Ok(()),
         Err(error) if unchecked(error.code()) => {
             tracing::debug!(
@@ -356,6 +364,12 @@ async fn check_client(client: &Client, milliseconds: i64) -> Result<()> {
         }
         Err(error) => Err(failed("setting up the session")(error)),
     }
+}
+
+/// The statement that has the server check the session's client every `milliseconds` while a
+/// statement runs.
+fn client_check(milliseconds: i64) -> String {
+    format!("SET client_connection_check_interval TO {milliseconds}")
 }
 
 /// Whether the server answered the setting of its client check with `code` as a server answers

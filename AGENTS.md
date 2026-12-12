@@ -48,8 +48,10 @@ vocabulary and the definition of done, which `just lint` enforces in part.
   sandbox skips where none can be made, unless `NURT_REQUIRE_SANDBOX=1` makes it fail. `just
   shipped` runs the engine's check of what each package ships, always, then the release build of
   its shipped binaries, which runs only where `NURT_CHECK_SHIPPED=1` asks, as `just shipped`
-  does. Each case of a bench loads a million rows, so a bench runs its cases as
-  tests only where `NURT_CHECK_BENCHES=1` asks, as `just bench-check` does. The test that fills a
+  does. Each case of the destination's bench loads a million rows, and each of the source's reads
+  a table of 2.2 million, so a bench runs its cases as tests only where `NURT_CHECK_BENCHES=1`
+  asks, as `just bench-check` does, which runs the source's on a table of a twentieth of the
+  rows. The test that fills a
   disk starts a server of its own, whose tables sit on a small tmpfs, and runs only where
   `NURT_TEST_POSTGRES_TMPFS=1` asks. `NURT_POSTGRES_VERSION` picks the server's major. Each
   server the testkit starts has a memory limit of 6 GiB, swap included, so a runaway statement is

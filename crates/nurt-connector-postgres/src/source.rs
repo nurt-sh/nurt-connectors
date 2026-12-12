@@ -1,6 +1,8 @@
 //! The Postgres source: the tables of a database, each a stream, which it discovers as it
 //! connects.
 
+#[cfg(feature = "bench")]
+mod bench;
 mod boundary;
 mod catalog;
 mod config;
@@ -14,7 +16,7 @@ mod stream;
 #[cfg(test)]
 mod tests;
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 
 use nurt_connector::limits::MAX_CATALOG_STREAMS;
 use nurt_connector::prelude::*;
@@ -26,9 +28,12 @@ use stream::QueriedTable;
 #[cfg(test)]
 pub(crate) use catalog::columns;
 pub use config::{PostgresSourceConfig, TableConfig};
+#[cfg(feature = "bench")]
+pub(crate) use query::SET_BOUNDS;
+pub(crate) use ranges::RANGE_BYTES;
 
 /// The name the server shows for the source's connections.
-const APPLICATION_NAME: &str = "nurt-postgres-source";
+pub(crate) const APPLICATION_NAME: &str = "nurt-postgres-source";
 
 /// How the source's connections are made: read only, and bare names reach the system's catalog
 /// alone.
@@ -53,6 +58,9 @@ pub struct PostgresSource {
     readers: Pool,
     /// The most rows a batch holds.
     batch_rows: NonZeroU32,
+    /// The bytes of a table each range of a split reads, about: [`RANGE_BYTES`], but where a bench
+    /// gives the source another size.
+    range_bytes: NonZeroU64,
     streams: Vec<QueriedTable>,
 }
 
@@ -109,6 +117,7 @@ impl PostgresSource {
             dialer,
             readers,
             batch_rows: config.batch_rows,
+            range_bytes: RANGE_BYTES,
             streams,
         })
     }

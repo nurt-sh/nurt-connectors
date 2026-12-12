@@ -1,3 +1,5 @@
+mod server;
+
 use std::sync::Arc;
 
 use nurt_connector::arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray};

@@ -59,10 +59,11 @@ sandbox nurt ships, bubblewrap; where none can be made, that certification skips
 package ships, then the release build of its shipped binary, which runs only where
 `NURT_CHECK_SHIPPED=1` asks, as `just shipped` does: `just test` skips it. The test that fills a
 disk starts a server of its own, whose tables sit on a small tmpfs, so it runs only where
-`NURT_TEST_POSTGRES_TMPFS=1` asks: `just test` skips it too. Each case of a bench loads a
-million rows, so a bench runs its cases as tests only where `NURT_CHECK_BENCHES=1` asks, as
-`just bench-check` does; `just bench` times them against a server of the bench's own, synced to
-disk. `NURT_POSTGRES_VERSION` picks the server's major. `NURT_SOAK_SECONDS` is how long
+`NURT_TEST_POSTGRES_TMPFS=1` asks: `just test` skips it too. Each case of the destination's bench
+loads a million rows, and each of the source's reads a table it makes of 110,000, so a bench runs
+its cases as tests only where `NURT_CHECK_BENCHES=1` asks, as `just bench-check` does; `just bench`
+times them against a server of the bench's own, synced to disk, the source's table of 2,200,000
+rows. `NURT_POSTGRES_VERSION` picks the server's major. `NURT_SOAK_SECONDS` is how long
 `just soak` loads, a minute where it is unset; `just test` leaves the soak out, and nightly runs it
 for an hour. To use a server of your own, set `NURT_TEST_POSTGRES_URL` to its superuser's URL and
 `NURT_TEST_POSTGRES_CA` to its CA's PEM file; `NURT_CONTAINER_RUNTIME` names a container command
