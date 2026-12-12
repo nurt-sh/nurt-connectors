@@ -200,11 +200,16 @@ manifest's `database` names it.
 | Variables | `NURT_<NAME>_*` for one whose meaning is the connector's own, which its code alone reads, as `NURT_POSTGRES_BENCH_SOURCE_ORDER`; `NURT_<DATABASE>_VERSION`, `NURT_REQUIRE_<DATABASE>` and `NURT_TEST_<DATABASE>_*` for its database's server, which the testkit reads; a name of no connector only for one that a shared recipe or CI sets for every package with the part it steers, and that each reads alike, as `NURT_CHECK_BENCHES`, `NURT_CHECK_SHIPPED` and `NURT_SOAK_SECONDS`, which Postgres's tests are the first to read |
 
 Shared configuration selects by convention, never by a connector's package name: the plan reads
-what each package declares in its manifest, and a guide, a perf paper, a fuzz target or a server's
-script by the directory it is in; the recipes take a connector by its name; and `xtask` refuses a
-fuzz target outside its connector's directory, and a file of options beside no target. What a shared file still names of Postgres is
-listed in the [blueprint](docs/blueprint.md#what-a-connector-declares-and-what-still-names-postgres),
-each a gap for the next connector to close.
+what each package declares in its manifest, and a guide, a perf paper, a fuzz target and its
+options, or a server's script and its phrases by the directory each is in; the recipes take a
+connector by its name, and a bench run as tests runs its own variants; nextest's profiles and the
+mutation tests' configuration find tests by the names above. Each convention is checked where it
+can be: `xtask` refuses a fuzz target outside its connector's directory and a file of options
+beside no target, `just fuzz` an options line of another form, and `just untested-check` a
+server's script without its phrases or the reader of its log. What a shared file still names of
+Postgres is listed in the
+[blueprint](docs/blueprint.md#what-a-connector-declares-and-what-still-names-postgres), each with
+why no convention selects it.
 
 ## Definition of done
 

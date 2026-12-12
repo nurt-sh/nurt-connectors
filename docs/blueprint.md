@@ -46,15 +46,18 @@ name:
   workspace names;
 - `crates/connectors-testkit`, which holds only what a second connector would also use, and
   takes a module of its own for another system's server, with its script in
-  `scripts/<database>/`;
+  `scripts/<database>/` and the phrases of its server's failures beside it;
 - a crate cut as [ADR 0002](adr/0002-one-crate-a-connector.md) says, its tests where they reach
   what they test, its benches, which `just bench <name> <bench>` times, and its manifest's
   `[package.metadata.nurt.ci]`, which is all the workflows read of it (below);
 - an example in `examples/rust`, its README's console block checked by its test;
 - a guide in `docs/connectors/<name>`, its type table checked by a test, and its perf papers in
   its `perf/`;
-- its fuzz targets in `fuzz/fuzz_targets/<name>/`, each named `<name>_<target>`, and their seeds
-  in `fuzz/seeds/<name>/`;
+- its fuzz targets in `fuzz/fuzz_targets/<name>/`, each named `<name>_<target>`, with the
+  libFuzzer options a target needs beside it, `<target>.options`, and their seeds in
+  `fuzz/seeds/<name>/`;
+- its tests named as the shared configuration selects them, its integration tests' parts by
+  their top modules (`certify::`, `wire::`, `secrets::`, `faults::`, `soak::`, `shipped::`);
 - each variable whose meaning is its own named after it, `NURT_<NAME>_*`.
 
 A connector meets the checklist line by line, and a line it cannot meet is a gap to close,
@@ -76,43 +79,85 @@ which no test reads, and `inputs` names any other path a connector's tests read,
 must exist. A bench needs no line either: a crate with a bench target runs `bench-check`. The
 plan refuses a package that declares no table or leaves out `platforms` or `sandbox`, an input the
 repository does not have, a fuzz target that no package or two declare or that lies outside its
-connector's directory, a target `fuzz/` does not have, and, until a workflow runs their checks, a
-change under `python/`; `just affected` prints what a change reaches, and runs.
+connector's directory, a target `fuzz/` does not have, a file of libFuzzer options beside no
+target's file, and, until a workflow runs their checks, a change under `python/`; `just affected`
+prints what a change reaches, and runs.
 
 The recipes take the crate by its name or its connector's, as `just test <name>` and
 `just certify <name>`, refuse a name that is no package's, and read the same table, so none names
-a connector's crate. These still name Postgres, or its crate, and a second connector changes them
-where it needs to:
+a connector's crate. The shared files find the rest of a connector's parts by convention, each
+where Postgres's are, so a second connector adds files of its own and edits none of these:
 
-- **Recipes** (`justfile`). `fuzz` gives the options of the two Postgres targets that need them
-  (`postgres_copy_decode`, `postgres_login`); another target's options go beside them.
-  `bench-check` runs each bench named `source` a second time with the Postgres source's two
-  variables set, `NURT_POSTGRES_BENCH_SOURCE_DEFAULTS` and `NURT_POSTGRES_BENCH_SOURCE_ORDER`,
-  which another connector's bench does not read. `compose-check` compares each example's
-  `compose.yaml` with the testkit's Postgres images.
+- **Fuzz options.** `just fuzz` runs a target with the libFuzzer options in
+  `fuzz/fuzz_targets/<name>/<target>.options`, where it has the file: one a line, with the
+  reason for each in `#` comments, as `postgres/copy_decode.options` and `postgres/login.options`
+  hold the largest input and allocation of theirs. The recipe refuses any other line, and
+  `xtask` a file beside no target's.
+- **Benches.** `just bench-check` sets `NURT_CHECK_BENCHES=1` and nothing else: a bench run as
+  tests stands in, of its own accord, for the variables of its own its timed rounds set, as the
+  source's reads a set of other defaults and lists its cases in reverse
+  (`Listing::Checked` in `benches/source/cases.rs`).
 - **A server.** Each recipe that runs tests starts, through `scripts/select.sh`, one server of
   each database the packages it runs declare, with `scripts/<database>/server.sh`;
-  `scripts/postgres/server.sh` has the testkit's binary start Postgres for the run. A system with
-  a server of its own needs a module in `crates/connectors-testkit` that starts it, as `postgres`
-  does (container runtime, images by digest, a certificate for TLS, a cleanup that outlives a
-  killed process), a binary of the testkit's named after it, `connectors-testkit-<database>`,
-  which `soak-build` builds ahead of the soak, a script in a directory named after its database,
-  which `just lint` checks with no line of its own and whose trap on the recipe's exit keeps the
-  one Postgres's sets, and the declarations that name it. Its variables take the database's name,
-  `NURT_<DATABASE>_VERSION`, `NURT_REQUIRE_<DATABASE>` and `NURT_TEST_<DATABASE>_TMPFS`, which
-  `.github/server.sh` sets in CI from the plan's rows.
+  `scripts/postgres/server.sh` has the testkit's binary start Postgres for the run, and defines
+  `postgres_server_log`, which writes that server's log into a file. The mutation recipes read
+  the log of each server the run needed through its `<database>_server_log`, and fail on a
+  phrase of `untested-in-server.txt` beside its script, as on a phrase of its
+  `untested-in-runs.txt` in a mutant's log; `just untested-check` checks every phrase of each
+  database, and fails where a server's script has either file missing or defines no reader. A
+  system with a server of its own needs a module in `crates/connectors-testkit` that starts it,
+  as `postgres` does (container runtime, images by digest, a certificate for TLS, a cleanup that
+  outlives a killed process, containers named as `container_log` in `scripts/untested.sh` finds
+  them), a binary of the testkit's named after it, `connectors-testkit-<database>`, which
+  `soak-build` builds ahead of the soak, the script and its two files in a directory named after
+  its database, which `just lint` checks with no line of their own, the script's trap on the
+  recipe's exit keeping the one Postgres's sets, and the declarations that name it. Its
+  variables take the database's name, `NURT_<DATABASE>_VERSION`, `NURT_REQUIRE_<DATABASE>` and
+  `NURT_TEST_<DATABASE>_TMPFS`, which `.github/server.sh` sets in CI from the plan's rows.
+- **Tests.** Nextest's profiles and the mutation tests' configuration find a package's tests by
+  their names ([CONTRIBUTING](../CONTRIBUTING.md#layout)): in its integration tests' binary,
+  `it`, `certify::`, `wire::` and `secrets::` take the longest limits, `soak::` runs alone,
+  `shipped::` takes a release build's limit, and each mutant's run leaves `faults::` out; a module
+  named `cancel`, of calls cut at every wait, runs alone in each mutant's run; and mutation
+  testing leaves out whatever a crate's `tests/` holds, its binaries in `tests/bin/` among it.
 - **CI.** No job names a connector, a database or a major. macOS runs no test that needs a
   server, since its runners have no container runtime, so a defect that shows only there, in
   code a server test reaches, is found by no job; `just test` on a Mac with a container runtime
   runs them.
-- **Configuration.** `.cargo/mutants.toml` excludes the testkit and
-  `crates/nurt-connector-postgres/tests/bin/panicking.rs`, the binary that panics for the secret
-  scan: a connector with such a binary excludes its own. `.config/nextest.toml` names the crate in
-  the filters of its overrides, the soak's, the shipped check's and the longest tests' limits,
-  and in the `mutants` profile's `default-filter`, which leaves the fault tests out, and the
-  source's continuous run, which waits on the engine's plan of its streams every 60 s; its `server`
-  group runs at most 24 tests at once, sized to the one server's 500 connections at some twenty
-  a test, which a connector whose tests hold more lowers. `deny.toml`, `mise.toml` and
-  `rust-toolchain.toml` name no connector.
-- **Documents.** The README's connectors table, and CONTRIBUTING's variables, which name
-  Postgres's.
+
+These still name Postgres, or its crate, as no convention selects what they name, and a second
+connector adds its own lines beside Postgres's:
+
+- **One connector's tests.** `.config/nextest.toml` gives Postgres's own longest tests their
+  limit, its differential test (`loads::differential::`) and the drawn round trips of its types
+  (`types::tests::server::drawn::`): what one connector's tests need, by their names in its
+  crate. Its `mutants` profile leaves the Postgres source's continuous run
+  (`source::loads::followed::`) out of each mutant's run, as it waits on the engine's plan of its
+  streams every 60 s, an interval the engine's facade does not let a test set: the gap is the
+  engine's, and closes there, which lets the run stay in. Its `server` group runs at most 24
+  tests at once, sized to the one server's 500 connections at some twenty a test, which a
+  connector whose tests hold more lowers.
+- **One mutant.** `.cargo/mutants.toml` leaves out, by its file and its name, the one mutant of
+  the destination no test can tell from the code, with why: cargo-mutants reads one configuration
+  a tree, and a connector's such mutant goes beside it, with its reason.
+- **`compose-check`** (`justfile`) holds each example's `compose.yaml` to the testkit's Postgres
+  images, the image's name and the digests it reads from
+  `crates/connectors-testkit/src/postgres/container.rs`: forms of the Postgres module's own,
+  which another database's module need not share, so a convention in the shell would guess. The
+  check belongs in each database's module of the testkit, as a test of the examples of the
+  packages that declare its database, which the next database's module brings.
+- **The testkit's own table.** `crates/connectors-testkit` declares one database, Postgres, as a
+  package declares one; its tests of a second database's module would need that database's
+  server too.
+- **Manifests.** The workspace's `Cargo.toml` holds every crate's dependencies, `tokio-postgres`
+  and `postgres-protocol` among them, each once, as cargo has the crates inherit them; the
+  examples' workspace lists its members and the connector they build on
+  (`examples/rust/Cargo.toml`); and `fuzz/Cargo.toml` names each target, a `[[bin]]` cargo-fuzz
+  builds, and the connector the targets reach. Cargo finds a workspace's crates by a glob, but
+  no manifest's dependencies or targets; the lockfiles follow their manifests.
+- **Documents and lint configuration.** The README's connectors table and `examples/README.md`'s
+  examples, each an index a person reads, a row a connector or an example; CONTRIBUTING's
+  variables, which name Postgres's as the instances of each convention, beside the three that
+  steer its benches, which its perf papers could hold instead; `_typos.toml`'s word of Postgres's
+  (`brin`), as typos reads one configuration a tree; and `deny.toml`'s comment on what the wire
+  is. `mise.toml` and `rust-toolchain.toml` name no connector.
