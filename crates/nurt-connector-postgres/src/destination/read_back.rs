@@ -21,7 +21,7 @@ use tokio_postgres::IsolationLevel;
 use super::database::{Tx, columns};
 use super::dialect::Postgres;
 use super::session::owners;
-use crate::connect::{Dialer, Purpose, Statements, failed};
+use crate::connect::{Dialer, Purpose, Statements, destination_failed};
 use crate::types::Column as Decoded;
 use crate::types::{BatchLimits, Decoder, declared};
 
@@ -49,7 +49,7 @@ pub(super) async fn published(
         .isolation_level(IsolationLevel::RepeatableRead)
         .start()
         .await
-        .map_err(failed("starting a read"))?;
+        .map_err(destination_failed("starting a read"))?;
     let kept = Statements::default();
     let tx = Tx::new(transaction, &kept);
     let Some(name) = owners::published(&tx, planner, table).await? else {
@@ -64,8 +64,8 @@ pub(super) async fn published(
     let chunks = tx
         .copy_out(&copied(*planner.dialect(), &name, &columns))
         .await
-        .map_err(failed("reading a table back"))?;
-    let chunks = chunks.map(|chunk| chunk.map_err(failed("reading a table back")));
+        .map_err(destination_failed("reading a table back"))?;
+    let chunks = chunks.map(|chunk| chunk.map_err(destination_failed("reading a table back")));
     // No limit but Arrow's: the batches stay in this process, and a refused row has no key to
     // name, since only the destination wrote it.
     let decoder = Decoder::new(
@@ -80,7 +80,9 @@ pub(super) async fn published(
     if decoded(chunks, decoder, rows).await? == 0 {
         rows.send(RecordBatch::new_empty(schema)).await?;
     }
-    tx.commit().await.map_err(failed("ending a read"))
+    tx.commit()
+        .await
+        .map_err(destination_failed("ending a read"))
 }
 
 /// How a read's connection is made: as the destination's in `schema`, its transactions read

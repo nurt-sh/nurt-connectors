@@ -26,7 +26,7 @@ use super::super::super::dialect::Postgres;
 use super::super::identities::give;
 use super::super::{begin, pipeline_lock, schema_lock};
 use super::{Exposed, IDENTITY_PENDING, by_hand, changing, exposures, taken_by, taken_from};
-use crate::connect::{Statements, failed};
+use crate::connect::{Statements, destination_failed};
 
 /// How a statement changes a table's rows: Postgres checks a table's identity for these alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,7 +182,7 @@ async fn refusal(
         let held = give(&tx, planner, identities).await?;
         tx.commit()
             .await
-            .map_err(failed("giving a table an identity"))?;
+            .map_err(destination_failed("giving a table an identity"))?;
         let mut message = format!(
             "{}, which had no replica identity, so Postgres refused the change, which the engine \
              tries again",

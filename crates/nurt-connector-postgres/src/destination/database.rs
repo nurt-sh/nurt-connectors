@@ -9,8 +9,8 @@
 //!
 //! A statement's text never holds a value, and nothing here puts one in a message: a bind that
 //! cannot be made names the two types, and an error from the server goes through
-//! [`failed`](crate::connect::failed), which keeps its text for the classes of `SQLSTATE` that hold
-//! none.
+//! [`destination_failed`](crate::connect::destination_failed), which keeps its text for the
+//! classes of `SQLSTATE` that hold none.
 
 mod flight;
 mod simple;
@@ -30,7 +30,7 @@ use tokio_postgres::types::FromSql as _;
 use tokio_postgres::{CopyInSink, Row, Transaction};
 
 use super::dialect::Postgres;
-use crate::connect::{Statements, failed, failed_stale, stale};
+use crate::connect::{Statements, destination_failed, destination_failed_stale, stale};
 pub(super) use flight::{Answers, Attempt, Flight, Refused};
 pub(super) use simple::{answered_simply, recovered, simple};
 use values::{Bound, Read, bind, refs};
@@ -281,7 +281,7 @@ pub(super) async fn copy_in(tx: &Tx<'_>, sql: &str) -> Result<CopyInSink<Bytes>>
     let Prepared { statement, .. } = statement_for(tx, sql, Preparing::Kept, copying).await?;
     tx.transaction.copy_in(&statement).await.map_err(|error| {
         tx.kept.forget(sql);
-        failed(copying)(error)
+        destination_failed(copying)(error)
     })
 }
 
@@ -345,7 +345,7 @@ async fn statement_for(
             found: Found::Kept,
         });
     }
-    let statement = tx.prepare(sql).await.map_err(failed(what))?;
+    let statement = tx.prepare(sql).await.map_err(destination_failed(what))?;
     if preparing == Preparing::Kept {
         tx.kept.keep(sql, statement.clone());
     }
@@ -438,11 +438,11 @@ fn refused(
     if preparing == Preparing::Kept {
         if found == Found::Kept && error.code().is_some_and(|code| stale(code.code())) {
             tx.kept.stale();
-            return failed_stale(what)(error);
+            return destination_failed_stale(what)(error);
         }
         tx.kept.forget(sql);
     }
-    failed(what)(error)
+    destination_failed(what)(error)
 }
 
 /// The columns `table` has in the current schema, none when it is missing.

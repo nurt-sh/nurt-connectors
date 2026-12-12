@@ -7,9 +7,10 @@
 //!
 //! The source's other boundaries say what the code the destination's scanned ones reach says: the
 //! SDK reads a configuration and `ConnectionConfig::resolved` refuses one, `Dialer` dials, logs in
-//! and handshakes TLS, and `connect::failed` words each refusal of the server, for both roles
-//! alike. What the source words itself names schemas, tables, columns and partitions, and it
-//! reads its connection's configuration through `resolved` and `Dialer` alone.
+//! and handshakes TLS, and the mappers of `connect` word each refusal of the server, in the same
+//! words whether it is a connection's, the destination's or the source's. What the source words
+//! itself names schemas, tables, columns and partitions, and it reads its connection's
+//! configuration through `resolved` and `Dialer` alone.
 //!
 //! The forms are the engine's: `nurt_testkit::secrets::{forms, leaks}`, public, reused as they
 //! are. Each value is planted twice: by a reference the host resolves, as an operator plants a

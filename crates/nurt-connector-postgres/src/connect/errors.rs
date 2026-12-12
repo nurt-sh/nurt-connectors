@@ -12,8 +12,10 @@
 //! as, parts of a connection string, whatever its class: it is described by its `SQLSTATE` and
 //! condition alone ([`Failure::Refused`]).
 //!
-//! One refusal means one thing to the source and another to the destination, which [`Side`]
-//! tells apart: a write the server refuses in a read-only transaction, `25006`.
+//! Each mapper's name says whose error it builds: a connection's as it opens, for either role
+//! ([`connection_failed`]), the destination's ([`destination_failed`]) or the source's
+//! ([`source_failed`]). One refusal means one thing to the source and another to the others,
+//! which [`Whose`] tells apart: a write the server refuses in a read-only transaction, `25006`.
 
 use std::{error::Error as _, io};
 
@@ -137,17 +139,20 @@ const INSUFFICIENT_PRIVILEGE: &str = "42501";
 /// What to do about a view whose query writes.
 const VIEW_WRITES_HINT: &str = "read a table, or a view whose query only reads";
 
-/// Which side of a pipeline a statement runs for, which decides what a write the server refuses
-/// in a read-only transaction is.
+/// Whose statement failed, which decides what a write the server refuses in a read-only
+/// transaction is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Side {
-    /// The source, each of whose transactions is read only: a write refused in one is its own
+pub(super) enum Whose {
+    /// A connection's as it opens, for either role, whose statements set its session and read
+    /// its settings, and write nothing: a write refused is the server's, as the destination's is.
+    Connection,
+    /// The destination's, whose transactions write: a write refused is the server's, which takes
+    /// none, as a standby until it is promoted.
+    Destination,
+    /// The source's, each of whose transactions is read only: a write refused in one is its own
     /// statement's, a read of a view whose query writes or takes a sequence's next value, which
     /// every read meets again.
     Source,
-    /// The destination, whose transactions write, or a connection of either side as it opens: a
-    /// write refused is the server's, which takes none, as a standby until it is promoted.
-    Destination,
 }
 
 /// The schema objects a server names in fields of their own, which hold identifiers and no value.
@@ -184,24 +189,31 @@ pub(super) enum Failure<'a> {
     Driver(&'a str),
 }
 
-/// `error` as the connector's error for `what` was being done, which the message starts with: by
-/// the destination, or by a connection of either side as it opens.
-pub(crate) fn failed(what: impl AsRef<str>) -> impl Fn(Error) -> ConnectorError {
-    failed_for(Side::Destination, what)
+/// `error` as a connection's error for `what` it was doing as it opened, for either role, which
+/// the message starts with: as [`destination_failed`] has it, since a connection's statements
+/// write nothing.
+pub(super) fn connection_failed(what: impl AsRef<str>) -> impl Fn(Error) -> ConnectorError {
+    failed(Whose::Connection, what)
+}
+
+/// `error` as the destination's error for `what` it was doing, which the message starts with.
+pub(crate) fn destination_failed(what: impl AsRef<str>) -> impl Fn(Error) -> ConnectorError {
+    failed(Whose::Destination, what)
 }
 
 /// `error` as the source's error for `what` it was doing, which the message starts with: as
-/// [`failed`] has it, but that a write the server refuses is the source's own statement's,
-/// `Config` coded `view_writes`.
+/// [`destination_failed`] has it, but that a write the server refuses is the source's own
+/// statement's, `Config` coded `view_writes`.
 pub(crate) fn source_failed(what: impl AsRef<str>) -> impl Fn(Error) -> ConnectorError {
-    failed_for(Side::Source, what)
+    failed(Whose::Source, what)
 }
 
-/// `error` as `side`'s error for `what` was being done, which the message starts with.
-fn failed_for(side: Side, what: impl AsRef<str>) -> impl Fn(Error) -> ConnectorError {
+/// `error` as the error of `whose` statement for `what` was being done, which the message starts
+/// with.
+fn failed(whose: Whose, what: impl AsRef<str>) -> impl Fn(Error) -> ConnectorError {
     move |error| match error.as_db_error() {
-        Some(db) => classify_for(
-            side,
+        Some(db) => classify(
+            whose,
             what.as_ref(),
             Failure::Server {
                 sqlstate: db.code().code(),
@@ -215,10 +227,10 @@ fn failed_for(side: Side, what: impl AsRef<str>) -> impl Fn(Error) -> ConnectorE
                 },
             },
         ),
-        None if lost(&error) => classify(what.as_ref(), Failure::Lost(&described(&error))),
+        None if lost(&error) => classify(whose, what.as_ref(), Failure::Lost(&described(&error))),
         // The driver's own line only: the cause of a value it could not encode is the value's
         // type's to word.
-        None => classify(what.as_ref(), Failure::Driver(&error.to_string())),
+        None => classify(whose, what.as_ref(), Failure::Driver(&error.to_string())),
     }
 }
 
@@ -235,7 +247,7 @@ pub(crate) fn source_failed_on<'a>(
 /// [`source_failed`] classes it: a connection lost, a lock or a statement past its timeout, a
 /// server out of resources, a deadlock or a serialization failure.
 pub(crate) fn source_transient(sqlstate: &str) -> bool {
-    kind_and_code(sqlstate, Side::Source).0 == ConnectorErrorKind::Transient
+    kind_and_code(sqlstate, Whose::Source).0 == ConnectorErrorKind::Transient
 }
 
 /// Whether a statement its connection kept prepared, refused with `sqlstate`, was refused for
@@ -249,10 +261,10 @@ pub(crate) fn stale(sqlstate: &str) -> bool {
 }
 
 /// `error`, the refusal of a statement its connection kept prepared that [`stale`] says is no
-/// longer fit, as the connector's error for `what` was being done: `Transient`, coded
-/// `statement_stale`, its text as [`failed`] keeps it.
-pub(crate) fn failed_stale(what: &'static str) -> impl Fn(Error) -> ConnectorError {
-    move |error| stale_from(failed(what)(error))
+/// longer fit, as the destination's error for `what` it was doing: `Transient`, coded
+/// `statement_stale`, its text as [`destination_failed`] keeps it.
+pub(crate) fn destination_failed_stale(what: &'static str) -> impl Fn(Error) -> ConnectorError {
+    move |error| stale_from(destination_failed(what)(error))
 }
 
 /// `failed`, a server's refusal of a statement its connection kept prepared, as a stale
@@ -285,8 +297,8 @@ pub(super) fn described(error: &Error) -> String {
     }
 }
 
-/// The kind and the code of an error the server answered `sqlstate` to, on `side`.
-fn kind_and_code(sqlstate: &str, side: Side) -> (ConnectorErrorKind, Option<&'static str>) {
+/// The kind and the code of an error the server answered `sqlstate` to, of `whose` statement.
+fn kind_and_code(sqlstate: &str, whose: Whose) -> (ConnectorErrorKind, Option<&'static str>) {
     use ConnectorErrorKind::{Auth, Config, Data, Internal, Transient};
     match (sqlstate, class(sqlstate)) {
         ("57P01" | "57P02" | "57P03", _) | (_, "08") => (Transient, Some(CONNECTION_LOST)),
@@ -301,9 +313,9 @@ fn kind_and_code(sqlstate: &str, side: Side) -> (ConnectorErrorKind, Option<&'st
         // An earlier error is classified where it arrives, so this comes only where the driver
         // lost that error: the transaction is dead, and a new attempt runs it again.
         ("25P02", _) => (Transient, Some(TRANSACTION_ABORTED)),
-        ("25006", _) => match side {
-            Side::Source => (Config, Some(VIEW_WRITES)),
-            Side::Destination => (Transient, Some(SERVER_READ_ONLY)),
+        ("25006", _) => match whose {
+            Whose::Source => (Config, Some(VIEW_WRITES)),
+            Whose::Connection | Whose::Destination => (Transient, Some(SERVER_READ_ONLY)),
         },
         (_, "28") => (Auth, Some(LOGIN_FAILED)),
         (INSUFFICIENT_PRIVILEGE, _) => (Auth, Some(PERMISSION_DENIED)),
@@ -335,13 +347,8 @@ fn condition(sqlstate: &str) -> &'static str {
         .unwrap_or("error")
 }
 
-/// The error for `what` that `failure` came to, as the destination's or a connection's.
-pub(super) fn classify(what: &str, failure: Failure<'_>) -> ConnectorError {
-    classify_for(Side::Destination, what, failure)
-}
-
-/// The error for `what` that `failure` came to on `side`.
-pub(super) fn classify_for(side: Side, what: &str, failure: Failure<'_>) -> ConnectorError {
+/// The error for `what` that `failure` came to, of `whose` statement.
+pub(super) fn classify(whose: Whose, what: &str, failure: Failure<'_>) -> ConnectorError {
     use ConnectorErrorKind::{Internal, Transient};
     let (kind, code, message, hint) = match failure {
         Failure::Lost(text) => (
@@ -356,7 +363,7 @@ pub(super) fn classify_for(side: Side, what: &str, failure: Failure<'_>) -> Conn
             message,
             objects,
         } => {
-            let (kind, code) = kind_and_code(sqlstate, side);
+            let (kind, code) = kind_and_code(sqlstate, whose);
             let text = if TEXT_CLASSES.contains(&class(sqlstate)) {
                 format!("{what}: {sqlstate}: {message}")
             } else {
@@ -370,7 +377,7 @@ pub(super) fn classify_for(side: Side, what: &str, failure: Failure<'_>) -> Conn
             (kind, code, text, hint)
         }
         Failure::Refused(sqlstate) => {
-            let (kind, code) = kind_and_code(sqlstate, side);
+            let (kind, code) = kind_and_code(sqlstate, whose);
             let said = format!("{what}: {sqlstate} {}", condition(sqlstate));
             if sqlstate == INSUFFICIENT_PRIVILEGE {
                 let text = format!(

@@ -22,7 +22,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::config::reserved;
-use crate::connect::{Dialer, Pool, Purpose, Statements, failed};
+use crate::connect::{Dialer, Pool, Purpose, Statements, destination_failed};
 use crate::types;
 use crate::{ConnectionConfig, JsonColumn};
 use dialect::Postgres;
@@ -103,7 +103,9 @@ impl DestinationConnector for PostgresDestination {
         let kept = Statements::default();
         let tx = session::begin(&mut client, &kept).await?;
         session::prepared(&tx, &self.planner, &self.schema).await?;
-        tx.rollback().await.map_err(failed("ending a check"))
+        tx.rollback()
+            .await
+            .map_err(destination_failed("ending a check"))
     }
 
     async fn open(&self, context: &OpenContext) -> Result<Opened<PostgresSession>> {
