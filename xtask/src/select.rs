@@ -55,7 +55,7 @@ impl Part {
         let needs = &package.needs;
         match self {
             Self::Test | Self::Compile => true,
-            Self::Bench => package.benches,
+            Self::Bench => !package.benches.is_empty(),
             Self::Coverage => needs.coverage.is_some(),
             Self::Mutants => needs.mutants.is_some(),
             Self::Examples => false,
@@ -247,6 +247,28 @@ pub(crate) fn arguments(
         lines.push('\n');
     }
     Ok(lines)
+}
+
+/// The features `package`'s bench `bench` needs, joined by commas on one line, which `just bench`
+/// builds it with; refuses a bench the package does not have.
+pub(crate) fn bench(repository: &Repository, package: &str, bench: &str) -> anyhow::Result<String> {
+    let Some(package) = repository.named(package) else {
+        bail!("{package} is no package of the workspace");
+    };
+    let names: Vec<&str> = package
+        .benches
+        .iter()
+        .map(|known| known.name.as_str())
+        .collect();
+    ensure!(!names.is_empty(), "{} has no bench", package.name);
+    let Some(found) = package.benches.iter().find(|known| known.name == bench) else {
+        bail!(
+            "{bench} is no bench of {}, whose benches are {}",
+            package.name,
+            names.join(", ")
+        );
+    };
+    Ok(format!("{}\n", found.features.join(",")))
 }
 
 /// The arguments the engine's check of what ships (`xtask shipped`) takes for `package`, one a

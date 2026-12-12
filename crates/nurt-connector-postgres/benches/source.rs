@@ -130,11 +130,12 @@
 //! runs, as does a `NURT_BENCH_SOURCE_ORDER` of any value but `reverse`. `just bench-check` runs
 //! the bench once more with both set, so the cases the set adds run as tests.
 //!
-//! Timed (`--bench`, without `--test`), the cases run against a server of the bench's own, which
-//! the testkit starts with its bench settings. As a test, each runs once against the tests' shared
-//! server where `NURT_CHECK_BENCHES=1` asks for it, as `just bench-check` does, on a table of a
-//! twentieth of the rows, each ranged case's range size a twentieth of its own, so each plans the
-//! partitions it plans when timed; it returns at once otherwise, or where no server can run.
+//! Timed (`--bench`, without `--test`, as `just bench postgres source` runs them), the cases run
+//! against a server of the bench's own, which the testkit starts with its bench settings. As a
+//! test, each runs once against the tests' shared server where `NURT_CHECK_BENCHES=1` asks for it,
+//! as `just bench-check` does, on a table of a twentieth of the rows, each ranged case's range size
+//! a twentieth of its own, so each plans the partitions it plans when timed; it returns at once
+//! otherwise, or where no server can run.
 
 #![forbid(unsafe_code)]
 

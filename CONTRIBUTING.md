@@ -97,16 +97,19 @@ at that commit, and applies here as it does there. This file holds what is this 
   neither is set in CI. `NURT_CONTAINER_RUNTIME` names the container command to start servers
   with, `docker` and then `podman` where it is not set. `NURT_BENCH_SERVER_CORES` is the CPU list
   a bench's server runs on, which `just bench` sets from its `server` argument.
-- `just bench` refuses to start where the one-minute load average is above 1.0, so that a
-  measured round starts on a quiet machine; `NURT_BENCH_LOAD_LIMIT` raises the limit for one that
-  never quiets, and the record names it. `NURT_BENCH_DELAY_US` has each run of the destination's
-  bench reach its server through the testkit's proxy, which holds each message that many
-  microseconds each way, as a network's latency would. The runtime's timer has a millisecond's
-  granularity: a hold ends no sooner than the end of the millisecond its delay falls in, so a
-  round trip pays more than twice the delay. `0` takes the proxy's path with no hold and no
-  timer, which measures the proxy's copying alone. The run prints the
-  delay, and beside it the median and 90th percentile of 200 round trips of `SELECT 1` through
-  the proxy, the latency its runs were measured under; the record names both.
+- `just bench <connector> <bench>`, such as `just bench postgres source`, times one bench of a
+  connector, named as the other recipes name a package, and refuses a bench its package does not
+  have; the record is `target/bench/<package>-<bench>-<commit>.txt`, and criterion's own data
+  `target/criterion/<package>/<bench>`. It refuses to start where the one-minute load average is
+  above 1.0, so that a measured round starts on a quiet machine; `NURT_BENCH_LOAD_LIMIT` raises
+  the limit for one that never quiets, and the record names it. `NURT_BENCH_DELAY_US` has each
+  run of the destination's bench reach its server through the testkit's proxy, which holds each
+  message that many microseconds each way, as a network's latency would. The runtime's timer has
+  a millisecond's granularity: a hold ends no sooner than the end of the millisecond its delay
+  falls in, so a round trip pays more than twice the delay. `0` takes the proxy's path with no
+  hold and no timer, which measures the proxy's copying alone. The run prints the delay, and
+  beside it the median and 90th percentile of 200 round trips of `SELECT 1` through the proxy,
+  the latency its runs were measured under; the record names both.
   `NURT_BENCH_SOURCE_DEFAULTS`, `<batch_rows>,<readers>,<MiB>`, names a set of other defaults
   whose `whole` and `ranges` cases, each beside its bare case, the source's bench adds to its own,
   as its rule for two or more moved defaults reads them; a set its rules do not weigh fails the

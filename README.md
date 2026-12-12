@@ -39,7 +39,7 @@ Install the tools with `mise install --locked`, then:
 | `just faults [packages] [times]` | the fault tests, repeated (20 times by default), stopping at the first failure |
 | `just soak [packages] [seconds]` | one pipeline following a growing log into an append table and a merge table, for a minute by default (`NURT_SOAK_SECONDS`), its connections held to its writers' and session's and every offset landed once; nightly runs it for an hour |
 | `just bench-check [packages]` | each case of every bench run once, as a test |
-| `just bench <name>` | a bench timed as its record is, the record written under `target/bench`; it refuses above a one-minute load average of 1.0 |
+| `just bench <connector> <bench>` | one bench of a connector timed as its record is, such as `just bench postgres source`, the record written to `target/bench/<package>-<bench>-<commit>.txt`; it refuses above a one-minute load average of 1.0 |
 | `just certify [packages]` | the engine's certification of each connector, the Postgres source's and destination's: in process, and its binary spawned and listening over mutual TLS |
 | `just shipped [packages]` | that each shipped binary, built as a release builds it, holds no surface of a test or of certification, by the engine's check of what ships, and that it builds |
 | `just examples [examples]` | the examples' workspace: clippy and docs, and each example run as its README shows |

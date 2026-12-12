@@ -291,7 +291,7 @@ impl Jobs {
             if needs.coverage.is_some() {
                 jobs.coverage.push(linux(default));
             }
-            if package.benches {
+            if !package.benches.is_empty() {
                 jobs.bench.push(Row::new(Platform::Linux, default));
             }
             return jobs;

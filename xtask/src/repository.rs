@@ -38,11 +38,20 @@ pub(crate) struct Package {
     pub(crate) dir: String,
     /// The packages of the workspace it depends on, as a dev-dependency or otherwise.
     pub(crate) uses: Vec<String>,
-    /// Whether it has a bench, whose cases `just bench-check` runs once each as tests.
-    pub(crate) benches: bool,
+    /// Its benches, which `just bench` times and whose cases `just bench-check` runs once each as
+    /// tests.
+    pub(crate) benches: Vec<Bench>,
     /// Whether it has a library, whose doc tests `just test` runs.
     pub(crate) library: bool,
     pub(crate) needs: Needs,
+}
+
+/// A bench of a package.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Bench {
+    pub(crate) name: String,
+    /// The features it needs, which its manifest's `required-features` names.
+    pub(crate) features: Vec<String>,
 }
 
 /// An example of the examples' workspace.
@@ -93,7 +102,7 @@ impl Repository {
                 name: manifest.name.to_string(),
                 dir: directory(&workspace, manifest)?,
                 uses: path_dependencies(manifest, &names),
-                benches: has_target(manifest, &TargetKind::Bench),
+                benches: benches(manifest),
                 library: has_target(manifest, &TargetKind::Lib),
                 needs,
             });
@@ -290,6 +299,19 @@ fn path_dependencies(package: &Manifest, names: &BTreeSet<&str>) -> Vec<String> 
         .map(|dependency| dependency.name.clone())
         .collect();
     used.into_iter().collect()
+}
+
+/// The benches of `package`, each with the features it needs.
+fn benches(package: &Manifest) -> Vec<Bench> {
+    package
+        .targets
+        .iter()
+        .filter(|target| target.kind.contains(&TargetKind::Bench))
+        .map(|target| Bench {
+            name: target.name.clone(),
+            features: target.required_features.clone(),
+        })
+        .collect()
 }
 
 fn has_target(package: &Manifest, kind: &TargetKind) -> bool {

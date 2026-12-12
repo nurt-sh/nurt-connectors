@@ -378,33 +378,28 @@ bench-check *args:
     NURT_CHECK_BENCHES=1 cargo nextest run "${package_flags[@]}" --all-features --benches -E 'kind(bench)' ${rest[@]+"${rest[@]}"}
     NURT_CHECK_BENCHES=1 NURT_BENCH_SOURCE_DEFAULTS=8192,2,16 NURT_BENCH_SOURCE_ORDER=reverse cargo nextest run "${package_flags[@]}" --all-features --benches -E 'kind(bench) & binary(source)' --no-tests pass ${rest[@]+"${rest[@]}"}
 
-# The package whose manifest declares the bench `name`, and the features it builds with
-[private]
-bench-package name:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    manifest=$(awk -v name="{{ name }}" '/^\[\[bench\]\]/ { bench = 1; next } /^\[/ { bench = 0 } bench && $0 == "name = \"" name "\"" { print FILENAME }' crates/*/Cargo.toml)
-    [[ -n $manifest ]] || { echo "{{ name }} is not a bench of any crate" >&2; exit 2; }
-    features=$(grep -q '^bench = ' "$manifest" && echo "--features bench" || true)
-    echo "$(basename "$(dirname "$manifest")") $features"
-
-# Measure a bench as every recorded figure is measured: built as a release builds, on the CPUs
-# `cores` lists, every CPU this process may use by default, saved as criterion's baseline named
-# after the commit, with the commit, the machine, its load and its governors. Its Postgres server
-# is the bench's own, the testkit's bench server, of the major NURT_POSTGRES_VERSION names, 18
-# where it names none, whose settings the bench prints; it runs on the CPUs `server` lists, by
-# default every online CPU outside `cores`. The server's work is in its own container, which `perf
-# stat` and `strace` of the bench's process would not count, so neither runs. A round starts only
-# where the one-minute load average is 1.0 or less, and the recipe refuses where it is above; a
-# machine that never quiets sets NURT_BENCH_LOAD_LIMIT to the load it accepts, and the record
-# names that. Linux only, which can hold a process to chosen CPUs; the record is in `target/bench`
-bench $name $cores="" $filter="" $server="":
+# Measure a bench of a connector as every recorded figure is measured: `just bench postgres source`
+# names the connector as the other recipes take it, by its package's name or its own, and refuses
+# a bench its package does not have. Built as a release builds, on the CPUs `cores` lists, every
+# CPU this process may use by default, saved as criterion's baseline named after the commit, in
+# criterion's directory for the package and the bench, with the commit, the machine, its load and
+# its governors. Its server is the bench's own, the testkit's bench server of its database, of the
+# major NURT_<DATABASE>_VERSION names, Postgres's 18 where it names none, whose settings the bench
+# prints; it runs on the CPUs `server` lists, by default every online CPU outside `cores`. The
+# server's work is in its own container, which `perf stat` and `strace` of the bench's process
+# would not count, so neither runs. A round starts only where the one-minute load average is 1.0
+# or less, and the recipe refuses where it is above; a machine that never quiets sets
+# NURT_BENCH_LOAD_LIMIT to the load it accepts, and the record names that. Linux only, which can
+# hold a process to chosen CPUs; the record is `target/bench/<package>-<bench>-<commit>.txt`
+bench $connector $bench $cores="" $filter="" $server="":
     #!/usr/bin/env bash
     set -euo pipefail
     [[ "$(uname -s)" == Linux ]] || { echo "just bench runs only on Linux, which can hold a process to chosen CPUs" >&2; exit 2; }
+    source scripts/select.sh bench "$connector"
+    [[ $named -eq 1 ]] || { echo "$connector is no package of the workspace with a bench" >&2; exit 2; }
+    package=${packages[0]}
+    features=$(xtask bench "$package" "$bench")
     [[ -n $cores ]] || cores=$(taskset -cp $$ | sed 's/.*: //')
-    found=$(just --quiet bench-package "$name")
-    read -r package features <<< "$found"
     list='^[0-9]{1,4}(-[0-9]{1,4})?(,[0-9]{1,4}(-[0-9]{1,4})?)*$'
     [[ $cores =~ $list ]] || { echo "cores must be a CPU list such as 0-3" >&2; exit 2; }
     [[ -z $server || $server =~ $list ]] || { echo "server must be a CPU list such as 4-11" >&2; exit 2; }
@@ -423,9 +418,11 @@ bench $name $cores="" $filter="" $server="":
     mkdir -p target/bench
     changed=$(git status --porcelain --untracked-files=no)
     commit=$(git rev-parse --short=12 HEAD)${changed:+-changed}
-    record="target/bench/$name-$commit.txt"
-    cargo bench --package "$package" $features --bench "$name" --no-run 2> target/bench/build.log || { cat target/bench/build.log >&2; exit 1; }
-    exe=$(sed -n "s|^ *Executable .* (\(.*/deps/$name-[0-9a-f]*\))\$|\1|p" target/bench/build.log | tail -1)
+    record="target/bench/$package-$bench-$commit.txt"
+    cargo bench --package "$package" ${features:+--features "$features"} --bench "$bench" --no-run 2> target/bench/build.log || { cat target/bench/build.log >&2; exit 1; }
+    exe=$(sed -n "s|^ *Executable .* (\(.*/deps/$bench-[0-9a-f]*\))\$|\1|p" target/bench/build.log | tail -1)
+    # Criterion's own, apart from every other package's and bench's, whose cases may share names
+    export CRITERION_HOME="${CARGO_TARGET_DIR:-target}/criterion/$package/$bench"
     expand() { local part parts; IFS=, read -ra parts <<< "$1"; for part in "${parts[@]}"; do seq "${part%-*}" "${part#*-}"; done; }
     mapfile -t cpus < <(expand "$cores")
     if [[ -z $server ]]; then
@@ -435,10 +432,10 @@ bench $name $cores="" $filter="" $server="":
     [[ -z $server ]] || export NURT_BENCH_SERVER_CORES=$server
     quiet
     {
-        echo "bench $name${filter:+ matching $filter}, commit $(git rev-parse HEAD)${changed:+ with uncommitted changes}"
+        echo "bench $bench of $package${filter:+ matching $filter}, commit $(git rev-parse HEAD)${changed:+ with uncommitted changes}"
         echo "$(rustc -V), $(uname -sr)"
         echo "CPUs $cores ($(taskset -c "$cores" nproc) of $(nproc --all)): $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //')"
-        echo "the Postgres server: CPUs ${server:-$cores}"
+        echo "the server: CPUs ${server:-$cores}"
         for cpu in "${cpus[@]}" "${apart[@]}"; do
             policy=/sys/devices/system/cpu/cpu$cpu/cpufreq
             echo "governor $(cat "$policy/scaling_governor" 2>/dev/null || echo unknown), energy preference $(cat "$policy/energy_performance_preference" 2>/dev/null || echo unknown)"

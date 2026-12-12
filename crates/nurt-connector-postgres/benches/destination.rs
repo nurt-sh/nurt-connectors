@@ -141,11 +141,11 @@
 //!   where one has, the commit is examined before any rule above is applied. That it runs on one
 //!   backend rests on the plan above, with no `Gather`, not on these times.
 //!
-//! Timed (`--bench`), the cases run against a server of the bench's own, which the testkit starts
-//! with its bench settings, and each prints its median beside its baseline's, with its readings.
-//! As a test, each runs once against the tests' shared server where `NURT_CHECK_BENCHES=1` asks
-//! for it, as `just bench-check` does, and prints its readings; it returns at once otherwise, or
-//! where no server can run.
+//! Timed (`--bench`, as `just bench postgres destination` runs them), the cases run against a
+//! server of the bench's own, which the testkit starts with its bench settings, and each prints its
+//! median beside its baseline's, with its readings. As a test, each runs once against the tests'
+//! shared server where `NURT_CHECK_BENCHES=1` asks for it, as `just bench-check` does, and prints
+//! its readings; it returns at once otherwise, or where no server can run.
 
 #![forbid(unsafe_code)]
 

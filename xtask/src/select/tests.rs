@@ -1,4 +1,4 @@
-use super::{Part, arguments, coverage, select, ships};
+use super::{Part, arguments, bench, coverage, select, ships};
 use crate::testing::{names, repository};
 
 fn chosen(part: Part, words: &[&str]) -> (Vec<String>, Vec<String>, usize) {
@@ -162,4 +162,25 @@ fn what_a_package_ships_is_printed_as_the_engine_s_check_takes_it() {
         "{unshipped:#}"
     );
     assert!(ships(&repository, "delta").is_err());
+}
+
+#[test]
+fn a_bench_is_named_by_its_package_and_its_own_name() {
+    let repository = repository();
+    assert_eq!(
+        bench(&repository, "alpha", "destination").unwrap(),
+        "bench\n",
+        "the features it needs, on one line"
+    );
+    let refused = |package, named| bench(&repository, package, named).unwrap_err().to_string();
+    let other = refused("alpha", "source");
+    assert!(
+        other.contains("source is no bench of nurt-connector-alpha")
+            && other.contains("destination"),
+        "{other}"
+    );
+    let none = refused("beta", "destination");
+    assert!(none.contains("nurt-connector-beta has no bench"), "{none}");
+    let unknown = refused("delta", "destination");
+    assert!(unknown.contains("delta is no package"), "{unknown}");
 }

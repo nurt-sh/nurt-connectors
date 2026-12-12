@@ -2,7 +2,7 @@
 //! and this tool, two examples, three fuzz targets and a Python connector.
 
 use crate::needs::{Floors, Needs, Platform, Server};
-use crate::repository::{Example, FuzzTarget, Package, Repository};
+use crate::repository::{Bench, Example, FuzzTarget, Package, Repository};
 
 /// Postgres at the majors the testkit runs.
 pub(crate) fn postgres() -> Server {
@@ -46,7 +46,7 @@ fn package(name: &str, dir: &str, uses: &[&str], needs: Needs) -> Package {
         name: name.to_owned(),
         dir: dir.to_owned(),
         uses: uses.iter().map(|used| (*used).to_owned()).collect(),
-        benches: false,
+        benches: Vec::new(),
         library: true,
         needs,
     }
@@ -82,7 +82,10 @@ fn alpha() -> Package {
         &["connectors-testkit"],
         needs,
     );
-    alpha.benches = true;
+    alpha.benches = vec![Bench {
+        name: "destination".to_owned(),
+        features: vec!["bench".to_owned()],
+    }];
     alpha
 }
 

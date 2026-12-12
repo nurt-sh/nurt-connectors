@@ -24,7 +24,18 @@ fn every_package_of_the_workspace_declares_its_needs() {
         ["connectors-testkit"],
         "the testkit, as a dev-dependency"
     );
-    assert!(postgres.benches && postgres.library);
+    assert!(postgres.library);
+    let mut benches: Vec<(&str, &[String])> = postgres
+        .benches
+        .iter()
+        .map(|bench| (bench.name.as_str(), bench.features.as_slice()))
+        .collect();
+    benches.sort_unstable();
+    let bench = ["bench".to_owned()];
+    assert_eq!(
+        benches,
+        [("destination", &bench[..]), ("source", &bench[..])]
+    );
     assert!(!repository.package("xtask").unwrap().library);
 }
 

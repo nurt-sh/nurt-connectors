@@ -226,16 +226,17 @@ What the destination does, as far as it bears on time. The
   of 2 TB, encrypted by LUKS, with btrfs (`compress=zstd:3`) under Docker's data root and so under
   the server's volume; Linux 7.2.15 (Omarchy); Docker 29.9.2 (overlayfs, cgroup v2); rustc 1.98.1;
   mains power. Governor `powersave` with energy preference `balance_performance` on every CPU.
-- **Running.** `just bench destination 0-3 "" 4-11`: the bench's process on the four performance
-  cores, as the engine's records run, and the server's container on the eight efficient cores
-  (`--cpuset-cpus 4-11`), the four low-power cores left to the rest of the machine. Release
-  profile, `lto = "fat"`, `codegen-units = 1`. Criterion, ten samples of one run each after one
-  warm-up run. Each round runs every case, those of [Loading at once](#loading-at-once) after the
-  others, on one server a round. A script outside the repository built the bench before them, and
-  started each round once the one-minute load average had stayed under 1.0 for 30 s; no limit
-  was raised. Every figure here is of two rounds, by the owner's call; those of
-  [Behind a network's latency](#behind-a-networks-latency) ran apart, as that section says. Every
-  run loads beside the readings [Loading at once](#loading-at-once) names.
+- **Running.** `just bench postgres destination 0-3 "" 4-11`: the bench's process on the four
+  performance cores, as the engine's records run, and the server's container on the eight
+  efficient cores (`--cpuset-cpus 4-11`), the four low-power cores left to the rest of the
+  machine. Release profile, `lto = "fat"`, `codegen-units = 1`. Criterion, ten samples of one run
+  each after one warm-up run. Each round runs every case, those of
+  [Loading at once](#loading-at-once) after the others, on one server a round. A script outside
+  the repository built the bench before them, and started each round once the one-minute load
+  average had stayed under 1.0 for 30 s; no limit was raised. Every figure here is of two rounds,
+  by the owner's call; those of [Behind a network's latency](#behind-a-networks-latency) ran
+  apart, as that section says. Every run loads beside the readings
+  [Loading at once](#loading-at-once) names.
 - **Load.** The one-, five- and fifteen-minute load averages were 0.74, 1.23 and 2.03, and 0.83,
   1.90 and 2.46, as the two rounds of [Results](#results) started, and the one-minute 3.06 and
   3.65 as they ended. A load average counts the bench's own work, its server's among it, as it
@@ -833,19 +834,19 @@ The cases, timed, each round on a machine whose one-minute load average is at mo
 recipe checks (`NURT_BENCH_LOAD_LIMIT` raises the limit, and the record names it):
 
 ```sh
-just bench destination 0-3 "" 4-11
+just bench postgres destination 0-3 "" 4-11
 ```
 
 Run three times. The bench runs on CPUs 0–3 and its server on 4–11, and the record of each run,
 with its commit, machine, load and governors, is written to
-`target/bench/destination-<commit>.txt`.
+`target/bench/nurt-connector-postgres-destination-<commit>.txt`.
 
 The cases that commit often, or merge, through the proxy with no hold and then at 500 µs each
 way, two rounds each, as here:
 
 ```sh
-NURT_BENCH_DELAY_US=0 just bench destination 0-3 'append/1000000/10000|changes/|merge/' 4-11
-NURT_BENCH_DELAY_US=500 just bench destination 0-3 'append/1000000/10000|changes/|merge/' 4-11
+NURT_BENCH_DELAY_US=0 just bench postgres destination 0-3 'append/1000000/10000|changes/|merge/' 4-11
+NURT_BENCH_DELAY_US=500 just bench postgres destination 0-3 'append/1000000/10000|changes/|merge/' 4-11
 ```
 
 Each case once, as a test, against the tests' shared server, each printing its readings and
