@@ -117,7 +117,7 @@ async fn a_message_holds_no_detail() {
     let error = client
         .batch_execute("INSERT INTO t VALUES ('secret-row')")
         .await
-        .map_err(crate::connect::errors::failed("inserting"))
+        .map_err(crate::connect::destination_failed("inserting"))
         .expect_err("a duplicate");
     assert_eq!(error.kind(), ConnectorErrorKind::Data);
     assert_eq!(error.code(), Some("value_refused"));
@@ -139,7 +139,7 @@ async fn a_server_message_that_quotes_a_value_is_not_kept() {
     let error = client
         .batch_execute("SELECT 'nurt-secret-value'::int")
         .await
-        .map_err(crate::connect::errors::failed("running"))
+        .map_err(crate::connect::destination_failed("running"))
         .expect_err("text that is not an integer");
     assert_eq!(error.kind(), ConnectorErrorKind::Data);
     assert_eq!(
@@ -153,7 +153,7 @@ async fn a_server_message_that_quotes_a_value_is_not_kept() {
     let error = client
         .batch_execute("SELECT * FROM no_such_table")
         .await
-        .map_err(crate::connect::errors::failed("running"))
+        .map_err(crate::connect::destination_failed("running"))
         .expect_err("a table that is not there");
     assert!(error.to_string().contains("no_such_table"), "{error}");
 }
@@ -243,7 +243,7 @@ async fn a_write_a_server_does_not_take_is_tried_again() {
     let error = client
         .batch_execute("BEGIN READ ONLY; CREATE TABLE t (id int)")
         .await
-        .map_err(crate::connect::errors::failed("creating"))
+        .map_err(crate::connect::destination_failed("creating"))
         .expect_err("a write in a read-only transaction");
     assert_eq!(error.kind(), ConnectorErrorKind::Transient);
     assert_eq!(error.code(), Some("server_read_only"));

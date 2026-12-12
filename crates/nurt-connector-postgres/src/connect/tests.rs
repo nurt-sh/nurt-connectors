@@ -6,7 +6,7 @@ use nurt_connector::ConnectorErrorKind::{Auth, Config, Data, Internal, Transient
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
-use super::errors::{Failure, Objects, Side, classify, classify_for, source_transient};
+use super::errors::{Failure, Objects, Whose, classify, source_transient};
 use super::{Dialer, Purpose};
 use crate::ConnectionConfig;
 
@@ -18,8 +18,7 @@ fn server<'a>(sqlstate: &'a str, message: &'a str) -> Failure<'a> {
     }
 }
 
-/// The destination's map of the server's refusals, and a connection's as it opens: each
-/// `SQLSTATE`'s kind and code.
+/// The destination's map of the server's refusals: each `SQLSTATE`'s kind and code.
 fn sqlstate_map() -> Vec<(&'static str, ConnectorErrorKind, Option<&'static str>)> {
     vec![
         ("08000", Transient, Some("connection_lost")),
@@ -74,13 +73,17 @@ fn sqlstate_map() -> Vec<(&'static str, ConnectorErrorKind, Option<&'static str>
     ]
 }
 
+/// The destination's map, which is a connection's as it opens too: a connection's statements
+/// write nothing, so a write refused is the server's, as the destination's is.
 #[test]
 fn the_sqlstate_map() {
-    for (sqlstate, kind, code) in sqlstate_map() {
-        let error = classify("running a statement", server(sqlstate, "the text"));
-        assert_eq!(error.kind(), kind, "{sqlstate}");
-        assert_eq!(error.code(), code, "{sqlstate}");
-        assert_eq!(error.hint(), None, "{sqlstate}");
+    for whose in [Whose::Destination, Whose::Connection] {
+        for (sqlstate, kind, code) in sqlstate_map() {
+            let error = classify(whose, "running a statement", server(sqlstate, "the text"));
+            assert_eq!(error.kind(), kind, "{whose:?} {sqlstate}");
+            assert_eq!(error.code(), code, "{whose:?} {sqlstate}");
+            assert_eq!(error.hint(), None, "{whose:?} {sqlstate}");
+        }
     }
 }
 
@@ -93,8 +96,8 @@ fn the_sqlstate_map() {
 #[test]
 fn the_sources_map_is_the_destinations_but_for_a_write_refused() {
     for (sqlstate, kind, code) in sqlstate_map() {
-        let error = classify_for(
-            Side::Source,
+        let error = classify(
+            Whose::Source,
             "reading the rows",
             server(sqlstate, "the text"),
         );
@@ -119,8 +122,8 @@ fn the_sources_map_is_the_destinations_but_for_a_write_refused() {
         );
     }
     // The server's words of a write it refuses name the statement, and no value.
-    let error = classify_for(
-        Side::Source,
+    let error = classify(
+        Whose::Source,
         "reading the rows",
         server(
             "25006",
@@ -172,7 +175,11 @@ fn a_kept_statement_refused_for_what_it_was_prepared_against_is_stale() {
         } else {
             "the server's own text"
         };
-        let refused = classify("running a statement", server(sqlstate, said));
+        let refused = classify(
+            Whose::Destination,
+            "running a statement",
+            server(sqlstate, said),
+        );
         let words = refused.to_string();
         let error = stale_from(refused);
         assert_eq!(error.kind(), Transient, "{sqlstate}");
@@ -198,7 +205,11 @@ fn a_kept_statement_refused_for_what_it_was_prepared_against_is_stale() {
 /// A failure that is not the server's is retried only where the connection is what failed.
 #[test]
 fn a_failure_that_is_not_the_servers_is_retried_only_where_the_connection_failed() {
-    let lost = classify("running a statement", Failure::Lost("connection closed"));
+    let lost = classify(
+        Whose::Destination,
+        "running a statement",
+        Failure::Lost("connection closed"),
+    );
     assert_eq!(lost.kind(), Transient);
     assert_eq!(lost.code(), Some("connection_lost"));
     for text in [
@@ -209,7 +220,11 @@ fn a_failure_that_is_not_the_servers_is_retried_only_where_the_connection_failed
         "unexpected message from server",
         "error encoding message to server",
     ] {
-        let driver = classify("running a statement", Failure::Driver(text));
+        let driver = classify(
+            Whose::Destination,
+            "running a statement",
+            Failure::Driver(text),
+        );
         assert_eq!(driver.kind(), Internal, "{text}");
         assert_eq!(driver.code(), None, "{text}");
         assert_eq!(driver.to_string(), format!("running a statement: {text}"));
@@ -219,11 +234,21 @@ fn a_failure_that_is_not_the_servers_is_retried_only_where_the_connection_failed
 #[test]
 fn a_message_starts_with_what_was_done() {
     assert_eq!(
-        classify("connecting", Failure::Lost("connection closed")).to_string(),
+        classify(
+            Whose::Connection,
+            "connecting",
+            Failure::Lost("connection closed")
+        )
+        .to_string(),
         "connecting: connection closed"
     );
     assert_eq!(
-        classify("inserting", server("23505", "duplicate key")).to_string(),
+        classify(
+            Whose::Destination,
+            "inserting",
+            server("23505", "duplicate key")
+        )
+        .to_string(),
         "inserting: 23505: duplicate key"
     );
 }
@@ -234,7 +259,11 @@ fn the_text_of_a_class_that_names_no_value_is_kept() {
         "08006", "0A000", "23505", "25P02", "2BP01", "40001", "42P01", "53100", "54000", "55P03",
         "57014", "58030",
     ] {
-        let error = classify("running", server(sqlstate, "the server's own text"));
+        let error = classify(
+            Whose::Destination,
+            "running",
+            server(sqlstate, "the server's own text"),
+        );
         assert_eq!(
             error.to_string(),
             format!("running: {sqlstate}: the server's own text")
@@ -260,6 +289,7 @@ fn the_text_of_any_other_class_is_not() {
         ("0B000", "error"),
     ] {
         let error = classify(
+            Whose::Destination,
             "running",
             server(sqlstate, "invalid input syntax: \"nurt-secret-value\""),
         );
@@ -315,7 +345,7 @@ fn a_refused_login_is_told_by_its_condition_alone() {
              the database",
         ),
     ] {
-        let error = classify("connecting", Failure::Refused(sqlstate));
+        let error = classify(Whose::Connection, "connecting", Failure::Refused(sqlstate));
         assert_eq!(error.to_string(), format!("connecting: {said}"));
         assert_eq!(error.kind(), kind, "{sqlstate}");
         assert_eq!(error.code(), code, "{sqlstate}");
@@ -334,7 +364,7 @@ fn a_limit_a_standby_and_a_dependent_are_named() {
         ("2BP01", "dependent_objects_still_exist"),
         ("54000", "program_limit_exceeded"),
     ] {
-        let error = classify("connecting", Failure::Refused(sqlstate));
+        let error = classify(Whose::Connection, "connecting", Failure::Refused(sqlstate));
         assert_eq!(
             error.to_string(),
             format!("connecting: {sqlstate} {condition}")
@@ -345,6 +375,7 @@ fn a_limit_a_standby_and_a_dependent_are_named() {
 #[test]
 fn the_objects_a_server_names_are_kept_and_nothing_else() {
     let error = classify(
+        Whose::Destination,
         "running",
         Failure::Server {
             sqlstate: "22001",
@@ -364,6 +395,7 @@ fn the_objects_a_server_names_are_kept_and_nothing_else() {
     );
     // Each is quoted as the SDK quotes a name: a run of spaces is told, as one of its spaces.
     let error = classify(
+        Whose::Destination,
         "running",
         Failure::Server {
             sqlstate: "22001",

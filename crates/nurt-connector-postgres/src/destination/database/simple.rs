@@ -6,7 +6,7 @@ use nurt_connector::{ConnectorError, Result};
 use tokio_postgres::{Client, SimpleQueryMessage};
 
 use super::Tx;
-use crate::connect::failed;
+use crate::connect::destination_failed;
 
 /// Runs `sql`, statements of no values, as a simple query in `tx`, prepared nowhere; `what` is
 /// being done where it fails.
@@ -17,7 +17,7 @@ pub(in crate::destination) async fn simple(
 ) -> Result<()> {
     tx.transaction.batch_execute(sql).await.map_err(|error| {
         tx.note(&error, sql);
-        failed(what)(error)
+        destination_failed(what)(error)
     })
 }
 
@@ -53,7 +53,7 @@ pub(in crate::destination) async fn answered_simply(
     let answered = client
         .simple_query(&sql.join("; "))
         .await
-        .map_err(failed(what))?;
+        .map_err(destination_failed(what))?;
     let row = |message: &SimpleQueryMessage| matches!(message, SimpleQueryMessage::Row(_));
     Ok(answered.iter().any(row))
 }

@@ -15,7 +15,7 @@ use nurt_connector::{
 use nurt_connector_postgres::PostgresDestination;
 use serde_json::{Value, json};
 
-use super::{config, plain};
+use crate::{config, plain};
 
 async fn connect(config: Value) -> Result<Box<dyn Destination>, ConnectorError> {
     destination_factory::<PostgresDestination>()

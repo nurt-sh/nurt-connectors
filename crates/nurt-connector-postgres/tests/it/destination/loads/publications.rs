@@ -19,10 +19,8 @@ use nurt_connector_reference::changes::ChangedStream;
 use serde_json::{Value, json};
 
 use super::changes::{merged, modeled, orders, source};
-use super::{
-    Generated, destination, generated, generated_rows, generator, host, run, succeeded, within,
-};
-use crate::config;
+use super::{Generated, destination, generated, generated_rows, generator, host};
+use crate::{config, run, succeeded, within};
 
 /// The code of a run refused for a publication.
 const PUBLICATION_NEEDS_IDENTITY: &str = "publication_needs_identity";

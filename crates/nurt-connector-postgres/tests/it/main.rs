@@ -1,5 +1,11 @@
 //! The connector's tests that go through its public surface, its binaries among it, as the engine
 //! does, against a real server.
+//!
+//! Each role's own tests are in its module, `destination` and `source`. The modules beside them
+//! are those that shared configuration selects by name, each holding what it holds of either
+//! role (`CONTRIBUTING.md`, Layout): certification in process (`certify`) and over the wire
+//! (`wire`), the secret scan (`secrets`), the fault tests (`faults`), the soak (`soak`) and the
+//! check of the shipped binaries (`shipped`). What the tests of both roles use is here.
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -15,30 +21,70 @@
 
 #[cfg(feature = "certify")]
 mod certify;
-mod commit;
+mod destination;
 mod faults;
-mod loads;
-mod placements;
 // The secret scan spawns a binary that panics, built with `panicking` alone.
 #[cfg(feature = "panicking")]
 mod secrets;
-mod session;
 mod shipped;
 mod soak;
 mod source;
-mod trips;
 // The certify binary, which certification over the wire reaches, is built with `certify` alone.
 #[cfg(feature = "certify")]
 mod wire;
-mod writer;
 
 use std::fs;
+use std::future::IntoFuture;
+use std::time::Duration;
 
 use connectors_testkit::Database;
+use nurt::{Host, Outcome, PipelineBuilder, RunStatus};
 use serde_json::{Value, json};
+use tempfile::TempDir;
 
 /// The id the connector answers to, as a source and as a destination.
 const ID: &str = "sh.nurt.postgres";
+
+/// The shipped binary, as the test build builds it, which serves both roles.
+const SHIPPED: &str = env!("CARGO_BIN_EXE_nurt-connector-postgres");
+
+/// A directory holding the shipped binary alone, under the name a host finds it by: a copy of one
+/// name, where the build's output links it under a second, among other binaries.
+fn found() -> TempDir {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let copy = directory.path().join("nurt-connector-postgres");
+    fs::copy(SHIPPED, copy).expect("the binary is copied");
+    directory
+}
+
+/// `work`, which must end within two minutes.
+///
+/// A run computes on its host's pool, beyond the test's runtime, so each wait is bounded on the
+/// real clock.
+async fn within<F: IntoFuture>(work: F) -> F::Output {
+    tokio::time::timeout(Duration::from_secs(120), work)
+        .await
+        .expect("it ends within two minutes")
+}
+
+/// Builds `builder` on `host`, and runs the pipeline once to its end.
+async fn run(host: &Host, builder: PipelineBuilder) -> Outcome {
+    let pipeline = within(builder.build(host))
+        .await
+        .expect("the pipeline builds");
+    within(pipeline.start()).await
+}
+
+/// `outcome`, of a run that succeeded.
+fn succeeded(outcome: Outcome) -> Outcome {
+    assert_eq!(
+        outcome.status(),
+        RunStatus::Succeeded,
+        "{:?}",
+        outcome.error
+    );
+    outcome
+}
 
 /// How many rows a table [`filled`] makes holds.
 const FILLED_ROWS: u64 = 200_000;

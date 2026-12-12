@@ -5,10 +5,8 @@ use connectors_testkit::Postgres;
 use nurt::{Commit, ErrorKind, Pipeline, ReadMode, RunStatus, Stream};
 use serde_json::json;
 
-use super::{
-    destination, generated, generated_rows, generator, host, logged, logs, messages, run,
-    succeeded, within,
-};
+use super::{destination, generated, generated_rows, generator, host, logged, logs, messages};
+use crate::{run, succeeded, within};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_pipelines_share_a_database() {

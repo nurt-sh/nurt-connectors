@@ -11,7 +11,8 @@ use nurt_connector_reference::changes::{
 };
 use serde_json::json;
 
-use super::{destination, host, run, succeeded};
+use super::{destination, host};
+use crate::{run, succeeded};
 
 /// A table of forty keys read in three snapshot partitions, then two hundred changes, partial
 /// updates among them, which truncate it at each of `truncates`.

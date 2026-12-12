@@ -29,7 +29,7 @@ use tokio_postgres::{
 };
 
 use self::{
-    errors::{Failure, classify},
+    errors::{Failure, Whose, classify, connection_failed},
     login::{Allowed, Method, Stop},
     tls::{Cause, Tls},
     watch::Watch,
@@ -39,8 +39,8 @@ use crate::{
     config::{CONNECTION_MISSING, Target},
 };
 pub(crate) use errors::{
-    LOCK_TIMEOUT, VALUE_REFUSED, failed, failed_stale, source_failed, source_failed_on,
-    source_transient, stale,
+    LOCK_TIMEOUT, VALUE_REFUSED, destination_failed, destination_failed_stale, source_failed,
+    source_failed_on, source_transient, stale,
 };
 pub(crate) use pool::{Pool, commit};
 pub(crate) use statements::Statements;
@@ -116,14 +116,20 @@ impl Dialer {
             client
                 .batch_execute(&settings(purpose, &self.timeouts))
                 .await
-                .map_err(failed("setting up the session"))?;
+                .map_err(connection_failed("setting up the session"))?;
             check_client(&client, CLIENT_CHECK_MILLISECONDS).await?;
             verify(&client, &purpose.search_path).await?;
             Ok(client)
         };
         time::timeout(self.timeouts.connect, dialed)
             .await
-            .unwrap_or_else(|_| Err(classify("connecting", Failure::Lost("it took too long"))))
+            .unwrap_or_else(|_| {
+                Err(classify(
+                    Whose::Connection,
+                    "connecting",
+                    Failure::Lost("it took too long"),
+                ))
+            })
     }
 
     /// The connection, logged in, before its session is set.
@@ -175,6 +181,7 @@ impl Dialer {
     async fn socket(&self) -> Result<TcpStream> {
         let lost = || {
             classify(
+                Whose::Connection,
                 "connecting",
                 Failure::Lost("the server could not be reached"),
             )
@@ -229,7 +236,7 @@ where
 
 /// `error`, which ended a login, as the connector's: a login method refused, a certificate that
 /// does not verify, a handshake the server ended, a server with no TLS, a login that did not
-/// complete, or as `failed` has it.
+/// complete, or as `connection_failed` has it.
 fn refused(error: tokio_postgres::Error, watch: &Watch) -> ConnectorError {
     match watch.stopped() {
         Some(Stop::Refused(method)) => {
@@ -261,7 +268,11 @@ fn refused(error: tokio_postgres::Error, watch: &Watch) -> ConnectorError {
     }
     // The server refused the login, in words that name the role or the database.
     if let Some(db) = error.as_db_error() {
-        return classify("connecting", Failure::Refused(db.code().code()));
+        return classify(
+            Whose::Connection,
+            "connecting",
+            Failure::Refused(db.code().code()),
+        );
     }
     // The driver refused the login itself, which it does where the server asked for a password
     // the configuration lacks, or proved it does not know the password given: the login failed.
@@ -272,13 +283,13 @@ fn refused(error: tokio_postgres::Error, watch: &Watch) -> ConnectorError {
         )
         .with_code(errors::LOGIN_FAILED);
     }
-    failed("connecting")(error)
+    connection_failed("connecting")(error)
 }
 
 /// Refuses a session `client` holds whose database does not store text as UTF-8, or whose bare
 /// names reach a schema other than `schema`.
 async fn verify(client: &Client, schema: &str) -> Result<()> {
-    let reading = failed("reading the session's settings");
+    let reading = connection_failed("reading the session's settings");
     let session = client
         .query_one(
             "SELECT pg_catalog.current_setting('server_encoding'), \
@@ -327,6 +338,7 @@ fn handshake_failed(cause: Cause) -> ConnectorError {
         )
         .with_code(errors::TLS_HANDSHAKE_FAILED),
         Cause::Io => classify(
+            Whose::Connection,
             "connecting",
             Failure::Lost("the connection failed during the TLS handshake"),
         ),
@@ -364,7 +376,7 @@ async fn check_client(client: &Client, milliseconds: i64) -> Result<()> {
             );
             Ok(())
         }
-        Err(error) => Err(failed("setting up the session")(error)),
+        Err(error) => Err(connection_failed("setting up the session")(error)),
     }
 }
 

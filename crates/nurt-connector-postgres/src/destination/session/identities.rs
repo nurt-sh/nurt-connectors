@@ -34,7 +34,7 @@ use super::super::database::{Flight, Tx, answered_simply, query, simple, text};
 use super::super::dialect::Postgres;
 use super::retired::retire;
 use super::{begin, pipeline_lock, savepointed, schema_lock};
-use crate::connect::{LOCK_TIMEOUT, Statements, failed};
+use crate::connect::{LOCK_TIMEOUT, Statements, destination_failed};
 
 /// The savepoint each table's identity is given in.
 const SAVEPOINT: &str = "_nurt_identity";
@@ -120,7 +120,7 @@ pub(super) async fn identify(
     }
     tx.commit()
         .await
-        .map_err(failed("giving tables an identity"))
+        .map_err(destination_failed("giving tables an identity"))
 }
 
 /// The identities the planner gives the tables `pipeline` keeps that `lacking`, rows of a table's

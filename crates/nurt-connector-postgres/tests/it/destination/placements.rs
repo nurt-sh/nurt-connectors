@@ -12,31 +12,15 @@ use nurt_connector_postgres::PostgresDestination;
 use nurt_connector_reference::GeneratorSource;
 use nurt_host::Bubblewrap;
 use nurt_testkit::tls::Pki;
-use tempfile::TempDir;
 
-use super::config;
-use super::loads::{destination, generated, generated_rows, generator, within};
-
-/// The id the destination answers to, in process and from its binary.
-const ID: &str = "sh.nurt.postgres";
-
-/// The shipped binary, as the test build builds it.
-const SHIPPED: &str = env!("CARGO_BIN_EXE_nurt-connector-postgres");
+use super::loads::{destination, generated, generated_rows, generator};
+use crate::{ID, SHIPPED, config, found, within};
 
 /// The rows each placement loads.
 const ROWS: u64 = 10_000;
 
 /// The generator's seed.
 const SEED: u64 = 14;
-
-/// A directory holding the shipped binary alone, under the name a host finds it by: a copy of one
-/// name, where the build's output links it under a second, among other binaries.
-pub(super) fn found() -> TempDir {
-    let directory = tempfile::tempdir().expect("a temporary directory");
-    let copy = directory.path().join("nurt-connector-postgres");
-    std::fs::copy(SHIPPED, copy).expect("the binary is copied");
-    directory
-}
 
 /// Merges the generated rows into `database` on `host`, through `destination`, placed as `placed`
 /// says, and checks that every row landed once.

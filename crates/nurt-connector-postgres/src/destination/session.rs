@@ -29,7 +29,7 @@ use tokio_postgres::{Client, IsolationLevel};
 
 use super::database::{Tx, answered, columns, integer, query, run_all, run_kept, text};
 use super::dialect::Postgres;
-use crate::connect::{Pool, Statements, failed};
+use crate::connect::{Pool, Statements, destination_failed};
 use commit::{committed, fence};
 use owners::{catalog, changed, created, discard, distinct};
 #[cfg(test)]
@@ -104,7 +104,7 @@ pub(super) async fn begin<'c>(client: &'c mut Client, kept: &'c Statements) -> R
         client
             .batch_execute("DEALLOCATE ALL")
             .await
-            .map_err(failed("letting go of prepared statements"))?;
+            .map_err(destination_failed("letting go of prepared statements"))?;
         kept.deallocated();
     }
     let transaction = client
@@ -112,7 +112,7 @@ pub(super) async fn begin<'c>(client: &'c mut Client, kept: &'c Statements) -> R
         .isolation_level(IsolationLevel::ReadCommitted)
         .start()
         .await
-        .map_err(failed("starting a transaction"))?;
+        .map_err(destination_failed("starting a transaction"))?;
     Ok(Tx::new(transaction, kept))
 }
 
@@ -347,7 +347,9 @@ impl PostgresSession {
                 )),
             })
             .collect::<Result<Vec<Arc<str>>>>()?;
-        tx.commit().await.map_err(failed("opening a session"))?;
+        tx.commit()
+            .await
+            .map_err(destination_failed("opening a session"))?;
         Ok(Opened {
             session: Self {
                 client,
@@ -419,7 +421,7 @@ impl Session for PostgresSession {
         }
         tx.commit()
             .await
-            .map_err(failed("committing a schema change"))
+            .map_err(destination_failed("committing a schema change"))
     }
 
     async fn writer(&mut self, table: &TableRef) -> Result<PostgresWriter> {
@@ -452,7 +454,7 @@ impl Session for PostgresSession {
         }
         tx.commit()
             .await
-            .map_err(failed("readying a table writer"))?;
+            .map_err(destination_failed("readying a table writer"))?;
         self.indexed.insert(indexed);
         Ok(PostgresWriter::new(
             self.staging.clone(),
@@ -475,7 +477,9 @@ impl Session for PostgresSession {
             let refused = refused_by(tx);
             return Err(self.told(refused, error).await);
         }
-        tx.commit().await.map_err(failed("discarding staging"))
+        tx.commit()
+            .await
+            .map_err(destination_failed("discarding staging"))
     }
 
     async fn commit(&mut self, meta: &CommitMeta) -> Result<Receipt> {
@@ -495,7 +499,9 @@ impl Session for PostgresSession {
                 return Err(self.told(refused, error).await);
             }
         };
-        tx.commit().await.map_err(failed("committing"))?;
+        tx.commit()
+            .await
+            .map_err(destination_failed("committing"))?;
         // A commit answered as landed publishes nothing, so its segments' columns stay noted.
         if let Some(changed) = changed {
             for segments in [&meta.segments, &meta.abandoned] {

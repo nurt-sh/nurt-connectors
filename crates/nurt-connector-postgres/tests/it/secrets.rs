@@ -7,9 +7,10 @@
 //!
 //! The source's other boundaries say what the code the destination's scanned ones reach says: the
 //! SDK reads a configuration and `ConnectionConfig::resolved` refuses one, `Dialer` dials, logs in
-//! and handshakes TLS, and `connect::failed` words each refusal of the server, for both roles
-//! alike. What the source words itself names schemas, tables, columns and partitions, and it
-//! reads its connection's configuration through `resolved` and `Dialer` alone.
+//! and handshakes TLS, and the mappers of `connect` word each refusal of the server, in the same
+//! words whether it is a connection's, the destination's or the source's. What the source words
+//! itself names schemas, tables, columns and partitions, and it reads its connection's
+//! configuration through `resolved` and `Dialer` alone.
 //!
 //! The forms are the engine's: `nurt_testkit::secrets::{forms, leaks}`, public, reused as they
 //! are. Each value is planted twice: by a reference the host resolves, as an operator plants a
@@ -49,13 +50,8 @@ use tempfile::TempDir;
 use self::panicking::{Panicking, Telling};
 use self::planted::{Plant, Planted, Scanned};
 use self::sink::{Heard, Watched};
-use super::loads::{generator, within};
-
-/// The id the destination answers to, in process and from its binary.
-const ID: &str = "sh.nurt.postgres";
-
-/// The shipped binary, as the test build builds it.
-const SHIPPED: &str = env!("CARGO_BIN_EXE_nurt-connector-postgres");
+use super::destination::loads::generator;
+use super::{ID, SHIPPED, within};
 
 /// The binary that panics once its session is open, built with the `panicking` feature alone.
 const PANICKING: &str = env!("CARGO_BIN_EXE_nurt-connector-postgres-panicking");

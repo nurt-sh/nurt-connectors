@@ -18,8 +18,8 @@ use nurt_connector_reference::changes::ChangedStream;
 use serde_json::{Value, json};
 
 use super::changes::{orders, source};
-use super::{destination, generator, host, run, succeeded, within};
-use crate::config;
+use super::{destination, generator, host};
+use crate::{config, run, succeeded, within};
 
 /// The pipelines [`load_every_kind`] runs, each loading a table of its own name.
 const PIPELINES: [&str; 8] = [

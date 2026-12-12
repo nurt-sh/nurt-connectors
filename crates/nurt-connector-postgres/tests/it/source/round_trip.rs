@@ -20,8 +20,7 @@ use nurt_connector_postgres::{PostgresDestination, PostgresSource};
 use serde_json::json;
 
 use super::{SHOP, configured};
-use crate::loads::{run, succeeded};
-use crate::{ID, config};
+use crate::{ID, config, run, succeeded};
 
 /// The schema of the tables of a value the source refuses, one a table.
 const REFUSED: &str = "refused";

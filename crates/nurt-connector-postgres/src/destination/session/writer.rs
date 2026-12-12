@@ -22,7 +22,7 @@ use super::super::dialect::Postgres;
 use super::owners::{changed, derived, distinct};
 use super::publications::identified;
 use super::{Written, begin};
-use crate::connect::{Pool, commit, failed};
+use crate::connect::{Pool, commit, destination_failed};
 use crate::types::{self, COPY_HEADER, COPY_TRAILER, Native, encode, storable};
 
 /// The most bytes one message of `COPY` data carries; a flush holds at most one, and one slice of
@@ -167,7 +167,7 @@ impl TableWriter for PostgresWriter {
             Err(error) => {
                 // A commit the server answered with an error rolled back.
                 self.unanswered = unanswered(&error);
-                return Err(failed("committing staged rows")(error));
+                return Err(destination_failed("committing staged rows")(error));
             }
         };
         // What the commit staged leaves the buffer before anything else awaits, so a flush
@@ -279,7 +279,7 @@ async fn stage(tx: &Tx<'_>, writer: &PostgresWriter) -> Result<WriteStats> {
             leading,
         });
     }
-    let copying = failed("staging rows by COPY");
+    let copying = destination_failed("staging rows by COPY");
     let mut sizes = Vec::with_capacity(prepared.len());
     let mut stats = WriteStats::default();
     let mut runs = prepared

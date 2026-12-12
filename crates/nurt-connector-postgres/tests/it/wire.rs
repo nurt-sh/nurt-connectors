@@ -21,15 +21,10 @@ use super::certify::{
     SOURCE_INAPPLICABLE, assert_inapplicable, assert_unfollowed, drop_column, source_config,
     source_database,
 };
-use super::config;
+use super::{ID, SHIPPED, config};
 
-/// The id both binaries answer to.
-const ID: &str = "sh.nurt.postgres";
-
-/// The shipped binary, which serves the source and the destination, and reads back nothing.
-const SHIPPED: &str = env!("CARGO_BIN_EXE_nurt-connector-postgres");
-
-/// The certify binary, whose destination also reads back what it published.
+/// The certify binary, which answers to the shipped binary's id, and whose destination also reads
+/// back what it published.
 const CERTIFYING: &str = env!("CARGO_BIN_EXE_nurt-connector-postgres-certify");
 
 /// A probe that reads back through the binary a target reaches, over the wire, and drops a column

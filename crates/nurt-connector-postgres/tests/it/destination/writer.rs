@@ -29,7 +29,7 @@ use tokio::task::JoinHandle;
 use tokio::time;
 use tokio_postgres::Client;
 
-use super::config;
+use crate::config;
 
 /// The longest a test waits for the server to reach a state it sets up.
 const PATIENCE: Duration = Duration::from_secs(60);

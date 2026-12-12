@@ -222,7 +222,7 @@ async fn a_failure_of_the_driver_is_not_retried() {
     let unencodable = client
         .query("SELECT $1::int4", &[&"not an integer"])
         .await
-        .map_err(crate::connect::errors::failed("running"))
+        .map_err(crate::connect::destination_failed("running"))
         .expect_err("a value that is not an integer");
     assert_eq!(unencodable.kind(), ConnectorErrorKind::Internal);
     assert_eq!(unencodable.code(), None);
@@ -230,7 +230,7 @@ async fn a_failure_of_the_driver_is_not_retried() {
     let none = client
         .query_one("SELECT 1 WHERE false", &[])
         .await
-        .map_err(crate::connect::errors::failed("running"))
+        .map_err(crate::connect::destination_failed("running"))
         .expect_err("no row");
     assert_eq!(none.kind(), ConnectorErrorKind::Internal);
     assert_eq!(none.code(), None);

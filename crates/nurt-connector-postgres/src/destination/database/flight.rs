@@ -19,7 +19,7 @@ use tokio_postgres::Row;
 use tokio_postgres::error::SqlState;
 
 use super::{ANY_ROWS, Bound, Fits, Found, Preparing, READABLE, Tx, bind, refs, refused, rows_of};
-use crate::connect::failed;
+use crate::connect::destination_failed;
 use answers::Answered;
 pub(in crate::destination) use answers::{Answers, Attempt, Refused};
 
@@ -282,7 +282,7 @@ fn answer_of(
         ),
         (Sent::Simple(sql, what), _) => {
             tx.note(&refusal, sql);
-            failed(what)(refusal)
+            destination_failed(what)(refusal)
         }
         _ => unreachable!("a statement with values was found prepared"),
     };
@@ -369,7 +369,7 @@ async fn prepared(tx: &Tx<'_>, sent: &[Sent]) -> Result<Vec<Option<Ready>>> {
     let preparations = in_order(preparations).await;
     for (preparation, prepared) in preparing.into_iter().zip(preparations) {
         let Preparation { binding, places } = preparation;
-        let statement = prepared.map_err(failed(binding.fits.what))?;
+        let statement = prepared.map_err(destination_failed(binding.fits.what))?;
         if binding.preparing == Preparing::Kept {
             tx.kept.keep(&binding.statement.sql, statement.clone());
         }
@@ -430,7 +430,7 @@ async fn bound<'a>(
         let again = tx
             .prepare(&statement.sql)
             .await
-            .map_err(failed(fits.what))?;
+            .map_err(destination_failed(fits.what))?;
         let values = checked(&again)?;
         tx.kept.keep(&statement.sql, again.clone());
         bound.push(Some(Asked {
