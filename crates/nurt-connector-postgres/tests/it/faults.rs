@@ -7,7 +7,7 @@
 //! They are here, not under each role's own module, because the shared configuration finds them
 //! by `^faults::`, which is anchored: the package's `faults` CI metadata, which the jobs that
 //! repeat them run, and the `mutants` profile of `.config/nextest.toml`, which leaves them out of
-//! each mutant's run (CONTRIBUTING.md § Layout). What both roles' faults use is here: a run with
+//! each mutant's run (`CONTRIBUTING.md`, Layout). What both roles' faults use is here: a run with
 //! its fault injected ([`faulted`]), how its attempts failed and what each committed, and a
 //! connector's binary spawned and killed.
 

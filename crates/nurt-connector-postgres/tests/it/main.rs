@@ -3,7 +3,7 @@
 //!
 //! Each role's own tests are in its module, `destination` and `source`. The modules beside them
 //! are those that shared configuration selects by name, each holding what it holds of either
-//! role (CONTRIBUTING.md § Layout): certification in process (`certify`) and over the wire
+//! role (`CONTRIBUTING.md`, Layout): certification in process (`certify`) and over the wire
 //! (`wire`), the secret scan (`secrets`), the fault tests (`faults`), the soak (`soak`) and the
 //! check of the shipped binaries (`shipped`). What the tests of both roles use is here.
 
