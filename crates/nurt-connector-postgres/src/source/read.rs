@@ -404,8 +404,9 @@ impl<'a> Pushing<'a> {
             return Ok(());
         };
         if last {
-            // Its cursor checked to fit, a last checkpoint that did not land would leave the
-            // partition done: it fails the read instead.
+            // A read by a cursor column ends at a checkpoint, its cursor checked to fit above:
+            // should `checkpoint` refuse it all the same, the read fails rather than pass it over
+            // and leave its partition done.
             out.checkpoint(&position).await.at(self.subject)
         } else {
             out.try_checkpoint(&position)
