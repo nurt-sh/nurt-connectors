@@ -129,15 +129,16 @@ at that commit, and applies here as it does there. This file holds what is this 
 - Nextest's profiles are in `.config/nextest.toml`: `default` by hand, `ci` in every CI and
   nightly job that runs this workspace's tests, and `mutants` for each mutant's. Each ends a hung
   test, and its `server` group runs at most 24 tests at once, which the one server's 500
-  connections hold.
+  connections hold. Their overrides and filters find a package's tests by the names
+  [the layout](#layout) gives them, in any package.
 - `just mutants-diff` runs each mutant's tests under nextest's `mutants` profile, which leaves
-  the fault tests (`faults::`) out, whose loads of 200,000 rows and more would make each run
-  long, and the source's continuous run (`source::loads::followed::`), which waits 90 s for the
-  engine to plan its streams again. `just test`, CI and nightly run them; the paths they load
-  keep their own tests, `commit::faults::` and `writer::faults::`, and the source's incremental
-  loads. It reads the branch's changes against `base` and any file under `crates/` not yet
-  added. The profile runs each cancellation test on the real clock (`cancel::`) alone: a load
-  that rises beside one can fail it as a wait no run reached, which tests no mutant.
+  every package's fault tests (`faults::`) out, whose loads of 200,000 rows and more would make
+  each run long, and the Postgres source's continuous run (`source::loads::followed::`), which
+  waits 90 s for the engine to plan its streams again. `just test`, CI and nightly run them; the
+  paths they load keep their own tests, Postgres's `commit::faults::` and `writer::faults::`, and
+  the source's incremental loads. It reads the branch's changes against `base` and any file under
+  `crates/` not yet added. The profile runs each cancellation test on the real clock (`cancel::`)
+  alone: a load that rises beside one can fail it as a wait no run reached, which tests no mutant.
 - The engine is pinned to one commit, named once in `Cargo.toml` for this repository's
   workspaces, the fuzzing crate's through its path dependency. The examples are a workspace of
   their own, as a user's project is, and name the engine themselves in `examples/rust/Cargo.toml`.
@@ -188,6 +189,7 @@ manifest's `database` names it.
 | What | Where |
 |---|---|
 | The crate | `crates/nurt-connector-<name>/` ([ADR 0002](docs/adr/0002-one-crate-a-connector.md)), its benches in its `benches/` |
+| Tests | a crate's integration tests in one binary, `tests/it/`, whose top modules name the parts that nextest's profiles and the manifest's declarations select by name in any package: `certify::` and `wire::`, certification in process and over the wire, and `secrets::`, the secret scan, which take the longest limits; `faults::`, which each mutant's run leaves out; `soak::`, which runs alone; and `shipped::`, the check of the shipped binary. The tests a call is cut in at every wait by the engine's harness are in a module named `cancel`, which each mutant's run runs alone. What a crate's `tests/` holds, the binaries of `tests/bin/` among it, is test code, which mutation testing leaves out |
 | The user's guide | `docs/connectors/<name>/`, which the connector's tests read, so a change to it runs them |
 | Perf papers | `docs/connectors/<name>/perf/`, one a bench, named after it, which no test reads |
 | Decision records | a connector's in `docs/connectors/<name>/adr/`, and the repository's own in `docs/adr/`, where Postgres's still are |
