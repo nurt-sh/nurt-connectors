@@ -1,0 +1,7 @@
+# The phrases of a mutant's log, or the baseline's, that show a failure that is not the mutant's,
+# whatever server its tests reach: one a line, each matched as it is written. scripts/untested.sh
+# reads these beside each database's own, `scripts/<database>/untested-in-runs.txt`.
+#
+# The engine's cancellation harness, `nurt_testkit::cancel::at_every_wait`, for a wait no run
+# reached: a load that rose after its measured runs fails it, which no mutant caused.
+which must be cut

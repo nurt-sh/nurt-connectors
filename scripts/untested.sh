@@ -6,33 +6,60 @@
 # met. Two scans tell them apart, and each fails the run, naming what it read:
 #
 # - `untested <directory>` reads the logs of a cargo-mutants run in <directory>, the baseline's
-#   and each mutant's, and fails where any holds one of `UNTESTED_IN_RUNS`. Each is a phrase no
-#   source of this repository holds, so no mutant's diff, which cargo-mutants writes into its
-#   log, holds one: the testkit's own failures in reaching its server, the server's words for
-#   running out of shared memory or connections or for a crash of one of its processes, and the
-#   cancellation harness's for a wait no run reached. It fails too where the directory holds no
-#   baseline log, or where a log cannot be read.
-# - `untested_server <file>` reads the server's own log, which `server_log <file>` writes, and
-#   fails where it holds one of `UNTESTED_IN_SERVER`: a process of the server killed, its shared
-#   memory, connections or disk run out, or the server in recovery after a crash.
+#   and each mutant's, and fails where any holds a phrase of `scripts/untested-in-runs.txt`, the
+#   engine's harnesses', or of a database's `scripts/<database>/untested-in-runs.txt`: the
+#   testkit's own failures in reaching its server, and the server's words for running out of
+#   shared memory or connections or for a crash of one of its processes. It fails too where the
+#   directory holds no baseline log, or where a log cannot be read.
+# - `untested_servers <directory>` writes into <directory> the log of the server of each database
+#   in `servers`, those the run's tests needed (scripts/select.sh), as `<database>-server.log`,
+#   with the `<database>_server_log <file>` that `scripts/<database>/server.sh` defines, and fails
+#   where one holds a phrase of `scripts/<database>/untested-in-server.txt`: a process of the
+#   server killed, its shared memory, connections or disk run out, or the server in recovery after
+#   a crash. It fails too where a log cannot be read, as where the recipe started no server, a
+#   variable naming one of the user's own.
+#
+# Each file holds a phrase a line, matched as it is written, and comments, the lines that start
+# with `#`. A phrase is one no code a mutant changes holds, so no mutant's diff, which
+# cargo-mutants writes into its log, holds one. `just untested-check` checks every phrase, and
+# that each database's server script has both its files beside it.
 #
 # A test helper that prints a driver's error as "db error" hides the server's words; the server's
 # own log still holds them.
 
-UNTESTED_IN_RUNS="connecting to the Postgres server failed|connecting to the database failed|\
-setting up a test database failed|reading the server's version failed|\
-making a role of the testkit failed|could not resize shared memory segment|out of shared memory|\
-too many clients already|crash of another server process|which must be cut"
+# The directory this script is in, and the phrases' files with it.
+untested_scripts=$(dirname "${BASH_SOURCE[0]}")
 
-UNTESTED_IN_SERVER="terminated by signal|could not resize shared memory segment|\
-out of shared memory|too many clients already|No space left on device|in recovery mode"
+# Sets `untested_patterns` to grep's `-e` and the phrase, for each phrase of the files given;
+# fails, naming it, where a file is missing or holds no phrase.
+untested_phrases() {
+    local file line held
+    untested_patterns=()
+    for file in "$@"; do
+        if [[ ! -f $file ]]; then
+            echo "$file is missing, which holds the phrases the scan reads" >&2
+            return 1
+        fi
+        held=${#untested_patterns[@]}
+        while IFS= read -r line || [[ -n $line ]]; do
+            case $line in
+                '' | '#'*) ;;
+                *) untested_patterns+=(-e "$line") ;;
+            esac
+        done < "$file"
+        if ((${#untested_patterns[@]} == held)); then
+            echo "$file holds no phrase for the scan to read" >&2
+            return 1
+        fi
+    done
+}
 
-# Fails, naming them, where any of the files after the first two arguments holds a line the
-# pattern $2 matches, or where grep cannot read one; $1 says what the files are.
+# Fails, naming them, where any of the files after the first argument holds a line with a phrase
+# of `untested_patterns`, or where grep cannot read one; $1 says what the files are.
 untested_in() {
-    local what=$1 pattern=$2 found status=0
-    shift 2
-    found=$(grep -l -E -- "$pattern" "$@") || status=$?
+    local what=$1 found status=0
+    shift
+    found=$(grep -l -F "${untested_patterns[@]}" -- "$@") || status=$?
     case $status in
         0)
             echo "these $what show a failure that is not their mutant's, so their mutants were never tested:" >&2
@@ -49,7 +76,7 @@ untested_in() {
 
 # Reads the logs of the cargo-mutants run in the directory $1, as the header says.
 untested() {
-    local log="$1/mutants.out/log" logs globbing
+    local log="$1/mutants.out/log" logs phrases globbing
     if [[ ! -f $log/baseline.log ]]; then
         echo "$log holds no baseline log: the run's logs cannot be read" >&2
         return 1
@@ -57,30 +84,46 @@ untested() {
     globbing=$(shopt -p nullglob || true)
     shopt -s nullglob
     logs=("$log"/*.log)
+    phrases=("$untested_scripts/untested-in-runs.txt" "$untested_scripts"/*/untested-in-runs.txt)
     eval "$globbing"
-    untested_in "mutants' logs" "$UNTESTED_IN_RUNS" "${logs[@]}"
+    untested_phrases "${phrases[@]}" || return 1
+    untested_in "mutants' logs" "${logs[@]}"
 }
 
-# Reads the server's own log in the file $1, as the header says.
+# Reads the log of the server of the database $1 in the file $2, as the header says.
 untested_server() {
-    untested_in "lines of the server's log" "$UNTESTED_IN_SERVER" "$1"
+    untested_phrases "$untested_scripts/$1/untested-in-server.txt" || return 1
+    untested_in "lines of the $1 server's log" "$2"
 }
 
-# Writes the log of the server `scripts/postgres/server.sh` started for this recipe into the file
-# $1, read from its container before the recipe's end removes it; fails where it started none, as
-# where NURT_TEST_POSTGRES_URL names a server, or where its container is not found.
-server_log() {
+# Writes into the directory $1 the log of the server of each database in `servers`, and reads it,
+# as the header says.
+untested_servers() {
+    local database log failed=0
+    # shellcheck disable=SC2154 # set by scripts/select.sh, which the recipe sources
+    for database in ${servers[@]+"${servers[@]}"}; do
+        log="$1/$database-server.log"
+        if ! declare -F "${database}_server_log" > /dev/null; then
+            echo "scripts/$database/server.sh defines no ${database}_server_log, which writes the log of the server it started into a file for the scan" >&2
+            failed=1
+        elif ! { "${database}_server_log" "$log" && untested_server "$database" "$log"; }; then
+            failed=1
+        fi
+    done
+    return "$failed"
+}
+
+# Writes into the file $2 the log of the container the testkit started for the process $1, which
+# it names `nurt-connectors-testkit-<process>-`, read before the recipe's end removes it, through
+# NURT_CONTAINER_RUNTIME, docker or podman: what a database's `<database>_server_log` reads its
+# server's log with. Fails where no runtime finds the container.
+container_log() {
     local runtime container
-    # shellcheck disable=SC2154 # set by scripts/postgres/server.sh, which the recipe sources
-    if [[ -z ${postgres_server:-} ]]; then
-        echo "this recipe started no server, so there is no server's log to read" >&2
-        return 1
-    fi
     for runtime in ${NURT_CONTAINER_RUNTIME:-} docker podman; do
         command -v "$runtime" > /dev/null || continue
-        container=$("$runtime" ps -q --filter "name=nurt-connectors-testkit-$postgres_server-")
+        container=$("$runtime" ps -q --filter "name=nurt-connectors-testkit-$1-")
         if [[ -n $container ]]; then
-            "$runtime" logs "$container" > "$1" 2>&1
+            "$runtime" logs "$container" > "$2" 2>&1
             return
         fi
     done

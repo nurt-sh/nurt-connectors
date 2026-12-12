@@ -5,6 +5,21 @@
 # ends: the trap stops it, and where the recipe is killed outright the binary notices its parent
 # is gone, a start in progress included, and removes the container itself. Where none can start,
 # the tests that need one skip, or the recipe fails under NURT_REQUIRE_POSTGRES=1.
+#
+# The mutation recipes' scan of each server's log (scripts/untested.sh) reads this one's through
+# `postgres_server_log`, and its phrases from `untested-in-runs.txt` and `untested-in-server.txt`
+# beside this script.
+
+# Writes the log of the server this script started into the file $1, read from the testkit's
+# container (`container_log`, scripts/untested.sh); fails where it started none, as where
+# NURT_TEST_POSTGRES_URL names a server, or where its container is not found.
+postgres_server_log() {
+    if [[ -z ${postgres_server:-} ]]; then
+        echo "this recipe started no Postgres server, so there is no server's log to read" >&2
+        return 1
+    fi
+    container_log "$postgres_server" "$1"
+}
 
 if [[ -z "${NURT_TEST_POSTGRES_URL:-}" ]]; then
     cargo build --quiet -p connectors-testkit --bin connectors-testkit-postgres

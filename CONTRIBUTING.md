@@ -28,19 +28,17 @@ at that commit, and applies here as it does there. This file holds what is this 
   A mutant counts as caught only where a test of its code failed, and the first failure ends a
   mutant's tests. So `just mutants-diff` and `just mutants` fail, naming what they read
   (`scripts/untested.sh`), where:
-  - a mutant's log, or the baseline's, holds a phrase of the testkit's own failure to reach its
-    server or make a database ("connecting to the Postgres server failed", "connecting to the
-    database failed", "setting up a test database failed", "reading the server's version
-    failed", "making a role of the testkit failed"), the server's words for running out of
-    shared memory or connections, or for a crash ("could not resize shared memory segment", "out
-    of shared memory", "too many clients already", "crash of another server process"), or the
-    cancellation harness's for a wait no run reached ("which must be cut");
-  - the server's own log for the run, read from its container, holds "terminated by signal",
-    "could not resize shared memory segment", "out of shared memory", "too many clients
-    already", "No space left on device" or "in recovery mode";
-  - the run left no baseline log, a log cannot be read, or, where its tests need a Postgres
-    server, the recipe started none whose log it can read, as where `NURT_TEST_POSTGRES_URL`
-    names one.
+  - a mutant's log, or the baseline's, holds a phrase of `scripts/untested-in-runs.txt`, the
+    engine's cancellation harness's for a wait no run reached, or of a database's
+    `scripts/<database>/untested-in-runs.txt`, the testkit's own failures to reach that server or
+    make a database there, and the server's words for running out of shared memory or
+    connections, or for a crash;
+  - the own log of a server the run's tests needed, which its script reads from its container
+    (`<database>_server_log`, in `scripts/<database>/server.sh`), holds a phrase of
+    `scripts/<database>/untested-in-server.txt`: a process of the server killed, its shared
+    memory, connections or disk run out, or the server in recovery;
+  - the run left no baseline log, a log cannot be read, or the recipe started no server whose log
+    it can read of a database the run's tests need, as where `NURT_TEST_POSTGRES_URL` names one.
 
   The run is then not evidence: find the cause, and run it again. `just untested-check` checks
   the scans.
@@ -195,7 +193,7 @@ manifest's `database` names it.
 | Decision records | a connector's in `docs/connectors/<name>/adr/`, and the repository's own in `docs/adr/`, where Postgres's still are |
 | Examples | `examples/<name>/<example>/`, each run through the `nurt` CLI and the shipped binary, and one Rust example of embedding the engine in `examples/rust/`; Postgres's are still in `examples/rust/` |
 | Fuzz targets | `fuzz/fuzz_targets/<name>/<target>.rs`, named `<name>_<target>`, as cargo-fuzz needs a name unique; the libFuzzer options a target needs, if any, in `fuzz/fuzz_targets/<name>/<target>.options` beside it, one a line with the reason for each in `#` comments, which `just fuzz` reads; and their seeds in `fuzz/seeds/<name>/<target>/` |
-| Scripts | `scripts/<database>/server.sh`, which the recipes source for each database the tests need; a script of no one system stays in `scripts/` |
+| Scripts | `scripts/<database>/server.sh`, which the recipes source for each database the tests need, and which defines `<database>_server_log`, the reader of its server's log for the mutation recipes' scan; beside it, the phrases of its server's failures that scan reads, `untested-in-runs.txt` and `untested-in-server.txt`, which `just untested-check` requires; a script of no one system stays in `scripts/` |
 | Benches' records | `target/bench/<package>-<bench>-<commit>.txt`, which `just bench <name> <bench>` writes |
 | Variables | `NURT_<NAME>_*` for one whose meaning is the connector's own, which its code alone reads, as `NURT_POSTGRES_BENCH_SOURCE_ORDER`; `NURT_<DATABASE>_VERSION`, `NURT_REQUIRE_<DATABASE>` and `NURT_TEST_<DATABASE>_*` for its database's server, which the testkit reads; a name of no connector only for one that a shared recipe or CI sets for every package with the part it steers, and that each reads alike, as `NURT_CHECK_BENCHES`, `NURT_CHECK_SHIPPED` and `NURT_SOAK_SECONDS`, which Postgres's tests are the first to read |
 

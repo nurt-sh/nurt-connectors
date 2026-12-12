@@ -68,8 +68,10 @@ global-checks: locked style-check compose-check
     just untested-check
 
 # Check the mutation recipes' scans (scripts/untested.sh): each fails on a log holding any one of
-# its phrases, on a run whose logs cannot be read and on a server's log that is missing, and
-# passes on clean ones
+# its phrases, every database's among them, on a run whose logs cannot be read and on a server's
+# log that is missing or cannot be had, and passes on clean ones; and each database's server
+# script, `scripts/<database>/server.sh`, has the phrases of its server beside it and defines what
+# reads its log
 untested-check:
     bash scripts/untested-check.sh
 
@@ -503,16 +505,17 @@ coverage *packages:
 
 # Mutation testing over this branch's changes since it meets `base` (`origin/main`, or `main` where
 # there is no `origin/main`), uncommitted ones and files not yet added under `crates/` among them,
-# in `jobs` parallel builds, with one Postgres server (the testkit's binary starts it) shared by
-# every mutant's tests; incremental builds are what make rebuilding per mutant cheap. Each changed
-# crate's mutants run its own tests, under nextest as `test` runs them, each test in a process of
-# its own, with nextest's `mutants` profile (.config/nextest.toml), which bounds each test and
-# leaves the fault tests (`faults::`) out, whose 200,000-row loads would make each mutant's run
-# long: the paths they load keep their own tests, `commit::faults::` and `writer::faults::`, which
-# run. It leaves the source's continuous run (`source::loads::followed::`) out too, which waits
-# 90 s for the engine to plan its streams again; the source's incremental loads run. `test` and
-# CI run both, and nightly repeats the fault tests. A mutant that a failure not its own counted
-# caught fails the run, as scripts/untested.sh tells it from the run's logs and the server's
+# in `jobs` parallel builds, with one server of each database the tests need, as `test` starts
+# them, shared by every mutant's tests; incremental builds are what make rebuilding per mutant
+# cheap. Each changed crate's mutants run its own tests, under nextest as `test` runs them, each
+# test in a process of its own, with nextest's `mutants` profile (.config/nextest.toml), which
+# bounds each test and leaves the fault tests (`faults::`) out, whose 200,000-row loads would make
+# each mutant's run long: the paths they load keep their own tests, `commit::faults::` and
+# `writer::faults::`, which run. It leaves the source's continuous run (`source::loads::followed::`)
+# out too, which waits 90 s for the engine to plan its streams again; the source's incremental
+# loads run. `test` and CI run both, and nightly repeats the fault tests. A mutant that a failure
+# not its own counted caught fails the run, as scripts/untested.sh tells it from the run's logs
+# and the log of each server, which its database's script reads
 mutants-diff base=default_base jobs="4":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -539,11 +542,8 @@ mutants-diff base=default_base jobs="4":
             untested "target/mutants/$crate" || failed=1
         fi
     done
-    # The Postgres server's own log, where the selection's tests needed one
-    if [[ " ${servers[*]-} " == *" postgres "* ]] \
-        && ! { server_log target/mutants/server.log && untested_server target/mutants/server.log; }; then
-        failed=1
-    fi
+    # The own log of the server of each database the selection's tests needed
+    untested_servers target/mutants || failed=1
     exit "$failed"
 
 # Mutation testing of a crate that declares its shards (`mutants`), whole, against the tests of
@@ -566,12 +566,8 @@ mutants crate *args:
     CARGO_INCREMENTAL=1 cargo mutants --package "$package" --output "target/mutants/$package" {{ args }} \
         -- --profile mutants --no-tests pass || failed=1
     untested "target/mutants/$package" || failed=1
-    # The Postgres server's own log, where the package's tests needed one
-    if [[ " ${servers[*]-} " == *" postgres "* ]] \
-        && ! { server_log "target/mutants/$package/server.log" \
-            && untested_server "target/mutants/$package/server.log"; }; then
-        failed=1
-    fi
+    # The own log of the server of each database the package's tests needed
+    untested_servers "target/mutants/$package" || failed=1
     exit "$failed"
 
 # Everything the pull-request workflow runs
