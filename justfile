@@ -43,7 +43,7 @@ locked:
 checks: global-checks compile-checks
 
 # The static checks of the whole repository, which every CI run runs, whatever it changes: the
-# lockfiles, STYLE.md and the links to the engine, the example's image, the formatting of each
+# lockfiles, STYLE.md and the links to the engine, each example's image, the formatting of each
 # workspace's Rust, the fuzzing crate's and the examples' included, and of TOML, typos, the
 # engine's lint, the advisories, the workflows and the scripts
 global-checks: locked style-check compose-check
@@ -168,19 +168,21 @@ style-check: engine-checkout
         exit 1
     }
 
-# Fail when the image the example's compose.yaml names is not the testkit's for the same major,
-# by digest: the example runs on the server the tests do
+# Fail when the image an example's compose.yaml names is not the testkit's for the same major, by
+# digest: each example runs on the server the tests do
 compose-check:
     #!/usr/bin/env bash
     set -euo pipefail
-    compose=examples/rust/postgres-load/compose.yaml
-    read -r major digest < <(sed -n 's|^ *image: docker.io/library/postgres:\([0-9]*\)@\(sha256:[0-9a-f]*\) *$|\1 \2|p' "$compose") || true
-    [[ -n ${digest:-} ]] || { echo "$compose names no Postgres image by major and digest" >&2; exit 1; }
-    held=$(awk -v major="$major" '$0 ~ "^ *" major ",$" { getline; gsub(/[" ,]/, ""); print; exit }' crates/connectors-testkit/src/postgres/container.rs)
-    [[ $held == "$digest" ]] || {
-        echo "$compose names postgres:$major at $digest, and the testkit names ${held:-no digest} for it" >&2
-        exit 1
-    }
+    for compose in examples/rust/*/compose.yaml; do
+        major='' digest=''
+        read -r major digest < <(sed -n 's|^ *image: docker.io/library/postgres:\([0-9]*\)@\(sha256:[0-9a-f]*\) *$|\1 \2|p' "$compose") || true
+        [[ -n $digest ]] || { echo "$compose names no Postgres image by major and digest" >&2; exit 1; }
+        held=$(awk -v major="$major" '$0 ~ "^ *" major ",$" { getline; gsub(/[" ,]/, ""); print; exit }' crates/connectors-testkit/src/postgres/container.rs)
+        [[ $held == "$digest" ]] || {
+            echo "$compose names postgres:$major at $digest, and the testkit names ${held:-no digest} for it" >&2
+            exit 1
+        }
+    done
 
 # Fuzz one target for a number of seconds, for example `just fuzz postgres_config 60`, from its
 # corpus, which keeps what it finds, and the seeds `fuzz/seeds/<target>` holds for it, if any.

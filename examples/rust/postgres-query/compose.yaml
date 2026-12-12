@@ -1,0 +1,18 @@
+# The Postgres this example reads: the image of the major the repository's tests run on by
+# default, by the digest its testkit names, listening on this machine alone. Its user, password
+# and database are throwaway values for this example alone. From this directory,
+# `docker compose up --detach --wait` starts it and `docker compose down` removes it.
+services:
+  postgres:
+    image: docker.io/library/postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+    environment:
+      POSTGRES_USER: shop
+      POSTGRES_PASSWORD: example-password
+      POSTGRES_DB: shop
+    ports:
+      - "127.0.0.1:54330:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "--username", "shop", "--dbname", "shop"]
+      interval: 1s
+      timeout: 5s
+      retries: 60

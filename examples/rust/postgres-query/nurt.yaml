@@ -1,0 +1,28 @@
+# A Postgres table read into SQLite by its cursor column: each run reads the rows changed since
+# the last run, and merges them into SQLite by the table's primary key. The connection string
+# comes from the environment, which the host allows by name. This example's README says how
+# `nurt run` runs it, and how its program reads the table in full first.
+version: 1
+pipeline: postgres-query
+source:
+  connector: sh.nurt.postgres
+  # The server compose.yaml starts has no certificate and listens on this machine alone, so the
+  # connection is in the clear, which the connector refuses unless allow_plaintext says so.
+  # Against any other server, leave tls at its default, verify-full.
+  config:
+    dsn: "${env:POSTGRES_QUERY_DSN}"
+    tls: { mode: disable }
+    allow_plaintext: true
+    schemas: [public]
+    tables:
+      public:
+        orders: { cursor: updated_at }
+  access: { network: true }
+destination:
+  connector: sh.nurt.sqlite
+  config: { path: /tmp/postgres-query/orders.db }
+  access: { write: [/tmp/postgres-query] }
+streams:
+  - name: public.orders
+    read: incremental
+    write: merge

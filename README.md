@@ -31,7 +31,7 @@ Install the tools with `mise install --locked`, then:
 
 | Command | What it does |
 |---|---|
-| `just lint` | the lockfiles, `STYLE.md` and the documents' links to the engine against the pin, the example's image against the testkit's, rustfmt, taplo, typos, the engine's own lint, clippy, cargo-deny, rustdoc, cargo-hack over each feature, actionlint, shellcheck, and `committed` over the branch |
+| `just lint` | the lockfiles, `STYLE.md` and the documents' links to the engine against the pin, each example's image against the testkit's, rustfmt, taplo, typos, the engine's own lint, clippy, cargo-deny, rustdoc, cargo-hack over each feature, actionlint, shellcheck, and `committed` over the branch |
 | `just pins` | that each action in the workflows is pinned to the commit of the version beside it |
 | `just affected [base] [head]` | what a change against `base` (`main` by default) reaches, the jobs a pull request runs for it, and the recipes that run the same by hand |
 | `just compile-checks [packages]` | clippy, rustdoc and cargo-hack over each feature, of the packages named or of every one |
