@@ -159,8 +159,15 @@ where a second connector needs the like, it adds its own line beside Postgres's:
   and `postgres-protocol` among them, each once, as cargo has the crates inherit them; the
   examples' workspace lists its members and the connector they build on
   (`examples/rust/Cargo.toml`); and `fuzz/Cargo.toml` names each target, a `[[bin]]` cargo-fuzz
-  builds, and the connector the targets reach. Cargo finds a workspace's crates by a glob, but
-  no manifest's dependencies or targets; the lockfiles follow their manifests.
+  builds, and the connector the targets reach. Cargo finds a workspace's crates by a glob, and a
+  package's targets only in fixed directories, as `src/bin/`, which cannot hold
+  `fuzz_targets/<name>/<target>.rs`, and no manifest's dependencies; the lockfiles follow their
+  manifests.
+- **Where Postgres's records and examples lie.** Its decision records are in the repository's
+  `docs/adr/`, where a connector's belong in `docs/connectors/<name>/adr/`: the move waits for the
+  engine's pin to move to the commit whose lint reads every `adr` directory. Its examples are
+  in `examples/rust/`, where a connector's belong in `examples/<name>/`, run through the `nurt`
+  CLI and the shipped binary, beside the one Rust example of embedding the engine.
 - **Documents and lint configuration.** The README's connectors table and `examples/README.md`'s
   examples, each an index a person reads, a row a connector or an example; CONTRIBUTING's
   variables, which name Postgres's as the instances of each convention, beside the three that
