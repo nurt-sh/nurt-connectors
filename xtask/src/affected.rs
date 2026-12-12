@@ -64,6 +64,9 @@ const GLOBAL_DIRS: &[&str] = &["docs/"];
 /// connector it names, whose tables and grants they check.
 const GUIDES: &str = "docs/connectors/";
 
+/// The directory in a connector's guide that holds its perf papers, which no test reads.
+const PAPERS: &str = "perf/";
+
 /// What one changed path selects.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Reach {
@@ -146,10 +149,11 @@ pub(crate) fn reach(repository: &Repository, path: &str) -> Reach {
     Reach::Everything
 }
 
-/// The connector whose guide `path` lies in, as the directory under [`GUIDES`] names it.
+/// The connector whose guide `path` lies in, as the directory under [`GUIDES`] names it; none for
+/// a perf paper, under the guide's [`PAPERS`].
 fn guided(path: &str) -> Option<&str> {
-    let (connector, _) = path.strip_prefix(GUIDES)?.split_once('/')?;
-    Some(connector)
+    let (connector, page) = path.strip_prefix(GUIDES)?.split_once('/')?;
+    (!page.starts_with(PAPERS)).then_some(connector)
 }
 
 /// Whether `path` lies under one of `dirs`, each ending in `/`.

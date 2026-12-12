@@ -38,7 +38,7 @@ path. Each path selects what reads it:
 |---|---|
 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `mise.toml`, `mise.lock`, `justfile`, `clippy.toml`, `.cargo/`, `.config/`, `.github/workflows/`, `.github/sandbox.sh`, `.github/server.sh`, `.github/required.sh`, `scripts/` and `xtask/` | everything |
 | a package's directory, or a path among the `inputs` it declares | that package |
-| `docs/connectors/<connector>/`, a connector's guide | the connector the directory names, as a recipe takes its name; everything where it names no package |
+| `docs/connectors/<connector>/`, a connector's guide, but its perf papers in `perf/` | the connector the directory names, as a recipe takes its name; everything where it names no package |
 | the rest of `docs/`, the root's Markdown files, `LICENSE`, `deny.toml`, `committed.toml`, `_typos.toml`, `taplo.toml`, `rustfmt.toml`, `.gitignore`, `.github/pull_request_template.md` and `examples/README.md` | no package: only the checks of the whole repository read them, which every run runs |
 | an example's directory under `examples/rust/` | that example |
 | the examples' workspace's own files, its manifest and lockfile | every example |
@@ -73,9 +73,10 @@ runs everything, and so does a base git cannot read.
 - The documents are read by the checks of the whole repository, typos and the links to the
   engine, but a connector's tests read its guide, whose type table and grants they check. Each
   guide is `docs/connectors/<connector>/` and reaches its connector by that name, with no
-  declaration to forget; a guide whose directory names no package runs everything. A package
-  declares any other path its tests read among its `inputs`, and the example's README lies in the
-  example's directory.
+  declaration to forget; a guide whose directory names no package runs everything. The
+  connector's perf papers, in the guide's `perf/`, are read by no test, and reach no package. A
+  package declares any other path its tests read among its `inputs`, and the example's README lies
+  in the example's directory.
 - An example is its own: a change to it runs it, and not its connector. A fuzz target is its
   own too: a change to it names it for its connector's nightly fuzzing and for `just fuzz`. No
   pull-request job builds a fuzz target, as none did before, so a change that breaks one, in the

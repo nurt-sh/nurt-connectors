@@ -52,14 +52,15 @@ fn package(name: &str, dir: &str, uses: &[&str], needs: Needs) -> Package {
     }
 }
 
-/// Alpha, a Postgres connector with every part, its guide among its inputs and a bench.
+/// Alpha, a Postgres connector with every part, a page of its guide and a perf paper among its
+/// inputs, and a bench.
 fn alpha() -> Package {
     let needs = Needs {
         server: Some(postgres()),
         sandbox: true,
         inputs: vec![
-            "docs/connectors/alpha/".to_owned(),
-            "docs/perf/alpha-destination.md".to_owned(),
+            "docs/connectors/alpha/types.md".to_owned(),
+            "docs/connectors/alpha/perf/destination.md".to_owned(),
         ],
         certify: Some(arguments("test(/^certify::/)")),
         shipped: Some(arguments("test(/^shipped::/)")),

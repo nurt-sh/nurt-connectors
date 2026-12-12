@@ -75,7 +75,8 @@ fn the_documents_reach_nothing_but_a_connector_s_guide_and_a_declared_input() {
     for path in [
         "docs/adr/0007-a-record.md",
         "docs/blueprint.md",
-        "docs/perf/beta-destination.md",
+        "docs/connectors/beta/perf/destination.md",
+        "docs/connectors/alpha/perf/source.md",
         "docs/connectors/README.md",
         "README.md",
         "CONTRIBUTING.md",
@@ -88,13 +89,16 @@ fn the_documents_reach_nothing_but_a_connector_s_guide_and_a_declared_input() {
         assert_eq!(reach(&repository(), path), Reach::Global, "{path}");
         assert_eq!(affected(&[path]), Affected::default(), "{path}");
     }
-    // Each connector's guide by the name of its directory, alpha's declared among its inputs
-    // too, and alpha's record of figures, a file it declares.
+    // Each connector's guide by the name of its directory, alpha's types declared among its
+    // inputs too, and alpha's perf paper that its tests read, a file it declares alone.
     for (path, reached) in [
         ("docs/connectors/alpha/types.md", "nurt-connector-alpha"),
         ("docs/connectors/beta/guide.md", "nurt-connector-beta"),
         ("docs/connectors/gamma/README.md", "nurt-connector-gamma"),
-        ("docs/perf/alpha-destination.md", "nurt-connector-alpha"),
+        (
+            "docs/connectors/alpha/perf/destination.md",
+            "nurt-connector-alpha",
+        ),
     ] {
         assert_eq!(
             affected(&[path]).packages.first(),
@@ -115,6 +119,12 @@ fn a_guide_whose_directory_names_no_package_runs_everything() {
     assert_eq!(
         affected(&[orphan]),
         Affected::all(&repository(), names(&[orphan]))
+    );
+    let paper = "docs/connectors/delta/perf/destination.md";
+    assert_eq!(
+        reach(&repository(), paper),
+        Reach::Global,
+        "no test reads it"
     );
 }
 
