@@ -44,6 +44,12 @@ at that commit, and applies here as it does there. This file holds what is this 
 
   The run is then not evidence: find the cause, and run it again. `just untested-check` checks
   the scans.
+- A recipe that reads a change reads the branch's commits since it meets a base: `affected`,
+  `mutants-diff` and `ready` take it, and `commits` reads `NURT_BASE`. Each defaults to
+  `origin/main`, which a worktree's local `main` lags, or to `main` where there is no
+  `origin/main`, as on a fork whose remote has another name; never to the branch's upstream,
+  which a pushed branch tracks as itself. CI runs none of them: it gives `committed` and its plan
+  their bases itself.
 - CI runs what a change reaches ([ADR 0007](docs/adr/0007-ci-runs-what-a-change-reaches.md)):
   each package holding or reading a changed path and each built on one, with the checks of the
   whole repository, or everything where the change touches a file every package's checks read.

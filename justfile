@@ -5,6 +5,13 @@ nightly := "nightly-2026-09-20"
 # The engine's repository, and where `just engine` keeps the commit Cargo.toml pins
 engine_repository := "https://github.com/nurt-sh/nurt"
 
+# The revision a branch's changes are read against where a recipe is given none: `origin/main`
+# where that ref exists, as in a clone of the repository and in each of its worktrees, whose local
+# `main` lags it, and `main` where it does not, as in a fork whose remote has another name. Never
+# the branch's upstream, which a pushed branch tracks as itself. Every run of `just` reads it, so
+# it prints nothing, and is `main` outside a repository
+default_base := `git rev-parse --verify --quiet origin/main > /dev/null 2>&1 && echo origin/main || echo main`
+
 # What a test runs under while mutants are tested: an address space of 6 GiB. A mutant that
 # allocates without end aborts its test there, which catches it, where filling the machine would
 # end the tests beside it and the run with them
@@ -81,13 +88,12 @@ compile-checks *packages:
 
 # Print what a change against `base` reaches, the jobs a pull request runs for it, and the recipes
 # that run the same by hand (ADR 0007). The change is this branch's commits since it meets `base`
-# (`main`, or `origin/main` where `main` is not a local branch), with what is not committed and
-# files not yet added; where `head` names a revision, it is that revision's commits alone
-affected base="main" head="":
+# (`origin/main`, or `main` where there is no `origin/main`), with what is not committed and files
+# not yet added; where `head` names a revision, it is that revision's commits alone
+affected base=default_base head="":
     #!/usr/bin/env bash
     set -euo pipefail
     base="{{ base }}" head="{{ head }}"
-    git rev-parse --verify --quiet "$base" > /dev/null || base="origin/$base"
     cargo run --quiet -p xtask -- plan --base "$base" ${head:+--head "$head"}
 
 # The plan of a CI run (ADR 0007): `event` is `pull-request`, `main` or `nightly`, `base` the
@@ -107,13 +113,12 @@ plan event base="" format="github":
 pins:
     pinact run --check --verify-comment
 
-# Check the commits of this branch against `main` (NURT_BASE names another base) with the rules of
-# committed.toml; where `main` is not a local branch, `origin/main` is the base
+# Check the commits of this branch since it meets `origin/main`, or `main` where there is no
+# `origin/main` (NURT_BASE names another base), with the rules of committed.toml
 commits:
     #!/usr/bin/env bash
     set -euo pipefail
-    base="${NURT_BASE:-main}"
-    git rev-parse --verify --quiet "$base" > /dev/null || base="origin/$base"
+    base="${NURT_BASE:-{{ default_base }}}"
     committed "$(git merge-base "$base" HEAD)..HEAD"
 
 # Check every workspace's locked dependencies, the fuzzing crate's and the examples' included, for
@@ -476,19 +481,19 @@ coverage *packages:
         just engine coverage-gate "target/coverage/$package.json" --lines "$lines" --branches "$branches"
     done
 
-# Mutation testing over this branch's changes against `base`, uncommitted ones and files not yet
-# added under `crates/` among them, in `jobs` parallel builds, with one Postgres server (the
-# testkit's binary starts it) shared by every mutant's tests; incremental builds are what make
-# rebuilding per mutant cheap. Each changed crate's mutants run its own tests, under nextest as
-# `test` runs them, each test in a process of its own, with nextest's `mutants` profile
-# (.config/nextest.toml), which bounds each test and leaves the fault tests (`faults::`) out,
-# whose 200,000-row loads would make each mutant's run long: the paths they load keep their own
-# tests, `commit::faults::` and `writer::faults::`, which run. It leaves the source's continuous
-# run (`source::loads::followed::`) out too, which waits 90 s for the engine to plan its streams
-# again; the source's incremental loads run. `test` and CI run both, and nightly repeats the
-# fault tests. A mutant that a failure not its own counted caught fails the run, as
-# scripts/untested.sh tells it from the run's logs and the server's
-mutants-diff base="main" jobs="4":
+# Mutation testing over this branch's changes since it meets `base` (`origin/main`, or `main` where
+# there is no `origin/main`), uncommitted ones and files not yet added under `crates/` among them,
+# in `jobs` parallel builds, with one Postgres server (the testkit's binary starts it) shared by
+# every mutant's tests; incremental builds are what make rebuilding per mutant cheap. Each changed
+# crate's mutants run its own tests, under nextest as `test` runs them, each test in a process of
+# its own, with nextest's `mutants` profile (.config/nextest.toml), which bounds each test and
+# leaves the fault tests (`faults::`) out, whose 200,000-row loads would make each mutant's run
+# long: the paths they load keep their own tests, `commit::faults::` and `writer::faults::`, which
+# run. It leaves the source's continuous run (`source::loads::followed::`) out too, which waits
+# 90 s for the engine to plan its streams again; the source's incremental loads run. `test` and
+# CI run both, and nightly repeats the fault tests. A mutant that a failure not its own counted
+# caught fails the run, as scripts/untested.sh tells it from the run's logs and the server's
+mutants-diff base=default_base jobs="4":
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p target/mutants
@@ -553,5 +558,6 @@ mutants crate *args:
 ci: lint pins test bench-check certify shipped examples coverage
 
 # Everything to run before pushing: all that the pull-request workflow runs, and mutation testing
-# of the change, which CI does not repeat
-ready base="main": ci (mutants-diff base)
+# of the change since it meets `base`, which CI does not repeat; `commits`, which `ci` runs,
+# reads its base from NURT_BASE, and both default to `origin/main`, or `main` where there is none
+ready base=default_base: ci (mutants-diff base)

@@ -40,7 +40,9 @@ vocabulary and the definition of done, which `just lint` enforces in part.
   the scans.
 - CI runs what a change reaches (ADR 0007): `just affected [base]` prints the packages, examples
   and fuzz targets it reaches, the jobs a pull request runs for them and the recipes that run the
-  same by hand. Each recipe that runs tests takes packages, by name, by connector or as
+  same by hand. Its base, as `mutants-diff`'s, `ready`'s and `commits`' (`NURT_BASE`), is
+  `origin/main` where that ref exists, which a worktree's local `main` lags, and `main` where it
+  does not. Each recipe that runs tests takes packages, by name, by connector or as
   `testkit` (`just test postgres`), refuses a name that is no package's, and runs every package
   that has its part where none is named. Every package declares what CI runs for it in
   `[package.metadata.nurt.ci]`, which `xtask` reads; a new connector adds its table and changes no
