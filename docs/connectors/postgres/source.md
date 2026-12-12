@@ -137,6 +137,10 @@ the configuration does not have, or a value of the wrong kind or out of its type
 field and never its value. A `batch_rows` past 1,048,576 is `limit_exceeded`, carrying the limit
 and what passed it. The other refusals of a configuration are in [errors](#errors).
 
+How fast a table is read at the defaults of `readers` and `batch_rows`, and of its
+[range size](#ranges-of-a-key), and at other values of each, beside Postgres sending the same
+rows bare, is in the [performance paper](perf/source.md).
+
 A name is matched exactly, as the catalog keeps it: `Orders` is not `orders`, and a table named
 `a.b` is the entry `a.b` under its schema, not a schema `a`.
 
