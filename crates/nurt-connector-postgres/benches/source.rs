@@ -141,6 +141,10 @@
 //! same reading of a set and of the order as a timed round's.
 
 #![forbid(unsafe_code)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the bench may read a row with Row::get, whose panic fails it as an expect would"
+)]
 
 #[path = "source/bare.rs"]
 mod bare;

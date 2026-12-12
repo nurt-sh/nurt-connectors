@@ -154,14 +154,21 @@ pub(crate) async fn orderings(
 ) -> Result<BTreeMap<ColumnKey, Ordering>> {
     let relations: Vec<u32> = asked.iter().map(|(relation, _)| *relation).collect();
     let names: Vec<&str> = asked.iter().map(|(_, name)| name.as_str()).collect();
+    let reading = connect::source_failed("reading the columns' orderings");
     let rows = tx
         .query(ORDERINGS, &[&relations, &names])
         .await
-        .map_err(connect::source_failed("reading the columns' orderings"))?;
-    let operators = rows
-        .iter()
-        .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4)))
-        .collect();
+        .map_err(&reading)?;
+    let mut operators: Vec<(u32, String, i32, String, String)> = Vec::with_capacity(rows.len());
+    for row in rows {
+        operators.push((
+            row.try_get(0).map_err(&reading)?,
+            row.try_get(1).map_err(&reading)?,
+            row.try_get(2).map_err(&reading)?,
+            row.try_get(3).map_err(&reading)?,
+            row.try_get(4).map_err(&reading)?,
+        ));
+    }
     Ok(assembled(operators))
 }
 

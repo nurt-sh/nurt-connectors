@@ -12,8 +12,9 @@ use nurt_connector::limits::MAX_CATALOG_STREAMS;
 use nurt_connector::{ConnectorError, ConnectorErrorKind, IdError, LogicalType, StreamName};
 use serde_json::{Value, json};
 
+use super::super::cursor_column::ordered;
 use super::super::ordering::{Ordering, orderings};
-use super::super::{STREAM_CHANGED, Table, TableKind, begin, discover, ordered};
+use super::super::{STREAM_CHANGED, Table, TableKind, begin, discover};
 use crate::PostgresSourceConfig;
 use crate::connect::tests::server::connected;
 use crate::connect::{self, Dialer};

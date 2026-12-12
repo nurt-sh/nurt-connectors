@@ -264,16 +264,19 @@ pub(super) struct Collated {
 }
 
 impl Collated {
-    /// What `row`, a row of [`COLUMNS`], holds of its column's collation.
-    pub(super) fn of(row: &Row) -> Self {
-        Self {
-            schema: row.get(21),
-            table: row.get(22),
-            column: row.get(1),
-            major: row.get(23),
-            name: row.get(11),
-            fields: [15, 16, 17, 18, 19, 20].map(|index| row.get(index)),
-        }
+    /// What `row`, a row of [`COLUMNS`], holds of its column's collation, or the driver's refusal
+    /// of a value of it.
+    pub(super) fn of(row: &Row) -> Result<Self, tokio_postgres::Error> {
+        let [provider, deterministic, collate, ctype, locale, rules] =
+            [15, 16, 17, 18, 19, 20].map(|index| row.try_get(index));
+        Ok(Self {
+            schema: row.try_get(21)?,
+            table: row.try_get(22)?,
+            column: row.try_get(1)?,
+            major: row.try_get(23)?,
+            name: row.try_get(11)?,
+            fields: [provider?, deterministic?, collate?, ctype?, locale?, rules?],
+        })
     }
 
     /// The collation the column has, by name and by what it is; none for a type that takes no
@@ -317,14 +320,14 @@ impl Collated {
 }
 
 /// The types of the tree of the column `row` of [`COLUMNS`] states, but its domains and
-/// arrays: none where the row holds none.
-pub(super) fn nodes(row: &Row) -> Vec<Node> {
-    let schemas: Vec<String> = row.get::<_, Option<_>>(24).unwrap_or_default();
-    let names: Vec<String> = row.get::<_, Option<_>>(25).unwrap_or_default();
-    let kinds: Vec<String> = row.get::<_, Option<_>>(26).unwrap_or_default();
-    let collatable: Vec<bool> = row.get::<_, Option<_>>(27).unwrap_or_default();
-    let inside: Vec<bool> = row.get::<_, Option<_>>(28).unwrap_or_default();
-    let extensions: Vec<String> = row.get::<_, Option<_>>(29).unwrap_or_default();
+/// arrays: none where the row holds none; or the driver's refusal of a value of it.
+pub(super) fn nodes(row: &Row) -> Result<Vec<Node>, tokio_postgres::Error> {
+    let schemas: Vec<String> = row.try_get::<_, Option<_>>(24)?.unwrap_or_default();
+    let names: Vec<String> = row.try_get::<_, Option<_>>(25)?.unwrap_or_default();
+    let kinds: Vec<String> = row.try_get::<_, Option<_>>(26)?.unwrap_or_default();
+    let collatable: Vec<bool> = row.try_get::<_, Option<_>>(27)?.unwrap_or_default();
+    let inside: Vec<bool> = row.try_get::<_, Option<_>>(28)?.unwrap_or_default();
+    let extensions: Vec<String> = row.try_get::<_, Option<_>>(29)?.unwrap_or_default();
     let mut nodes = Vec::with_capacity(names.len());
     let types = schemas.into_iter().zip(names).zip(kinds);
     let facts = collatable.into_iter().zip(inside).zip(extensions);
@@ -338,5 +341,5 @@ pub(super) fn nodes(row: &Row) -> Vec<Node> {
             extension,
         });
     }
-    nodes
+    Ok(nodes)
 }

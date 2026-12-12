@@ -47,16 +47,17 @@ use changed::{Changed, MADE_AGAIN, changed, confirmed, lost, resolved};
 /// schema, its buffers' padding and bitmaps, and the spare capacity of the batch it came from;
 /// [`COLUMN_BESIDE`] more for each column.
 ///
-/// A margin of the connector's own, taken wide, until the SDK says what a frame keeps beside a
-/// row's values, whose figure then stands in for both: the engine's gap D37, a batch's aim by the
-/// SDK's own measure.
+/// A margin of the connector's own, taken wide, for a gap of the engine's: the SDK does not tell a
+/// source how many bytes a batch may take by the SDK's own measure of a frame, its schema, buffers
+/// and padding counted, so a source cannot aim its batches by it. The SDK's figure, once it gives
+/// one, stands in for this margin and for [`COLUMN_BESIDE`].
 const FRAME_BESIDE: u64 = 64 << 10;
 
 /// What a frame keeps beside the values of one row for each of its columns, at most, beside
 /// [`FRAME_BESIDE`]: a column's buffers, its node and its field in the schema, which the SDK's
 /// own counts put at about 330 bytes, and about 600 where the field names an extension type.
 ///
-/// It stands until the SDK says its figure, D37, as [`FRAME_BESIDE`] does.
+/// It is the connector's own figure, as [`FRAME_BESIDE`] is, for the same gap of the engine's.
 const COLUMN_BESIDE: u64 = 768;
 
 /// What lifts, for a read's transaction alone, each timeout of the session's that a read's length
@@ -270,7 +271,10 @@ async fn bounded(
                 };
             }
         };
-        if !checked.get::<_, bool>(0) {
+        let within: bool = checked
+            .try_get(0)
+            .map_err(source_failed_on(subject, "checking where the read resumes"))?;
+        if !within {
             return Err(cursor::outside(table));
         }
     }

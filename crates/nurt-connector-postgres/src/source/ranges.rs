@@ -362,14 +362,16 @@ async fn split(
 ) -> Result<Vec<Range>> {
     let lead = &table.columns[table.key[0]].0.name;
     let inherited = table.kind == TableKind::Partitioned;
+    let reading = source_failed_on(subject, "reading the table's statistics");
     let row = tx
         .query_one(
             STATISTICS,
             &[&table.schema, &table.name, lead, &inherited, &table.oid],
         )
         .await
-        .map_err(source_failed_on(subject, "reading the table's statistics"))?;
-    let (histogram, size): (Option<Vec<String>>, i64) = (row.get(0), row.get(1));
+        .map_err(&reading)?;
+    let histogram: Option<Vec<String>> = row.try_get(0).map_err(&reading)?;
+    let size: i64 = row.try_get(1).map_err(&reading)?;
     let bytes = u64::try_from(size).unwrap_or_default();
     // A table too small for two ranges is read whole, whatever its leaves hold.
     let ranges = count(bytes, range_bytes);
@@ -415,16 +417,15 @@ fn ranked(ranks: Result<Vec<i64>>) -> Result<Option<Vec<i64>>> {
 /// A table that is not partitioned has none, as `pg_partition_tree` gives it no leaf.
 async fn leaves(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<Vec<Histogram>> {
     let lead = &table.columns[table.key[0]].0.name;
+    let reading = source_failed_on(subject, "reading its partitions' statistics");
     let rows = tx
         .query(LEAVES, &[&table.oid, lead])
         .await
-        .map_err(source_failed_on(
-            subject,
-            "reading its partitions' statistics",
-        ))?;
+        .map_err(&reading)?;
     let mut histograms = Vec::with_capacity(rows.len());
     for row in rows {
-        let (bounds, size): (Vec<String>, i64) = (row.get(0), row.get(1));
+        let bounds: Vec<String> = row.try_get(0).map_err(&reading)?;
+        let size: i64 = row.try_get(1).map_err(&reading)?;
         let bytes = u64::try_from(size).unwrap_or_default();
         histograms.push(Histogram { bounds, bytes });
     }
@@ -487,14 +488,18 @@ async fn rank(
         query::typed(table, table.key[0], 1)
     );
     let array = query::array(bounds);
+    let ordering = source_failed_on(subject, "ordering the bounds of its ranges");
     let rows = tx
         .query(&statement, &[&Text(&array)])
         .await
-        .map_err(source_failed_on(
-            subject,
-            "ordering the bounds of its ranges",
-        ))?;
-    let ranked = rows.iter().map(|row| (row.get(0), row.get(1)));
+        .map_err(&ordering)?;
+    let mut ranked: Vec<(i32, i64)> = Vec::with_capacity(rows.len());
+    for row in rows {
+        ranked.push((
+            row.try_get(0).map_err(&ordering)?,
+            row.try_get(1).map_err(&ordering)?,
+        ));
+    }
     placed(bounds.len(), ranked).at(subject)
 }
 

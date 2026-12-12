@@ -132,12 +132,13 @@ pub(super) fn lost(table: &Table, code: Option<&SqlState>) -> Option<&'static st
 /// does not hold, or which holds none. A failure to ask is named by `subject`. The name is bound,
 /// as SQL names the table, and the server looks it up as it stands.
 pub(super) async fn resolved(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()> {
+    let finding = source_failed_on(subject, "finding the table by its name");
     let row = tx
         .query_one(RESOLVED, &[&catalog::in_sql(&table.schema, &table.name)])
         .await
-        .map_err(source_failed_on(subject, "finding the table by its name"))?;
+        .map_err(&finding)?;
     let named = catalog::named(&table.schema, &table.name);
-    match row.get::<_, Option<u32>>(0) {
+    match row.try_get::<_, Option<u32>>(0).map_err(&finding)? {
         Some(oid) if oid == table.oid => Ok(()),
         Some(_) => Err(catalog::changed(&named, MADE_AGAIN)),
         None => Err(catalog::changed(&named, GONE)),

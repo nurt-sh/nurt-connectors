@@ -114,7 +114,7 @@ async fn drop_database(target: &Target, name: &str) -> Result<(), SetupError> {
         .await
         .map_err(refused)?;
     for role in roles {
-        let role: String = role.get(0);
+        let role: String = role.try_get(0).map_err(refused)?;
         let drop = format!("DROP ROLE IF EXISTS \"{}\"", role.replace('"', "\"\""));
         match client.batch_execute(&drop).await {
             Err(error) if error.code() == Some(&SqlState::DEPENDENT_OBJECTS_STILL_EXIST) => {}

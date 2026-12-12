@@ -286,7 +286,9 @@ async fn prepared(target: Target, container: Option<Container>) -> Result<Postgr
         )
         .await
         .map_err(|error| broken("reading the server's version", error))?;
-    let major: i32 = row.get(0);
+    let major: i32 = row
+        .try_get(0)
+        .map_err(|error| broken("reading the server's version", error))?;
     let major = u32::try_from(major).expect("a server version is positive");
     if let Some(container) = &container
         && let Err(refused) = requested_major().and_then(|asked| as_asked(asked, major))
