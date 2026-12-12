@@ -232,12 +232,14 @@ async fn probed(tx: &Transaction<'_>, relations: &mut [Relation]) -> Result<()> 
 
 /// Refuses the first of `schemas` that does not exist, or that the role may not use.
 async fn usable(tx: &Transaction<'_>, schemas: &[String]) -> Result<()> {
+    let reading = connect::source_failed("reading the schemas");
     let rows = tx
         .query(queries::SCHEMAS, &[&schemas])
         .await
-        .map_err(connect::source_failed("reading the schemas"))?;
+        .map_err(&reading)?;
     for row in rows {
-        let (schema, usage): (String, Option<bool>) = (row.get(0), row.get(1));
+        let schema: String = row.try_get(0).map_err(&reading)?;
+        let usage: Option<bool> = row.try_get(1).map_err(&reading)?;
         // None where the schema does not exist, or was dropped since the snapshot began.
         let Some(usage) = usage else {
             return Err(ConnectorError::config(format!(
@@ -266,42 +268,42 @@ pub(crate) async fn columns<C>(client: &C, tables: &[u32]) -> Result<Vec<Attribu
 where
     C: GenericClient + Sync,
 {
+    let reading = connect::source_failed("reading the columns");
     let rows = client
         .query(queries::COLUMNS, &[&tables])
         .await
-        .map_err(connect::source_failed("reading the columns"))?;
+        .map_err(&reading)?;
     let mut attributes = Vec::with_capacity(rows.len());
     for row in rows {
-        let collation = queries::Collated::of(&row).collation()?;
-        let typtype: String = row.get(3);
+        let collation = queries::Collated::of(&row).map_err(&reading)?.collation()?;
+        let by_default = collation
+            .as_ref()
+            .is_some_and(|collation| collation.name == Collation::DEFAULT);
+        let nodes = queries::nodes(&row).map_err(&reading)?;
+        let typtype: String = row.try_get(3).map_err(&reading)?;
         attributes.push(Attribute {
-            table: row.get(0),
+            table: row.try_get(0).map_err(&reading)?,
             column: CatalogColumn {
-                name: row.get(1),
-                declared: row.get(2),
+                name: row.try_get(1).map_err(&reading)?,
+                declared: row.try_get(2).map_err(&reading)?,
                 typtype: typtype.bytes().next().unwrap_or_default(),
-                array: row.get(4),
+                array: row.try_get(4).map_err(&reading)?,
                 tree: Tree {
-                    nests_array: row.get(5),
-                    casts_to_json: row.get(6),
-                    nests_vector: row.get(7),
-                    order: ordered::order(
-                        &queries::nodes(&row),
-                        collation
-                            .as_ref()
-                            .is_some_and(|collation| collation.name == Collation::DEFAULT),
-                    ),
+                    nests_array: row.try_get(5).map_err(&reading)?,
+                    casts_to_json: row.try_get(6).map_err(&reading)?,
+                    nests_vector: row.try_get(7).map_err(&reading)?,
+                    order: ordered::order(&nodes, by_default),
                 },
-                not_null: row.get(8),
-                domain: row.get(10),
+                not_null: row.try_get(8).map_err(&reading)?,
+                domain: row.try_get(10).map_err(&reading)?,
                 collation,
                 typed: Typed {
-                    schema: row.get(12),
-                    name: row.get(13),
-                    typmod: row.get(14),
+                    schema: row.try_get(12).map_err(&reading)?,
+                    name: row.try_get(13).map_err(&reading)?,
+                    typmod: row.try_get(14).map_err(&reading)?,
                 },
             },
-            key: row.get(9),
+            key: row.try_get(9).map_err(&reading)?,
         });
     }
     Ok(attributes)

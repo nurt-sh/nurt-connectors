@@ -72,26 +72,34 @@ impl LeftOut {
 /// The privileges are looked up as the server stands, past the snapshot, and are null for a
 /// relation or a schema dropped since the snapshot began: such a relation is gone, unless what the
 /// snapshot holds of it leaves it out anyway, as a partition or a name the engine keeps.
+///
+/// A value of the row the driver refuses is the source's error for reading the relations.
 pub(super) fn relation(row: &Row) -> Result<Relation> {
-    let (schema, name): (String, String) = (row.get(1), row.get(2));
-    let kind = kind(row.get(3))?;
+    let reading = source_failed("reading the relations");
+    let schema: String = row.try_get(1).map_err(&reading)?;
+    let name: String = row.try_get(2).map_err(&reading)?;
+    let kind = kind(row.try_get(3).map_err(&reading)?)?;
     let reserved = name
         .get(..RESERVED_PREFIX.len())
         .is_some_and(|start| start.eq_ignore_ascii_case(RESERVED_PREFIX));
-    let (usage, select): (Option<bool>, Option<bool>) = (row.get(4), row.get(5));
+    let usage: Option<bool> = row.try_get(4).map_err(&reading)?;
+    let select: Option<bool> = row.try_get(5).map_err(&reading)?;
+    let secured: bool = row.try_get(6).map_err(&reading)?;
+    let partition: bool = row.try_get(7).map_err(&reading)?;
+    let populated: bool = row.try_get(8).map_err(&reading)?;
     let left_out = [
         (reserved, LeftOut::Reserved),
         (usage == Some(false), LeftOut::Schema),
         (select == Some(false), LeftOut::Select),
-        (row.get(6), LeftOut::RowSecurity),
-        (row.get(7), LeftOut::Partition),
-        (!row.get::<_, bool>(8), LeftOut::Unpopulated),
+        (secured, LeftOut::RowSecurity),
+        (partition, LeftOut::Partition),
+        (!populated, LeftOut::Unpopulated),
         (usage.is_none() || select.is_none(), LeftOut::Gone),
     ]
     .into_iter()
     .find_map(|(holds, why)| holds.then_some(why));
     Ok(Relation {
-        oid: row.get(0),
+        oid: row.try_get(0).map_err(&reading)?,
         schema,
         name,
         kind,
@@ -169,11 +177,12 @@ pub(super) async fn refused(
 /// Whether the relation `oid` exists now, past `tx`'s snapshot: a relation dropped since the
 /// snapshot was taken is still in it, and is gone from the server's lookups.
 pub(super) async fn exists(tx: &Transaction<'_>, oid: u32) -> Result<bool> {
+    let reading = source_failed("reading a view");
     let row = tx
         .query_one(queries::EXISTS, &[&oid])
         .await
-        .map_err(source_failed("reading a view"))?;
-    Ok(row.get(0))
+        .map_err(&reading)?;
+    row.try_get(0).map_err(&reading)
 }
 
 /// Why the server refuses a view's query.

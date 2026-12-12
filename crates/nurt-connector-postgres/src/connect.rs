@@ -278,6 +278,7 @@ fn refused(error: tokio_postgres::Error, watch: &Watch) -> ConnectorError {
 /// Refuses a session `client` holds whose database does not store text as UTF-8, or whose bare
 /// names reach a schema other than `schema`.
 async fn verify(client: &Client, schema: &str) -> Result<()> {
+    let reading = failed("reading the session's settings");
     let session = client
         .query_one(
             "SELECT pg_catalog.current_setting('server_encoding'), \
@@ -285,9 +286,9 @@ async fn verify(client: &Client, schema: &str) -> Result<()> {
             &[],
         )
         .await
-        .map_err(failed("reading the session's settings"))?;
-    utf8(session.get(0))?;
-    reaches(session.get(1), schema)
+        .map_err(&reading)?;
+    utf8(session.try_get(0).map_err(&reading)?)?;
+    reaches(session.try_get(1).map_err(&reading)?, schema)
 }
 
 /// Refuses a session whose bare names reach `current`, a schema other than `schema`, which the

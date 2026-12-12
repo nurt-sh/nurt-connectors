@@ -48,13 +48,15 @@ pub(crate) async fn stands(
     held: &[&Table],
 ) -> Result<Result<Vec<Stood>, ConnectorError>> {
     let oids: Vec<u32> = held.iter().map(|table| table.oid).collect();
+    let reading = connect::source_failed("reading the tables");
     let rows = tx
         .query(queries::STANDING, &[&oids])
         .await
-        .map_err(connect::source_failed("reading the tables"))?;
+        .map_err(&reading)?;
     for (table, row) in held.iter().zip(&rows) {
         let named = catalog::named(&table.schema, &table.name);
-        if !row.get::<_, bool>(9) {
+        let exists: bool = row.try_get(9).map_err(&reading)?;
+        if !exists {
             return Ok(Err(catalog::changed(&named, "it is gone")));
         }
         let mut relation = relations::relation(row)?;

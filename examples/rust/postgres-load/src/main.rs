@@ -48,13 +48,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let connection = tokio::spawn(connection);
     for table in TABLES {
         let counted = format!("SELECT count(*) FROM {table}");
-        let rows: i64 = client.query_one(&counted, &[]).await?.get(0);
+        let rows: i64 = client.query_one(&counted, &[]).await?.try_get(0)?;
         println!("{table}: {rows} rows");
     }
     // Each key's versions but the last are closed, where the next one begins.
     let versions = "SELECT count(*), count(*) FILTER (WHERE _nurt_is_current) FROM versioned";
     let versions = client.query_one(versions, &[]).await?;
-    let (rows, current): (i64, i64) = (versions.get(0), versions.get(1));
+    let (rows, current): (i64, i64) = (versions.try_get(0)?, versions.try_get(1)?);
     println!("versioned: {rows} rows, {current} current");
     drop(client);
     connection.await??;

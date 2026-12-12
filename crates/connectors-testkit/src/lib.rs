@@ -18,6 +18,15 @@
 //! run starts from.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::disallowed_methods,
+        reason = "a unit test may read a row with Row::get, whose panic fails the test as an \
+                  expect would; the crate's own code reads with try_get, which clippy holds it \
+                  to in the crate's build without its tests"
+    )
+)]
 
 pub mod bench;
 pub mod certify;

@@ -271,7 +271,10 @@ async fn bounded(
                 };
             }
         };
-        if !checked.get::<_, bool>(0) {
+        let within: bool = checked
+            .try_get(0)
+            .map_err(source_failed_on(subject, "checking where the read resumes"))?;
+        if !within {
             return Err(cursor::outside(table));
         }
     }

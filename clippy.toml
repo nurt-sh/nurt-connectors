@@ -8,3 +8,7 @@ disallowed-types = [
   { path = "std::sync::RwLock", reason = "STYLE.md: blocking locks are parking_lot's, which do not poison" },
   { path = "std::sync::Condvar", reason = "STYLE.md: blocking locks are parking_lot's, which do not poison" },
 ]
+
+disallowed-methods = [
+  { path = "tokio_postgres::row::Row::get", reason = "it panics on a value of another type, a null read as no Option, or a column the row lacks: read it with try_get, its error mapped to the connector's, as connect::failed and connect::source_failed map a driver's error", replacement = "try_get" },
+]
