@@ -85,9 +85,11 @@ fn the_sqlstate_map() {
 }
 
 /// The source's map is the destination's but for a write the server refuses in a read-only
-/// transaction: each of the source's transactions is read only, so the write is its own
-/// statement's, a read of a view whose query writes, which every read meets again. It is
-/// `Config`, never retried, and its hint says what to read instead.
+/// transaction.
+///
+/// Each of the source's transactions is read only, so the write is its own statement's, a read of
+/// a view whose query writes, which every read meets again. It is `Config`, never retried, and its
+/// hint says what to read instead.
 #[test]
 fn the_sources_map_is_the_destinations_but_for_a_write_refused() {
     for (sqlstate, kind, code) in sqlstate_map() {
