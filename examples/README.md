@@ -27,9 +27,9 @@ default, `$XDG_DATA_HOME/nurt/connectors` (`~/.local/share/nurt/connectors` wher
 that directory its user's alone whatever the shell's `umask`. From the repository's root:
 
 ```sh
-cargo install --locked --git https://github.com/nurt-sh/nurt --rev b8a28d621083dc58fad38b5cf68392ce63c98656 nurt-cli
+cargo install --locked --git https://github.com/nurt-sh/nurt --rev 70e8eec8cd2bfd256c598263575386738cf699c3 nurt-cli
 built="$(mktemp -d)"
-cargo install --locked --git https://github.com/nurt-sh/nurt --rev b8a28d621083dc58fad38b5cf68392ce63c98656 \
+cargo install --locked --git https://github.com/nurt-sh/nurt --rev 70e8eec8cd2bfd256c598263575386738cf699c3 \
     nurt-connector-reference --bins --features test-connectors --root "$built"
 for connector in "$built"/bin/nurt-connector-*; do nurt connector install "$connector"; done
 cargo build --release -p nurt-connector-postgres

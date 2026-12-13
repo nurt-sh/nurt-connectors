@@ -1809,7 +1809,7 @@ dependencies = [
 [[package]]
 name = "nurt"
 version = "0.0.0"
-source = "git+https://github.com/nurt-sh/nurt?rev=b8a28d621083dc58fad38b5cf68392ce63c98656#b8a28d621083dc58fad38b5cf68392ce63c98656"
+source = "git+https://github.com/nurt-sh/nurt?rev=70e8eec8cd2bfd256c598263575386738cf699c3#70e8eec8cd2bfd256c598263575386738cf699c3"
 dependencies = [
  "arrow",
  "metrics",
@@ -1834,7 +1834,7 @@ dependencies = [
 [[package]]
 name = "nurt-certify"
 version = "0.0.0"
-source = "git+https://github.com/nurt-sh/nurt?rev=b8a28d621083dc58fad38b5cf68392ce63c98656#b8a28d621083dc58fad38b5cf68392ce63c98656"
+source = "git+https://github.com/nurt-sh/nurt?rev=70e8eec8cd2bfd256c598263575386738cf699c3#70e8eec8cd2bfd256c598263575386738cf699c3"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -1853,7 +1853,7 @@ dependencies = [
 [[package]]
 name = "nurt-connector"
 version = "0.0.0"
-source = "git+https://github.com/nurt-sh/nurt?rev=b8a28d621083dc58fad38b5cf68392ce63c98656#b8a28d621083dc58fad38b5cf68392ce63c98656"
+source = "git+https://github.com/nurt-sh/nurt?rev=70e8eec8cd2bfd256c598263575386738cf699c3#70e8eec8cd2bfd256c598263575386738cf699c3"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -1894,7 +1894,7 @@ dependencies = [
 [[package]]
 name = "nurt-connector-macros"
 version = "0.0.0"
-source = "git+https://github.com/nurt-sh/nurt?rev=b8a28d621083dc58fad38b5cf68392ce63c98656#b8a28d621083dc58fad38b5cf68392ce63c98656"
+source = "git+https://github.com/nurt-sh/nurt?rev=70e8eec8cd2bfd256c598263575386738cf699c3#70e8eec8cd2bfd256c598263575386738cf699c3"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1927,7 +1927,7 @@ dependencies = [
 [[package]]
 name = "nurt-connector-reference"
 version = "0.0.0"
-source = "git+https://github.com/nurt-sh/nurt?rev=b8a28d621083dc58fad38b5cf68392ce63c98656#b8a28d621083dc58fad38b5cf68392ce63c98656"
+source = "git+https://github.com/nurt-sh/nurt?rev=70e8eec8cd2bfd256c598263575386738cf699c3#70e8eec8cd2bfd256c598263575386738cf699c3"
 dependencies = [
  "arrow-array",
  "arrow-cast",
@@ -1956,7 +1956,7 @@ dependencies = [
 [[package]]
 name = "nurt-engine"
 version = "0.0.0"
-source = "git+https://github.com/nurt-sh/nurt?rev=b8a28d621083dc58fad38b5cf68392ce63c98656#b8a28d621083dc58fad38b5cf68392ce63c98656"
+source = "git+https://github.com/nurt-sh/nurt?rev=70e8eec8cd2bfd256c598263575386738cf699c3#70e8eec8cd2bfd256c598263575386738cf699c3"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -1990,7 +1990,7 @@ dependencies = [
 [[package]]
 name = "nurt-fd"
 version = "0.0.0"
-source = "git+https://github.com/nurt-sh/nurt?rev=b8a28d621083dc58fad38b5cf68392ce63c98656#b8a28d621083dc58fad38b5cf68392ce63c98656"
+source = "git+https://github.com/nurt-sh/nurt?rev=70e8eec8cd2bfd256c598263575386738cf699c3#70e8eec8cd2bfd256c598263575386738cf699c3"
 dependencies = [
  "libc",
  "nix",
@@ -1999,7 +1999,7 @@ dependencies = [
 [[package]]
 name = "nurt-host"
 version = "0.0.0"
-source = "git+https://github.com/nurt-sh/nurt?rev=b8a28d621083dc58fad38b5cf68392ce63c98656#b8a28d621083dc58fad38b5cf68392ce63c98656"
+source = "git+https://github.com/nurt-sh/nurt?rev=70e8eec8cd2bfd256c598263575386738cf699c3#70e8eec8cd2bfd256c598263575386738cf699c3"
 dependencies = [
  "aho-corasick",
  "arrow-array",
@@ -2032,7 +2032,7 @@ dependencies = [
 [[package]]
 name = "nurt-testkit"
 version = "0.0.0"
-source = "git+https://github.com/nurt-sh/nurt?rev=b8a28d621083dc58fad38b5cf68392ce63c98656#b8a28d621083dc58fad38b5cf68392ce63c98656"
+source = "git+https://github.com/nurt-sh/nurt?rev=70e8eec8cd2bfd256c598263575386738cf699c3#70e8eec8cd2bfd256c598263575386738cf699c3"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -2056,7 +2056,7 @@ dependencies = [
 [[package]]
 name = "nurt-wire"
 version = "0.0.0"
-source = "git+https://github.com/nurt-sh/nurt?rev=b8a28d621083dc58fad38b5cf68392ce63c98656#b8a28d621083dc58fad38b5cf68392ce63c98656"
+source = "git+https://github.com/nurt-sh/nurt?rev=70e8eec8cd2bfd256c598263575386738cf699c3#70e8eec8cd2bfd256c598263575386738cf699c3"
 dependencies = [
  "arrow-array",
  "arrow-buffer",

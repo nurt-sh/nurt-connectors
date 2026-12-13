@@ -45,7 +45,7 @@ Then load, and count what each table holds:
 ```console
 $ nurt run nurt.yaml --allow-network --allow-env POSTGRES_LOAD_DSN
 ✓ Succeeded  postgres-load
-  4,000 rows · 203.69 KiB · 1 commit · 794.7ms · 5.0k rows/s
+  4,000 rows · 203.69 KiB · 1 commit · 0.3s · 15.2k rows/s
 
   STREAM      ROWS    BYTES       COMMITS
   appended    1,000   28.40 KiB   1
@@ -66,7 +66,7 @@ time:
 ```console
 $ nurt run nurt.yaml --allow-network --allow-env POSTGRES_LOAD_DSN
 ✓ Succeeded  postgres-load
-  4,000 rows · 203.69 KiB · 1 commit · 537.2ms · 7.4k rows/s
+  4,000 rows · 203.69 KiB · 1 commit · 0.2s · 18.4k rows/s
 
   STREAM      ROWS    BYTES       COMMITS
   appended    1,000   28.40 KiB   1
@@ -89,7 +89,7 @@ $ docker compose down --volumes
 
 `docker compose down --volumes` removes the server and what it holds, so the next session starts
 from empty tables. `nurt run` exits 0 once every row is committed; the engine's
-[command line reference](https://github.com/nurt-sh/nurt/blob/b8a28d621083dc58fad38b5cf68392ce63c98656/docs/cli.md#exit-codes)
+[command line reference](https://github.com/nurt-sh/nurt/blob/70e8eec8cd2bfd256c598263575386738cf699c3/docs/cli.md#exit-codes)
 has its other exit codes.
 
 ### What the database holds

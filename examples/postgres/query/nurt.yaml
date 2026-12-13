@@ -23,7 +23,7 @@ source:
 destination:
   connector: sh.nurt.sqlite
   # The database lies in `data`, beside this file, the one directory the destination may write,
-  # which `--writable` lets a document grant.
+  # which `--allow-write` lets a document grant.
   config: { path: data/orders.db }
   access: { write: [data] }
 streams:

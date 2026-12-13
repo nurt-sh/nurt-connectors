@@ -37,9 +37,9 @@ fn each_command_of_the_closed_set_is_read() {
         }
     );
     assert_eq!(
-        parse("nurt run nurt.yaml --writable \"$PWD/data\"").unwrap(),
+        parse("nurt run nurt.yaml --allow-write \"$PWD/data\"").unwrap(),
         Command::Nurt(
-            ["run", "nurt.yaml", "--writable", "$PWD/data"]
+            ["run", "nurt.yaml", "--allow-write", "$PWD/data"]
                 .map(str::to_owned)
                 .to_vec()
         )

@@ -31,7 +31,7 @@ $ export POSTGRES_QUERY_DSN=postgres://shop:example-password@127.0.0.1:54330/sho
 $ docker compose exec -T postgres psql -q -v ON_ERROR_STOP=1 -U shop -d shop < orders.sql
 $ rm -rf data
 $ mkdir -m 700 data
-$ nurt check nurt.yaml --allow-network --writable "$PWD/data" --allow-env POSTGRES_QUERY_DSN
+$ nurt check nurt.yaml --allow-network --allow-write data --allow-env POSTGRES_QUERY_DSN
 ✓ postgres-query  postgres → sqlite · 1 stream: public.nurt_example_orders
 ```
 
@@ -41,9 +41,9 @@ $ nurt check nurt.yaml --allow-network --writable "$PWD/data" --allow-env POSTGR
   cursor, which would stand past every value of the table made afresh, so a first run would read
   nothing. `mkdir -m 700` makes the directory for its user alone: the SQLite destination refuses
   one its group or others may write, which a plain `mkdir` makes under a umask such as `0002`.
-- **`--writable` takes an absolute path**, so `$PWD` makes one of `data`: the document's
-  `access: { write: [data] }` is taken from the document's directory, and `--writable` lets a
-  document grant what lies beneath the root it names.
+- **`--allow-write data` is taken from where the command runs**, here beside the document: the
+  document's `access: { write: [data] }` is taken from the document's directory, wherever `nurt`
+  runs, and `--allow-write` lets a document grant what lies beneath the root it names.
 
 The first run reads from no cursor, so it reads the whole table, and merges its 1,000 rows into
 a table it makes in SQLite. Then ten orders are placed and five shipped, each statement setting
@@ -51,24 +51,24 @@ the `updated_at` of its rows to its own time, past every value read before; the 
 the fifteen changed, and the one after finds nothing new:
 
 ```console
-$ nurt run nurt.yaml --allow-network --writable "$PWD/data" --allow-env POSTGRES_QUERY_DSN
+$ nurt run nurt.yaml --allow-network --allow-write data --allow-env POSTGRES_QUERY_DSN
 ✓ Succeeded  postgres-query
-  1,000 rows · 93.84 KiB · 1 commit · 148.3ms · 6.7k rows/s
+  1,000 rows · 93.84 KiB · 1 commit · 0.1s · 11.3k rows/s
 
   STREAM                       ROWS    BYTES       COMMITS
   public.nurt_example_orders   1,000   93.84 KiB   1
 $ docker compose exec postgres psql -q -U shop -d shop \
     -c "INSERT INTO public.nurt_example_orders (id, customer, total) SELECT i, 'customer ' || i % 100, i * 1.25 FROM generate_series(1001, 1010) AS i" \
     -c "UPDATE public.nurt_example_orders SET status = 'shipped', updated_at = now() WHERE id <= 5"
-$ nurt run nurt.yaml --allow-network --writable "$PWD/data" --allow-env POSTGRES_QUERY_DSN
+$ nurt run nurt.yaml --allow-network --allow-write data --allow-env POSTGRES_QUERY_DSN
 ✓ Succeeded  postgres-query
-  15 rows · 1.47 KiB · 1 commit · 93.4ms · 161 rows/s
+  15 rows · 1.47 KiB · 1 commit · 0s · 344 rows/s
 
   STREAM                       ROWS   BYTES      COMMITS
   public.nurt_example_orders   15     1.47 KiB   1
-$ nurt run nurt.yaml --allow-network --writable "$PWD/data" --allow-env POSTGRES_QUERY_DSN
+$ nurt run nurt.yaml --allow-network --allow-write data --allow-env POSTGRES_QUERY_DSN
 ✓ Succeeded  postgres-query
-  0 rows · 0 B · 1 commit · 63.4ms
+  0 rows · 0 B · 1 commit · 0s
 $ sqlite3 data/orders.db "SELECT count(*), count(*) FILTER (WHERE status = 'shipped') FROM public__nurt_example_orders"
 1010|5
 $ sqlite3 data/orders.db "SELECT id, status, _nurt_load_epoch FROM public__nurt_example_orders WHERE id IN (5, 6) ORDER BY id"
@@ -94,14 +94,14 @@ there throughout. Only the destination is placed for a reset, so it needs only t
 `data`:
 
 ```console
-$ nurt state reset nurt.yaml public.nurt_example_orders --writable "$PWD/data"
+$ nurt state reset nurt.yaml public.nurt_example_orders --allow-write data
 ✓ Reset  at epoch 4
 
   RESET    NAME
   stream   public.nurt_example_orders
-$ nurt run nurt.yaml --allow-network --writable "$PWD/data" --allow-env POSTGRES_QUERY_DSN
+$ nurt run nurt.yaml --allow-network --allow-write data --allow-env POSTGRES_QUERY_DSN
 ✓ Succeeded  postgres-query
-  1,010 rows · 94.78 KiB · 1 commit · 138.5ms · 7.3k rows/s
+  1,010 rows · 94.78 KiB · 1 commit · 0.1s · 19.0k rows/s
 
   STREAM                       ROWS    BYTES       COMMITS
   public.nurt_example_orders   1,010   94.78 KiB   1
@@ -112,7 +112,7 @@ $ docker compose down --volumes
 afresh: a row deleted in Postgres, which no incremental read sees, is gone from SQLite too, but
 no table is there until that run commits. `docker compose down --volumes` removes the server and
 what it holds. `nurt run` exits 0 once every row is committed; the engine's
-[command line reference](https://github.com/nurt-sh/nurt/blob/b8a28d621083dc58fad38b5cf68392ce63c98656/docs/cli.md#exit-codes)
+[command line reference](https://github.com/nurt-sh/nurt/blob/70e8eec8cd2bfd256c598263575386738cf699c3/docs/cli.md#exit-codes)
 has its other exit codes.
 
 ### The cursor column
@@ -170,13 +170,13 @@ verifies of it.
 its document's `access` asks for and the command line allows. The source asks for the network,
 which `--allow-network` allows: the sandbox then shares this machine's whole network with it,
 every interface and service it reaches, as the guide says; where that is too much, place the
-source remotely. The destination asks to write `data`, which `--writable` allows. Each connector
+source remotely. The destination asks to write `data`, which `--allow-write` allows. Each connector
 starts in the document's directory, so the destination's `path: data/orders.db` names the file its
 grant holds. macOS has no sandbox: there, pass `--trust-binaries` too, which runs the connectors
 with your own access:
 
 ```sh
-nurt run nurt.yaml --allow-network --writable "$PWD/data" --allow-env POSTGRES_QUERY_DSN --trust-binaries
+nurt run nurt.yaml --allow-network --allow-write data --allow-env POSTGRES_QUERY_DSN --trust-binaries
 ```
 
 ## How it is tested
