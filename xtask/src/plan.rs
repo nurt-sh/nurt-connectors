@@ -1,7 +1,7 @@
 //! The jobs a run needs for what a change reaches: each package's tests on the systems and at the
 //! majors it declares, its certification, coverage, benches and examples, and each night its
-//! faults, soak, properties at many cases, fuzz targets and mutants; and the compile checks of
-//! each system.
+//! faults, soak, properties at many cases, fuzz targets and mutants, and the mutants of its change
+//! since the last green night; and the compile checks of each system.
 
 #[cfg(test)]
 mod tests;
@@ -82,6 +82,9 @@ pub(crate) struct Jobs {
     pub(crate) fuzz: Vec<Target>,
     #[serde(serialize_with = "as_text")]
     pub(crate) mutants: Vec<MutantShard>,
+    /// The mutants of the change to its own code since the last green night, each night.
+    #[serde(rename = "mutants-diff", serialize_with = "as_text")]
+    pub(crate) mutants_diff: Vec<MutantsDiff>,
     /// Its examples reached, the CLI examples of its connector and its Rust examples, at each
     /// major a row.
     #[serde(serialize_with = "as_text")]
@@ -131,6 +134,15 @@ pub(crate) struct MutantShard {
     pub(crate) row: Row,
     pub(crate) shard: u32,
     pub(crate) shards: u32,
+}
+
+/// The mutants of a package's change since a commit, `just mutants-diff` against it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct MutantsDiff {
+    #[serde(flatten)]
+    pub(crate) row: Row,
+    /// The commit the change is read against: the last green night's.
+    pub(crate) base: String,
 }
 
 /// A package's examples, run against its connector's server at one major.
@@ -208,6 +220,35 @@ impl Plan {
             }
         }
         Ok(plan)
+    }
+
+    /// Adds a job of the mutants of its change for each package `changed` holds a path of.
+    ///
+    /// `changed` are the paths changed since `base`, the last green night's commit. A package that
+    /// declares its mutants and whose own directory holds one of them runs its change's mutants
+    /// against that commit, at its default major on Linux and in the sandbox where it declares
+    /// one. A package whose directory holds no changed path has no mutant in the change, whatever
+    /// it is built on, so it runs no such job.
+    pub(crate) fn diff_mutants(&mut self, repository: &Repository, changed: &[String], base: &str) {
+        for package in &repository.packages {
+            let needs = &package.needs;
+            let holds = changed.iter().any(|path| path.starts_with(&package.dir));
+            if needs.mutants.is_none() || !holds {
+                continue;
+            }
+            let at = needs.server.as_ref().map(|s| (s, s.default.as_str()));
+            let diff = MutantsDiff {
+                row: Row::new(Platform::Linux, at).sandboxed(needs.sandbox),
+                base: base.to_owned(),
+            };
+            if let Some(jobs) = self.packages.iter_mut().find(|j| j.package == package.name) {
+                jobs.mutants_diff.push(diff);
+            } else {
+                let mut jobs = Jobs::named(&package.name);
+                jobs.mutants_diff.push(diff);
+                self.packages.push(jobs);
+            }
+        }
     }
 
     /// Marks, for each cache the jobs of one kind share on one system, the row that saves it:

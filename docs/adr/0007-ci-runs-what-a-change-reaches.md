@@ -189,6 +189,15 @@ certification and its examples at every major; its fault tests twenty times over
 hour and, where its tests depend on proptest, its tests with each property drawing 10,000 cases,
 at its default major; each of its fuzz targets for twenty minutes; and its mutants in the shards
 it declares. A package's night is a group of jobs of its own, so a red night names the package.
+Each night also runs, for each package that declares its mutants and whose own directory changed
+since the last green night, the mutants of that change against that night's commit,
+`just mutants-diff <commit> 2 <package>`: a change merged without its author's `just ready` shows
+within a day, and the job costs the change's own mutants, so it stays cheap at a hundred
+connectors, where a change reaches few. A job of its own, `since`, whose token may read the
+workflow's runs and which runs nothing of the repository's, reads that commit from the newest
+scheduled run on `main` that passed, and the plan, `xtask plan --since <commit>`, names the
+packages; where no night was green, none runs, and the full pass stands. Each mutation job keeps
+cargo-mutants' `mutants.out`, its outcomes and each mutant's log, as an artifact of the run.
 `advisories` stays a job of the whole repository, and `report` reads every job as before, a job the
 plan named no rows of being skipped and not red.
 
@@ -201,8 +210,8 @@ the soak, the properties, the fuzz targets and the mutants, run each night for t
 change reached since
 the last green night, which `xtask plan --base <that commit>` computes as a pull request's plan,
 and for a seventh of the rest, chosen by the package's place in the plan and the day of the week,
-so that each package's long parts run at least once a week. The last green night's commit is read
-from the workflow's runs, which the plan job's token may then list.
+so that each package's long parts run at least once a week. The last green night's commit is the
+one `since` reads already for the mutants of each change.
 
 **Releases, designed and not built.** A connector is released alone. Its crate takes a version of
 its own when it first ships, in place of the workspace's `0.0.0`, and a release is a tag that names

@@ -135,14 +135,17 @@ affected base=default_base head="":
 
 # The plan of a CI run (ADR 0007): `event` is `pull-request`, `main` or `nightly`, `base` the
 # revision the change's commits are compared with, every package where it is empty, and `format`
-# `github`, the step outputs a workflow reads, one matrix a line, or `text`, as `affected` prints
+# `github`, the step outputs a workflow reads, one matrix a line, or `text`, as `affected` prints;
+# `since`, for the nightly run, is the commit of the last green night, against which each package
+# changed since runs the mutants of its change, none where it is empty
 [private]
-plan event base="" format="github":
+[positional-arguments]
+plan event base="" format="github" since="":
     #!/usr/bin/env bash
     set -euo pipefail
-    base="{{ base }}"
-    github=$([[ "{{ format }}" == github ]] && echo --github || true)
-    cargo run --quiet -p xtask -- plan --event "{{ event }}" ${base:+--base "$base" --head HEAD} $github
+    event=$1 base=$2 format=$3 since=$4
+    github=$([[ $format == github ]] && echo --github || true)
+    cargo run --quiet -p xtask -- plan --event "$event" ${base:+--base "$base" --head HEAD} ${since:+--since "$since"} $github
 
 # Check that each action is pinned to the commit of the version beside it; GITHUB_TOKEN, where
 # set, keeps the lookups within GitHub's rate limit. CI runs this in a job of its own, the only
@@ -644,28 +647,36 @@ coverage *packages:
 # engine to plan its streams again; the source's incremental loads run. `test` and CI run both,
 # and nightly repeats the fault tests. A mutant that a failure
 # not its own counted caught fails the run, as scripts/untested.sh tells it from the run's logs
-# and the log of each server, which its database's script reads
-mutants-diff base=default_base jobs="4":
+# and the log of each server, which its database's script reads. The packages named after `jobs`,
+# each by its name or its connector's, are the crates whose changes it mutates, against the server
+# of their own database alone, as `just mutants-diff <commit> 2 postgres`; every crate the change
+# holds where none is named. Nightly runs it so for each package changed since the last green
+# night, against that night's commit, so a change merged without its author's run of this recipe
+# is found within a day
+[positional-arguments]
+mutants-diff base=default_base jobs="4" *packages:
     #!/usr/bin/env bash
     set -euo pipefail
+    base=$1 jobs=$2
+    source scripts/select.sh test "${@:3}"
+    [[ ${#rest[@]} -eq 0 ]] || { echo "${rest[0]} is no package of the workspace" >&2; exit 2; }
     mkdir -p target/mutants
-    git diff --src-prefix=a/ --dst-prefix=b/ "$(git merge-base {{ base }} HEAD)" > target/mutants.diff
+    git diff --src-prefix=a/ --dst-prefix=b/ "$(git merge-base "$base" HEAD)" > target/mutants.diff
     # A file not yet added is no part of that diff; each one's whole text is one more addition
     git ls-files --others --exclude-standard -z crates/ | while IFS= read -r -d '' file; do
         git diff --no-index --src-prefix=a/ --dst-prefix=b/ /dev/null "$file" >> target/mutants.diff || true
     done
     {{ mutant_test_limit }}
     source scripts/untested.sh
-    source scripts/select.sh test
     start_servers
     failed=0
-    for dir in crates/*/; do
-        crate=$(basename "$dir")
+    # Each package selected that is a crate of `crates/`, as `xtask` is not
+    for crate in "${packages[@]}"; do
         grep -q "^+++ b/crates/$crate/" target/mutants.diff || continue
         # A crate whose changes hold no mutant leaves no logs; one an earlier run left is not this one's
         rm -rf "target/mutants/$crate/mutants.out"
         CARGO_INCREMENTAL=1 cargo mutants --package "$crate" \
-            --in-diff target/mutants.diff -j {{ jobs }} --output "target/mutants/$crate" \
+            --in-diff target/mutants.diff -j "$jobs" --output "target/mutants/$crate" \
             -- --profile mutants --no-tests pass || failed=1
         if [[ -d "target/mutants/$crate/mutants.out" ]]; then
             untested "target/mutants/$crate" || failed=1

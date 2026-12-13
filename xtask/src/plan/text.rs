@@ -101,6 +101,14 @@ fn jobs(text: &mut String, plan: &Plan, event: Event) {
                 describe(&shard.row)
             );
         }
+        for diff in &jobs.mutants_diff {
+            let _ = writeln!(
+                text,
+                "    mutants-diff since {}: {}",
+                diff.base,
+                describe(&diff.row)
+            );
+        }
         if let Some(first) = jobs.examples.first() {
             let rows: Vec<String> = jobs.examples.iter().map(|row| describe(&row.row)).collect();
             let _ = writeln!(text, "    examples {}: {}", first.examples, rows.join("; "));
@@ -171,6 +179,20 @@ fn recipes(plan: &Plan, affected: &Affected, event: Event) -> Vec<String> {
         if !jobs.mutants.is_empty() {
             recipes.push(format!("just mutants {}", jobs.package));
         }
+    }
+    let diffs: Vec<(&str, &str)> = plan
+        .packages
+        .iter()
+        .filter_map(|jobs| {
+            Some((
+                jobs.mutants_diff.first()?.base.as_str(),
+                jobs.package.as_str(),
+            ))
+        })
+        .collect();
+    if let Some((base, _)) = diffs.first() {
+        let packages: Vec<&str> = diffs.iter().map(|(_, package)| *package).collect();
+        recipes.push(format!("just mutants-diff {base} 4 {}", packages.join(" ")));
     }
     for target in &affected.fuzz {
         recipes.push(format!("just fuzz {target}"));

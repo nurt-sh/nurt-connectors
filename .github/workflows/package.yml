@@ -52,6 +52,10 @@ on:
         description: The shards of the mutation testing, a job each
         type: string
         default: "[]"
+      mutants-diff:
+        description: The rows of the job that tests the mutants of the change since the last green night
+        type: string
+        default: "[]"
       examples:
         description: The rows of the job that runs the package's examples, a major each
         type: string
@@ -490,11 +494,14 @@ jobs:
 
   # The full mutation pass over the package: its mutants against its own tests, the integration
   # tests among them, at its default major and, where a test spawns a binary, in the sandbox nurt
-  # ships. A change's mutants run before it merges (`just ready`), which nothing enforces, so a
-  # survivor that reached `main` is found here. The mutants are cut into the shards the package
-  # declares, which run at once; a shard cut off at its limit reports none of its mutants, so the
-  # limit is well above a shard's run. The fault tests are left out of each mutant's run, as
-  # `just mutants-diff` leaves them out: the paths they load keep tests that run.
+  # ships. A change's mutants run before it merges (`just ready`), and each night against the last
+  # green night (`mutants-diff`, below), so a survivor that reached `main` is found here. The
+  # mutants are cut into the shards the package declares, which run at once; a shard cut off at
+  # its limit reports none of its mutants, so the limit is well above a shard's run. The fault
+  # tests are left out of each mutant's run, as `just mutants-diff` leaves them out: the paths they
+  # load keep tests that run. Each shard keeps what cargo-mutants wrote of its run,
+  # `mutants.out`, its outcomes, the mutants caught, missed and unviable and each one's log, as an
+  # artifact of the run, whether the shard passed or failed.
   mutants:
     if: inputs.mutants != '[]'
     name: mutants (${{ matrix.shard }} of ${{ matrix.shards }})
@@ -543,3 +550,68 @@ jobs:
           SHARDS: ${{ matrix.shards }}
           NEXTEST_TEST_THREADS: "2"
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          name: mutants-${{ inputs.package }}-${{ matrix.shard }}-of-${{ matrix.shards }}
+          path: target/mutants/${{ inputs.package }}/mutants.out
+          if-no-files-found: warn
+          retention-days: 30
+
+  # The mutants of the package's change since the last green night, against that night's commit,
+  # at its default major, as `just mutants-diff` runs them before a push: a change merged without
+  # that run shows within a day, at the cost of its own mutants alone, as the plan names this job
+  # only for a package whose own directory changed. Where no night was green, it does not run, and
+  # the full pass above stands. It keeps `mutants.out` as each shard does.
+  mutants-diff:
+    if: inputs.mutants-diff != '[]'
+    name: mutants-diff (${{ matrix.platform }})
+    strategy:
+      matrix:
+        include: ${{ fromJSON(inputs.mutants-diff) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    env:
+      NURT_REQUIRE_SANDBOX: ${{ matrix.sandbox && '1' || '' }}
+    steps:
+      # The whole history, which the change since the night's commit is read from.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just github:sourcefrog/cargo-mutants aqua:nextest-rs/nextest/cargo-nextest aqua:rui314/mold
+          cache_key_prefix: mise-v1-mutants
+      - name: Name the server
+        if: matrix.database != ''
+        run: ./.github/server.sh "$DATABASE" "$MAJOR" "$TMPFS"
+        env:
+          DATABASE: ${{ matrix.database }}
+          MAJOR: ${{ matrix.major }}
+          TMPFS: ${{ matrix.tmpfs }}
+      - name: Make a sandbox available
+        if: matrix.sandbox
+        timeout-minutes: 15
+        run: ./.github/sandbox.sh
+      - name: Free the disk the mutants' builds take
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h / /tmp
+      - run: just mutants-diff "$BASE" 2 "$PACKAGE"
+        env:
+          BASE: ${{ matrix.base }}
+          PACKAGE: ${{ inputs.package }}
+          NEXTEST_TEST_THREADS: "2"
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          name: mutants-diff-${{ inputs.package }}
+          path: target/mutants/${{ inputs.package }}/mutants.out
+          if-no-files-found: ignore
+          retention-days: 30

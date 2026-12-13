@@ -208,6 +208,61 @@ fn the_nightly_run_tests_every_major_on_linux_and_runs_the_long_parts() {
 }
 
 #[test]
+fn each_night_a_package_changed_since_the_last_green_night_runs_its_change_s_mutants() {
+    let repository = repository();
+    let mut plan = everything(Event::Nightly);
+    assert!(
+        plan.packages
+            .iter()
+            .all(|jobs| jobs.mutants_diff.is_empty()),
+        "no job of the kind where no green night is named"
+    );
+    // Alpha's code and the testkit's changed, and beta's, which declares no mutants; a document
+    // too, which mutates nothing.
+    let changed = names(&[
+        "crates/nurt-connector-alpha/src/destination.rs",
+        "crates/connectors-testkit/src/postgres.rs",
+        "crates/nurt-connector-beta/src/lib.rs",
+        "docs/blueprint.md",
+    ]);
+    plan.diff_mutants(&repository, &changed, "0123abc");
+    let alpha = jobs(&plan, "nurt-connector-alpha");
+    let rows: Vec<Row> = alpha
+        .mutants_diff
+        .iter()
+        .map(|diff| diff.row.clone())
+        .collect();
+    assert_eq!(at(&rows), ["linux postgres 18 sandbox"]);
+    assert_eq!(alpha.mutants_diff[0].base, "0123abc");
+    // The testkit and beta declare no mutants; gamma, built on nothing changed, holds no change.
+    for package in [
+        "connectors-testkit",
+        "nurt-connector-beta",
+        "nurt-connector-gamma",
+    ] {
+        assert!(jobs(&plan, package).mutants_diff.is_empty(), "{package}");
+    }
+    let outputs = plan.outputs().unwrap();
+    assert!(outputs.contains(r#""mutants-diff":"[{"#), "{outputs}");
+    let all = Affected {
+        python: BTreeSet::new(),
+        ..Affected::all(&repository, names(&["every package"]))
+    };
+    let text = render(&plan, &all, Event::Nightly, "No base: every package.");
+    for said in [
+        "    mutants-diff since 0123abc: linux, postgres 18, sandbox",
+        "just mutants-diff 0123abc 4 nurt-connector-alpha",
+    ] {
+        assert!(text.contains(said), "{said:?} in:\n{text}");
+    }
+    // A package the night's plan names no job of still runs its change's mutants.
+    let mut narrow = Plan::default();
+    narrow.diff_mutants(&repository, &changed, "0123abc");
+    assert_eq!(narrow.packages.len(), 1, "{narrow:?}");
+    assert_eq!(narrow.packages[0].package, "nurt-connector-alpha");
+}
+
+#[test]
 fn a_change_that_reaches_no_package_runs_no_job() {
     let plan = plan(
         &["docs/adr/0007-a-record.md", "deny.toml"],

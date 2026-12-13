@@ -6,8 +6,9 @@ on:
   workflow_dispatch:
 
 # Every job's token can read the repository and nothing else, and no step has it in its
-# environment, but the report's: its token reads nothing of the repository, may read the run's
-# jobs and write issues, and its one step holds it.
+# environment, but `since`'s and the report's, which run nothing of the repository's: `since`'s
+# may read the workflow's runs, the report's may read the run's jobs and write issues, and each
+# job's one step holds it.
 permissions:
   contents: read
 
@@ -32,11 +33,39 @@ env:
 # runs the workspace's tests runs nextest's `ci` profile (.config/nextest.toml), as CI's do, but
 # the mutants', which run its `mutants` profile.
 jobs:
+  # The commit of the last green night: the newest scheduled run of this workflow on `main` that
+  # passed. Its token may read the workflow's runs, and it runs nothing of the repository's, the
+  # runner image's GitHub CLI alone; what it prints is held to a commit's 40 hexadecimal digits,
+  # and empty where no night was green or the runs cannot be read, which the night then runs
+  # without the mutants of the change, with a warning, rather than not at all.
+  since:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      commit: ${{ steps.since.outputs.commit }}
+    steps:
+      - id: since
+        run: |
+          commit=$(gh run list --workflow nightly.yml --branch main --event schedule \
+            --status success --limit 1 --json headSha --jq '.[0].headSha // empty') || commit=""
+          [[ $commit =~ ^[0-9a-f]{40}$ ]] || {
+            echo "::warning::no green night's commit was read, so no change's mutants run tonight"
+            commit=""
+          }
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+
   # Every package and the jobs each needs each night: its tests at every major it supports on
   # Linux, the newest with the tests of a server on a tmpfs, its certification and its examples at
-  # each, its faults, soak, fuzz targets and mutants where it declares them, and its properties at
-  # many cases where its tests draw them.
+  # each, its faults, soak, fuzz targets and mutants where it declares them, its properties at
+  # many cases where its tests draw them, and, for each package whose own directory changed since
+  # the last green night, the mutants of that change, which the whole history is checked out for.
   plan:
+    needs: since
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -44,6 +73,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
         timeout-minutes: 5
@@ -58,12 +88,14 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - id: plan
         run: |
-          just --quiet plan nightly "" github >> "$GITHUB_OUTPUT"
+          just --quiet plan nightly "" github "$SINCE" >> "$GITHUB_OUTPUT"
           {
             echo '```'
-            just --quiet plan nightly "" text
+            just --quiet plan nightly "" text "$SINCE"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          SINCE: ${{ needs.since.outputs.commit }}
 
   # An advisory published since the last change reaches no pull request: every lockfile is checked
   # each night.
@@ -86,8 +118,9 @@ jobs:
 
   # Each package's night, its jobs in `package.yml`: the tests, the certification and the examples
   # at every major, the fault tests twenty times over at the default major, an hour's soak, the
-  # tests with each property drawing 10,000 cases, each fuzz target for twenty minutes and the
-  # full mutation pass in shards, each where the package declares it or has it.
+  # tests with each property drawing 10,000 cases, each fuzz target for twenty minutes, the full
+  # mutation pass in shards and the mutants of its change since the last green night, each where
+  # the package declares it or has it.
   packages:
     needs: plan
     if: needs.plan.outputs.packages != '[]'
@@ -107,6 +140,7 @@ jobs:
       properties: ${{ matrix.properties }}
       fuzz: ${{ matrix.fuzz }}
       mutants: ${{ matrix.mutants }}
+      mutants-diff: ${{ matrix.mutants-diff }}
       examples: ${{ matrix.examples }}
 
   # A red scheduled night, the newest, opens the issue that tracks red nights, labelled
@@ -117,7 +151,7 @@ jobs:
   # alone may write issues and read the run's jobs, and it runs nothing of the repository's: the
   # runner image's GitHub CLI. `needs` lists every job of the workflow.
   report:
-    needs: [plan, advisories, packages]
+    needs: [since, plan, advisories, packages]
     if: ${{ !cancelled() && github.event_name == 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

@@ -24,8 +24,11 @@ at that commit, and applies here as it does there. This file holds what is this 
 - Run `just ready` before pushing: everything CI runs, which is `just ci` (`just lint`,
   `just pins`, `just test`, `just bench-check`, `just certify`, `just shipped`, `just examples`
   and `just coverage`), and mutation testing of your change, which CI does not repeat.
-  Nightly runs the mutants of each whole package that declares them, in shards, and opens an
-  issue on a red night.
+  Nightly runs the mutants of each whole package that declares them, in shards, and, for each
+  such package whose own directory changed since the last green night, `just mutants-diff`
+  against that night's commit, so a change merged without its author's run shows within a day,
+  at the cost of its own mutants; each keeps cargo-mutants' `mutants.out` as an artifact of the
+  run, and a red night opens an issue.
   A mutant counts as caught only where a test of its code failed, and the first failure ends a
   mutant's tests. So `just mutants-diff` and `just mutants` fail, naming what they read
   (`scripts/untested.sh`), where:

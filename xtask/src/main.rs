@@ -18,7 +18,7 @@ use std::fs;
 use std::io::{self, Write as _};
 use std::path::PathBuf;
 
-use anyhow::Context as _;
+use anyhow::{Context as _, ensure};
 use clap::{Parser, Subcommand};
 
 use crate::plan::{Event, Plan};
@@ -47,6 +47,11 @@ enum Command {
         /// The run the plan is for.
         #[arg(long, value_enum, default_value = "pull-request")]
         event: Event,
+        /// For the nightly run, the commit of the last green night: each package that declares
+        /// its mutants and whose own directory holds a path changed since that commit runs the
+        /// mutants of its change against it.
+        #[arg(long)]
+        since: Option<String>,
         /// Print the lines a workflow step writes to `GITHUB_OUTPUT`, a matrix each, instead of
         /// the plan as a person reads it.
         #[arg(long)]
@@ -100,11 +105,20 @@ fn main() -> anyhow::Result<()> {
             base,
             head,
             event,
+            since,
             github,
         } => {
             let (affected, changes) =
                 changes::reached(&repository, &root, base.as_deref(), head.as_deref());
-            let plan = Plan::new(&repository, &affected, event)?;
+            let mut plan = Plan::new(&repository, &affected, event)?;
+            if let Some(since) = since {
+                ensure!(
+                    event == Event::Nightly,
+                    "--since names the last green night, which only the nightly run reads"
+                );
+                let night = changes::changed(&root, &since, Some("HEAD"))?;
+                plan.diff_mutants(&repository, &night.paths, &night.since);
+            }
             if github {
                 plan.outputs()?
             } else {
