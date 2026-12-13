@@ -19,7 +19,7 @@
 //! The source reads with one connection, so a place of its pool a dropped call kept would leave
 //! the next call waiting, which its run's bound fails.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use connectors_testkit::{Database, Postgres, before_runs};
 use nurt_connector::testing::{Drain, Drained, PartitionEnd};
@@ -29,7 +29,6 @@ use nurt_connector::{
 };
 use nurt_testkit::cancel::{Ended, at_every_wait};
 use serde_json::{Value, json};
-use tokio::time;
 use tokio_postgres::Client;
 
 use super::{
@@ -39,14 +38,6 @@ use super::{
 
 /// How long one run of a call cut, from making its source to the end of its check, may take.
 const RUN: Duration = Duration::from_mins(1);
-
-/// The name the server shows for the source's connections.
-const APPLICATION: &str = "nurt-postgres-source";
-
-/// How long what a dropped call left on the server may take to go: its connection's driver, a task
-/// of the run's, sends what the call queued, a rollback among it, and ends the connection, and the
-/// server ends its session.
-const SETTLED_WITHIN: Duration = Duration::from_secs(10);
 
 /// What makes `t`, keyed by `k`, a `bigint`, of the rows 1 to 100, each row's `n` its key.
 const HUNDRED: &str = "CREATE TABLE t (k bigint PRIMARY KEY, n bigint NOT NULL); \
@@ -166,39 +157,10 @@ impl Run {
     }
 }
 
-/// What a dropped call can leave of the source's on its database's server: the sessions of the
-/// source's in a transaction, idle in it or at work; those of them idle in one; the locks its
-/// sessions hold; and its sessions.
-const LEFT: &str = "WITH sessions AS (SELECT pid, state, xact_start \
-         FROM pg_catalog.pg_stat_activity \
-         WHERE datname = pg_catalog.current_database() AND application_name = $1) \
-     SELECT (SELECT count(*) FROM sessions WHERE xact_start IS NOT NULL), \
-         (SELECT count(*) FROM sessions WHERE state LIKE 'idle in transaction%'), \
-         (SELECT count(*) FROM pg_catalog.pg_locks AS l JOIN sessions AS s ON s.pid = l.pid), \
-         (SELECT count(*) FROM sessions)";
-
-/// Waits until no session of the source's in `database`, as `watcher` sees it, is in a
-/// transaction, idle in it or at work, none holds a lock, and they are no more than its
-/// [`READERS`], as what a dropped call left goes once its connection ends; fails where any is
-/// left after [`SETTLED_WITHIN`].
+/// Waits until what a dropped call left of the source's on the server of `database`, as `watcher`
+/// sees it, is gone, its sessions no more than [`READERS`], as [`settled`](super::settled) waits.
 async fn settled(watcher: &Client, database: &Database) {
-    let until = Instant::now() + SETTLED_WITHIN;
-    loop {
-        let left = watcher.query_one(LEFT, &[&APPLICATION]).await;
-        let left =
-            left.unwrap_or_else(|error| panic!("the source's sessions: {}", database.said(&error)));
-        let (busy, idle): (i64, i64) = (left.get(0), left.get(1));
-        let (locks, held): (i64, i64) = (left.get(2), left.get(3));
-        if busy == 0 && locks == 0 && held <= READERS {
-            return;
-        }
-        assert!(
-            Instant::now() < until,
-            "{held} sessions of the source's, of {READERS} it reads with, {busy} of them in a \
-             transaction, {idle} idle in it, and {locks} locks they hold, after {SETTLED_WITHIN:?}"
-        );
-        time::sleep(Duration::from_millis(10)).await;
-    }
+    super::settled(watcher, database, READERS).await;
 }
 
 /// The `n` of each row a read of a table by its key pushed, which ended well, in order.

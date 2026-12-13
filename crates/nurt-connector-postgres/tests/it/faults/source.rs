@@ -39,8 +39,10 @@
 //! Each test holds the landed table to the source's exactly: every row once, none missing, none
 //! twice.
 //!
-//! Beside them, a read through a network that delays each message (`delayed`).
+//! Beside them, a read's connections cut by the client's side mid-`COPY` (`cut`), and a read
+//! through a network that delays each message (`delayed`).
 
+mod cut;
 mod delayed;
 
 use std::time::{Duration, Instant};

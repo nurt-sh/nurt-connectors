@@ -47,6 +47,16 @@ impl Ending {
     fn ended(&self) -> bool {
         *self.0.borrow()
     }
+
+    /// What `work` comes to; a panic where the run ends first, before `what`.
+    async fn awaiting<T>(&self, what: &str, work: impl Future<Output = T>) -> T {
+        let mut ending = self.0.clone();
+        tokio::select! {
+            biased;
+            done = work => done,
+            _ = ending.wait_for(|ended| *ended) => panic!("the run ended before {what}"),
+        }
+    }
 }
 
 /// A run a fault was injected into.
