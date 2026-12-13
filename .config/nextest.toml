@@ -111,6 +111,13 @@ failure-output = "immediate-final"
 slow-timeout = { period = "300s", terminate-after = 9 }
 default-filter = "not ((binary(it) & test(/^(certify|wire|secrets|faults|soak|shipped)::/)) | test(/(^|::)cancel::/))"
 
+# The Postgres source's drawn properties, two of which draw fewer cases than the night gives the
+# package's, each saying so as it runs: their output is shown where they pass, so the night's log
+# names each count.
+[[profile.properties.overrides]]
+filter = "package(nurt-connector-postgres) & binary(it) & test(/^source::drawn::/)"
+success-output = "final"
+
 [[profile.properties.overrides]]
 filter = "all()"
 slow-timeout = { period = "300s", terminate-after = 9 }

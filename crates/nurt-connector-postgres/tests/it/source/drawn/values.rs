@@ -5,19 +5,22 @@
 //! of a date, a time or a timestamp read as itself, its days or microseconds since 1970, as the
 //! server counts them; and of a float, the float its text reads back as.
 //!
-//! Each case fills a table of a column of each way the type table reads one, keyed by `k`, with one
-//! to four rows of drawn values, nulls among them: the binary path, natives and text of each kind,
-//! collated text and domains over natives among it; the text path, ranges, intervals, an enum, a
-//! domain over a range, `money`, and types of an extension and of the system; the JSON path,
-//! arrays and composites, a composite holding an array among them; and columns `as_text` lists,
-//! which hold the special values a read of their type refuses, `infinity`, `-infinity`, `NaN`, an
-//! instant past Arrow's and an array counting from another bound, each landing as its text. Then
-//! it fills a table of each kind of special value the type table refuses with drawn values and one
-//! special value at a drawn row, and a read of each is refused as the type table says, `Data` coded
-//! `value_unrepresentable`, naming the column and the row's key, before it pushes anything.
+//! Each case of the values fills a table of a column of each way the type table reads one, keyed by
+//! `k`, with one to four rows of drawn values, nulls among them: the binary path, natives and text
+//! of each kind, collated text and domains over natives among it; the text path, ranges,
+//! intervals, an enum, a domain over a range, `money`, and types of an extension and of the
+//! system; the JSON path, arrays and composites, a composite holding an array among them; and
+//! columns `as_text` lists, which hold the special values a read of their type refuses,
+//! `infinity`, `-infinity`, `NaN`, an instant past Arrow's and an array counting from another
+//! bound, each landing as its text. A case costs a statement that fills the table, its read and
+//! the server's answers.
 //!
-//! A case costs a statement that fills the tables, a read of the table of every type and its
-//! answers, and a refused read of each table of a special value.
+//! Each case of the refusals fills a table of each kind of special value the type table refuses
+//! with drawn values and one special value at a drawn row, and a read of each is refused as the
+//! type table says, `Data` coded `value_unrepresentable`, naming the column and the row's key,
+//! before it pushes anything. A refused read ends its connection, so a case costs eight
+//! connections besides its reads, and the property draws fewer cases at night
+//! ([`MOST_REFUSALS`]).
 
 use std::collections::BTreeMap;
 use std::fmt::{Debug, Write as _};
@@ -38,11 +41,26 @@ use proptest::prelude::*;
 use serde_json::{Value, json};
 use tokio_postgres::Client;
 
-use super::{SESSION, answered, executed, literal, property, runtime};
+use super::{SESSION, answered, capped, executed, literal, property, runtime};
 use crate::source::{arrow_and_checkpoints, connected, planned_ids, stream};
 
-/// Cases the property draws where `PROPTEST_CASES` names no other number.
+/// Cases the property of the values draws where `PROPTEST_CASES` names no other number.
 const CASES: u32 = 32;
+
+/// Cases the property of the refusals draws where `PROPTEST_CASES` names no other number.
+const REFUSAL_CASES: u32 = 8;
+
+/// The most cases the property of the refusals draws, below the server cases the night gives the
+/// package's properties: 4,000 refused reads, as many as the night's server cases.
+///
+/// A refused read ends the connection its `COPY` ran on, which the source does not keep, so each
+/// of a case's eight reads dials and logs in anew, and a case cost 0.54 s on CI's runner beside
+/// the night's other properties: 4,000 of them would take 36 minutes, past the 25 a test may.
+const MOST_REFUSALS: u32 = 500;
+
+/// Why the property of the refusals draws no more than [`MOST_REFUSALS`] cases.
+const REFUSALS_HELD: &str = "each of a case's eight refused reads ends its connection, which the \
+    next dials anew, so 500 cases are its night's 4,000 refusals, within the minutes a test may take";
 
 /// The schema of the tables the property reads, the source's only one.
 const SCHEMA: &str = "drawn";
@@ -893,14 +911,6 @@ struct Filled {
     special: usize,
 }
 
-/// The rows of a case: of [`EVERY`], each the SQL of each column's value in the order of
-/// [`COLUMNS`], keyed from 1; and of each table of [`SPECIALS`], in its order.
-#[derive(Debug)]
-struct Case {
-    rows: Vec<Vec<String>>,
-    specials: Vec<Filled>,
-}
-
 /// The rows of a table of `special`: up to three drawn values, and a special value at a drawn
 /// place among them.
 fn filled(special: &Special) -> BoxedStrategy<Filled> {
@@ -914,12 +924,17 @@ fn filled(special: &Special) -> BoxedStrategy<Filled> {
         .boxed()
 }
 
-/// A case: one to four rows of [`EVERY`], and the rows of each table of [`SPECIALS`].
-fn case() -> impl Strategy<Value = Case> {
+/// A case of the values: one to four rows of [`EVERY`], each the SQL of each column's value in
+/// the order of [`COLUMNS`], keyed from 1.
+fn rows() -> impl Strategy<Value = Vec<Vec<String>>> {
     let row: Vec<BoxedStrategy<String>> = COLUMNS.iter().map(|column| (column.drawn)()).collect();
+    prop::collection::vec(row, 1..=4)
+}
+
+/// A case of the refusals: the rows of each table of [`SPECIALS`], in its order.
+fn specials() -> impl Strategy<Value = Vec<Filled>> {
     let specials: Vec<BoxedStrategy<Filled>> = SPECIALS.iter().map(filled).collect();
-    (prop::collection::vec(row, 1..=4), specials)
-        .prop_map(|(rows, specials)| Case { rows, specials })
+    specials
 }
 
 /// What the property reads: its database, a client of it set as the source's sessions are, the
@@ -1081,30 +1096,31 @@ impl Tables {
         ReadRequest::new(stream(SCHEMA, name), Partition::new(id), None)
     }
 
-    /// Empties every table and fills it with `case`'s rows.
-    async fn fill(&self, case: &Case) -> Result<(), TestCaseError> {
-        let mut names = vec![EVERY];
-        names.extend(SPECIALS.iter().map(|special| special.table));
-        let tables: Vec<String> = names
-            .iter()
-            .map(|name| format!("{SCHEMA}.{name}"))
-            .collect();
-        let mut sql = format!("TRUNCATE {}", tables.join(", "));
+    /// Empties [`EVERY`] and fills it with `rows`, each a row's values in the order of
+    /// [`COLUMNS`], keyed from 1.
+    async fn fill_every(&self, rows: &[Vec<String>]) -> Result<(), TestCaseError> {
         let columns: Vec<&str> = COLUMNS.iter().map(|column| column.name).collect();
-        let rows: Vec<String> = case
-            .rows
+        let rows: Vec<String> = rows
             .iter()
             .enumerate()
             .map(|(place, row)| format!("({}, {})", place + 1, row.join(", ")))
             .collect();
-        write!(
-            sql,
-            "; INSERT INTO {SCHEMA}.{EVERY} (k, {}) VALUES {}",
+        let sql = format!(
+            "TRUNCATE {SCHEMA}.{EVERY}; INSERT INTO {SCHEMA}.{EVERY} (k, {}) VALUES {}",
             columns.join(", "),
             rows.join(", ")
-        )
-        .expect("writing to a string");
-        for (special, filled) in SPECIALS.iter().zip(&case.specials) {
+        );
+        executed(&self.admin, &self.database, &sql).await
+    }
+
+    /// Empties each table of [`SPECIALS`] and fills it with its rows of `specials`.
+    async fn fill_specials(&self, specials: &[Filled]) -> Result<(), TestCaseError> {
+        let tables: Vec<String> = SPECIALS
+            .iter()
+            .map(|special| format!("{SCHEMA}.{}", special.table))
+            .collect();
+        let mut sql = format!("TRUNCATE {}", tables.join(", "));
+        for (special, filled) in SPECIALS.iter().zip(specials) {
             let rows: Vec<String> = filled
                 .rows
                 .iter()
@@ -1122,8 +1138,10 @@ impl Tables {
         executed(&self.admin, &self.database, &sql).await
     }
 
-    /// Holds the source's read of [`EVERY`] to what the server answers of each of its values.
-    async fn every(&self, case: &Case) -> Result<(), TestCaseError> {
+    /// Fills [`EVERY`] with `rows`, and holds the source's read of it to what the server answers
+    /// of each of its values.
+    async fn every(&self, rows: &[Vec<String>]) -> Result<(), TestCaseError> {
+        self.fill_every(rows).await?;
         let drained = Drain::new(self.request(EVERY)).run(&*self.source).await;
         if let Err(error) = &drained.ended {
             return Err(TestCaseError::fail(format!("the read of {EVERY}: {error}")));
@@ -1131,7 +1149,7 @@ impl Tables {
         arrow_and_checkpoints(&drained);
         let emitted = drained.emitted::<Value>(1);
         let answers = answered(&self.admin, &self.database, &answers()).await?;
-        prop_assert_eq!(answers.len(), case.rows.len(), "the rows of {}", EVERY);
+        prop_assert_eq!(answers.len(), rows.len(), "the rows of {}", EVERY);
         let mut row = 0;
         for batch in emitted.batches() {
             for at in 0..batch.num_rows() {
@@ -1147,13 +1165,13 @@ impl Tables {
                         column.name,
                         column.declared,
                         answer[0],
-                        case.rows[row][place]
+                        rows[row][place]
                     );
                 }
                 row += 1;
             }
         }
-        prop_assert_eq!(row, case.rows.len(), "the rows read of {}", EVERY);
+        prop_assert_eq!(row, rows.len(), "the rows read of {}", EVERY);
         Ok(())
     }
 
@@ -1202,19 +1220,18 @@ impl Tables {
         Ok(())
     }
 
-    /// Fills the tables with `case`'s rows, and holds the source's read of each.
-    async fn check(&self, case: &Case) -> Result<(), TestCaseError> {
-        self.fill(case).await?;
-        self.every(case).await?;
-        for (special, filled) in SPECIALS.iter().zip(&case.specials) {
+    /// Fills the tables of [`SPECIALS`] with `specials`, and holds the source's read of each to the
+    /// type table's refusal of its special value.
+    async fn refusals(&self, specials: &[Filled]) -> Result<(), TestCaseError> {
+        self.fill_specials(specials).await?;
+        for (special, filled) in SPECIALS.iter().zip(specials) {
             self.refused(special, filled).await?;
         }
         Ok(())
     }
 }
 
-/// The source reads a value of every type it reads as Postgres shows it, and refuses a special
-/// value a read of its type refuses as the type table says, as this module says.
+/// The source reads a value of every type it reads as Postgres shows it, as this module says.
 #[test]
 fn every_read_type_reads_drawn_values_as_postgres_shows_them() {
     let runtime = runtime();
@@ -1222,5 +1239,22 @@ fn every_read_type_reads_drawn_values_as_postgres_shows_them() {
         return;
     };
     let tables = runtime.block_on(made(postgres));
-    property(CASES, &case(), |case| runtime.block_on(tables.check(&case)));
+    let cases = nurt_testkit::cases(CASES);
+    property(cases, &rows(), |rows| runtime.block_on(tables.every(&rows)));
+}
+
+/// The source refuses each special value a read of its type refuses as the type table says, as
+/// this module says.
+#[test]
+fn every_special_value_a_read_refuses_is_refused_as_the_type_table_says() {
+    let runtime = runtime();
+    let Some(postgres) = runtime.block_on(Postgres::shared()) else {
+        return;
+    };
+    let tables = runtime.block_on(made(postgres));
+    let name = "the refusals of special values";
+    let cases = capped(REFUSAL_CASES, MOST_REFUSALS, name, REFUSALS_HELD);
+    property(cases, &specials(), |specials| {
+        runtime.block_on(tables.refusals(&specials))
+    });
 }

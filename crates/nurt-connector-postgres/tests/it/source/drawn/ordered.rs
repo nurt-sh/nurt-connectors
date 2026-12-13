@@ -628,5 +628,6 @@ fn a_read_by_a_cursor_column_reads_in_postgres_s_order_resumed_at_every_checkpoi
         return;
     };
     let tables = runtime.block_on(made(postgres));
-    property(CASES, &case(), |case| runtime.block_on(tables.check(&case)));
+    let cases = nurt_testkit::cases(CASES);
+    property(cases, &case(), |case| runtime.block_on(tables.check(&case)));
 }

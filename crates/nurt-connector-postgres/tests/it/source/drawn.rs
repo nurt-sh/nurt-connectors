@@ -1,14 +1,17 @@
 //! What the source reads, drawn: values of every type it reads, held to what Postgres says each
-//! is (`values`); the order a read by a cursor column reads in, resumed at every checkpoint, held
-//! to Postgres's own (`ordered`); and names of schemas, tables and columns, read through every
-//! statement the source builds and landed by the destination (`names`).
+//! is, and the special values a read refuses, refused as the type table says (`values`); the
+//! order a read by a cursor column reads in, resumed at every checkpoint, held to Postgres's own
+//! (`ordered`); and names of schemas, tables and columns, read through every statement the source
+//! builds and landed by the destination (`names`).
 //!
 //! Each property runs on a runtime of its own against one database, and fails with the smallest
 //! case that fails it. Where its tables keep their names, it connects its sources once and empties
 //! and fills its tables for each case, so a case costs reads and not connections; where it draws
-//! the names, it connects to each case's. It draws as many cases as `PROPTEST_CASES` names, as
-//! nightly's properties name the server cases the package declares, or its own default where it
-//! is unset.
+//! the names, it connects once to each case's. It draws as many cases as `PROPTEST_CASES` names,
+//! as nightly's properties name the server cases the package declares, or its own default where
+//! it is unset; but a property whose case costs more than the night's hour holds at those cases
+//! draws no more than its own limit, which it states with its reason and prints where it holds
+//! the count down ([`capped`]).
 
 mod names;
 mod ordered;
@@ -37,8 +40,25 @@ fn runtime() -> Runtime {
         .expect("a runtime")
 }
 
-/// Runs `check` on as many cases of `strategy` as `PROPTEST_CASES` names, or `cases`, keeping no
-/// file of failures, and fails the test with the smallest case that fails it.
+/// The cases a property draws, as many as `PROPTEST_CASES` names or `default`, but no more than
+/// `most`, the limit of the property `name`, held for `why`; where it holds the count down, it
+/// says so on the test's error stream, which nightly's properties show.
+#[expect(
+    clippy::print_stderr,
+    reason = "the night's log names a property's count where the property holds it down, as \
+              CONTRIBUTING's properties budget asks"
+)]
+fn capped(default: u32, most: u32, name: &str, why: &str) -> u32 {
+    let cases = nurt_testkit::cases(default);
+    if cases <= most {
+        return cases;
+    }
+    eprintln!("{name}: {most} cases, not the {cases} PROPTEST_CASES names: {why}");
+    most
+}
+
+/// Runs `check` on `cases` cases of `strategy`, keeping no file of failures, and fails the test
+/// with the smallest case that fails it.
 fn property<S, F>(cases: u32, strategy: &S, check: F)
 where
     S: Strategy,
@@ -46,7 +66,7 @@ where
     F: Fn(S::Value) -> Result<(), TestCaseError>,
 {
     let config = Config {
-        cases: nurt_testkit::cases(cases),
+        cases,
         failure_persistence: None,
         ..Config::default()
     };

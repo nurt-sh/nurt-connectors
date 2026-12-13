@@ -15,8 +15,11 @@
 //! cases. The source connected here takes its settings as they are; the pipeline's host takes them
 //! with each `${` of a text written `$${`, as the guide says.
 //!
-//! A case connects the source to the tables it makes, and runs a pipeline of the source and the
-//! destination through the engine's facade: it costs a connection and a load besides its reads.
+//! Each case draws eight sets of these names, each in a schema of its own, kept apart by its first
+//! letter, its place's. The source connects once to the eight schemas and reads each set through
+//! every statement, and the first set's tables land through the engine's facade, so one set in
+//! eight lands, by construction: a case costs a connection, eight sets' reads and a load, and the
+//! property draws fewer cases at night ([`MOST`]).
 
 use std::collections::BTreeMap;
 
@@ -35,14 +38,33 @@ use serde_json::{Map, Value, json};
 use tokio_postgres::Client;
 use tokio_postgres::types::ToSql;
 
-use super::{executed, property, runtime};
+use super::{capped, executed, property, runtime};
 use crate::source::{
     PastKey, arrow_and_checkpoints, configured, connect, keyed, planned_ids, stream,
 };
 use crate::{ID, config, run};
 
 /// Cases the property draws where `PROPTEST_CASES` names no other number.
-const CASES: u32 = 8;
+const CASES: u32 = 4;
+
+/// The sets of names a case draws, each in a schema of its own; the first lands.
+const SETS: usize = 8;
+
+/// The first letter of each set's schema, in the sets' order, which keeps the schemas apart.
+const LEADS: [char; SETS] = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+
+/// The most cases the property draws, below the server cases the night gives the package's
+/// properties: 4,000 sets of names, as many as those cases, read through every statement, and 500
+/// of them landed.
+///
+/// A case connects the source once to its eight schemas and reads each set; its first set's load
+/// through the engine's facade, a pipeline built and run, is a third of the case. A case cost
+/// 1.6 s on CI's runner beside the night's other properties: 4,000 would take most of two hours.
+const MOST: u32 = 500;
+
+/// Why the property draws no more than [`MOST`] cases.
+const HELD: &str = "each case reads eight sets of names and lands the first through the facade, \
+    so 500 cases are the night's 4,000 sets of names, within the minutes a test may take";
 
 /// The schema the destination lands in.
 const LANDED: &str = "landed";
@@ -137,11 +159,20 @@ fn character() -> impl Strategy<Value = char> {
     ]
 }
 
-/// A name of at most `most` bytes: an upper-case letter, a double quote, a dot, a space, a
-/// lower-case letter, a character past ASCII, `${` and `wild`, then drawn characters while they
-/// fit; and where `filled` says, `x` after them until it is `most` bytes.
-fn hazardous(most: usize, wild: &'static str, filled: bool) -> impl Strategy<Value = String> {
-    let first = prop::sample::select(vec!['A', 'M', 'Q', 'Z']);
+/// An upper-case letter a name starts with, of a few, so drawn names often share it.
+fn lead() -> impl Strategy<Value = char> {
+    prop::sample::select(vec!['A', 'M', 'Q', 'Z'])
+}
+
+/// A name of at most `most` bytes: an upper-case letter, as `first` draws it, a double quote, a
+/// dot, a space, a lower-case letter, a character past ASCII, `${` and `wild`, then drawn
+/// characters while they fit; and where `filled` says, `x` after them until it is `most` bytes.
+fn hazardous(
+    first: impl Strategy<Value = char>,
+    most: usize,
+    wild: &'static str,
+    filled: bool,
+) -> impl Strategy<Value = String> {
     let past = prop::sample::select(vec!['\u{e9}', '\u{df}', '\u{4e2d}', '\u{1f642}']);
     let drawn = prop::collection::vec(character(), 0..=most);
     (first, past, drawn).prop_map(move |(first, past, drawn)| {
@@ -180,16 +211,17 @@ fn one_byte() -> impl Strategy<Value = String> {
     prop::sample::select(vec!['"', '\'', '.', ' ', '%', ':', 'a', 'Z']).prop_map(String::from)
 }
 
-/// The names of a case, as this module says each is drawn; distinct wherever two meet, by their
-/// lengths and what they hold.
-fn names() -> impl Strategy<Value = Names> {
+/// The names of the set at `place` of a case, as this module says each is drawn; distinct
+/// wherever two meet, by their lengths and what they hold, and its schema from every other set's
+/// by its first letter, the place's of [`LEADS`].
+fn names(place: usize) -> BoxedStrategy<Names> {
     (
-        hazardous(40, "", false),
-        hazardous(63, "*?", true),
+        hazardous(Just(LEADS[place]), 40, "", false),
+        hazardous(lead(), 63, "*?", true),
         keyword(),
-        hazardous(30, "", false),
+        hazardous(lead(), 30, "", false),
         one_byte(),
-        hazardous(63, "", true),
+        hazardous(lead(), 63, "", true),
         keyword(),
     )
         .prop_map(
@@ -203,6 +235,13 @@ fn names() -> impl Strategy<Value = Names> {
                 column,
             },
         )
+        .boxed()
+}
+
+/// A case: [`SETS`] sets of names, each in a schema of its own, the first of which lands.
+fn group() -> impl Strategy<Value = Vec<Names>> {
+    let sets: Vec<BoxedStrategy<Names>> = (0..SETS).map(names).collect();
+    sets
 }
 
 /// What the property makes its tables in: its database, a superuser's client of it, and a host
@@ -234,70 +273,84 @@ fn rows(first: usize, last: usize) -> Vec<String> {
     (first..=last).map(|row| format!("r{row}")).collect()
 }
 
+/// What makes `names`' schema, `role`'s, and its two tables, each `role`'s, holding [`KEYED`] and
+/// [`CURSORED`].
+fn making(names: &Names, role: &str) -> String {
+    let Names {
+        schema,
+        keyed,
+        cursored,
+        key,
+        part,
+        cursor,
+        column,
+    } = names;
+    let (keyed, cursored) = (qualified(schema, keyed), qualified(schema, cursored));
+    let [schema, key, part, cursor, column] =
+        [schema, key, part, cursor, column].map(|name| quoted(name));
+    let keyed_rows: Vec<String> = KEYED
+        .iter()
+        .map(|(lead, second, named)| format!("({lead}, '{second}', '{named}')"))
+        .collect();
+    let cursored_rows: Vec<String> = CURSORED
+        .iter()
+        .map(|(lead, value, named)| format!("({lead}, {value}, '{named}')"))
+        .collect();
+    format!(
+        "CREATE SCHEMA {schema} AUTHORIZATION {role}; \
+         CREATE TABLE {keyed} ({key} integer, {part} text, {column} text, \
+             PRIMARY KEY ({key}, {part})); \
+         CREATE TABLE {cursored} ({key} integer PRIMARY KEY, {cursor} integer, {column} text); \
+         INSERT INTO {keyed} VALUES {}; \
+         INSERT INTO {cursored} VALUES {}; \
+         ALTER TABLE {keyed} OWNER TO {role}; \
+         ALTER TABLE {cursored} OWNER TO {role}",
+        keyed_rows.join(", "),
+        cursored_rows.join(", ")
+    )
+}
+
 impl Named {
-    /// Makes `names`' schema, the role's, and its two tables, each the role's, holding
-    /// [`KEYED`] and [`CURSORED`]; and [`LANDED`] anew, the role's: each dropped first where a
-    /// case before left it.
-    async fn made(&self, names: &Names) -> Result<(), TestCaseError> {
-        let Names {
-            schema,
-            keyed,
-            cursored,
-            key,
-            part,
-            cursor,
-            column,
-        } = names;
+    /// Makes the schema of each set of `group` and its tables, as [`making`] makes them, and
+    /// [`LANDED`] anew, each the role's: each dropped first where a case before left it.
+    async fn made(&self, group: &[Names]) -> Result<(), TestCaseError> {
         let role = quoted(&self.database.user);
-        let (keyed, cursored) = (qualified(schema, keyed), qualified(schema, cursored));
-        let [schema, key, part, cursor, column] =
-            [schema, key, part, cursor, column].map(|name| quoted(name));
-        let keyed_rows: Vec<String> = KEYED
-            .iter()
-            .map(|(lead, second, named)| format!("({lead}, '{second}', '{named}')"))
-            .collect();
-        let cursored_rows: Vec<String> = CURSORED
-            .iter()
-            .map(|(lead, value, named)| format!("({lead}, {value}, '{named}')"))
-            .collect();
-        let sql = format!(
-            "DROP SCHEMA IF EXISTS {schema} CASCADE; DROP SCHEMA IF EXISTS {LANDED} CASCADE; \
-             CREATE SCHEMA {LANDED} AUTHORIZATION {role}; \
-             CREATE SCHEMA {schema} AUTHORIZATION {role}; \
-             CREATE TABLE {keyed} ({key} integer, {part} text, {column} text, \
-                 PRIMARY KEY ({key}, {part})); \
-             CREATE TABLE {cursored} ({key} integer PRIMARY KEY, {cursor} integer, \
-                 {column} text); \
-             INSERT INTO {keyed} VALUES {}; \
-             INSERT INTO {cursored} VALUES {}; \
-             ALTER TABLE {keyed} OWNER TO {role}; \
-             ALTER TABLE {cursored} OWNER TO {role}",
-            keyed_rows.join(", "),
-            cursored_rows.join(", ")
-        );
-        executed(&self.admin, &self.database, &sql).await
+        let mut statements = Vec::with_capacity(2 * group.len() + 2);
+        for names in group {
+            let schema = quoted(&names.schema);
+            statements.push(format!("DROP SCHEMA IF EXISTS {schema} CASCADE"));
+        }
+        statements.push(format!("DROP SCHEMA IF EXISTS {LANDED} CASCADE"));
+        statements.push(format!("CREATE SCHEMA {LANDED} AUTHORIZATION {role}"));
+        statements.extend(group.iter().map(|names| making(names, &role)));
+        executed(&self.admin, &self.database, &statements.join("; ")).await
     }
 
-    /// Drops `names`' schema and [`LANDED`].
-    async fn cleared(&self, names: &Names) -> Result<(), TestCaseError> {
-        let sql = format!(
-            "DROP SCHEMA {} CASCADE; DROP SCHEMA {LANDED} CASCADE",
-            quoted(&names.schema)
-        );
-        executed(&self.admin, &self.database, &sql).await
+    /// Drops the schema of each set of `group`, and [`LANDED`].
+    async fn cleared(&self, group: &[Names]) -> Result<(), TestCaseError> {
+        let mut statements: Vec<String> = group
+            .iter()
+            .map(|names| format!("DROP SCHEMA {} CASCADE", quoted(&names.schema)))
+            .collect();
+        statements.push(format!("DROP SCHEMA {LANDED} CASCADE"));
+        executed(&self.admin, &self.database, &statements.join("; ")).await
     }
 
-    /// The settings of a source of `names`: it reads their schema alone, in batches of two rows,
-    /// the table of the cursor by its cursor column and its other column as its text.
-    fn settings(names: &Names) -> Value {
-        let mut table = Map::new();
-        table.insert(
-            names.cursored.clone(),
-            json!({ "cursor": names.cursor, "as_text": [names.column] }),
-        );
+    /// The settings of a source of `group`: it reads the schema of each of its sets of names
+    /// alone, in batches of two rows, each table of a cursor by its cursor column and its other
+    /// column as its text.
+    fn settings(group: &[Names]) -> Value {
         let mut tables = Map::new();
-        tables.insert(names.schema.clone(), Value::Object(table));
-        json!({ "schemas": [names.schema], "batch_rows": 2, "tables": tables })
+        for names in group {
+            let mut table = Map::new();
+            table.insert(
+                names.cursored.clone(),
+                json!({ "cursor": names.cursor, "as_text": [names.column] }),
+            );
+            tables.insert(names.schema.clone(), Value::Object(table));
+        }
+        let schemas: Vec<&str> = group.iter().map(|names| names.schema.as_str()).collect();
+        json!({ "schemas": schemas, "batch_rows": 2, "tables": tables })
     }
 
     /// `settings` as a host reads a connector's configuration: each `${` of a text value written
@@ -340,15 +393,16 @@ impl Named {
         Ok((drained, texts))
     }
 
-    /// Holds what the source discovers of `names`' tables to them: each stream named by its
-    /// schema and its table, in their bytes' order, its columns and its key named as made, and
-    /// the table of the cursor read incrementally too.
+    /// Holds what the source discovers of `names`' tables, in `catalog`, to them: each stream of
+    /// their schema named by it and its table, in their bytes' order, its columns and its key
+    /// named as made, and the table of the cursor read incrementally too.
     fn discovered(names: &Names, catalog: &Catalog) -> Result<(), TestCaseError> {
         let mut tables = [names.keyed.as_str(), names.cursored.as_str()];
         tables.sort_unstable();
         let found: Vec<(Option<&str>, &str)> = catalog
             .iter()
             .map(|spec| (spec.name().namespace(), spec.name().name()))
+            .filter(|(schema, _)| *schema == Some(names.schema.as_str()))
             .collect();
         let made: Vec<(Option<&str>, &str)> = tables
             .iter()
@@ -486,7 +540,7 @@ impl Named {
     /// merged by it, and holds each table it lands to the source's: its columns, past the engine's
     /// own, named as the source's, and its rows those the source's holds.
     async fn landed(&self, names: &Names) -> Result<(), TestCaseError> {
-        let settings = Self::hosted(Self::settings(names));
+        let settings = Self::hosted(Self::settings(std::slice::from_ref(names)));
         let source = Side::new(Connector::new(ID)).config(configured(&self.database, settings));
         let mut landing = config(&self.database);
         landing["schema"] = json!(LANDED);
@@ -582,32 +636,37 @@ impl Named {
         Ok(())
     }
 
-    /// Makes `names`' tables, reads them with a source connected to them, lands them, and clears
-    /// them.
-    async fn check(&self, names: &Names) -> Result<(), TestCaseError> {
-        self.made(names).await?;
+    /// Makes the tables of each set of `group`, reads each with a source connected once to all of
+    /// them, lands the first set's, and clears them.
+    async fn check(&self, group: &[Names]) -> Result<(), TestCaseError> {
+        self.made(group).await?;
         let checked = async {
-            let source = connect(configured(&self.database, Self::settings(names)))
+            let source = connect(configured(&self.database, Self::settings(group)))
                 .await
                 .map_err(|error| TestCaseError::fail(format!("connecting: {error}")))?;
             let catalog = source
                 .discover()
                 .await
                 .map_err(|error| TestCaseError::fail(format!("discovering: {error}")))?;
-            Self::discovered(names, &catalog)?;
-            self.by_key(&*source, names).await?;
-            self.by_cursor(&*source, names).await?;
+            for names in group {
+                Self::discovered(names, &catalog)?;
+                self.by_key(&*source, names).await?;
+                self.by_cursor(&*source, names).await?;
+            }
             drop(source);
-            self.landed(names).await
+            let [first, ..] = group else {
+                return Err(TestCaseError::fail("a case of no names"));
+            };
+            self.landed(first).await
         }
         .await;
-        self.cleared(names).await?;
+        self.cleared(group).await?;
         checked
     }
 }
 
-/// Names drawn of a schema, its tables and their columns are read and landed as made, through
-/// every statement the source builds, as this module says.
+/// Names drawn of schemas, their tables and their columns are read as made through every
+/// statement the source builds, and landed so, as this module says.
 #[test]
 fn drawn_names_are_read_and_landed_through_every_statement() {
     let runtime = runtime();
@@ -626,7 +685,8 @@ fn drawn_names_are_read_and_landed_through_every_statement() {
             host,
         }
     });
-    property(CASES, &names(), |names| {
-        runtime.block_on(named.check(&names))
+    let cases = capped(CASES, MOST, "the names", HELD);
+    property(cases, &group(), |group| {
+        runtime.block_on(named.check(&group))
     });
 }
