@@ -38,6 +38,10 @@
 //!
 //! Each test holds the landed table to the source's exactly: every row once, none missing, none
 //! twice.
+//!
+//! Beside them, a read through a network that delays each message (`delayed`).
+
+mod delayed;
 
 use std::time::{Duration, Instant};
 
