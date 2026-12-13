@@ -191,15 +191,6 @@ fn failed(whose: Whose, what: impl AsRef<str>) -> impl Fn(Error) -> ConnectorErr
     }
 }
 
-/// `error` as [`source_failed`] has it for `what` the source was doing, named by `subject`, as
-/// `table "public"."orders"`, which the message starts with.
-pub(crate) fn source_failed_on<'a>(
-    subject: &'a str,
-    what: &'a str,
-) -> impl Fn(Error) -> ConnectorError + 'a {
-    move |error| source_failed(what)(error).context(subject)
-}
-
 /// Whether the server's refusal `sqlstate` of a statement of the source's is one a retry mends, as
 /// [`source_failed`] classes it: a connection lost, a lock or a statement past its timeout, a
 /// server out of resources, a deadlock or a serialization failure.

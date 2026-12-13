@@ -39,7 +39,7 @@ use super::cursor::{self, Position};
 use super::part::Part;
 use super::query::{self, Query, SET_BOUNDS, Text};
 use super::snapshot;
-use crate::connect::{commit, source_failed_on};
+use crate::connect::{commit, source_failed};
 use crate::types::{BatchLimits, Decoder};
 use changed::{Changed, MADE_AGAIN, changed, confirmed, lost, resolved};
 
@@ -99,7 +99,7 @@ pub(crate) async fn read(
     from.starts(table, part)?;
     query::key_kept(table, out.excluded())?;
     let subject = format!("table {}", catalog::named(&table.schema, &table.name));
-    let mut pooled = stoppable(out, source.readers.get()).await.at(&subject)?;
+    let mut pooled = stoppable(out, source.readers.get()).await.about(&subject)?;
     let ticket = pooled.ticket();
     let snapshot::Taken { tx, base, nullable } =
         stoppable(out, snapshot::taken(&mut pooled, table, &subject)).await?;
@@ -109,7 +109,8 @@ pub(crate) async fn read(
     stoppable(out, async {
         tx.batch_execute(UNTIMED)
             .await
-            .map_err(source_failed_on(&subject, "lifting the session's timeouts"))
+            .map_err(source_failed("lifting the session's timeouts"))
+            .about(&subject)
     })
     .await?;
     if nullable && let Some(nulls) = query::nulls(table) {
@@ -133,7 +134,7 @@ pub(crate) async fn read(
     };
     let mut decoder = Decoder::new(query.columns, limits, query.key).hiding(query.hidden);
     let read_any = pushing.copied(out, chunks, &mut decoder).await?;
-    let last = decoder.finish().at(&subject)?;
+    let last = decoder.finish().about(&subject)?;
     if nothing(read_any, last.as_ref()) {
         stoppable(out, resolved(&tx, table, &subject)).await?;
     }
@@ -141,7 +142,8 @@ pub(crate) async fn read(
     let committed = stoppable(out, async {
         commit(tx, ticket)
             .await
-            .map_err(source_failed_on(&subject, "ending the read"))
+            .map_err(source_failed("ending the read"))
+            .about(&subject)
     })
     .await?;
     pooled.release(committed);
@@ -179,7 +181,7 @@ async fn started(
 ///
 /// Where the query has bounds, whose comparisons name the operators of its columns' orderings, and
 /// the server refuses it as naming one it finds not, it answers the server's refusal, for
-/// [`confirmed`] to judge. A failure is named by `subject`, but where [`changed`] finds the table
+/// [`confirmed`] to judge. A failure is about `subject`, but where [`changed`] finds the table
 /// lost.
 async fn copying(
     tx: &Transaction<'_>,
@@ -194,8 +196,10 @@ async fn copying(
     let named = catalog::named(&table.schema, &table.name);
     match changed(table, error.code(), query.bounds.is_some()) {
         Some(Changed::Lost(why)) => Err(catalog::changed(&named, why)),
-        Some(Changed::Unnamed) => Ok(Err(source_failed_on(subject, "reading the rows")(error))),
-        None => Err(source_failed_on(subject, "reading the rows")(error)),
+        Some(Changed::Unnamed) => Ok(Err(
+            source_failed("reading the rows")(error).with_subject(subject)
+        )),
+        None => Err(source_failed("reading the rows")(error).with_subject(subject)),
     }
 }
 
@@ -203,18 +207,19 @@ async fn copying(
 /// null in the column anywhere in the table, in `tx`'s snapshot, as `Data` coded `cursor_null`.
 ///
 /// A read past a value never reads a null, so a row of one would be passed over for good, whatever
-/// value the read resumes past. A failure is named by `subject`, but where [`lost`] finds in it
+/// value the read resumes past. A failure is about `subject`, but where [`lost`] finds in it
 /// that the relation is not what the read checked.
 async fn nulled(tx: &Transaction<'_>, table: &Table, nulls: &str, subject: &str) -> Result<()> {
     let row = tx.query_one(nulls, &[]).await.map_err(|error| {
         if let Some(why) = lost(table, error.code()) {
             return catalog::changed(&catalog::named(&table.schema, &table.name), why);
         }
-        source_failed_on(subject, "asking whether the cursor column holds a null")(error)
+        source_failed("asking whether the cursor column holds a null")(error).with_subject(subject)
     })?;
     if row
         .try_get::<_, bool>(0)
-        .map_err(source_failed_on(subject, "reading the answer"))?
+        .map_err(source_failed("reading the answer"))
+        .about(subject)?
     {
         return Err(cursor::null(table));
     }
@@ -227,7 +232,7 @@ async fn nulled(tx: &Transaction<'_>, table: &Table, nulls: &str, subject: &str)
 ///
 /// It refuses, as `Data` coded `cursor_invalid`, a `from` that is a key its columns' types do not
 /// read, or one outside `part`'s range, before it sets the bounds; and a cursor value its
-/// column's type does not read, as `check` finds it. A failure is named by `subject`, but where
+/// column's type does not read, as `check` finds it. A failure is about `subject`, but where
 /// [`changed`] finds in it that the table is not as the read checked it; where the check of a key
 /// within a range, which names the operators of the range's ordering, is refused as naming one
 /// the server finds not, its refusal is answered, for [`confirmed`] to judge.
@@ -254,7 +259,8 @@ async fn bounded(
             .map(|text| text as &(dyn ToSql + Sync))
             .collect();
         let failed = |error| {
-            let failed = source_failed_on(subject, "checking where the read resumes")(error);
+            let failed =
+                source_failed("checking where the read resumes")(error).with_subject(subject);
             query::refusing_values(failed, || cursor::unread(table))
         };
         let checked = match tx.query_one(&query::within(table, part), &parameters).await {
@@ -273,20 +279,23 @@ async fn bounded(
         };
         let within: bool = checked
             .try_get(0)
-            .map_err(source_failed_on(subject, "checking where the read resumes"))?;
+            .map_err(source_failed("checking where the read resumes"))
+            .about(subject)?;
         if !within {
             return Err(cursor::outside(table));
         }
     }
     tx.execute(SET_BOUNDS, &[&bounds])
         .await
-        .map_err(source_failed_on(subject, "setting the read's bounds"))?;
+        .map_err(source_failed("setting the read's bounds"))
+        .about(subject)?;
     if let Some(check) = check {
         tx.batch_execute(check).await.map_err(|error| {
             if let Some(why) = lost(table, error.code()) {
                 return catalog::changed(&catalog::named(&table.schema, &table.name), why);
             }
-            let failed = source_failed_on(subject, "checking where the read resumes")(error);
+            let failed =
+                source_failed("checking where the read resumes")(error).with_subject(subject);
             query::refusing_values(failed, || cursor::unread(table))
         })?;
     }
@@ -314,12 +323,12 @@ struct Pushing<'a> {
     cursor: Option<String>,
     /// The table, as a message names it.
     named: String,
-    /// What the read's errors are named by: its table.
+    /// What the read's errors are about: its table.
     subject: &'a str,
 }
 
 impl<'a> Pushing<'a> {
-    /// How a read of `table` by `query` pushes its batches, its errors named by `subject`.
+    /// How a read of `table` by `query` pushes its batches, its errors about `subject`.
     fn new(table: &Table, query: &Query, subject: &'a str) -> Self {
         Self {
             visible: (query.hidden..query.columns.len()).collect(),
@@ -358,7 +367,9 @@ impl<'a> Pushing<'a> {
             let Some(chunk) = chunk else {
                 return Ok(read_any);
             };
-            let chunk = chunk.map_err(source_failed_on(self.subject, "reading the rows"))?;
+            let chunk = chunk
+                .map_err(source_failed("reading the rows"))
+                .about(self.subject)?;
             let mut answered = self.decoded(decoder.push(chunk))?;
             while let Some(batch) = answered {
                 self.taken(out, batch).await?;
@@ -376,7 +387,7 @@ impl<'a> Pushing<'a> {
             Some(boundaries) => boundaries.take(batch),
             None => return self.push(out, batch).await,
         };
-        let taken = taken.at(self.subject)?;
+        let taken = taken.about(self.subject)?;
         self.pushed(out, taken, false).await
     }
 
@@ -399,7 +410,7 @@ impl<'a> Pushing<'a> {
             let column = self.cursor.as_deref().unwrap_or_default();
             out.check_cursor(position)
                 .at_with(|| format!("the cursor column {column}"))
-                .at(self.subject)?;
+                .about(self.subject)?;
         }
         for batch in pushed {
             self.push(out, batch).await?;
@@ -411,11 +422,11 @@ impl<'a> Pushing<'a> {
             // A read by a cursor column ends at a checkpoint, its cursor checked to fit above:
             // should `checkpoint` refuse it all the same, the read fails rather than pass it over
             // and leave its partition done.
-            out.checkpoint(&position).await.at(self.subject)
+            out.checkpoint(&position).await.about(self.subject)
         } else {
             out.try_checkpoint(&position)
                 .await
-                .at(self.subject)
+                .about(self.subject)
                 .map(drop)
         }
     }
@@ -428,13 +439,13 @@ impl<'a> Pushing<'a> {
             Some(boundaries) => boundaries.end(),
             None => return Ok(()),
         };
-        let taken = taken.at(self.subject)?;
+        let taken = taken.about(self.subject)?;
         self.pushed(out, taken, true).await
     }
 
     /// What a push of a chunk to the decoder came to, its error named.
     fn decoded(&self, answered: Result<Option<RecordBatch>>) -> Result<Option<RecordBatch>> {
-        answered.at(self.subject)
+        answered.about(self.subject)
     }
 
     /// Pushes `batch` to `out` with only its visible columns, its error named, after a checkpoint
@@ -448,24 +459,24 @@ impl<'a> Pushing<'a> {
                 .as_primitive_opt::<Int64Type>()
                 .ok_or_else(|| {
                     ConnectorError::internal("the relation's oid was not read as a bigint")
-                        .context(self.subject)
+                        .with_subject(self.subject)
                 })?;
             if values.values().iter().any(|value| *value != oid) {
                 return Err(catalog::changed(&self.named, MADE_AGAIN));
             }
         }
         let reached = match &self.key {
-            Some(key) => Some(last_key(&batch, key).at(self.subject)?),
+            Some(key) => Some(last_key(&batch, key).about(self.subject)?),
             None => None,
         };
         if let Some(position) = self.reached.take() {
-            out.try_checkpoint(&position).await.at(self.subject)?;
+            out.try_checkpoint(&position).await.about(self.subject)?;
         }
         let pushed = match shown(batch, &self.visible) {
             Ok(batch) => out.batch(batch).await,
             Err(error) => Err(error),
         };
-        pushed.at(self.subject)?;
+        pushed.about(self.subject)?;
         self.reached = reached;
         Ok(())
     }

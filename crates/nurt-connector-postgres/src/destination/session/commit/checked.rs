@@ -42,10 +42,11 @@ impl Counted {
             return Ok(otherwise);
         }
         Err(ConnectorError::internal(format!(
-            "table {}: the commit inserted {inserted} rows where its segments staged {}, as where \
-             a staged row was changed outside the destination",
-            self.table, self.appends
-        )))
+            "the commit inserted {inserted} rows where its segments staged {}, as where a staged \
+             row was changed outside the destination",
+            self.appends
+        ))
+        .with_subject(format_args!("table {}", self.table)))
     }
 }
 

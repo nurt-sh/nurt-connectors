@@ -166,13 +166,15 @@ fn savepointed(
 ) -> Result<String> {
     let Some(lock) = lock else {
         return Err(ConnectorError::internal(format!(
-            "table {table}: the dialect plans no lock to take before {doing}"
-        )));
+            "the dialect plans no lock to take before {doing}"
+        ))
+        .with_subject(format_args!("table {table}")));
     };
     if [lock, statement].iter().any(|sent| !sent.params.is_empty()) {
-        return Err(ConnectorError::internal(format!(
-            "table {table}: the statements {doing} bind values"
-        )));
+        return Err(
+            ConnectorError::internal(format!("the statements {doing} bind values"))
+                .with_subject(format_args!("table {table}")),
+        );
     }
     Ok(format!(
         "SAVEPOINT {savepoint}; {}; {}; RELEASE SAVEPOINT {savepoint}",
@@ -286,10 +288,8 @@ async fn applied(tx: &Tx<'_>, change: &TableChange, plan: &[Statement]) -> Resul
     for statement in plan {
         let conflict = |refused: ConnectorError| {
             refused
-                .context(format_args!(
-                    "table {}: column {column} does not widen in place",
-                    table.name
-                ))
+                .context(format_args!("column {column} does not widen in place"))
+                .with_subject(format_args!("table {}", table.name))
                 .with_kind(ConnectorErrorKind::Data)
                 .with_code(SCHEMA_CONFLICT)
         };

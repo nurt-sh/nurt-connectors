@@ -267,9 +267,10 @@ impl Clearing {
                 .fold(0, |rows, staged| staged.rows.saturating_add(rows));
             let clear = planner.clear(&owned, &staged, epoch, [&meta.segments, &meta.abandoned])?;
             let (Some(lock), Some(empty)) = (&clear.lock, &clear.empty) else {
-                return Err(ConnectorError::internal(format!(
-                    "table {name}: the dialect plans no emptying of its staging under a lock"
-                )));
+                return Err(ConnectorError::internal(
+                    "the dialect plans no emptying of its staging under a lock",
+                )
+                .with_subject(format_args!("table {name}")));
             };
             let (lock, empty) = (lock.sql.clone(), empty.sql.clone());
             let cleared = if !empties(rows) {

@@ -6,11 +6,11 @@
 //! statement names may have moved to another schema, which no lock holds off either: the server's
 //! refusal, 42883, may say so, and the read asks the catalog again before it says it.
 
-use nurt_connector::{ConnectorError, Result, in_quotes};
+use nurt_connector::{ConnectorError, ContextExt as _, Result, in_quotes};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, Transaction};
 
-use crate::connect::source_failed_on;
+use crate::connect::source_failed;
 use crate::source::catalog::ordering::{self, ColumnKey, Ordering};
 use crate::source::catalog::{self, Table, UNPOPULATED};
 use crate::source::query;
@@ -129,16 +129,18 @@ pub(super) fn lost(table: &Table, code: Option<&SqlState>) -> Option<&'static st
 /// now than the source found, or none, as `stream_changed`, never a table reported empty.
 ///
 /// So is a materialized view made again since the read's check, whose rows the read's snapshot
-/// does not hold, or which holds none. A failure to ask is named by `subject`. The name is bound,
-/// as SQL names the table, and the server looks it up as it stands.
+/// does not hold, or which holds none. A failure to ask is about `subject`. The name is bound, as
+/// SQL names the table, and the server looks it up as it stands.
 pub(super) async fn resolved(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()> {
-    let finding = source_failed_on(subject, "finding the table by its name");
+    let finding = source_failed("finding the table by its name");
     let row = tx
         .query_one(RESOLVED, &[&catalog::in_sql(&table.schema, &table.name)])
         .await
-        .map_err(&finding)?;
+        .map_err(&finding)
+        .about(subject)?;
     let named = catalog::named(&table.schema, &table.name);
-    match row.try_get::<_, Option<u32>>(0).map_err(&finding)? {
+    let found = row.try_get::<_, Option<u32>>(0).map_err(&finding);
+    match found.about(subject)? {
         Some(oid) if oid == table.oid => Ok(()),
         Some(_) => Err(catalog::changed(&named, MADE_AGAIN)),
         None => Err(catalog::changed(&named, GONE)),

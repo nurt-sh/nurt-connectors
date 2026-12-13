@@ -43,8 +43,7 @@ use crate::{
     config::{CONNECTION_MISSING, Target},
 };
 pub(crate) use errors::{
-    destination_failed, destination_failed_stale, source_failed, source_failed_on,
-    source_transient, stale,
+    destination_failed, destination_failed_stale, source_failed, source_transient, stale,
 };
 pub(crate) use pool::{Pool, commit};
 pub(crate) use statements::Statements;

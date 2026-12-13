@@ -16,7 +16,7 @@ use tokio_postgres::{Client, Transaction};
 
 use super::catalog::{self, Stood, Table};
 use super::query::{self, Base};
-use crate::connect::source_failed_on;
+use crate::connect::source_failed;
 
 /// The transaction [`taken`] opens, and what it found of its table there.
 pub(super) struct Taken<'a> {
@@ -31,7 +31,7 @@ pub(super) struct Taken<'a> {
 
 /// A transaction of `client` that reads one snapshot and writes nothing, in which `table` is
 /// locked, as [`query::lock`] says, and refused where `check` would refuse it, in `check`'s
-/// words, with the base a read of it populates its bounds over; a failure is named by `subject`.
+/// words, with the base a read of it populates its bounds over; a failure is about `subject`.
 pub(super) async fn taken<'a>(
     client: &'a mut Client,
     table: &Table,
@@ -39,7 +39,8 @@ pub(super) async fn taken<'a>(
 ) -> Result<Taken<'a>> {
     let tx = catalog::begin(client)
         .await
-        .map_err(source_failed_on(subject, "starting the transaction"))?;
+        .map_err(source_failed("starting the transaction"))
+        .about(subject)?;
     locked(&tx, table, subject).await?;
     let stood = checked(&tx, table, subject).await?;
     let nullable = table.cursor.as_ref().is_some_and(|cursor| {
@@ -59,7 +60,7 @@ pub(super) async fn taken<'a>(
 ///
 /// The lock goes by the table's name, and a lock the server refuses is told as `check` tells why:
 /// the table is gone or renamed, or the role may no longer read it. Where the catalog says
-/// nothing of the sort, the server's refusal is the error, as a lock not had in time, named by
+/// nothing of the sort, the server's refusal is the error, as a lock not had in time, about
 /// `subject`; so is a refusal that ended the session, as a transaction's timeout does, which
 /// leaves no catalog to read.
 async fn locked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()> {
@@ -71,7 +72,7 @@ async fn locked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()
         return Ok(());
     };
     let answered = error.code().is_some();
-    let refused = source_failed_on(subject, "locking the table")(error);
+    let refused = source_failed("locking the table")(error).with_subject(subject);
     if !answered {
         return Err(refused);
     }
@@ -88,11 +89,11 @@ async fn locked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<()
 /// Refuses `table` in `tx` where `check` would, in `check`'s words, which name it; otherwise what
 /// a read finds of it as it stands.
 ///
-/// A failure to read the catalog is named by `subject`.
+/// A failure to read the catalog is about `subject`.
 async fn checked(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<Stood> {
-    let mut stood = catalog::stands(tx, &[table]).await.at(subject)??;
+    let mut stood = catalog::stands(tx, &[table]).await.about(subject)??;
     stood.pop().ok_or_else(|| {
         ConnectorError::internal("the catalog gave nothing of the table it was asked of")
-            .context(subject)
+            .with_subject(subject)
     })
 }
