@@ -1,8 +1,10 @@
 //! The source's calls dropped at each point they wait, as a `select!` or a timeout drops them: a
 //! read of a range resumed past a key, a read by a cursor column resumed past a value, a plan from
-//! empty state and one from state, `connect` and `check`. Each leaves no session of the source's
-//! in a transaction and no lock its sessions took, once its connection has ended, and the next call
-//! reads every row once.
+//! empty state and one from state, `connect` and `check`.
+//!
+//! Each leaves no session of the source's in a transaction, no lock its sessions took and no
+//! connection beyond its pool's, once its connection has ended, and the next call reads every row
+//! once.
 //!
 //! Each is cut by the engine's `nurt_testkit::cancel::at_every_wait`, which runs every cut on a
 //! runtime of its own whose clock is real, since each wait is for the server, off that runtime.
@@ -108,14 +110,20 @@ async fn made(sql: &str, table: &str) -> Option<Database> {
     Some(database)
 }
 
-/// The settings a run's source connects with: one connection to read with, and one row a batch.
+/// The connections a run's source reads with: so the most sessions it holds once a call it made
+/// ended or was dropped, a `check`'s own connection ended.
+const READERS: i64 = 1;
+
+/// The settings a run's source connects with: [`READERS`] connections to read with, and one row a
+/// batch.
 fn settings() -> Value {
-    json!({"readers": 1, "batch_rows": 1})
+    json!({"readers": READERS, "batch_rows": 1})
 }
 
 /// The settings of [`settings`], `events` read by its cursor column `at`.
 fn by_at() -> Value {
-    json!({"readers": 1, "batch_rows": 1, "tables": {"public": {"events": {"cursor": "at"}}}})
+    let tables = json!({"public": {"events": {"cursor": "at"}}});
+    json!({"readers": READERS, "batch_rows": 1, "tables": tables})
 }
 
 /// A read of the partition `id` of `public`.`name` from `cursor`, or from its start.
@@ -159,32 +167,35 @@ impl Run {
 }
 
 /// What a dropped call can leave of the source's on its database's server: the sessions of the
-/// source's in a transaction, idle in it or at work; those of them idle in one; and the locks its
-/// sessions hold.
+/// source's in a transaction, idle in it or at work; those of them idle in one; the locks its
+/// sessions hold; and its sessions.
 const LEFT: &str = "WITH sessions AS (SELECT pid, state, xact_start \
          FROM pg_catalog.pg_stat_activity \
          WHERE datname = pg_catalog.current_database() AND application_name = $1) \
      SELECT (SELECT count(*) FROM sessions WHERE xact_start IS NOT NULL), \
          (SELECT count(*) FROM sessions WHERE state LIKE 'idle in transaction%'), \
-         (SELECT count(*) FROM pg_catalog.pg_locks AS l JOIN sessions AS s ON s.pid = l.pid)";
+         (SELECT count(*) FROM pg_catalog.pg_locks AS l JOIN sessions AS s ON s.pid = l.pid), \
+         (SELECT count(*) FROM sessions)";
 
 /// Waits until no session of the source's in `database`, as `watcher` sees it, is in a
-/// transaction, idle in it or at work, and none holds a lock, as what a dropped call left goes
-/// once its connection ends; fails where any is left after [`SETTLED_WITHIN`].
+/// transaction, idle in it or at work, none holds a lock, and they are no more than its
+/// [`READERS`], as what a dropped call left goes once its connection ends; fails where any is
+/// left after [`SETTLED_WITHIN`].
 async fn settled(watcher: &Client, database: &Database) {
     let until = Instant::now() + SETTLED_WITHIN;
     loop {
         let left = watcher.query_one(LEFT, &[&APPLICATION]).await;
         let left =
             left.unwrap_or_else(|error| panic!("the source's sessions: {}", database.said(&error)));
-        let (busy, idle, locks): (i64, i64, i64) = (left.get(0), left.get(1), left.get(2));
-        if busy == 0 && locks == 0 {
+        let (busy, idle): (i64, i64) = (left.get(0), left.get(1));
+        let (locks, held): (i64, i64) = (left.get(2), left.get(3));
+        if busy == 0 && locks == 0 && held <= READERS {
             return;
         }
         assert!(
             Instant::now() < until,
-            "{busy} sessions of the source's in a transaction, {idle} of them idle in it, and \
-             {locks} locks they hold, after {SETTLED_WITHIN:?}"
+            "{held} sessions of the source's, of {READERS} it reads with, {busy} of them in a \
+             transaction, {idle} idle in it, and {locks} locks they hold, after {SETTLED_WITHIN:?}"
         );
         time::sleep(Duration::from_millis(10)).await;
     }
