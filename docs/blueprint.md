@@ -78,9 +78,8 @@ majors it supports, the nextest arguments that select its certification, its shi
 release build, its faults and its soak, the binaries it ships and its features that add a
 test's or certification's surface, which the engine's check of what ships reads, its coverage
 floors, its mutants' shards and its fuzz targets. Its guide needs no line: a change under
-`docs/connectors/<name>/` reaches the connector of that name, but for its perf papers in `perf/`,
-which no test reads; its decision records in `adr/`, which no test reads either, reach it as the
-guide does, since the plan tells only `perf/` from the guide. `inputs` names any other path a
+`docs/connectors/<name>/` reaches the connector of that name, but for its perf papers in `perf/`
+and its decision records in `adr/`, which no test reads. `inputs` names any other path a
 connector's tests read, each of which must exist. A bench needs no line either: a crate with a
 bench target runs `bench-check`. The plan refuses a package that declares no table or leaves out
 `platforms` or `sandbox`, an input the repository does not have, a fuzz target that no package or

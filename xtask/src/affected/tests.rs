@@ -114,6 +114,24 @@ fn the_documents_reach_nothing_but_a_connector_s_guide_and_a_declared_input() {
 }
 
 #[test]
+fn a_connector_s_decision_records_reach_nothing_as_its_perf_papers_do() {
+    // No test reads a record, whether its directory names a package of the repository or none.
+    for path in [
+        "docs/connectors/alpha/adr/0012-a-record.md",
+        "docs/connectors/beta/adr/0013-another-record.md",
+        "docs/connectors/delta/adr/0014-a-record.md",
+    ] {
+        assert_eq!(reach(&repository(), path), Reach::Global, "{path}");
+        assert_eq!(affected(&[path]), Affected::default(), "{path}");
+    }
+    // A page of the guide whose name begins as the directory's does is the guide's.
+    assert_eq!(
+        reach(&repository(), "docs/connectors/beta/adr.md"),
+        Reach::Packages(names(&["nurt-connector-beta"]))
+    );
+}
+
+#[test]
 fn a_guide_whose_directory_names_no_package_runs_everything() {
     let orphan = "docs/connectors/delta/destination.md";
     assert_eq!(
