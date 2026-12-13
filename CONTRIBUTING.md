@@ -268,8 +268,9 @@ two kinds, and where a test goes follows from what it tests:
 - **The parts shared configuration selects by name** stay at the top level, each holding what it
   holds of either role: `certify::` and `wire::`, certification in process and over the wire, and
   `secrets::`, the secret scan, which take the longest limits; `faults::`, which `just faults`
-  and nightly's fault jobs repeat and each mutant's run leaves out; `soak::`, which runs alone;
-  and `shipped::`, the check of the shipped binary. Each is found by its name anchored at the top,
+  and nightly's fault jobs repeat and each mutant's run leaves out; `soak::`, one soak a role
+  that runs continuously, which `just soak` runs beside each other and apart from every other
+  test; and `shipped::`, the check of the shipped binary. Each is found by its name anchored at the top,
   as `test(/^faults::/)`, so a fault test of the source's under `source::` would run in each
   mutant's run and in none of the jobs that repeat the fault tests; and an unanchored name would
   take in a role's own tests of that name, as `destination::commit::faults::`, which load little

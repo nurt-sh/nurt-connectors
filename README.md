@@ -41,7 +41,7 @@ Install the tools with `mise install --locked`, then:
 | `just compile-checks [packages]` | clippy, rustdoc and cargo-hack over each feature, of the packages named or of every one |
 | `just test [packages]` | unit, integration and doc tests, of the packages named, such as `postgres` or `testkit`, or of every one |
 | `just faults [packages] [times]` | the fault tests, repeated (20 times by default), stopping at the first failure |
-| `just soak [packages] [seconds]` | one pipeline following a growing log into an append table and a merge table, for a minute by default (`NURT_SOAK_SECONDS`), its connections held to its writers' and session's and every offset landed once; nightly runs it for an hour |
+| `just soak [packages] [seconds]` | each role's soak, beside each other, for a minute by default (`NURT_SOAK_SECONDS`): for Postgres, a growing log followed into an append table and a merge table, the destination's connections held to its writers' and session's, its staging bounded and emptied, and every offset landed once; and a table followed by its cursor as a writer grows it, the source's connections held to its readers and every row landed once; nightly runs them for an hour |
 | `just bench-check [packages]` | each case of every bench run once, as a test |
 | `just bench <connector> <bench>` | one bench of a connector timed as its record is, such as `just bench postgres source`, the record written to `target/bench/<package>-<bench>-<commit>.txt`; it refuses above a one-minute load average of 1.0 |
 | `just certify [packages]` | the engine's certification of each connector, the Postgres source's and destination's: in process, and its binary spawned and listening over mutual TLS |
@@ -69,8 +69,8 @@ loads a million rows, and each of the source's reads a table it makes of 110,000
 its cases as tests only where `NURT_CHECK_BENCHES=1` asks, as `just bench-check` does; `just bench`
 times them against a server of the bench's own, synced to disk, the source's table of 2,200,000
 rows. `NURT_POSTGRES_VERSION` picks the server's major. `NURT_SOAK_SECONDS` is how long
-`just soak` loads, a minute where it is unset; `just test` leaves the soak out, and nightly runs it
-for an hour. To use a server of your own, set `NURT_TEST_POSTGRES_URL` to its superuser's URL and
+`just soak` loads, a minute where it is unset; `just test` leaves the soaks out, and nightly runs
+them for an hour. To use a server of your own, set `NURT_TEST_POSTGRES_URL` to its superuser's URL and
 `NURT_TEST_POSTGRES_CA` to its CA's PEM file; `NURT_CONTAINER_RUNTIME` names a container command
 other than `docker` or `podman`. CI and nightly set these as the justfile and CONTRIBUTING.md say;
 by hand, none is set. `just mutants-diff` leaves the fault tests and the source's continuous run

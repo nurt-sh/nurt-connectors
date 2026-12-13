@@ -376,12 +376,17 @@ soak-build *packages:
         cargo nextest run -p "$package" "${declared_arguments[@]}" --no-run
     done
 
-# Run the soak of the packages named, or of each that declares one, for as many seconds as the
-# number after the packages says (NURT_SOAK_SECONDS where none does, a minute where it is unset),
-# against one server as `test` has it. The destination's follows a log that grows on the real
-# clock, read incrementally, into an append table and a merge table: it holds no more connections
-# than its writers and its session throughout, and each table every offset the run committed once
-# at the end. Nightly runs it for an hour. The arguments after the number go to nextest
+# Run the soaks of the packages named, or of each that declares them, one a role that runs
+# continuously, beside each other, for as many seconds as the number after the packages says
+# (NURT_SOAK_SECONDS where none does, a minute where it is unset), against one server as `test` has
+# it. The destination's follows a log that grows on the real clock, read incrementally, into an
+# append table and a merge table: it holds no more connections than its writers and its session,
+# and no staging table more than its bound, throughout, and each table every offset the run
+# committed once, and its staging none, at the end. The source's follows a table a writer grows,
+# read incrementally by its cursor column: it holds no more connections than its readers
+# throughout, and once the writer stops and the table it lands holds the writer's last key, that
+# table holds each of its rows once. Nightly runs them for an hour. The arguments after the number
+# go to nextest
 [positional-arguments]
 soak *args: soak-build
     #!/usr/bin/env bash
