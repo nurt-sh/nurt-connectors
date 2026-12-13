@@ -476,8 +476,11 @@ engine-binaries: engine-checkout
     kept=1
     for binary in "${binaries[@]}"; do [[ -x "$dir/$binary" ]] || kept=0; done
     if (( kept == 0 )); then
-        cargo build --locked --manifest-path target/engine/Cargo.toml --target-dir "$target" \
-            -p nurt-cli -p nurt-connector-reference --features nurt-connector-reference/test-connectors --bins >&2
+        # A package each, as the two `cargo install`s of the examples' index build them: a
+        # feature of one of two packages built at once leaves its binaries out without a word
+        built() { cargo build --locked --manifest-path target/engine/Cargo.toml --target-dir "$target" "$@" >&2; }
+        built -p nurt-cli --bin nurt
+        built -p nurt-connector-reference --features test-connectors --bins
         rm -rf "$dir"
         mkdir -p "$dir"
         for binary in "${binaries[@]}"; do cp "$target/debug/$binary" "$dir/"; done
