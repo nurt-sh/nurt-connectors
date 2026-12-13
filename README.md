@@ -21,7 +21,9 @@ changes both, `STYLE.md` and the documents' links to the engine in one commit.
 - [The user's guides](docs/connectors), one directory a connector: setting up the system, the
   configuration, the type table and the limits.
 - [The examples](examples/README.md), each run with one command and tested.
-- [The decision records](docs/adr), each choice a later connector would otherwise make again.
+- The decision records, each choice a later connector would otherwise make again: [the
+  repository's](docs/adr), which every connector keeps to, and each connector's in its guide's
+  `adr/`, as [Postgres's](docs/connectors/postgres/adr).
 - [The blueprint](docs/blueprint.md): the checklist a connector meets, each line with the files
   that show it done for Postgres, and what is still owed.
 

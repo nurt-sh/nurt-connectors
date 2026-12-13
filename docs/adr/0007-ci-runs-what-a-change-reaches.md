@@ -74,9 +74,11 @@ runs everything, and so does a base git cannot read.
   engine, but a connector's tests read its guide, whose type table and grants they check. Each
   guide is `docs/connectors/<connector>/` and reaches its connector by that name, with no
   declaration to forget; a guide whose directory names no package runs everything. The
-  connector's perf papers, in the guide's `perf/`, are read by no test, and reach no package. A
-  package declares any other path its tests read among its `inputs`, and the example's README lies
-  in the example's directory.
+  connector's perf papers, in the guide's `perf/`, are read by no test, and reach no package. Its
+  decision records, in the guide's `adr/`, are read by no test either, and reach the connector as
+  the guide does, since the plan tells only `perf/` from the guide. A package declares any other
+  path its tests read among its `inputs`, and the example's README lies in the example's
+  directory.
 - An example is its own: a change to it runs it, and not its connector. A fuzz target is its
   own too: a change to it names it for its connector's nightly fuzzing and for `just fuzz`. No
   pull-request job builds a fuzz target, as none did before, so a change that breaks one, in the
