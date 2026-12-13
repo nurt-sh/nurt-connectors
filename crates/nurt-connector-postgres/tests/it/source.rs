@@ -1,13 +1,15 @@
 //! The source through its public surface: what it discovers, what `check` says of it, what its
 //! reads send, and that a refused login names no part of the connection; its calls dropped at
 //! each point they wait (`cancel`); its loads through the engine's facade into both destinations,
-//! in each read mode and write mode (`loads`); and every type read by it and loaded by the
-//! destination (`round_trip`).
+//! in each read mode and write mode (`loads`); every type read by it and loaded by the destination
+//! (`round_trip`); and, drawn, the values of every type it reads, held to what Postgres says each
+//! is (`drawn`).
 //!
 //! Its certification, its secret scan and its reads ended by faults (`faults::source`) are in the
 //! top-level modules of those names, which the shared configuration selects by name.
 
 mod cancel;
+mod drawn;
 mod incremental;
 mod loads;
 mod orderings;
