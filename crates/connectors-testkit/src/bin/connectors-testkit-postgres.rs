@@ -7,16 +7,15 @@
 
 #![forbid(unsafe_code)]
 
-use std::{env, os::unix::process::parent_id, process::ExitCode, time::Duration};
+use std::env;
+use std::os::unix::process::parent_id;
+use std::process::ExitCode;
+use std::time::Duration;
 
 use connectors_testkit::Postgres;
-use tokio::{
-    signal::{
-        self,
-        unix::{self, SignalKind},
-    },
-    time,
-};
+use tokio::signal;
+use tokio::signal::unix::{self, SignalKind};
+use tokio::time;
 
 #[tokio::main]
 #[expect(

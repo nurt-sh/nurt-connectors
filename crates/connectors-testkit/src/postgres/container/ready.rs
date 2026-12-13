@@ -1,17 +1,14 @@
 //! Waiting for the server in a container to answer, and saying why it did not.
 
-use std::{process::Stdio, time::Duration};
+use std::process::Stdio;
+use std::time::Duration;
 
-use tokio::{
-    process::Command,
-    time::{self, Instant},
-};
+use tokio::process::Command;
+use tokio::time::{self, Instant};
 
 use super::{ATTEMPT_LIMIT, COMMAND_LIMIT, Container, READY_LIMIT, run};
-use crate::postgres::{
-    Target, connect,
-    error::{SetupError, told},
-};
+use crate::postgres::error::{SetupError, told};
+use crate::postgres::{Target, connect};
 
 /// Waits until the server answers on its port, which it does only after the image has set it up;
 /// fails at once, with what the container wrote, where the container ends first.

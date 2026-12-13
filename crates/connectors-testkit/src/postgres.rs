@@ -1,7 +1,10 @@
 //! A Postgres server tests share, a container the testkit starts or one it is told of, and one a
 //! test or a bench starts for itself alone.
 
-use std::{collections::hash_map::RandomState, env, hash::BuildHasher as _, path::Path, process};
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher as _;
+use std::path::Path;
+use std::{env, process};
 
 use tokio::sync::OnceCell;
 use tokio_postgres::Client;
@@ -10,12 +13,10 @@ pub use self::certificates::ClientCertificate;
 pub(crate) use self::container::Purpose;
 use self::container::{Container, as_asked, find_runtime, requested_major, start};
 pub use self::database::{Database, Login};
+pub use self::error::Refused;
 use self::error::{SetupError, quoted, told};
+pub use self::proxy::{Armed, Counts, Cut, Held, Proxy};
 use self::target::{Credentials, Target, attached, connect};
-pub use self::{
-    error::Refused,
-    proxy::{Armed, Counts, Cut, Held, Proxy},
-};
 
 mod certificates;
 mod container;

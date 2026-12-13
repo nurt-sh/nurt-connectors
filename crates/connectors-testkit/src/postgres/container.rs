@@ -1,28 +1,24 @@
 //! The container a Postgres server of the testkit runs in: finding a runtime, starting it, waiting
 //! for the server and removing it, with the named volume a bench server keeps its data on.
 
-use std::{
-    env,
-    ffi::{OsStr, OsString},
-    fs::{self, DirBuilder},
-    net::TcpListener,
-    os::unix::fs::DirBuilderExt as _,
-    path::PathBuf,
-    process::{self, Stdio},
-    time::Duration,
-};
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, DirBuilder};
+use std::net::TcpListener;
+use std::os::unix::fs::DirBuilderExt as _;
+use std::path::PathBuf;
+use std::process::{self, Stdio};
+use std::time::Duration;
 
-use tokio::{process::Command, time};
+use tokio::process::Command;
+use tokio::time;
 
 use self::arguments::run_arguments;
 use self::cleanup::{sweep, watch};
 use self::memory::requested_memory;
 use self::ready::wait_ready;
-use super::{
-    ClientCertificate, Credentials, Failure, Target, URL_VARIABLE,
-    error::{CommandError, SetupError},
-    tls, token,
-};
+use super::error::{CommandError, SetupError};
+use super::{ClientCertificate, Credentials, Failure, Target, URL_VARIABLE, tls, token};
 
 mod arguments;
 mod cgroup;

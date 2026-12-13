@@ -4,12 +4,10 @@
 use std::time::Duration;
 
 use connectors_testkit::{Counts, Postgres, Proxy};
-use tokio::{
-    io::{AsyncReadExt as _, AsyncWriteExt as _},
-    net::TcpListener,
-    sync::oneshot,
-    time,
-};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+use tokio::time;
 use tokio_postgres::SimpleQueryMessage;
 
 use super::{configuration, plain, purpose, trusting};

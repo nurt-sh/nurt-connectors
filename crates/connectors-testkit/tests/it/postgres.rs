@@ -4,7 +4,9 @@ use std::time::Duration;
 use connectors_testkit::{Database, Login, Postgres};
 use rustls::{ClientConfig, RootCertStore};
 use tokio::time;
-use tokio_postgres::{Client, Config, NoTls, SimpleQueryMessage, config::SslMode, error::SqlState};
+use tokio_postgres::config::SslMode;
+use tokio_postgres::error::SqlState;
+use tokio_postgres::{Client, Config, NoTls, SimpleQueryMessage};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 async fn connect_plain(database: &Database) -> Client {
@@ -45,7 +47,8 @@ async fn connect_tls(database: &Database, ca: &[u8]) -> Result<Client, tokio_pos
 }
 
 fn certificates(pem: &[u8]) -> Vec<rustls::pki_types::CertificateDer<'static>> {
-    use rustls::pki_types::{CertificateDer, pem::PemObject};
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
     CertificateDer::pem_slice_iter(pem)
         .map(|certificate| certificate.expect("a PEM certificate"))
         .collect()

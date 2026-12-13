@@ -12,7 +12,9 @@ pub(crate) mod tests;
 mod tls;
 mod watch;
 
-use std::{io, sync::Arc, time::Duration};
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
 
 use nurt_connector::codes::{
     LOGIN_FAILED, LOGIN_METHOD_REFUSED, SERVER_ENCODING_UNSUPPORTED, TLS_HANDSHAKE_FAILED,
@@ -20,28 +22,20 @@ use nurt_connector::codes::{
 };
 use nurt_connector::{ConnectorError, ConnectorErrorKind, Result};
 use socket2::{SockRef, TcpKeepalive};
-use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    net::TcpStream,
-    time,
-};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpStream;
+use tokio::time;
+use tokio_postgres::config::{ChannelBinding, SslMode};
 use tokio_postgres::error::SqlState;
-use tokio_postgres::{
-    Client, Connection, NoTls,
-    config::{ChannelBinding, SslMode},
-    tls::TlsStream,
-};
+use tokio_postgres::tls::TlsStream;
+use tokio_postgres::{Client, Connection, NoTls};
 
-use self::{
-    errors::{Failure, Whose, classify, connection_failed},
-    login::{Allowed, Method, Stop},
-    tls::{Cause, Tls},
-    watch::Watch,
-};
-use crate::{
-    ConnectionConfig, Timeouts,
-    config::{CONNECTION_MISSING, Target},
-};
+use self::errors::{Failure, Whose, classify, connection_failed};
+use self::login::{Allowed, Method, Stop};
+use self::tls::{Cause, Tls};
+use self::watch::Watch;
+use crate::config::{CONNECTION_MISSING, Target};
+use crate::{ConnectionConfig, Timeouts};
 pub(crate) use errors::{
     destination_failed, destination_failed_stale, source_failed, source_transient, stale,
 };

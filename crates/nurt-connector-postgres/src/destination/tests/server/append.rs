@@ -2,11 +2,9 @@
 
 use nurt_connector::{ChildTable, CommitMeta, Epoch, LogicalType, MergeKey, RootKey};
 
-use super::{
-    cell::{Cell, pair},
-    fixtures::{Fields, KEYED, ORDERS, database, key, table},
-    session::Session,
-};
+use super::cell::{Cell, pair};
+use super::fixtures::{Fields, KEYED, ORDERS, database, key, table};
+use super::session::Session;
 
 const QUANTITIES: Fields<'static> = &[
     ("id", LogicalType::Int64, false),

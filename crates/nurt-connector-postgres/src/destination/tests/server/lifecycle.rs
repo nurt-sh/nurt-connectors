@@ -4,11 +4,9 @@
 use connectors_testkit::Database;
 use nurt_connector::{ChangeColumns, Deletion, Epoch, GenerationId, SegmentId, SegmentSet};
 
-use super::{
-    cell::{Cell, Op, pair},
-    fixtures::{KEYED, ORDERS, database, generation, key, table},
-    session::Session,
-};
+use super::cell::{Cell, Op, pair};
+use super::fixtures::{KEYED, ORDERS, database, generation, key, table};
+use super::session::Session;
 use crate::connect::Statements;
 use crate::destination::database::Tx;
 

@@ -1,22 +1,19 @@
 //! Dialing a server that is a script of bytes: its requests to log in, its ends and its silence.
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
+use std::time::Duration;
 
 use connectors_testkit::Postgres;
 use nurt_connector::ConnectorErrorKind;
 use rcgen::generate_simple_self_signed;
-use rustls::{
-    ServerConfig,
-    crypto::aws_lc_rs,
-    pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
-};
+use rustls::ServerConfig;
+use rustls::crypto::aws_lc_rs;
+use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde_json::{Value, json};
-use tokio::{
-    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
-    net::TcpListener,
-    task::JoinHandle,
-    time,
-};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+use tokio::time;
 use tokio_rustls::TlsAcceptor;
 
 use super::{configuration, dial, ends, trusting};

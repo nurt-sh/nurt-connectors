@@ -5,21 +5,15 @@
 //! it is cancelled, ends its connection, since nothing says what was left half done on it, a
 //! transaction that a later holder's `COMMIT` would commit included.
 
-use std::{
-    num::NonZeroU16,
-    ops::{Deref, DerefMut},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-};
+use std::num::NonZeroU16;
+use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use nurt_connector::Result;
 use parking_lot::Mutex;
-use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore},
-    time,
-};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time;
 use tokio_postgres::{Client, Transaction};
 
 use super::statements::Generation;

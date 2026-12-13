@@ -4,7 +4,9 @@ use bytes::Bytes;
 use nurt_connector::sqlgen::{SqlDialect as _, SqlValue};
 use nurt_connector::{StateChange, StateRecord};
 
-use super::{fixtures::database, session::Session, steps::answers};
+use super::fixtures::database;
+use super::session::Session;
+use super::steps::answers;
 use crate::connect::Statements;
 use crate::destination::database::Tx;
 

@@ -17,7 +17,8 @@
 //! ([`source_failed`]). One refusal means one thing to the source and another to the others,
 //! which [`Whose`] tells apart: a write the server refuses in a read-only transaction, `25006`.
 
-use std::{error::Error as _, io};
+use std::error::Error as _;
+use std::io;
 
 use nurt_connector::codes::{
     CONNECTION_LOST, DATABASE_MISSING, DEADLOCK, DISK_FULL, LOCK_TIMEOUT, LOGIN_FAILED,

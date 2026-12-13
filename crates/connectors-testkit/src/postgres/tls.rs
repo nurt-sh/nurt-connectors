@@ -1,10 +1,8 @@
 //! The test CA and the server certificate a container's Postgres serves TLS with, and the
 //! certificates of clients the CA signs.
 
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
@@ -109,7 +107,8 @@ fn make() -> Result<Made, rcgen::Error> {
 
 #[cfg(unix)]
 fn write_private(path: &Path, contents: &str) -> io::Result<()> {
-    use std::{io::Write as _, os::unix::fs::OpenOptionsExt as _};
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create(true)
