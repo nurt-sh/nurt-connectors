@@ -62,6 +62,15 @@ slow-timeout = { period = "120s", terminate-after = 5 }
 filter = "package(nurt-connector-postgres) & ((binary(it) & test(/^destination::loads::differential::/)) | (kind(lib) & test(/^types::tests::server::drawn::/)))"
 slow-timeout = { period = "120s", terminate-after = 5 }
 
+# The cancellation tests on the real clock cut a call at each time it waits for the server, and
+# must reach every wait their measured runs reached. A run on a busier machine finds more answers
+# there already and waits fewer times, so a load that rises beside one after its measured runs
+# fails it with "which must be cut", a failure of the machine's and not of the code. Each runs
+# alone in CI, as in each mutant's run below, so no test of the run loads the machine beside it.
+[[profile.ci.overrides]]
+filter = "test(/(^|::)cancel::/)"
+threads-required = "num-test-threads"
+
 # Mutation testing: a test hung on its mutant is terminated, which fails it and catches the
 # mutant, and a mutant is caught by its first failing test, the rest terminated at once. Each of
 # cargo-mutants' jobs runs four tests at a time, so `just mutants-diff`'s four jobs run sixteen.
@@ -80,12 +89,9 @@ leak-timeout = "500ms"
 fail-fast = { max-fail = 1, terminate = "immediate" }
 default-filter = "not ((binary(it) & test(/^faults::/)) | (package(nurt-connector-postgres) & binary(it) & test(/^source::loads::followed::/)))"
 
-# The cancellation tests on the real clock cut a call at each time it waits for the server, and
-# must reach every wait their measured runs reached. A run on a busier machine finds more answers
-# there already and waits fewer times, so a load that rises after the measured runs fails them
-# with "which must be cut", which no mutant caused and the mutation recipes rightly count as a
-# run that tested nothing. Each runs alone in its mutant's tests, so none of that run's tests
-# loads the machine beside it.
+# The cancellation tests run alone in each mutant's tests too, as in CI's: there a failure
+# "which must be cut" is one no mutant caused, which the mutation recipes rightly count as a run
+# that tested nothing.
 [[profile.mutants.overrides]]
 filter = "test(/(^|::)cancel::/)"
 threads-required = "num-test-threads"

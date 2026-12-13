@@ -131,16 +131,17 @@ at that commit, and applies here as it does there. This file holds what is this 
   nightly job that runs this workspace's tests, and `mutants` for each mutant's. Each ends a hung
   test, and its `server` group runs at most 24 tests at once, which the one server's 500
   connections hold. Their overrides and filters find a package's tests by the names
-  [the layout of its tests](#integration-tests) gives them, in any package.
+  [the layout of its tests](#integration-tests) gives them, in any package. `ci` and `mutants`
+  run each cancellation test on the real clock (`cancel::`) alone: a load that rises beside one
+  can fail it as a wait no run reached, a failure of the machine's that tests nothing of the
+  code, and in a mutant's run no mutant.
 - `just mutants-diff` runs each mutant's tests under nextest's `mutants` profile, which leaves
   every package's fault tests (`faults::`) out, whose loads of 200,000 rows and more would make
   each run long, and the Postgres source's continuous run (`source::loads::followed::`), which
   waits 90 s for the engine to plan its streams again. `just test`, CI and nightly run them; the
   paths they load keep their own tests, Postgres's `destination::commit::faults::` and
   `destination::writer::faults::`, and the source's incremental loads. It reads the branch's
-  changes against `base` and any file under `crates/` not yet added. The profile runs each
-  cancellation test on the real clock (`cancel::`) alone: a load that rises beside one can fail it
-  as a wait no run reached, which tests no mutant.
+  changes against `base` and any file under `crates/` not yet added.
 - The repository holds three workspaces, each with a lockfile: this one, `Cargo.lock`; the
   fuzzing crate's, `fuzz/Cargo.lock`; and the examples', `examples/rust/Cargo.lock`, the last two
   reaching the connectors by path, so a dependency a connector adds, drops or changes changes what
@@ -200,7 +201,7 @@ manifest's `database` names it.
 | What | Where |
 |---|---|
 | The crate | `crates/nurt-connector-<name>/` ([ADR 0002](docs/adr/0002-one-crate-a-connector.md)), its benches in its `benches/` |
-| Tests | a crate's integration tests in one binary, `tests/it/`, laid out by role and by the parts shared configuration selects, as [below](#integration-tests). The tests a call is cut in at every wait by the engine's harness are in a module named `cancel`, which each mutant's run runs alone. What a crate's `tests/` holds, the binaries of `tests/bin/` among it, is test code, which mutation testing leaves out |
+| Tests | a crate's integration tests in one binary, `tests/it/`, laid out by role and by the parts shared configuration selects, as [below](#integration-tests). The tests a call is cut in at every wait by the engine's harness are in a module named `cancel`, which CI's runs and each mutant's run run alone. What a crate's `tests/` holds, the binaries of `tests/bin/` among it, is test code, which mutation testing leaves out |
 | The user's guide | `docs/connectors/<name>/`, which the connector's tests read, so a change to it runs them |
 | Perf papers | `docs/connectors/<name>/perf/`, one a bench, named after it, which no test reads |
 | Decision records | a connector's in `docs/connectors/<name>/adr/`, which no test reads but which, in its guide's directory, runs the connector's tests as its guide does; and the repository's own, which every connector keeps to, in `docs/adr/`. No two records in the repository share a number, which the engine's lint holds, so a record named by its number is one record wherever it lies |

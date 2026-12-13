@@ -124,7 +124,8 @@ where Postgres's are, so a second connector adds files of its own and edits none
   binary, `it`, whose top modules are each role's own tests, `destination::` and `source::`, and
   the parts these select, `certify::`, `wire::` and `secrets::` take the longest limits, `soak::`
   runs alone, `shipped::` takes a release build's limit, and each mutant's run leaves `faults::`
-  out; a module named `cancel`, of calls cut at every wait, runs alone in each mutant's run; and
+  out; a module named `cancel`, of calls cut at every wait, runs alone in CI's runs and in each
+  mutant's; and
   mutation testing leaves out whatever a crate's `tests/` holds, its binaries in `tests/bin/`
   among it.
 - **CI.** No job names a connector, a database or a major. macOS runs no test that needs a
