@@ -255,6 +255,9 @@ fn kind_and_code(sqlstate: &str, whose: Whose) -> (ConnectorErrorKind, Option<&'
         ("40P01", _) => (Transient, Some(DEADLOCK)),
         ("55P03", _) => (Transient, Some(LOCK_TIMEOUT)),
         ("53100", _) => (Transient, Some(DISK_FULL)),
+        // Not `RateLimited`: the server names no wait, and a slot frees when another client
+        // leaves, which no wait the connector could ask for foretells; the retry policy's backoff
+        // spaces the tries.
         ("53300", _) => (Transient, Some(TOO_MANY_CONNECTIONS)),
         (_, "53") => (Transient, Some(OUT_OF_RESOURCES)),
         ("57014", _) => (Transient, Some(STATEMENT_TIMEOUT)),
