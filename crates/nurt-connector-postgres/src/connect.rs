@@ -14,6 +14,10 @@ mod watch;
 
 use std::{io, sync::Arc, time::Duration};
 
+use nurt_connector::codes::{
+    LOGIN_FAILED, LOGIN_METHOD_REFUSED, SERVER_ENCODING_UNSUPPORTED, TLS_HANDSHAKE_FAILED,
+    TLS_UNAVAILABLE, TLS_UNTRUSTED,
+};
 use nurt_connector::{ConnectorError, ConnectorErrorKind, Result};
 use socket2::{SockRef, TcpKeepalive};
 use tokio::{
@@ -39,8 +43,8 @@ use crate::{
     config::{CONNECTION_MISSING, Target},
 };
 pub(crate) use errors::{
-    LOCK_TIMEOUT, VALUE_REFUSED, destination_failed, destination_failed_stale, source_failed,
-    source_failed_on, source_transient, stale,
+    destination_failed, destination_failed_stale, source_failed, source_failed_on,
+    source_transient, stale,
 };
 pub(crate) use pool::{Pool, commit};
 pub(crate) use statements::Statements;
@@ -248,7 +252,7 @@ fn refused(error: tokio_postgres::Error, watch: &Watch) -> ConnectorError {
                 ConnectorErrorKind::Auth,
                 format!("connecting: the server asked for {way}, which {setting} does not allow"),
             )
-            .with_code(errors::LOGIN_METHOD_REFUSED);
+            .with_code(LOGIN_METHOD_REFUSED);
         }
         Some(Stop::Malformed) => {
             return ConnectorError::internal(
@@ -264,7 +268,7 @@ fn refused(error: tokio_postgres::Error, watch: &Watch) -> ConnectorError {
         return ConnectorError::config(
             "connecting: the server offers no TLS, which the configuration requires",
         )
-        .with_code(errors::TLS_UNAVAILABLE);
+        .with_code(TLS_UNAVAILABLE);
     }
     // The server refused the login, in words that name the role or the database.
     if let Some(db) = error.as_db_error() {
@@ -281,7 +285,7 @@ fn refused(error: tokio_postgres::Error, watch: &Watch) -> ConnectorError {
             ConnectorErrorKind::Auth,
             "connecting: the login did not complete",
         )
-        .with_code(errors::LOGIN_FAILED);
+        .with_code(LOGIN_FAILED);
     }
     connection_failed("connecting")(error)
 }
@@ -321,22 +325,25 @@ fn reaches(current: Option<&str>, schema: &str) -> Result<()> {
 }
 
 /// A login's TLS handshake that failed for `cause`, as the connector's error.
+///
+/// A server that asks for a certificate and is given none does not fail the handshake for it: it
+/// refuses the login where its `pg_hba.conf` needs one, `login_failed`.
 fn handshake_failed(cause: Cause) -> ConnectorError {
     match cause {
         Cause::Certificate => {
             ConnectorError::config("connecting: the server's certificate does not verify")
-                .with_code(errors::TLS_UNTRUSTED)
+                .with_code(TLS_UNTRUSTED)
         }
         Cause::Alert(alert) => ConnectorError::config(format!(
             "connecting: the server ended the TLS handshake with the alert {alert:?}: it refused \
              the client's certificate, or shares no protocol version with the connector"
         ))
-        .with_code(errors::TLS_HANDSHAKE_FAILED),
+        .with_code(TLS_HANDSHAKE_FAILED),
         Cause::Protocol => ConnectorError::config(
             "connecting: the TLS handshake failed, for a reason other than the server's \
              certificate",
         )
-        .with_code(errors::TLS_HANDSHAKE_FAILED),
+        .with_code(TLS_HANDSHAKE_FAILED),
         Cause::Io => classify(
             Whose::Connection,
             "connecting",
@@ -354,7 +361,7 @@ fn utf8(encoding: &str) -> Result<()> {
     Err(ConnectorError::config(format!(
         "the server's database stores text as {encoding}, and the connector needs UTF8"
     ))
-    .with_code(errors::SERVER_ENCODING_UNSUPPORTED))
+    .with_code(SERVER_ENCODING_UNSUPPORTED))
 }
 
 /// How often, in milliseconds, the server checks while a statement runs that the session's client

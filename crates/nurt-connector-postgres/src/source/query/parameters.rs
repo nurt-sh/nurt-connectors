@@ -6,10 +6,11 @@ use std::error::Error;
 
 use bytes::{BufMut as _, BytesMut};
 use nurt_connector::ConnectorError;
+use nurt_connector::codes::VALUE_REFUSED;
 use tokio_postgres::types::{Format, IsNull, ToSql, Type, to_sql_checked};
 
 use super::only;
-use crate::connect::{self, VALUE_REFUSED};
+use crate::connect;
 use crate::source::catalog::{self, Table};
 use crate::source::part::Part;
 

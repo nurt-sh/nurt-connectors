@@ -10,7 +10,7 @@ use std::sync::Arc;
 use bytes::{BufMut as _, Bytes, BytesMut};
 use futures_util::{Sink, SinkExt as _};
 use nurt_connector::arrow_array::RecordBatch;
-use nurt_connector::codes::{COLUMN_MISSING, TYPE_UNSTORABLE};
+use nurt_connector::codes::{COLUMN_MISSING, TABLE_UNOWNED, TYPE_UNSTORABLE};
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{
     self, BulkStage, Column, Owned, SqlDialect as _, SqlPlanner, SqlValue, Statement,
@@ -32,9 +32,6 @@ const CHUNK: usize = 1 << 20;
 
 /// The fields every staged row starts with: pipeline, epoch, segment and generation.
 const LEADING_FIELDS: u16 = 4;
-
-/// The code of a table no pipeline owns, as the engine's planner refuses one.
-const TABLE_UNOWNED: &str = "table_unowned";
 
 /// Readies `table`, which its pipeline created in `schema`, for a table writer of `pipeline`'s
 /// session: readies a change stream's tables, checks that it holds its merge key, creates the

@@ -26,9 +26,10 @@ use nurt::{
     Commit, Connector, ErrorKind, Event, EventKind, Outcome, Pipeline, PipelineBuilder, Retry,
     RunStatus, Scope, Side, Stream, WriteMode, json,
 };
+use nurt_connector::codes::{CONNECTION_LOST, STATEMENT_STALE, STATEMENT_TIMEOUT};
 use tokio_postgres::{Client, Transaction};
 
-use super::{CONNECTION_LOST, Ending, Faulted, committed_in, failure, failures, faulted};
+use super::{Ending, Faulted, committed_in, failure, failures, faulted};
 use crate::destination::loads::{destination, generated, generated_rows, generator, host};
 use crate::{ID, plain, run, succeeded};
 
@@ -43,13 +44,6 @@ const TABLE: &str = "events";
 
 /// The staging table of [`TABLE`].
 const STAGING: &str = "_nurt_staging__events";
-
-/// The code of an error of a statement that ran longer than the session allows.
-const STATEMENT_TIMEOUT: &str = "statement_timeout";
-
-/// The code of an error of a statement kept prepared that no longer fits what it was prepared
-/// against.
-const STATEMENT_STALE: &str = "statement_stale";
 
 /// The statement timeout of the test that holds a `COPY` past it.
 ///

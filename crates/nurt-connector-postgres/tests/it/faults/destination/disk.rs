@@ -3,14 +3,12 @@
 
 use connectors_testkit::Postgres;
 use nurt::{Retry, RunStatus};
+use nurt_connector::codes::DISK_FULL;
 
 use super::{SEED, TABLE, converged, merging, transient};
 use crate::destination::loads::{destination, generated, generated_rows, host};
 use crate::faults::{Ending, committed_in, failures, faulted};
 use crate::{run, succeeded};
-
-/// The code of an error of a server whose disk is full.
-const DISK_FULL: &str = "disk_full";
 
 /// Bytes: the tmpfs the tables sit on, 40 MiB, where a first commit of up to about 140,000 rows
 /// lands whole before the disk fills.

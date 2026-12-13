@@ -17,6 +17,7 @@ pub(crate) mod tests;
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 
+use nurt_connector::codes::VALUE_REFUSED;
 use nurt_connector::{
     ConnectorError, ContextExt as _, Partition, PartitionId, Result, StreamState, Unsigned as _,
     in_quotes,
@@ -28,7 +29,7 @@ use super::catalog::{self, Table, TableKind};
 use super::part::{self, PARTITION_INVALID, Range};
 use super::query::{self, Text};
 use super::snapshot;
-use crate::connect::{VALUE_REFUSED, commit, source_failed_on};
+use crate::connect::{commit, source_failed_on};
 
 /// The bytes of a table a range reads, about: a split reads a table in one range a `RANGE_BYTES`
 /// of its size, as `pg_table_size` counts it, where no bench gives the source another size.

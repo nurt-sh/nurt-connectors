@@ -2,10 +2,10 @@
 //! and how a refusal of the texts they read by their columns' types is told.
 
 use nurt_connector::arrow_schema::DataType;
+use nurt_connector::codes::VALUE_REFUSED;
 use nurt_connector::{ConnectorError, ConnectorErrorKind, Exclusion, StreamName};
 
 use super::{Base, ByCursor, array, key_kept, lock, nulls, query, refusing_values, typed, within};
-use crate::connect::VALUE_REFUSED;
 use crate::source::catalog::ordering::Ordering;
 use crate::source::catalog::{CursorColumn, Table, TableKind};
 use crate::source::cursor::Position;

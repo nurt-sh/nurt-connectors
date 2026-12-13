@@ -16,6 +16,7 @@ use std::fmt::Write as _;
 
 use connectors_testkit::{Database, Postgres};
 use nurt::{Connector, ErrorKind, Pipeline, Retry, RunStatus, Side, Stream, WriteMode};
+use nurt_connector::codes::VALUE_UNREPRESENTABLE;
 use nurt_connector_postgres::{PostgresDestination, PostgresSource};
 use serde_json::json;
 
@@ -361,10 +362,6 @@ const REFUSALS: [(&str, &str, &str); 12] = [
         "ROW('[0:1]={', '{1}')",
     ),
 ];
-
-/// The code of a value its logical type does not hold, which the source refuses each of
-/// [`REFUSALS`] with.
-const VALUE_UNREPRESENTABLE: &str = "value_unrepresentable";
 
 /// Makes the table of every type, `shop.every`, keyed by `k` from 1, a row for each value of the
 /// column with the most and one of nulls after them, each column's values in its first rows and

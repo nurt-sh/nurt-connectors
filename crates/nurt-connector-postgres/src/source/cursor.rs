@@ -4,15 +4,12 @@
 #[cfg(test)]
 mod tests;
 
+use nurt_connector::codes::CURSOR_INVALID;
 use nurt_connector::{ConnectorError, Result, in_quotes};
 use serde::{Deserialize, Serialize};
 
 use super::catalog::{self, Table};
 use super::part::Part;
-
-/// The code of a cursor no read of its partition sends: one of another shape than its partition's,
-/// as a cursor past a key for a table read whole.
-pub(crate) const CURSOR_INVALID: &str = "cursor_invalid";
 
 /// The code of a table read by its cursor column whose column holds a null, which no read past a
 /// cursor value reads.

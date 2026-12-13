@@ -46,15 +46,13 @@ use nurt::{
     Commit, Connector, ErrorKind, Host, Kills, Outcome, Pipeline, PipelineBuilder, Retry,
     RunStatus, Side, Stream, WriteMode,
 };
-use nurt_connector::codes::{CONNECTOR_LOST, TRANSPORT};
+use nurt_connector::codes::{CONNECTION_LOST, CONNECTOR_LOST, TRANSPORT};
 use nurt_connector::{ConnectContext, StreamName, StreamState, source_factory};
 use nurt_connector_postgres::{PostgresDestination, PostgresSource};
 use serde_json::{Value, json};
 use tokio_postgres::Client;
 
-use super::{
-    CONNECTION_LOST, Ending, Spawned, committed_in, failures, faulted, kill_every_spawned, spawning,
-};
+use super::{Ending, Spawned, committed_in, failures, faulted, kill_every_spawned, spawning};
 use crate::destination::loads::destination;
 use crate::{FILLED_ROWS, ID, config, filled, found, plain, run, succeeded};
 

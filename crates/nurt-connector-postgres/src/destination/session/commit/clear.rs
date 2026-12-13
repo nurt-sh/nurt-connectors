@@ -29,6 +29,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 
+use nurt_connector::codes::LOCK_TIMEOUT;
 use nurt_connector::sqlgen::{Clear, Owned, SqlPlanner, SqlValue, Staged, Statement};
 use nurt_connector::{CommitMeta, ConnectorError, Epoch, PipelineId, Result, SegmentSet};
 
@@ -39,7 +40,6 @@ use super::super::super::dialect::Postgres;
 use super::super::owners::owned;
 use super::checked::Checks;
 use super::staged_segment;
-use crate::connect::LOCK_TIMEOUT;
 
 /// The fewest rows a staging table's records name that a commit empties it of rather than
 /// deleting them: below them, deleting the rows takes less than emptying the table, whose cost is

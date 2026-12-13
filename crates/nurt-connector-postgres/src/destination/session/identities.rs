@@ -26,6 +26,7 @@
 mod tests;
 
 use nurt_connector::PipelineId;
+use nurt_connector::codes::LOCK_TIMEOUT;
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{CATALOG_GENERATIONS, CATALOG_OWNERS, Identity, SqlPlanner, SqlValue};
 use tokio_postgres::Client;
@@ -34,7 +35,7 @@ use super::super::database::{Flight, Tx, answered_simply, query, simple, text};
 use super::super::dialect::Postgres;
 use super::retired::retire;
 use super::{begin, pipeline_lock, savepointed, schema_lock};
-use crate::connect::{LOCK_TIMEOUT, Statements, destination_failed};
+use crate::connect::{Statements, destination_failed};
 
 /// The savepoint each table's identity is given in.
 const SAVEPOINT: &str = "_nurt_identity";
