@@ -586,10 +586,12 @@ bench $connector $bench $cores="" $filter="" $server="":
 # test infrastructure, which the shared server leaves its start-up unrun in), each matched below
 # the workspace's root alone, so a checkout whose own path holds a directory of such a name, as
 # `bench-…`, still measures the code below it, print both totals
-# into `target/coverage/<package>.json` and apply the engine's gate with the package's floors.
-# Postgres's are the spec's, 97 for lines and 94 for branches, which the totals measured when they
-# were set cleared (97.82 and 98.90): a floor is a limit to hold, not the last total. A run in which
-# none of the package's code ran fails, as llvm-cov has no data
+# into `target/coverage/<package>.json`, print the ten files least covered by lines, which the
+# package's totals can hide, as a new module at 70 % beside a package at 97, and apply the engine's
+# gate with the package's floors. A package's floors are its totals measured when they were set,
+# less half a point, as Postgres's manifest says of its own: a change that leaves more than half a
+# point of its code unrun fails, where a floor far below the totals would let it pass. A run in
+# which none of the package's code ran fails, as llvm-cov has no data
 [positional-arguments]
 coverage *packages:
     #!/usr/bin/env bash
@@ -606,6 +608,7 @@ coverage *packages:
         ignored="^$root/(.*/)?(tests?(\.rs|/)|bench|fixtures(\.rs|/)|generated/)${others:+|^$root($others)}"
         rm -f "target/coverage/$package.json"
         cargo +{{ nightly }} llvm-cov nextest --failure-mode all --branch -p "$package" --all-features --no-tests pass --json --summary-only --output-path "target/coverage/$package.json" --ignore-filename-regex "$ignored"
+        xtask lowest "target/coverage/$package.json"
         just engine coverage-gate "target/coverage/$package.json" --lines "$lines" --branches "$branches"
     done
 

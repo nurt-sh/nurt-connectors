@@ -47,7 +47,7 @@ Install the tools with `mise install --locked`, then:
 | `just certify [packages]` | the engine's certification of each connector, the Postgres source's and destination's: in process, and its binary spawned and listening over mutual TLS |
 | `just shipped [packages]` | that each shipped binary, built as a release builds it, holds no surface of a test or of certification, by the engine's check of what ships, and that it builds |
 | `just examples [examples]` | each example named, by its name or its connector's, or every one, run as its README shows: a CLI example's commands by the harness, through `nurt` and the shipped binary in the sandbox, and the Rust example's test; with clippy and the docs of the examples' workspace |
-| `just coverage [packages]` | line and branch coverage of each connector's code, held to the floors it declares |
+| `just coverage [packages]` | line and branch coverage of each connector's code, held to the floors it declares, with the files least covered named |
 | `just mutants-diff [base]` | mutation testing of the change against `base`, as `affected` defaults it, files not yet added included |
 | `just mutants <package>` | mutation testing of a whole crate, which nightly runs in shards |
 | `just fuzz <target> [seconds]` | one fuzz target, from its corpus and seeds, for a number of seconds (60 by default); needs nightly Rust and `cargo-fuzz` |

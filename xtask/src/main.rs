@@ -5,6 +5,7 @@
 
 mod affected;
 mod changes;
+mod coverage;
 mod needs;
 mod plan;
 mod repository;
@@ -13,9 +14,11 @@ mod select;
 #[cfg(test)]
 mod testing;
 
+use std::fs;
 use std::io::{self, Write as _};
 use std::path::PathBuf;
 
+use anyhow::Context as _;
 use clap::{Parser, Subcommand};
 
 use crate::plan::{Event, Plan};
@@ -71,6 +74,15 @@ enum Command {
     /// Print the coverage floors a package declares, and the pattern of the files its coverage
     /// leaves out.
     Coverage { package: String },
+    /// Print the files of a coverage report least covered by lines, each with its lines and
+    /// branches covered, which the package's totals can hide.
+    Lowest {
+        /// The report, an llvm-cov JSON export, as `just coverage` writes it.
+        report: PathBuf,
+        /// How many files to print.
+        #[arg(long, default_value_t = 10)]
+        count: usize,
+    },
     /// Print the features a package's bench needs, joined by commas, refusing a bench the package
     /// does not have.
     Bench { package: String, bench: String },
@@ -103,6 +115,11 @@ fn main() -> anyhow::Result<()> {
         Command::Arguments { part, package } => select::arguments(&repository, part, &package)?,
         Command::Ships { package } => select::ships(&repository, &package)?,
         Command::Coverage { package } => select::coverage(&repository, &package)?,
+        Command::Lowest { report, count } => {
+            let text = fs::read_to_string(&report)
+                .with_context(|| format!("reading {}", report.display()))?;
+            coverage::lowest(&text, &root, count)?
+        }
         Command::Bench { package, bench } => select::bench(&repository, &package, &bench)?,
         Command::Examples { names } => select::examples_run(&repository, &names)?,
     };

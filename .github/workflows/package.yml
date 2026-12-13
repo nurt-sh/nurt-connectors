@@ -176,8 +176,9 @@ jobs:
   # The line and branch coverage of the package's code that ships, its integration tests among
   # those that run, at its default major and in the sandbox where its row makes one, so that the
   # tests that spawn a binary run rather than skip. What such a binary runs is not counted: in the
-  # sandbox it can write no coverage profile the run reads. It fails where either total falls below
-  # the floor the package declares.
+  # sandbox it can write no coverage profile the run reads. It prints the files least covered,
+  # which the totals can hide, and fails where either total falls below the floor the package
+  # declares.
   coverage:
     if: inputs.coverage != '[]'
     # A matrix job named by an expression keeps that name; a fixed name gets every matrix value
