@@ -98,6 +98,6 @@ The harness runs a closed set of commands, so that no command a reader copies go
 and `mkdir -m 700` of a directory beneath the example's; `docker compose exec [-T] postgres psql`
 with `-q`, rows printed as `-tA` prints them, each `-c` or a file `<` gives it with
 `-v ON_ERROR_STOP=1`, logging in as compose's role to compose's database; `sqlite3` of a database
-beneath the example's; and `nurt`, whose arguments may name `$PWD`, the one variable a command may
-name. Anything else, a pipe or a redirection of output among it, fails the example. The example
-adds a row to the index above, which the harness holds it to.
+beneath the example's; and `nurt`. No command names a variable. Anything else, a pipe or a
+redirection of output among it, fails the example. The example adds a row to the index above,
+which the harness holds it to.
