@@ -5,6 +5,7 @@
 //! for GSS encryption, as a server that offers neither does: the client goes on in the clear, or
 //! gives up. It is a test fixture, not a way a connector reaches a server.
 
+mod cut;
 mod delay;
 mod hold;
 mod trips;
@@ -23,6 +24,8 @@ use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time;
 
+use self::cut::prepared;
+pub use self::cut::{Armed, Cut};
 use self::delay::delayed;
 pub use self::hold::Held;
 use self::hold::Hold;
@@ -48,49 +51,17 @@ pub struct Proxy {
     accepting: JoinHandle<()>,
 }
 
-/// When a proxy cuts a connection, by the simple query whose text starts with the SQL given.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cut {
-    /// Before the query is forwarded to the server.
-    Before(&'static str),
-    /// Once the query is forwarded, before any of its answer is returned.
-    ///
-    /// The proxy holds the answer back until the server has sent all of it, so the query ran.
-    AfterSent(&'static str),
-    /// Once its whole answer is returned.
-    AfterAnswered(&'static str),
-}
-
-/// A cut [`Proxy::cut_when`] armed, which tells whether it has cut its connection.
-///
-/// A cut armed again in its place before any connection took it never fires.
-#[derive(Clone, Debug)]
-pub struct Armed(Arc<AtomicBool>);
-
-impl Armed {
-    /// Whether a connection sent the query the cut names and the proxy cut it there, as the cut
-    /// says: before the query, or once its answer was held back or returned.
-    pub fn fired(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
-    }
-}
-
-impl Cut {
-    const fn sql(self) -> &'static str {
-        match self {
-            Self::Before(sql) | Self::AfterSent(sql) | Self::AfterAnswered(sql) => sql,
-        }
-    }
-}
-
 /// What the proxy and each connection it forwards share.
 #[derive(Debug)]
 struct Shared {
-    /// The cut the next simple query it matches takes, on whichever connection sends it, and
-    /// what it tells once it fires.
+    /// The cut the next simple query or Parse it matches takes, on whichever connection sends it,
+    /// and what it tells once it fires.
     armed: Mutex<Option<(Cut, Arc<AtomicBool>)>>,
     /// The hold the next `COPY` a server begins takes, on whichever connection it begins.
     copy: Mutex<Option<Arc<Hold>>>,
+    /// The hold the next `COPY ... TO STDOUT` a server sends takes once it has sent as many bytes
+    /// of its data as this says, on whichever connection it sends them.
+    copy_out: Mutex<Option<(usize, Arc<Hold>)>>,
     /// The hold the next Parse a client sends takes, on whichever connection sends it.
     parse: Mutex<Option<Arc<Hold>>>,
     /// How many times every open connection was cut.
@@ -103,16 +74,28 @@ struct Shared {
 }
 
 impl Shared {
-    /// The armed cut, taken, where the text of a simple query, `text`, starts with its SQL.
-    fn take(&self, text: &[u8]) -> Option<(Cut, Arc<AtomicBool>)> {
-        self.armed
-            .lock()
-            .take_if(|(cut, _)| text.starts_with(cut.sql().as_bytes()))
+    /// The armed cut, taken, where `text`, of a simple query or of the statement a Parse prepares
+    /// as the message of type `kind` says, starts with its SQL: a Parse takes a cut before it
+    /// alone, as its answer comes in parts the cuts after a query do not count.
+    fn take(&self, kind: u8, text: &[u8]) -> Option<(Cut, Arc<AtomicBool>)> {
+        self.armed.lock().take_if(|(cut, _)| {
+            let taken = kind == b'Q' || matches!(cut, Cut::Before(_));
+            taken && text.starts_with(cut.sql().as_bytes())
+        })
     }
 
     /// The armed hold of a `COPY`'s data, taken.
     fn take_hold(&self) -> Option<Arc<Hold>> {
         self.copy.lock().take()
+    }
+
+    /// The armed hold of a `COPY ... TO STDOUT`'s data, taken, where the server has sent `sent`
+    /// bytes of that data, as many as the hold lets through or more.
+    fn take_copy_out(&self, sent: usize) -> Option<Arc<Hold>> {
+        self.copy_out
+            .lock()
+            .take_if(|(after, _)| sent >= *after)
+            .map(|(_, hold)| hold)
     }
 
     /// The armed hold of the answers from a Parse on, taken.
@@ -138,6 +121,7 @@ impl Proxy {
         let shared = Arc::new(Shared {
             armed: Mutex::new(None),
             copy: Mutex::new(None),
+            copy_out: Mutex::new(None),
             parse: Mutex::new(None),
             cuts: watch::Sender::new(0),
             stalled: watch::Sender::new(false),
@@ -165,14 +149,6 @@ impl Proxy {
     /// Cuts every connection open now; one made later is forwarded.
     pub fn cut_now(&self) {
         self.shared.cuts.send_modify(|cuts| *cuts += 1);
-    }
-
-    /// Cuts the connection that next sends a simple query `when` matches, as `when` says, once;
-    /// what it returns tells whether it did.
-    pub fn cut_when(&self, when: Cut) -> Armed {
-        let fired = Arc::new(AtomicBool::new(false));
-        *self.shared.armed.lock() = Some((when, Arc::clone(&fired)));
-        Armed(fired)
     }
 
     /// Holds every byte back while `stalled`.
@@ -364,10 +340,11 @@ async fn forward_messages<R: AsyncRead + Unpin>(
     )
     .await?;
     let link = Link::default();
+    let server_read = BufReader::new(server_read);
     tokio::select! {
         biased;
         ended = frontend(client_read, server_write, (shared, &link), stalled.clone()) => ended,
-        ended = backend(BufReader::new(server_read), client_write, &link, stalled) => ended,
+        ended = backend(server_read, client_write, (shared, &link), stalled) => ended,
     }
 }
 
@@ -393,9 +370,9 @@ async fn startup(
     }
 }
 
-/// Forwards the client's messages to the server, but where a query takes a cut that falls
-/// before it, and from the first data of a `COPY` that takes a hold until it is released; a Parse
-/// that takes a hold of the answers goes on, and hands the hold to the other direction.
+/// Forwards the client's messages to the server, but where a query or a Parse takes a cut that
+/// falls before it, and from the first data of a `COPY` that takes a hold until it is released; a
+/// Parse that takes a hold of the answers goes on, and hands the hold to the other direction.
 async fn frontend(
     mut from: impl AsyncRead + Unpin,
     mut to: OwnedWriteHalf,
@@ -431,10 +408,10 @@ async fn frontend(
             *link.answers.lock() = Some(hold);
         }
         let asked = asks.asked;
-        let cut = if message[0] == b'Q' {
-            shared.take(&message[5..])
-        } else {
-            None
+        let cut = match message[0] {
+            b'Q' => shared.take(b'Q', &message[5..]),
+            b'P' => prepared(&message[5..]).and_then(|text| shared.take(b'P', text)),
+            _ => None,
         };
         // The other direction learns where a cut falls before the server can answer.
         match cut {
@@ -456,21 +433,39 @@ async fn frontend(
     }
 }
 
-/// Forwards the server's messages to the client, but those of the answer a cut holds back, and
-/// those from a hold of the answers on until it is released; ends once the answer a cut falls
-/// after has come.
+/// Forwards the server's messages to the client, but those of the answer a cut holds back, those
+/// from a hold of the answers on until it is released, and those of a `COPY ... TO STDOUT` from
+/// where a hold of its data falls until it is released; ends once the answer a cut falls after has
+/// come.
 async fn backend(
     mut from: impl AsyncRead + Unpin,
     mut to: OwnedWriteHalf,
-    link: &Link,
+    (shared, link): (&Shared, &Link),
     mut stalled: watch::Receiver<bool>,
 ) -> io::Result<()> {
     let (mut message, mut answered) = (Vec::new(), 0);
+    // The bytes of the data of the `COPY ... TO STDOUT` the server is sending, sent so far: none
+    // outside one.
+    let mut copied: Option<usize> = None;
     loop {
         read_message(&mut from, &mut message).await?;
         // Counted before the client can see it, and so before the client sends the copy's data.
         if message[0] == b'G' {
             link.copies.fetch_add(1, Ordering::SeqCst);
+        }
+        match message[0] {
+            b'H' => copied = Some(0),
+            b'd' => {
+                if let Some(sent) = copied.as_mut() {
+                    if let Some(hold) = shared.take_copy_out(*sent) {
+                        hold.take();
+                        hold.released().await;
+                    }
+                    *sent = sent.saturating_add(message.len());
+                }
+            }
+            b'c' | b'E' => copied = None,
+            _ => {}
         }
         let answers = link.answers.lock().take();
         if let Some(hold) = answers {
