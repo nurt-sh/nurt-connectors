@@ -137,14 +137,15 @@ pub(crate) fn tag(table: &Table) -> Option<String> {
 }
 
 /// `text` as an id, or the SDK's refusal of a partition no id takes, `Config` coded
-/// `partition_id_invalid`, naming `table` and `what`, the part it would name, the id's refusal
-/// its cause and its limit: past the SDK's [`MAX_PARTITION_ID_BYTES`], since an id is printable
-/// ASCII, which a column's name takes it past only on a server that allows names longer than 63
-/// bytes.
+/// `partition_id_invalid`, about `table` and naming `what`, the part it would name, the id's
+/// refusal its cause and its limit: past the SDK's [`MAX_PARTITION_ID_BYTES`], since an id is
+/// printable ASCII, which a column's name takes it past only on a server that allows names longer
+/// than 63 bytes.
 fn id(table: &Table, what: &str, text: String) -> Result<PartitionId> {
     PartitionId::parse(text).map_err(|refused| {
         let named = catalog::named(&table.schema, &table.name);
-        ConnectorError::partition_id_invalid(format_args!("the table {named}: {what}"), refused)
+        ConnectorError::partition_id_invalid(format_args!("the table {named}"), refused)
+            .context(what)
     })
 }
 

@@ -1,10 +1,9 @@
 //! Who owns a destination table, and how the database takes its name: the check every change of
 //! a table starts from, in the transaction that makes the change.
 
+use nurt_connector::codes::PERMISSION_DENIED;
 use nurt_connector::sqlgen::{Owned, SqlDialect as _, SqlPlanner, Standing, Statement};
-use nurt_connector::{
-    ConnectorError, Epoch, PERMISSION_DENIED, PipelineId, Result, TableRef, in_quotes,
-};
+use nurt_connector::{ConnectorError, Epoch, PipelineId, Result, TableRef, in_quotes};
 
 use super::super::database::{Flight, Tx, columns, integer, query, run_all, text};
 use super::super::dialect::{CURRENT_SCHEMA, Postgres};

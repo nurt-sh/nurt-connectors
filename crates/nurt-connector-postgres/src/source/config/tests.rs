@@ -1,7 +1,8 @@
 //! The source's configuration: its defaults, its tables' settings and its refusals.
 
+use nurt_connector::codes::LIMIT_EXCEEDED;
 use nurt_connector::limits::BATCH_ROWS;
-use nurt_connector::{ConnectorErrorKind, LIMIT_EXCEEDED, LimitExceeded};
+use nurt_connector::{ConnectorErrorKind, LimitExceeded};
 use schemars::schema_for;
 use serde_json::{Value, json};
 

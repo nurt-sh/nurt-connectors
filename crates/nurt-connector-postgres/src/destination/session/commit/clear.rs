@@ -29,6 +29,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 
+use nurt_connector::codes::LOCK_TIMEOUT;
 use nurt_connector::sqlgen::{Clear, Owned, SqlPlanner, SqlValue, Staged, Statement};
 use nurt_connector::{CommitMeta, ConnectorError, Epoch, PipelineId, Result, SegmentSet};
 
@@ -39,7 +40,6 @@ use super::super::super::dialect::Postgres;
 use super::super::owners::owned;
 use super::checked::Checks;
 use super::staged_segment;
-use crate::connect::LOCK_TIMEOUT;
 
 /// The fewest rows a staging table's records name that a commit empties it of rather than
 /// deleting them: below them, deleting the rows takes less than emptying the table, whose cost is
@@ -267,9 +267,10 @@ impl Clearing {
                 .fold(0, |rows, staged| staged.rows.saturating_add(rows));
             let clear = planner.clear(&owned, &staged, epoch, [&meta.segments, &meta.abandoned])?;
             let (Some(lock), Some(empty)) = (&clear.lock, &clear.empty) else {
-                return Err(ConnectorError::internal(format!(
-                    "table {name}: the dialect plans no emptying of its staging under a lock"
-                )));
+                return Err(ConnectorError::internal(
+                    "the dialect plans no emptying of its staging under a lock",
+                )
+                .with_subject(format_args!("table {name}")));
             };
             let (lock, empty) = (lock.sql.clone(), empty.sql.clone());
             let cleared = if !empties(rows) {

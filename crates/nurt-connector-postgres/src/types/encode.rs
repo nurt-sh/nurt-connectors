@@ -18,10 +18,10 @@ use nurt_connector::arrow_array::cast::AsArray as _;
 use nurt_connector::arrow_array::{ArrayRef, RecordBatch};
 use nurt_connector::arrow_buffer::NullBuffer;
 use nurt_connector::arrow_schema::Field;
-use nurt_connector::{
-    ConnectorError, LimitExceeded, Result, TEXT_UNSTORABLE, TYPE_UNSTORABLE, VALUE_OUT_OF_RANGE,
-    VALUE_UNREPRESENTABLE, in_quotes,
+use nurt_connector::codes::{
+    TEXT_UNSTORABLE, TYPE_UNSTORABLE, VALUE_OUT_OF_RANGE, VALUE_UNREPRESENTABLE,
 };
+use nurt_connector::{ConnectorError, LimitExceeded, Result, in_quotes};
 
 use super::{Native, ROW_BYTES};
 use arrays::Keys;
@@ -44,11 +44,11 @@ const MAX_ROW: usize = 1_000_000_000;
 ///
 /// A refusal is a `Data` error naming the column, and the row's index in the batch where one row
 /// is refused, never the value, coded as the SDK codes refused values:
-/// [`LIMIT_EXCEEDED`](nurt_connector::LIMIT_EXCEEDED) for a row longer than Postgres stores, with
-/// the limit; [`TYPE_UNSTORABLE`] for a column of an Arrow type its table's column does not hold;
-/// [`TEXT_UNSTORABLE`] for text holding or JSON escaping a NUL; [`VALUE_OUT_OF_RANGE`] for a value
-/// outside what its column stores; and [`VALUE_UNREPRESENTABLE`] for a time or a timestamp finer
-/// than a microsecond.
+/// [`LIMIT_EXCEEDED`](nurt_connector::codes::LIMIT_EXCEEDED) for a row longer than Postgres
+/// stores, with the limit; [`TYPE_UNSTORABLE`] for a column of an Arrow type its table's column
+/// does not hold; [`TEXT_UNSTORABLE`] for text holding or JSON escaping a NUL;
+/// [`VALUE_OUT_OF_RANGE`] for a value outside what its column stores; and
+/// [`VALUE_UNREPRESENTABLE`] for a time or a timestamp finer than a microsecond.
 pub(crate) fn storable(batch: &RecordBatch, columns: &[Native]) -> Result<()> {
     within(batch, columns, MAX_ROW)
 }

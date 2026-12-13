@@ -19,9 +19,9 @@ pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 
+use nurt_connector::codes::{COLUMN_MISSING, PERMISSION_DENIED, SCHEMA_MISSING, TABLE_MISSING};
 use nurt_connector::{
-    COLUMN_MISSING, ConnectorError, ConnectorErrorKind, LimitExceeded, PERMISSION_DENIED, Result,
-    SCHEMA_MISSING, StreamName, TABLE_MISSING, in_quotes,
+    ConnectorError, ConnectorErrorKind, LimitExceeded, Result, StreamName, in_quotes,
 };
 use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
 

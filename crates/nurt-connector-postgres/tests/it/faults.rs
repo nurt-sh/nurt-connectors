@@ -29,9 +29,6 @@ use tokio::sync::watch;
 
 use crate::within;
 
-/// The code of an error of a connection that was lost.
-const CONNECTION_LOST: &str = "connection_lost";
-
 /// Whether the run a fault is injected into has ended, which a fault that waits for the run to
 /// reach a point looks at, so it fails rather than wait for ever.
 #[derive(Debug)]

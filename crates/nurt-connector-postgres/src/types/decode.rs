@@ -9,7 +9,7 @@
 //!
 //! A value Postgres writes that its column's Arrow type does not hold, a special value of the
 //! column's type, is a `Data` error, coded [`VALUE_UNREPRESENTABLE`], and so is a row whose values
-//! take more bytes than a row may, coded [`LIMIT_EXCEEDED`](nurt_connector::LIMIT_EXCEEDED)
+//! take more bytes than a row may, coded [`LIMIT_EXCEEDED`](nurt_connector::codes::LIMIT_EXCEEDED)
 //! with the limit: the SDK's codes of refused values. Each names its column and the row by its
 //! key, never the value.
 mod builder;
@@ -21,9 +21,8 @@ use std::sync::Arc;
 use bytes::{Buf as _, Bytes, BytesMut};
 use nurt_connector::arrow_array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use nurt_connector::arrow_schema::{Field, Schema, SchemaRef};
-use nurt_connector::{
-    ConnectorError, ContextExt as _, LimitExceeded, Result, VALUE_UNREPRESENTABLE, in_quotes,
-};
+use nurt_connector::codes::VALUE_UNREPRESENTABLE;
+use nurt_connector::{ConnectorError, ContextExt as _, LimitExceeded, Result, in_quotes};
 
 use super::read::Special;
 use super::{COPY_HEADER, COPY_TRAILER, Native, ROW_BYTES};

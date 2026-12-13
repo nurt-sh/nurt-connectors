@@ -5,13 +5,13 @@ pub(crate) mod server;
 
 use std::num::NonZeroU64;
 
+use nurt_connector::codes::VALUE_REFUSED;
 use nurt_connector::{ConnectorError, ConnectorErrorKind};
 
 use super::{
     Histogram, MAX_RANGES, RANGE_BYTES, count, covered, parted, placed, points, ranked, splits,
     weighed,
 };
-use crate::connect::VALUE_REFUSED;
 use crate::source::part::{BOUND_BYTES, Range};
 
 fn range(low: Option<&str>, high: Option<&str>) -> Range {

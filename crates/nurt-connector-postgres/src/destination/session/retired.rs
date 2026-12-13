@@ -20,13 +20,13 @@
 mod tests;
 
 use nurt_connector::PipelineId;
+use nurt_connector::codes::LOCK_TIMEOUT;
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{SqlPlanner, SqlValue};
 
 use super::super::database::{Flight, Tx, query, recovered, simple, text};
 use super::super::dialect::Postgres;
 use super::savepointed;
-use crate::connect::LOCK_TIMEOUT;
 
 /// The savepoint each staging's index is dropped in.
 const SAVEPOINT: &str = "_nurt_retired";

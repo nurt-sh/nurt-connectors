@@ -6,7 +6,7 @@
 use std::error::Error;
 use std::io;
 
-use nurt::{Access, Document, Host, Pipeline, ReadMode, WriteMode};
+use nurt::{Document, Host, Pipeline, ReadMode, WriteMode};
 use nurt_connector_postgres::PostgresSource;
 use nurt_connector_reference::SqliteDestination;
 use rusqlite::{Connection, OpenFlags};
@@ -127,11 +127,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .source::<PostgresSource>()
         .destination::<SqliteDestination>()
         .allow_env([DSN]);
+    // In this process both connectors have the program's own access, what the document grants
+    // among it, which `nurt run` gives a spawned binary in its sandbox.
     let mut document = Document::from_text(DOCUMENT, "nurt.yaml")?;
-    // In this process both connectors have the program's own access: what the document asks for
-    // is a sandbox's grant, which `nurt run` gives a spawned binary.
-    document.source.access = Access::new();
-    document.destination.access = Access::new();
     // The database the document names, or the database the program is given.
     if let Some(path) = std::env::args().nth(1) {
         document.destination.config["path"] = nurt::json!(path);

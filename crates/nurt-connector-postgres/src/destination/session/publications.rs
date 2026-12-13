@@ -289,18 +289,20 @@ pub(super) async fn identified(
     let (publishing, dialect, name) = (publishing(&publications), *planner.dialect(), &table.name);
     if pending {
         let message = format!(
-            "table {name}: {publishing} the {changes} a commit makes in it, and it has no replica \
-             identity yet, so Postgres would refuse the commit: the next open gives it one"
+            "{publishing} the {changes} a commit makes in it, and it has no replica identity yet, \
+             so Postgres would refuse the commit: the next open gives it one"
         );
         return Err(ConnectorError::new(ConnectorErrorKind::Transient, message)
+            .with_subject(format_args!("table {name}"))
             .with_code(IDENTITY_PENDING)
             .with_hint(by_hand(dialect, schema, &[target.as_str()])));
     }
     let remedy = remedy(dialect, schema, &target);
     Err(ConnectorError::config(format!(
-        "table {name}: {publishing} the {changes} a commit makes in it, and it has no replica \
-         identity, so Postgres would refuse the commit"
+        "{publishing} the {changes} a commit makes in it, and it has no replica identity, so \
+         Postgres would refuse the commit"
     ))
+    .with_subject(format_args!("table {name}"))
     .with_code(PUBLICATION_NEEDS_IDENTITY)
     .with_hint(format!(
         "give it one, as {remedy} does, or leave it out of the publication"

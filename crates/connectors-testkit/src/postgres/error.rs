@@ -1,12 +1,13 @@
 //! What goes wrong in starting a Postgres server of the testkit, or in reaching one.
 
 use std::error::Error as _;
-use std::{io, path::PathBuf, process::ExitStatus, time::Duration};
+use std::io;
+use std::path::PathBuf;
+use std::process::ExitStatus;
+use std::time::Duration;
 
-use super::{
-    CA_VARIABLE, URL_VARIABLE,
-    container::{MEMORY_VARIABLE, VERSION_VARIABLE},
-};
+use super::container::{MEMORY_VARIABLE, VERSION_VARIABLE};
+use super::{CA_VARIABLE, URL_VARIABLE};
 
 /// Why the testkit could not start a server, attach to one, or set it up.
 #[derive(Debug, thiserror::Error)]

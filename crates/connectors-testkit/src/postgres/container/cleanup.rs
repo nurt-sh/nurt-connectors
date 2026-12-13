@@ -5,14 +5,11 @@
 //! An owner is told by its process id, looked up in this process's own pid namespace: the
 //! processes that share a runtime's daemon are taken to share one pid namespace (ADR 0003).
 
-use std::{
-    env,
-    ffi::OsStr,
-    fs,
-    os::unix::process::CommandExt as _,
-    path::Path,
-    process::{self, Stdio},
-};
+use std::ffi::OsStr;
+use std::os::unix::process::CommandExt as _;
+use std::path::Path;
+use std::process::{self, Stdio};
+use std::{env, fs};
 
 use tokio::process::Command;
 

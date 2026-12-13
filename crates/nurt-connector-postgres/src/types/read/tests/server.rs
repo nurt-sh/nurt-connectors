@@ -17,9 +17,8 @@ use nurt_connector::arrow_array::types::{
 };
 use nurt_connector::arrow_array::{Array, ArrayRef, RecordBatch};
 use nurt_connector::arrow_schema::{DataType, TimeUnit};
-use nurt_connector::{
-    ConnectorError, ConnectorErrorKind, LIMIT_EXCEEDED, LogicalType, VALUE_UNREPRESENTABLE,
-};
+use nurt_connector::codes::{LIMIT_EXCEEDED, VALUE_UNREPRESENTABLE};
+use nurt_connector::{ConnectorError, ConnectorErrorKind, LogicalType};
 use tokio_postgres::{Client, SimpleQueryMessage};
 
 use crate::connect::tests::server::connected;

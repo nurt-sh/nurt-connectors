@@ -174,7 +174,7 @@ use connectors_testkit::bench::{Memory, MemoryEvents};
 use connectors_testkit::{Database, Postgres, Proxy};
 use criterion::{BenchmarkId, Criterion, SamplingMode, Throughput};
 use nurt_connector::arrow_array::RecordBatch;
-use nurt_connector::{ChangeOp, DELETED_AT_COLUMN, LogicalType};
+use nurt_connector::{ChangeOp, DELETED_AT_COLUMN, LogicalType, Signed as _};
 use tokio::runtime::Runtime;
 use tokio_postgres::Client;
 
@@ -874,7 +874,7 @@ fn readings(read: Read, peaks: Peaks, limit: Option<u64>) -> String {
         cpu,
         held,
     } = read;
-    let wal = gib(u64::try_from(wal).unwrap_or_default());
+    let wal = gib(wal.saturating_into());
     let cpu = cpu.map_or_else(
         || "this process's CPU time was not read".to_owned(),
         |cpu| format!("this process took {cpu:.2?} of CPU"),

@@ -4,10 +4,8 @@ use connectors_testkit::{Database, Login, Postgres};
 use nurt_connector::ConnectorErrorKind;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair, generate_simple_self_signed};
 use serde_json::json;
-use tokio::{
-    io::{AsyncReadExt as _, AsyncWriteExt as _},
-    net::TcpListener,
-};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
 
 use super::{configuration, dial, ends, trusting};
 use crate::ConnectionConfig;

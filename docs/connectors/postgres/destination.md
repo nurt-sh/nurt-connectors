@@ -399,7 +399,7 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
   a merge replaces, a change stream deletes or a history closes; the children a nested merge
   replaces; and the rows emptying a replaced table deletes.
   Deleting a million rows of about 100 bytes logged about 62 MB more and took 0.2 to 0.3 s more
-  on Postgres 18 ([the engine's ADR 0028](https://github.com/nurt-sh/nurt/blob/646d751d20540140b6e3c90752f3e46d1d0bab1c/docs/adr/0028-portable-sqlgen.md)). A key the destination added instead would cost
+  on Postgres 18 ([the engine's ADR 0028](https://github.com/nurt-sh/nurt/blob/b8a28d621083dc58fad38b5cf68392ce63c98656/docs/adr/0028-portable-sqlgen.md)). A key the destination added instead would cost
   every load at every `wal_level`.
 - **A table without its identity is given it at the next open.** A table of the destination's
   with the default identity and no primary key has none until a session of its pipeline opens.
@@ -556,13 +556,17 @@ certificate and presents none, or one for another name, is refused as `login_fai
 
 A `Transient` error is one a retry mends: the engine sends a commit refused so again on the same
 session, then retries the run in a new attempt, while its retry policy allows. Every other kind,
-`Config`, `Auth`, `Data` and `Internal`, ends the run, but `schema_conflict`, which the engine
-answers by keeping the column as it is. A code marked SDK is `nurt_connector`'s, which every
-connector refuses alike with; the rest are the destination's own, or its connection's, which it
-shares with [the source](source.md#errors). The codes are grouped by what they concern: the
-configuration, the connection, the tables, the values written, and the server's refusals a retry
-mends. A code met in more than one place, as `limit_exceeded`, stands once, and its row says each
-place. One row carries no code: an `Internal` error.
+`Config`, `Auth`, `Data`, `Fenced` and `Internal`, ends the run, but `schema_conflict`, which the
+engine answers by keeping the column as it is. A code marked SDK is `nurt_connector`'s, which
+every connector refuses alike with, given by the destination itself or by the SDK's planner on its
+behalf; the rest are the destination's own, those of its configuration and its connection among
+them, which it shares with [the source](source.md#errors). The protocol's codes and the host's,
+as `connector_lost` or `deadline_exceeded`, are the same for every connector, and
+[the engine lists them](https://github.com/nurt-sh/nurt/blob/b8a28d621083dc58fad38b5cf68392ce63c98656/crates/nurt-connector/src/codes/protocol.rs):
+this table leaves them out. The codes are grouped by what they concern: the configuration, the
+connection, the tables and commits, the values and changes written, and the server's refusals a
+retry mends. A code met in more than one place, as `limit_exceeded`, stands once, and its row says
+each place. One row carries no code: an `Internal` error.
 
 | Code | Kind | What it means | What to do |
 |---|---|---|---|
@@ -575,43 +579,55 @@ place. One row carries no code: an `Internal` error.
 | `client_identity_incomplete` | `Config` | `tls.client_cert` without `tls.client_key`, or the reverse | Give both |
 | `tls_material_invalid` | `Config` | TLS material that is not PEM of the kind its field holds | Give its PEM text, or a `${file:…}` reference to it |
 | `schema_reserved` | `Config` | A `schema` that starts with `pg_`, or is `information_schema` | Name a schema of your own |
-| `connection_lost` | `Transient` | The server could not be reached, or not within `timeouts.connect`, or the connection ended: lost, its backend terminated, or the server shutting down or starting | Where it lasts, check the host, the port and the network between |
-| `too_many_connections` | `Transient` | The server holds as many connections as it allows | Lower `writers`, or raise the server's `max_connections` |
-| `tls_unavailable` | `Config` | The server offers no TLS where the configuration requires it | Turn the server's `ssl` on |
-| `tls_untrusted` | `Config` | The server's certificate does not verify: against the roots it is checked against, or, under `verify-full`, for the host name dialled | Name the roots that sign it in `tls.ca`, and reach the server by a name its certificate holds |
-| `tls_handshake_failed` | `Config` | The server ended the TLS handshake, its alert named: it refused the client's certificate, or shares no protocol version with the connector | Present a certificate the server's CA signs |
-| `login_method_refused` | `Auth` | The server asked for an MD5 login, or for the password in the clear, which `login` does not allow | Store the role's password as `SCRAM-SHA-256`, or allow the method by name |
-| `login_failed` | `Auth` | The server refused the login, told by its `SQLSTATE` and condition alone, as `28P01 invalid_password`: a wrong password, no line of `pg_hba.conf` that admits it, a role that must log in by certificate presenting none, or one for another name; or the server asked for a password the configuration lacks | Check the role, its password and the server's `pg_hba.conf` |
-| `database_missing` | `Config` | The database does not exist | Name one that does |
-| `server_encoding_unsupported` | `Config` | The database stores text in an encoding other than UTF-8 ([the database](#the-database)) | Load into a database that stores UTF-8 |
+| `connection_lost` (SDK) | `Transient` | The server could not be reached, or not within `timeouts.connect`, or the connection ended: lost, its backend terminated, or the server shutting down or starting | Where it lasts, check the host, the port and the network between |
+| `too_many_connections` (SDK) | `Transient` | The server holds as many connections as it allows | Lower `writers`, or raise the server's `max_connections` |
+| `tls_unavailable` (SDK) | `Config` | The server offers no TLS where the configuration requires it | Turn the server's `ssl` on |
+| `tls_untrusted` (SDK) | `Config` | The server's certificate does not verify: against the roots it is checked against, or, under `verify-full`, for the host name dialled | Name the roots that sign it in `tls.ca`, and reach the server by a name its certificate holds |
+| `tls_handshake_failed` (SDK) | `Config` | The server ended the TLS handshake, its alert named: it refused the client's certificate, or shares no protocol version with the connector | Present a certificate the server's CA signs |
+| `login_method_refused` (SDK) | `Auth` | The server asked for an MD5 login, or for the password in the clear, which `login` does not allow | Store the role's password as `SCRAM-SHA-256`, or allow the method by name |
+| `login_failed` (SDK) | `Auth` | The server refused the login, told by its `SQLSTATE` and condition alone, as `28P01 invalid_password`: a wrong password, no line of `pg_hba.conf` that admits it, a role that must log in by certificate presenting none, or one for another name; or the server asked for a password the configuration lacks | Check the role, its password and the server's `pg_hba.conf` |
+| `database_missing` (SDK) | `Config` | The database does not exist | Name one that does |
+| `server_encoding_unsupported` (SDK) | `Config` | The database stores text in an encoding other than UTF-8 ([the database](#the-database)) | Load into a database that stores UTF-8 |
 | `search_path_overridden` | `Config` | The session's bare names reach a schema other than the configured `schema`, which the destination's sessions set, as behind a pooler in transaction mode | Connect directly, or through a pooler in session mode |
 | `permission_denied` (SDK) | `Auth` | The role may not do what the destination needs: log in, lacking `CONNECT` on the database; use or create in its schema; read or write a table of a catalog another role made; or give a table of its pipeline whose ownership was moved to another role its replica identity ([the role](#the-role)) | The `GRANT` its hint gives, which ends `TO <role>` for you to name the role; at a login the hint says in words to grant `CONNECT` on the database; a statement the server itself refuses, `42501`, carries no hint |
 | `schema_missing` (SDK) | `Config` | The schema does not exist | Create it, or name one that does |
 | `table_name_clash` (SDK) | `Config` | A table takes a name the destination keeps for its catalog, or two tables would share the tables derived from their names, which the destination cuts to 63 bytes | Rename or move the table that takes the name; or give the streams names that differ within 63 bytes |
 | `table_owned` (SDK) | `Config` | The pipeline names a table another pipeline created, which only that pipeline writes ([the catalog](#the-catalog)) | Load the stream into a table of another name, or in another schema |
-| `table_unowned` | `Config` | A table the pipeline would change belongs to no pipeline: one the database holds under its name that no pipeline created, or one whose staging table is gone, as where it was dropped since its table writer opened; and, to a read back, which certification asks of the destination, a table no pipeline owns | Load into a table of another name, or drop the table that holds the name; for a dropped table, run the pipeline again |
+| `table_unowned` (SDK) | `Config` | A table the pipeline would change belongs to no pipeline: one the database holds under its name that no pipeline created, or one whose staging table is gone, as where it was dropped since its table writer opened; and, to a read back, which certification asks of the destination, a table no pipeline owns | Load into a table of another name, or drop the table that holds the name; for a dropped table, run the pipeline again |
 | `table_name_reserved` (SDK) | `Config` | A read back, which certification asks of the destination, of a name the destination keeps for itself | Read back a table a pipeline published |
+| `column_name_reserved` (SDK) | `Config` | A stream's column named as one the destination keeps beside a table's own, `_nurt_…` ([columns it adds](#columns-it-adds)) | Rename the column at the source, or leave it out of the stream with its `exclude` |
+| `column_unstaged` (SDK) | `Data` | A merge's commit into a table that holds a column its staging lacks, as one added to the table outside the pipeline, which the merge would empty: the commit publishes nothing | Drop the column added outside the pipeline, or load into a table of another name |
 | `table_has_dependents` | `Config` | A view or another object depends on a table that a replace's swap, or the drop of a table whose stream is reset or removed, would drop ([readers](#readers)) | Drop the view before the load, and make it again after |
 | `publication_needs_identity` | `Config` | A publication takes the deletes, or the updates the destination makes, of a table of the destination's whose replica identity was taken from it ([publications](#publications)) | The statement its hint gives, which gives the table its identity |
 | `identity_pending` | `Transient` | A publication takes the deletes, or the updates the destination makes, of a table of the destination's that an open could not give its identity, as one another session held ([publications](#publications)) | Nothing where the retry mends it; where a vacuum holds the table, the statement its hint gives, after a short `lock_timeout` |
-| `server_read_only` | `Transient` | The server takes no write, as a standby does until it is promoted | Point the destination at the primary; a standby promoted, or a host name that moves to the new primary, ends it within the retry policy |
+| `commit_stale` (SDK) | `Fenced` | A commit that expects another commit landed than the last that did, as the pipeline's fence row records it, as a copy of a commit that a later one overtook does: it publishes nothing | Nothing: the run ends, and the next resumes from what landed |
+| `server_read_only` (SDK) | `Transient` | The server takes no write, as a standby does until it is promoted | Point the destination at the primary; a standby promoted, or a host name that moves to the new primary, ends it within the retry policy |
 | `column_missing` (SDK) | `Data` | A batch holds a column its table, or the table's staging, lacks | Report it, with the run's report: the engine adds a column before it writes one |
 | `type_unstorable` (SDK) | `Data` | A batch's column of an Arrow type its table's column does not hold, or a column declared as a type the destination does not write ([types](types.md#refused-values)) | Change the column back to the type the destination made it, or load into a table of another name |
 | `text_unstorable` (SDK) | `Data` | Text holding a NUL, or JSON escaping one ([types](types.md#refused-values)) | Remove the NUL from the source's text |
 | `value_out_of_range` (SDK) | `Data` | A value past what its column holds, as a date or a timestamp outside Postgres's range, a time of day outside a day, a decimal of more digits than its column holds, or a JSON number past `numeric`'s range in a `jsonb` column ([types](types.md#refused-values)) | Mend the value in the source, or leave its stream out of the pipeline |
 | `value_unrepresentable` (SDK) | `Data` | A time or a timestamp finer than a microsecond ([types](types.md#refused-values)) | Load it at microseconds, or as text |
 | `schema_conflict` (SDK) | `Data` | A widen of a column a view or a rule reads, or a trigger's or a policy's definition names, which Postgres does not make ([readers](#readers)) | Nothing: the engine keeps the column as it is, and routes the values it cannot hold to a variant column ([types](types.md#widening-a-column)) |
-| `value_refused` | `Data` | The server refused a value, or a constraint it broke, told by its `SQLSTATE` and condition; or a value past a limit of Postgres's own, as a merge key longer than the 2,704 bytes a row of an index holds, in Postgres's words, which name the index and not the value | Mend the value in the source, or shorten the merge key ([limits](#limits)) |
+| `value_refused` (SDK) | `Data` | The server refused a value, or a constraint it broke, told by its `SQLSTATE` and condition; or a value past a limit of Postgres's own, as a merge key longer than the 2,704 bytes a row of an index holds, in Postgres's words, which name the index and not the value | Mend the value in the source, or shorten the merge key ([limits](#limits)) |
 | `limit_exceeded` (SDK) | `Data` | A table wider than Postgres holds beside its staging, 1,596 columns, or 1,595 for a change stream's history, as it is created or gains a column ([limits](#limits)); a merged change stream's table of more than 829 columns, or 826 where its deletes mark rows, as its table writer opens ([what each write mode makes](#what-each-write-mode-makes)); or a row of more than 1,000,000,000 bytes of text and bytes. Its error carries the limit and what passed it | Leave columns out of the stream with its `exclude`; or shorten the row's largest values |
-| `serialization_failed` | `Transient` | The server aborted a transaction so that another could go on | Nothing: the retry mends it |
-| `deadlock` | `Transient` | The server aborted a transaction to break a deadlock | Nothing: the retry mends it |
-| `lock_timeout` | `Transient` | A lock not had within `timeouts.lock`, as where a long query holds a table a commit, a table writer or `check` locks ([locks](#locks)) | Raise `timeouts.lock`, or give a pipeline with large tables a schema of its own |
-| `statement_timeout` | `Transient` | A statement past `timeouts.statement`, or one cancelled, as `pg_cancel_backend` cancels it | Raise `timeouts.statement` |
-| `transaction_timeout` | `Transient` | A transaction past the `transaction_timeout` a role or a database sets, on Postgres 17 and later | Raise the role's or the database's `transaction_timeout`, or unset it |
+| `merge_key_invalid` (SDK) | `Data` | A table merged by a key that names no column, or one its table or its rows lack | Report it, with the run's report: the engine checks a stream's key before it writes |
+| `merge_key_missing` (SDK) | `Data` | A row of a table merged by key, other than a truncate, that lacks one of the key's columns | Report it, with the run's report: the source sent it |
+| `merge_key_null` (SDK) | `Data` | A row of a table merged by key, other than a truncate, that holds a null in one of the key's columns | Fill the key's nulls at the source, or merge by another key |
+| `sequence_missing` (SDK) | `Data` | A row of a table merged by key, or of a change stream, that has no sequence, which orders its key's rows | Report it, with the run's report: the source sent it |
+| `op_invalid` (SDK) | `Data` | A change of a change stream that names no op, or none a change stream has | Report it, with the run's report: the source sent it |
+| `deletion_untimed` (SDK) | `Data` | A delete or a truncate of a change stream kept as history whose deletes are soft that says no time it was deleted at | Report it, with the run's report: the source sent it |
+| `flags_invalid` (SDK) | `Data` | A change whose flags of the columns it left unchanged are no bitmap of bytes | Report it, with the run's report: the source sent it |
+| `flag_on_key` (SDK) | `Data` | A change that flags its key or its sequence, which every change sets, as left unchanged | Report it, with the run's report: the source sent it |
+| `flag_on_missing_column` (SDK) | `Data` | A change that flags as left unchanged a field that is no column of its table | Report it, with the run's report: the source sent it |
+| `serialization_failed` (SDK) | `Transient` | The server aborted a transaction so that another could go on | Nothing: the retry mends it |
+| `deadlock` (SDK) | `Transient` | The server aborted a transaction to break a deadlock | Nothing: the retry mends it |
+| `lock_timeout` (SDK) | `Transient` | A lock not had within `timeouts.lock`, as where a long query holds a table a commit, a table writer or `check` locks ([locks](#locks)) | Raise `timeouts.lock`, or give a pipeline with large tables a schema of its own |
+| `statement_timeout` (SDK) | `Transient` | A statement past `timeouts.statement`, or one cancelled, as `pg_cancel_backend` cancels it | Raise `timeouts.statement` |
+| `transaction_timeout` (SDK) | `Transient` | A transaction past the `transaction_timeout` a role or a database sets, on Postgres 17 and later | Raise the role's or the database's `transaction_timeout`, or unset it |
 | `transaction_aborted` | `Transient` | A statement sent into a transaction an earlier error aborted, where the driver lost that error | Nothing: the retry mends it |
-| `statement_stale` | `Transient` | A statement a connection keeps prepared that the server refuses for what it was prepared against, as where a column of the destination's catalog was altered during a run | Nothing: the retry prepares it again |
-| `disk_full` | `Transient` | The server's disk is full | Free the server's disk |
-| `out_of_resources` | `Transient` | The server is out of memory, out of the shared memory it keeps locks in, or past another limit it is configured with | Lower `writers`, or give the server more |
+| `statement_stale` (SDK) | `Transient` | A statement a connection keeps prepared that the server refuses for what it was prepared against, as where a column of the destination's catalog was altered during a run | Nothing: the retry prepares it again |
+| `disk_full` (SDK) | `Transient` | The server's disk is full | Free the server's disk |
+| `out_of_resources` (SDK) | `Transient` | The server is out of memory, out of the shared memory it keeps locks in, or past another limit it is configured with | Lower `writers`, or give the server more |
 | None | `Internal` | A refusal of the server's that no code names, as `XX000 internal_error`, or `54011` for a table that a column dropped by hand took past Postgres's 1,600 columns; the driver's own failure, as a login whose messages are not the protocol's; or the destination's own internal error: a commit whose insert or delete changed another count than its segments recorded, or whose staging of a table that merges holds fewer of its rows than they recorded ([commits](#commits)), a bug of the destination's, or a change behind it that no other kind tells | Read the message, which names the `SQLSTATE` where the server refused, and report the rest |
 
 A destination pointed at a standby, or at a primary that a failover made one, fails `check` and

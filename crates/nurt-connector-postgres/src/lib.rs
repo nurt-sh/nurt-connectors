@@ -24,6 +24,8 @@ pub mod fuzzing;
 pub use config::{ChannelBinding, ConnectionConfig, Login, Timeouts, TlsConfig, TlsMode};
 mod destination;
 mod source;
+#[cfg(test)]
+mod tests;
 mod types;
 
 pub use destination::{

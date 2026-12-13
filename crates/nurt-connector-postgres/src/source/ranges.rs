@@ -17,9 +17,10 @@ pub(crate) mod tests;
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 
+use nurt_connector::codes::VALUE_REFUSED;
 use nurt_connector::{
-    ConnectorError, ContextExt as _, Partition, PartitionId, Result, StreamState, Unsigned as _,
-    in_quotes,
+    ConnectorError, ContextExt as _, Partition, PartitionId, Result, Signed as _, StreamState,
+    Unsigned as _, in_quotes,
 };
 use tokio_postgres::Transaction;
 
@@ -28,7 +29,7 @@ use super::catalog::{self, Table, TableKind};
 use super::part::{self, PARTITION_INVALID, Range};
 use super::query::{self, Text};
 use super::snapshot;
-use crate::connect::{VALUE_REFUSED, commit, source_failed_on};
+use crate::connect::{commit, source_failed};
 
 /// The bytes of a table a range reads, about: a split reads a table in one range a `RANGE_BYTES`
 /// of its size, as `pg_table_size` counts it, where no bench gives the source another size.
@@ -246,7 +247,7 @@ pub(crate) async fn planned(
         }
     }
     let subject = format!("table {}", catalog::named(&table.schema, &table.name));
-    let mut pooled = source.readers.get().await.at(&subject)?;
+    let mut pooled = source.readers.get().await.about(&subject)?;
     let ticket = pooled.ticket();
     let snapshot::Taken { tx, .. } = snapshot::taken(&mut pooled, table, &subject).await?;
     let fresh = carried.is_empty();
@@ -259,7 +260,8 @@ pub(crate) async fn planned(
     // its commit ends it as a rollback: nothing may run in it between the split and the commit.
     let committed = commit(tx, ticket)
         .await
-        .map_err(source_failed_on(&subject, "ending the plan"))?;
+        .map_err(source_failed("ending the plan"))
+        .about(&subject)?;
     pooled.release(committed);
     if fresh && ranges.len() < 2 {
         return Ok(vec![Partition::new(whole)]);
@@ -353,7 +355,7 @@ const LEAVES: &str = "\
 /// its leaf's bytes give it, and a leaf with none left out: the points only balance the ranges,
 /// and the ranges cover the key whatever their points. Postgres places every bound in the
 /// column's order, and of bounds equal by it a split takes one; a bound the column's type now
-/// refuses leaves the table unsplit, as [`ranked`] says. A failure is named by `subject`.
+/// refuses leaves the table unsplit, as [`ranked`] says. A failure is about `subject`.
 async fn split(
     tx: &Transaction<'_>,
     table: &Table,
@@ -362,17 +364,18 @@ async fn split(
 ) -> Result<Vec<Range>> {
     let lead = &table.columns[table.key[0]].0.name;
     let inherited = table.kind == TableKind::Partitioned;
-    let reading = source_failed_on(subject, "reading the table's statistics");
+    let reading = source_failed("reading the table's statistics");
     let row = tx
         .query_one(
             STATISTICS,
             &[&table.schema, &table.name, lead, &inherited, &table.oid],
         )
         .await
-        .map_err(&reading)?;
-    let histogram: Option<Vec<String>> = row.try_get(0).map_err(&reading)?;
-    let size: i64 = row.try_get(1).map_err(&reading)?;
-    let bytes = u64::try_from(size).unwrap_or_default();
+        .map_err(&reading)
+        .about(subject)?;
+    let histogram: Option<Vec<String>> = row.try_get(0).map_err(&reading).about(subject)?;
+    let size: i64 = row.try_get(1).map_err(&reading).about(subject)?;
+    let bytes: u64 = size.saturating_into();
     // A table too small for two ranges is read whole, whatever its leaves hold.
     let ranges = count(bytes, range_bytes);
     if ranges < 2 {
@@ -412,21 +415,22 @@ fn ranked(ranks: Result<Vec<i64>>) -> Result<Option<Vec<i64>>> {
 }
 
 /// The histograms `pg_stats` keeps of the leading column of the key of `table` in its leaf
-/// partitions, each with its leaf's bytes, read in `tx`; a failure is named by `subject`.
+/// partitions, each with its leaf's bytes, read in `tx`; a failure is about `subject`.
 ///
 /// A table that is not partitioned has none, as `pg_partition_tree` gives it no leaf.
 async fn leaves(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<Vec<Histogram>> {
     let lead = &table.columns[table.key[0]].0.name;
-    let reading = source_failed_on(subject, "reading its partitions' statistics");
+    let reading = source_failed("reading its partitions' statistics");
     let rows = tx
         .query(LEAVES, &[&table.oid, lead])
         .await
-        .map_err(&reading)?;
+        .map_err(&reading)
+        .about(subject)?;
     let mut histograms = Vec::with_capacity(rows.len());
     for row in rows {
-        let bounds: Vec<String> = row.try_get(0).map_err(&reading)?;
-        let size: i64 = row.try_get(1).map_err(&reading)?;
-        let bytes = u64::try_from(size).unwrap_or_default();
+        let bounds: Vec<String> = row.try_get(0).map_err(&reading).about(subject)?;
+        let size: i64 = row.try_get(1).map_err(&reading).about(subject)?;
+        let bytes: u64 = size.saturating_into();
         histograms.push(Histogram { bounds, bytes });
     }
     Ok(histograms)
@@ -436,7 +440,7 @@ async fn leaves(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<Ve
 /// one for each stretch of the key they leave out, in the column's order.
 ///
 /// Ranges that overlap, or bounds the column's type does not read, are no plan's, and are refused
-/// as `Data`, coded `partition_invalid`. A failure is named by `subject`.
+/// as `Data`, coded `partition_invalid`. A failure is about `subject`.
 async fn replanned(
     tx: &Transaction<'_>,
     table: &Table,
@@ -474,7 +478,7 @@ async fn replanned(
 /// The bounds are bound as one array, in text, which Postgres reads as an array of the column's
 /// type, each taken by its subscript: `unnest` in a `FROM` would spread a composite's fields. A
 /// bound the type does not read is refused, a `Data` error coded `value_refused`; any failure is
-/// named by `subject`.
+/// about `subject`.
 async fn rank(
     tx: &Transaction<'_>,
     table: &Table,
@@ -488,19 +492,20 @@ async fn rank(
         query::typed(table, table.key[0], 1)
     );
     let array = query::array(bounds);
-    let ordering = source_failed_on(subject, "ordering the bounds of its ranges");
+    let ordering = source_failed("ordering the bounds of its ranges");
     let rows = tx
         .query(&statement, &[&Text(&array)])
         .await
-        .map_err(&ordering)?;
+        .map_err(&ordering)
+        .about(subject)?;
     let mut ranked: Vec<(i32, i64)> = Vec::with_capacity(rows.len());
     for row in rows {
         ranked.push((
-            row.try_get(0).map_err(&ordering)?,
-            row.try_get(1).map_err(&ordering)?,
+            row.try_get(0).map_err(&ordering).about(subject)?,
+            row.try_get(1).map_err(&ordering).about(subject)?,
         ));
     }
-    placed(bounds.len(), ranked).at(subject)
+    placed(bounds.len(), ranked).about(subject)
 }
 
 /// The rank of each of `count` bounds, from `ranked`, Postgres's rank of the bound at each place,

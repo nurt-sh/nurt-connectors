@@ -10,11 +10,12 @@ use std::sync::Arc;
 use bytes::{BufMut as _, Bytes, BytesMut};
 use futures_util::{Sink, SinkExt as _};
 use nurt_connector::arrow_array::RecordBatch;
+use nurt_connector::codes::{COLUMN_MISSING, TABLE_UNOWNED, TYPE_UNSTORABLE};
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{
     self, BulkStage, Column, Owned, SqlDialect as _, SqlPlanner, SqlValue, Statement,
 };
-use nurt_connector::{COLUMN_MISSING, Epoch, PipelineId, SegmentId, TYPE_UNSTORABLE};
+use nurt_connector::{Epoch, PipelineId, SegmentId};
 use tokio_postgres::error::{Severity, SqlState};
 
 use super::super::database::{Flight, Tx, columns, copy_in, listed, run_all};
@@ -31,9 +32,6 @@ const CHUNK: usize = 1 << 20;
 
 /// The fields every staged row starts with: pipeline, epoch, segment and generation.
 const LEADING_FIELDS: u16 = 4;
-
-/// The code of a table no pipeline owns, as the engine's planner refuses one.
-const TABLE_UNOWNED: &str = "table_unowned";
 
 /// Readies `table`, which its pipeline created in `schema`, for a table writer of `pipeline`'s
 /// session: readies a change stream's tables, checks that it holds its merge key, creates the
@@ -145,12 +143,10 @@ impl TableWriter for PostgresWriter {
         if self.unanswered {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::Transient,
-                format!(
-                    "table {}: an earlier flush had no answer to its commit, so whether it \
-                     staged its rows is unknown",
-                    self.table.name
-                ),
-            ));
+                "an earlier flush had no answer to its commit, so whether it staged its rows is \
+                 unknown",
+            )
+            .with_subject(format_args!("table {}", self.table.name)));
         }
         if self.buffered.is_empty() {
             return Ok(WriteStats::default());
@@ -209,10 +205,11 @@ async fn locked<'t>(
 ) -> Result<Locked<'t>> {
     let name = Arc::clone(&table.name);
     let gone = move |_| {
-        ConnectorError::config(format!(
-            "table {name}: its staging table is gone, as where the table was dropped since the \
-             table writer opened"
-        ))
+        ConnectorError::config(
+            "its staging table is gone, as where the table was dropped since the table writer \
+             opened",
+        )
+        .with_subject(format_args!("table {name}"))
         .with_code(TABLE_UNOWNED)
     };
     let dialect = planner.dialect();
@@ -269,7 +266,7 @@ async fn stage(tx: &Tx<'_>, writer: &PostgresWriter) -> Result<WriteStats> {
         let names: Vec<&str> = fields.map(|field| field.name().as_str()).collect();
         let bulk = planner.stage_bulk(&read.owned, table, *epoch, *segment, &names)?;
         let [stored, staged] = natives(table, [&read.target, &read.staging], &names)?;
-        storable(&batch, &stored).at_with(|| named(table))?;
+        storable(&batch, &stored).about_with(|| named(table))?;
         let leading = leading(&bulk.leading)?;
         prepared.push(Prepared {
             segment: *segment,
@@ -329,9 +326,9 @@ fn natives(
     };
     let missing = |name: &str| {
         ConnectorError::data(format!(
-            "table {}: a batch holds column {name}, which the table lacks",
-            table.name
+            "a batch holds column {name}, which the table lacks"
         ))
+        .with_subject(format_args!("table {}", table.name))
         .with_code(COLUMN_MISSING)
     };
     let (mut stored, mut staged) = (Vec::new(), Vec::new());
@@ -341,11 +338,11 @@ fn natives(
             return Err(missing(name));
         }
         let Some(in_staging) = staging.iter().find(|column| column.name == name) else {
-            return Err(ConnectorError::data(format!(
-                "table {}: its staging table lacks column {name}",
-                table.name
-            ))
-            .with_code(COLUMN_MISSING));
+            return Err(
+                ConnectorError::data(format!("its staging table lacks column {name}"))
+                    .with_subject(format_args!("table {}", table.name))
+                    .with_code(COLUMN_MISSING),
+            );
         };
         let staged_as = native(table, in_staging)?;
         staged.push(staged_as);
@@ -363,9 +360,10 @@ fn named(table: &TableRef) -> String {
 fn native(table: &TableRef, column: &Column) -> Result<Native> {
     types::declared(&column.declared).ok_or_else(|| {
         ConnectorError::data(format!(
-            "table {}: column {} is declared {}, which the destination does not write",
-            table.name, column.name, column.declared
+            "column {} is declared {}, which the destination does not write",
+            column.name, column.declared
         ))
+        .with_subject(format_args!("table {}", table.name))
         .with_code(TYPE_UNSTORABLE)
     })
 }

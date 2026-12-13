@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use bytes::BytesMut;
+use nurt_connector::LogicalType;
 use nurt_connector::arrow_array::Array as _;
 use nurt_connector::arrow_array::types::Int8Type;
 use nurt_connector::arrow_array::{
@@ -10,7 +11,7 @@ use nurt_connector::arrow_array::{
     StringArray, StringViewArray,
 };
 use nurt_connector::arrow_schema::{DataType, Field, Schema};
-use nurt_connector::{LogicalType, VALUE_OUT_OF_RANGE};
+use nurt_connector::codes::VALUE_OUT_OF_RANGE;
 use tokio_postgres::Client;
 
 use super::model::{civil_days, first_day};

@@ -5,10 +5,10 @@ use std::num::NonZeroU16;
 use std::path::Path;
 use std::sync::Arc;
 
-use nurt_connector::{
-    DecimalType, Field, Fields, LIMIT_EXCEEDED, LogicalType, TEXT_UNSTORABLE, TYPE_UNSTORABLE,
-    TimeUnit, VALUE_OUT_OF_RANGE, VALUE_UNREPRESENTABLE,
+use nurt_connector::codes::{
+    LIMIT_EXCEEDED, TEXT_UNSTORABLE, TYPE_UNSTORABLE, VALUE_OUT_OF_RANGE, VALUE_UNREPRESENTABLE,
 };
+use nurt_connector::{DecimalType, Field, Fields, LogicalType, TimeUnit};
 
 use crate::destination::capabilities;
 use crate::types::{

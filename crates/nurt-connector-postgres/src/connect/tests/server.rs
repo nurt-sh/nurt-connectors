@@ -6,12 +6,14 @@ mod scripted;
 mod session;
 mod tls;
 
-use std::{fs, time::Duration};
+use std::fs;
+use std::time::Duration;
 
 use connectors_testkit::Database;
 use nurt_connector::ConnectorError;
 use serde_json::{Value, json};
-use tokio::{task::JoinHandle, time};
+use tokio::task::JoinHandle;
+use tokio::time;
 
 use super::super::{Dialer, Purpose};
 use crate::ConnectionConfig;

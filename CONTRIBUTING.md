@@ -5,7 +5,7 @@ in a crate of its own, and is the blueprint a later connector repository copies.
 engine's code standard: how Rust is written is in [STYLE.md](STYLE.md), the engine's own, copied
 whole and checked against the engine's at the pinned commit; the standard of comments, errors
 and tests is the engine's
-[CONTRIBUTING.md](https://github.com/nurt-sh/nurt/blob/646d751d20540140b6e3c90752f3e46d1d0bab1c/CONTRIBUTING.md)
+[CONTRIBUTING.md](https://github.com/nurt-sh/nurt/blob/b8a28d621083dc58fad38b5cf68392ce63c98656/CONTRIBUTING.md)
 at that commit, and applies here as it does there. This file holds what is this repository's own.
 
 ## Workflow
@@ -277,5 +277,11 @@ Postgres is the first to meet it.
    machine, method, commit and range.
 10. Examples that run with one command, print what their README shows, and are tested.
 11. A user's guide: setup of the system, least-privilege grants, every configuration field, the
-    type table, and the limits.
+    type table, the limits, and for each role an Errors table of every code that reaches its
+    user, which a test holds to the code both ways: the connector's own codes, the SDK's it gives
+    itself, and those `nurt_connector::codes::given_by` the parts of the SDK it uses, as its
+    planner or its source adapter, give on its behalf, the SDK's each marked `(SDK)`. The codes
+    the protocol, the host and certification give are the same for every connector: the
+    engine's documentation lists them, and the guide names them once, with a link to that list,
+    its table leaving them out.
 12. A decision record for each choice a later connector would otherwise make again.

@@ -17,69 +17,27 @@
 //! ([`source_failed`]). One refusal means one thing to the source and another to the others,
 //! which [`Whose`] tells apart: a write the server refuses in a read-only transaction, `25006`.
 
-use std::{error::Error as _, io};
+use std::error::Error as _;
+use std::io;
 
-use nurt_connector::{
-    ConnectorError, ConnectorErrorKind, PERMISSION_DENIED, SCHEMA_MISSING, in_quotes,
+use nurt_connector::codes::{
+    CONNECTION_LOST, DATABASE_MISSING, DEADLOCK, DISK_FULL, LOCK_TIMEOUT, LOGIN_FAILED,
+    OUT_OF_RESOURCES, PERMISSION_DENIED, SCHEMA_MISSING, SERIALIZATION_FAILED, SERVER_READ_ONLY,
+    STATEMENT_STALE, STATEMENT_TIMEOUT, TOO_MANY_CONNECTIONS, TRANSACTION_TIMEOUT, VALUE_REFUSED,
 };
+use nurt_connector::{ConnectorError, ConnectorErrorKind, in_quotes};
 use tokio_postgres::Error;
 
-/// The code of a connection that was lost, or never made, or ended by the server.
-pub(crate) const CONNECTION_LOST: &str = "connection_lost";
-/// The code of a transaction the server aborted so that another could go on.
-pub(crate) const SERIALIZATION_FAILED: &str = "serialization_failed";
-/// The code of a transaction the server aborted to break a deadlock.
-pub(crate) const DEADLOCK: &str = "deadlock";
-/// The code of a statement that waited for a lock longer than the session allows.
-pub(crate) const LOCK_TIMEOUT: &str = "lock_timeout";
-/// The code of a server whose disk is full.
-pub(crate) const DISK_FULL: &str = "disk_full";
-/// The code of a server that holds as many connections as it allows.
-pub(crate) const TOO_MANY_CONNECTIONS: &str = "too_many_connections";
-/// The code of a server out of another resource: its memory, the shared memory it keeps locks in,
-/// or a limit it is configured with.
-pub(crate) const OUT_OF_RESOURCES: &str = "out_of_resources";
-/// The code of a statement that ran longer than the session allows.
-pub(crate) const STATEMENT_TIMEOUT: &str = "statement_timeout";
-/// The code of a transaction that ran longer than a role or a database allows a whole one, on
-/// Postgres 17 and later.
-pub(crate) const TRANSACTION_TIMEOUT: &str = "transaction_timeout";
 /// The code of a statement sent into a transaction an earlier error aborted, which a new
 /// transaction runs again.
 pub(crate) const TRANSACTION_ABORTED: &str = "transaction_aborted";
-/// The code of a statement its connection kept prepared that no longer fits what it was prepared
-/// against, as where a table of the destination's catalog was altered from outside: a new attempt
-/// prepares it again.
-pub(crate) const STATEMENT_STALE: &str = "statement_stale";
-/// The code of a login the server refused.
-pub(crate) const LOGIN_FAILED: &str = "login_failed";
-/// The code of a server that asked for a way of logging in the configuration does not allow.
-pub(crate) const LOGIN_METHOD_REFUSED: &str = "login_method_refused";
-/// The code of a server whose database stores text in an encoding other than UTF-8.
-pub(crate) const SERVER_ENCODING_UNSUPPORTED: &str = "server_encoding_unsupported";
 /// The code of a session whose bare names reach a schema other than the configured one.
 pub(crate) const SEARCH_PATH_OVERRIDDEN: &str = "search_path_overridden";
-/// The code of a database that does not exist.
-pub(crate) const DATABASE_MISSING: &str = "database_missing";
-/// The code of a value the server refused, or a constraint it broke.
-pub(crate) const VALUE_REFUSED: &str = "value_refused";
-/// The code of a server that takes no write, as a standby does until it is promoted.
-pub(crate) const SERVER_READ_ONLY: &str = "server_read_only";
 /// The code of a view whose query writes, or takes a sequence's next value, which the source's
 /// read-only transaction refuses at every read.
 pub(crate) const VIEW_WRITES: &str = "view_writes";
 /// The code of a table that a view or another object depends on, which the statement would drop.
 pub(crate) const TABLE_HAS_DEPENDENTS: &str = "table_has_dependents";
-/// The code of a server certificate that does not verify.
-pub(crate) const TLS_UNTRUSTED: &str = "tls_untrusted";
-/// The code of a server that offers no TLS where the configuration requires it.
-pub(crate) const TLS_UNAVAILABLE: &str = "tls_unavailable";
-/// The code of a TLS handshake that failed for a reason other than the server's certificate: the
-/// server refused the client's certificate, or shares no protocol version with the connector.
-///
-/// A server that asks for a certificate and is given none does not fail the handshake for it: it
-/// refuses the login where its `pg_hba.conf` needs one, `login_failed`.
-pub(crate) const TLS_HANDSHAKE_FAILED: &str = "tls_handshake_failed";
 
 /// The classes of `SQLSTATE` whose message text is kept: connection and feature conditions, the
 /// violations of constraints (their values are in `DETAIL`, which is dropped), transaction
@@ -234,15 +192,6 @@ fn failed(whose: Whose, what: impl AsRef<str>) -> impl Fn(Error) -> ConnectorErr
     }
 }
 
-/// `error` as [`source_failed`] has it for `what` the source was doing, named by `subject`, as
-/// `table "public"."orders"`, which the message starts with.
-pub(crate) fn source_failed_on<'a>(
-    subject: &'a str,
-    what: &'a str,
-) -> impl Fn(Error) -> ConnectorError + 'a {
-    move |error| source_failed(what)(error).context(subject)
-}
-
 /// Whether the server's refusal `sqlstate` of a statement of the source's is one a retry mends, as
 /// [`source_failed`] classes it: a connection lost, a lock or a statement past its timeout, a
 /// server out of resources, a deadlock or a serialization failure.
@@ -306,6 +255,9 @@ fn kind_and_code(sqlstate: &str, whose: Whose) -> (ConnectorErrorKind, Option<&'
         ("40P01", _) => (Transient, Some(DEADLOCK)),
         ("55P03", _) => (Transient, Some(LOCK_TIMEOUT)),
         ("53100", _) => (Transient, Some(DISK_FULL)),
+        // Not `RateLimited`: the server names no wait, and a slot frees when another client
+        // leaves, which no wait the connector could ask for foretells; the retry policy's backoff
+        // spaces the tries.
         ("53300", _) => (Transient, Some(TOO_MANY_CONNECTIONS)),
         (_, "53") => (Transient, Some(OUT_OF_RESOURCES)),
         ("57014", _) => (Transient, Some(STATEMENT_TIMEOUT)),

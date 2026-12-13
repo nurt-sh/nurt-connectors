@@ -1,10 +1,10 @@
 //! What a partition reads, apart from a server: the part its id names, the ids of ranges, which
 //! carry their bounds, and the tag of the ordering every id of a part bounded by one carries.
 
+use nurt_connector::codes::PARTITION_ID_INVALID;
 use nurt_connector::limits::MAX_PARTITION_ID_BYTES;
 use nurt_connector::{
-    ConnectorErrorKind, IdError, LimitExceeded, PARTITION_ID_INVALID, Partition, PartitionId,
-    StreamName,
+    ConnectorErrorKind, IdError, LimitExceeded, Partition, PartitionId, StreamName,
 };
 
 use super::whole as whole_of;

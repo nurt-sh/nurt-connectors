@@ -6,9 +6,8 @@
 
 use connectors_testkit::{Database, Postgres};
 use nurt::{Connector, Host, Kills, Retry, RunStatus, Side};
-use nurt_connector::wire::TRANSPORT;
+use nurt_connector::codes::{CONNECTOR_LOST, TRANSPORT};
 use nurt_connector_reference::GeneratorSource;
-use nurt_host::CONNECTOR_LOST;
 
 use super::{ROWS, converged, holding_the_first_commit, merging, transient};
 use crate::destination::loads::{destination, host};

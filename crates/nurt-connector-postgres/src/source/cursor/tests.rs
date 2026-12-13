@@ -1,8 +1,9 @@
 //! Where a read stands: its cursor's form, and the cursors a read of a part takes.
 
+use nurt_connector::codes::CURSOR_INVALID;
 use nurt_connector::{ConnectorErrorKind, Cursor, StreamName};
 
-use super::{CURSOR_INVALID, Position, outside, unread};
+use super::{Position, outside, unread};
 use crate::source::catalog::ordering::Ordering;
 use crate::source::catalog::{CursorColumn, Table, TableKind};
 use crate::source::part::{Part, Range};

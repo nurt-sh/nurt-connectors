@@ -12,9 +12,10 @@ use std::num::NonZeroU64;
 
 use bytes::{Bytes, BytesMut};
 use nurt_connector::arrow_array::RecordBatch;
+use nurt_connector::codes::TYPE_UNSTORABLE;
 use nurt_connector::{
     ConnectContext, ConnectorError, PartitionId, Result, SourceConnector as _, SourceFactory,
-    StreamName, TYPE_UNSTORABLE, in_quotes, parse_config, source_factory_from,
+    StreamName, in_quotes, parse_config, source_factory_from,
 };
 
 use crate::source;
