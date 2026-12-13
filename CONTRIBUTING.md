@@ -277,5 +277,11 @@ Postgres is the first to meet it.
    machine, method, commit and range.
 10. Examples that run with one command, print what their README shows, and are tested.
 11. A user's guide: setup of the system, least-privilege grants, every configuration field, the
-    type table, and the limits.
+    type table, the limits, and for each role an Errors table of every code that reaches its
+    user, which a test holds to the code both ways: the connector's own codes, the SDK's it gives
+    itself, and those `nurt_connector::codes::given_by` the parts of the SDK it uses, as its
+    planner or its source adapter, give on its behalf, the SDK's each marked `(SDK)`. The codes
+    the protocol, the host and certification give are the same for every connector: the
+    engine's documentation lists them, and the guide names them once, with a link to that list,
+    its table leaving them out.
 12. A decision record for each choice a later connector would otherwise make again.

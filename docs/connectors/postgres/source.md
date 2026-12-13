@@ -612,10 +612,9 @@ read by without a word.
 
 Each refusal of a read, or of a plan, names its table, quoted as the SDK quotes a name, as
 `"public"."orders"`, and quotes no value but the key of a refused row, and the id of a partition
-no plan names. `permission_denied`, `schema_missing`, `value_unrepresentable` and
-`limit_exceeded` are the SDK's codes, `nurt_connector`'s, and `value_refused` its connection's,
-which it shares with the destination; the rest are the source's own. Where the user can mend a
-refusal, its hint says how.
+no plan names. `permission_denied`, `value_unrepresentable`, `limit_exceeded`, `cursor_invalid`,
+`schema_missing` and `value_refused` are the SDK's codes, `nurt_connector`'s; the rest are the
+source's own. Where the user can mend a refusal, its hint says how.
 
 | Code | Kind | Where |
 |---|---|---|
@@ -630,10 +629,10 @@ refusal, its hint says how.
 | `value_refused` | `Data` | The server could not compute a value of a row the read reads, as of a view whose query divides by zero for it: a data exception, told by its `SQLSTATE` and the name of its condition, as `22012 division_by_zero`, since the server's words may quote a value |
 | `view_writes` | `Config` | The table is a view whose query writes, or takes a sequence's next value, which the read's read-only transaction refuses, `25006`, in the server's words, as `cannot execute nextval() in a read-only transaction`; every read would meet it again. Its hint: read a table, or a view whose query only reads |
 
-A refusal a retry mends is `Transient`, with the connection's codes, which [errors](#errors)
-lists: a lock not had within `timeouts.lock`, as where a change of the table holds a stronger
-lock, is `lock_timeout`; a transaction past a `transaction_timeout` a role or a database sets,
-which the read lifts only once it has its lock and has read the catalog, is
+A refusal a retry mends is `Transient`, with the SDK's codes of a connection, which
+[errors](#errors) lists: a lock not had within `timeouts.lock`, as where a change of the table
+holds a stronger lock, is `lock_timeout`; a transaction past a `transaction_timeout` a role or a
+database sets, which the read lifts only once it has its lock and has read the catalog, is
 `transaction_timeout`; and a connection lost is `connection_lost`.
 
 ## Types
@@ -650,9 +649,7 @@ An error's kind tells the engine what to do, and its code tells an operator what
 the operator can mend it, its hint says how, apart from its message. A message names the schema,
 the table or the column it is about, each quoted as the SDK quotes a name, as
 `"public"."orders"`, and quotes no value but the key of a refused row and the id of a partition no
-plan names, and, in the SDK's refusal of a stored cursor it cannot decode, what its decoder says
-of the cursor, which holds a key or a cursor value: no error, nor its hint, holds a secret or any
-part of a connection string. Postgres's
+plan names: no error, nor its hint, holds a secret or any part of a connection string. Postgres's
 own message is kept only where its class names schema objects and conditions, and any other is
 described by its `SQLSTATE` and the name of its condition, as on [the destination's
 page](destination.md#errors); a refused login is told by its `SQLSTATE` and condition alone,
@@ -660,13 +657,17 @@ since the server words it with the role or the database.
 
 A `Transient` error is one a retry mends: the engine retries the run in a new attempt while its
 retry policy allows, each partition read again from the cursor the engine committed. Every other
-kind, `Config`, `Auth`, `Data` and `Internal`, ends the run. A code marked SDK is
-`nurt_connector`'s, which every connector refuses alike with; the rest are the source's own, or
-its connection's, which it shares with the destination. The codes are grouped by what they
-concern: the configuration, the connection, the catalog, a read, and the server's refusals a
-retry mends. A code met in more than one place, as `limit_exceeded`, stands once, and its row says
-each place. Two rows carry no code: the SDK's refusal of a stored cursor it cannot decode, and
-an `Internal` error.
+kind, `Config`, `Auth`, `Data`, `Unsupported` and `Internal`, ends the run. A code marked SDK is
+`nurt_connector`'s, which every connector refuses alike with, given by the source itself or by
+the SDK on its behalf, as it decodes a stored cursor or sends a batch; the rest are the source's
+own, those of its configuration and its connection among them, which it shares with
+[the destination](destination.md#errors). The protocol's codes and the host's, as
+`connector_lost` or `deadline_exceeded`, are the same for every connector, and
+[the engine lists them](https://github.com/nurt-sh/nurt/blob/b8a28d621083dc58fad38b5cf68392ce63c98656/crates/nurt-connector/src/codes/protocol.rs):
+this table leaves them out. The codes are grouped by what they concern: the configuration, the
+connection, the catalog, a read, and the server's refusals a retry mends. A code met in more than
+one place, as `limit_exceeded`, stands once, and its row says each place. One row carries no
+code: an `Internal` error.
 
 | Code | Kind | What it means | What to do |
 |---|---|---|---|
@@ -681,15 +682,15 @@ an `Internal` error.
 | `schemas_empty` | `Config` | `schemas` lists no schema | List one, or leave `schemas` out to read every schema but the system's |
 | `schema_reserved` | `Config` | `schemas` lists a schema of the system's | Leave it out: discovery reads none |
 | `name_invalid` | `Config` | `schemas` or `tables` names something by a name that holds a NUL, which no Postgres name does | Name it as the catalog keeps it |
-| `connection_lost` | `Transient` | The server could not be reached, or not within `timeouts.connect`, or the connection ended: lost, its backend terminated, or the server shutting down or starting | Where it lasts, check the host, the port and the network between |
-| `too_many_connections` | `Transient` | The server holds as many connections as it allows | Lower `readers`, or raise the server's `max_connections` |
-| `tls_unavailable` | `Config` | The server offers no TLS where the configuration requires it | Turn the server's `ssl` on |
-| `tls_untrusted` | `Config` | The server's certificate does not verify: against the roots it is checked against, or, under `verify-full`, for the host name dialled | Name the roots that sign it in `tls.ca`, and reach the server by a name its certificate holds |
-| `tls_handshake_failed` | `Config` | The server ended the TLS handshake: it refused the client's certificate, or shares no protocol version with the connector | Present a certificate the server's CA signs |
-| `login_method_refused` | `Auth` | The server asked for an MD5 login, or for the password in the clear, which `login` does not allow | Store the role's password as `SCRAM-SHA-256`, or allow the method by name |
-| `login_failed` | `Auth` | The server refused the login, told by its `SQLSTATE` and condition alone, as `28P01 invalid_password`: a wrong password, no line of `pg_hba.conf` that admits it, a login by certificate without the certificate; or the server asked for a password the configuration lacks | Check the role, its password and the server's `pg_hba.conf` |
-| `database_missing` | `Config` | The database does not exist | Name one that does |
-| `server_encoding_unsupported` | `Config` | The database stores text in an encoding other than UTF-8 | Read a database that stores UTF-8 |
+| `connection_lost` (SDK) | `Transient` | The server could not be reached, or not within `timeouts.connect`, or the connection ended: lost, its backend terminated, or the server shutting down or starting | Where it lasts, check the host, the port and the network between |
+| `too_many_connections` (SDK) | `Transient` | The server holds as many connections as it allows | Lower `readers`, or raise the server's `max_connections` |
+| `tls_unavailable` (SDK) | `Config` | The server offers no TLS where the configuration requires it | Turn the server's `ssl` on |
+| `tls_untrusted` (SDK) | `Config` | The server's certificate does not verify: against the roots it is checked against, or, under `verify-full`, for the host name dialled | Name the roots that sign it in `tls.ca`, and reach the server by a name its certificate holds |
+| `tls_handshake_failed` (SDK) | `Config` | The server ended the TLS handshake: it refused the client's certificate, or shares no protocol version with the connector | Present a certificate the server's CA signs |
+| `login_method_refused` (SDK) | `Auth` | The server asked for an MD5 login, or for the password in the clear, which `login` does not allow | Store the role's password as `SCRAM-SHA-256`, or allow the method by name |
+| `login_failed` (SDK) | `Auth` | The server refused the login, told by its `SQLSTATE` and condition alone, as `28P01 invalid_password`: a wrong password, no line of `pg_hba.conf` that admits it, a login by certificate without the certificate; or the server asked for a password the configuration lacks | Check the role, its password and the server's `pg_hba.conf` |
+| `database_missing` (SDK) | `Config` | The database does not exist | Name one that does |
+| `server_encoding_unsupported` (SDK) | `Config` | The database stores text in an encoding other than UTF-8 | Read a database that stores UTF-8 |
 | `search_path_overridden` | `Config` | The session's bare names reach a schema other than `pg_catalog`, which the source's sessions set, as behind a pooler in transaction mode | Connect directly, or through a pooler in session mode |
 | `permission_denied` (SDK) | `Auth` | The role may not do what the source needs: log in, lacking `CONNECT` on the database; use a schema `schemas` lists; or, since the source connected, use a table's schema, select from the table, or read it past the row-level security that binds it | The `GRANT` its hint gives, which ends `TO <role>` for you to name the role; for row-level security, `BYPASSRLS` or the table's security turned off ([the role](#the-role)). At a login the hint says in words to grant `CONNECT` on the database; a statement the server itself refuses, `42501`, carries no hint |
 | `schema_missing` (SDK) | `Config` | A schema `schemas` lists does not exist; or a table's schema was renamed after a read's check and before its `COPY` | Name the schema as the catalog keeps it; for a schema renamed, connect the source again |
@@ -699,23 +700,25 @@ an `Internal` error.
 | `stream_name_invalid` (SDK) | `Config` | A table's name, or its schema's, holds a character no stream's name may | Rename it, or revoke the role's `SELECT` on it |
 | `partition_id_invalid` (SDK) | `Config` | An entry's `cursor` whose name takes its partition's id past 256 bytes | Name a cursor column of a shorter name |
 | `stream_changed` | `Config`; `Transient` as the source connects | A table no longer stands as the source found it, or a read could no longer read it whole ([what `check` verifies](#what-check-verifies), [refused reads](#refused-reads)); or, as the source connects, a relation dropped while discovery read the catalog | Connect the source again, as a new run of its pipeline does; the engine retries one that is `Transient` |
-| `cursor_invalid` | `Data` | A cursor no read of the partition sends, as a stream's state may carry: any, of a table read whole; a key of another count of columns than the key, one its columns' types do not read, or one outside the partition's range; a cursor value its column's type does not read | Reset the stream, so a new full read reads the table from its start |
+| `cursor_invalid` (SDK) | `Data` | A cursor the stream cannot resume from, as a stream's state may carry: one in the source's format that does not decode, which the SDK refuses quoting nothing of it, its message the kind of fault and where in the cursor; or one no read of the partition sends: any, of a table read whole; a key of another count of columns than the key, one its columns' types do not read, or one outside the partition's range; a cursor value its column's type does not read | Reset the stream, so a new full read reads the table from its start |
 | `cursor_null` | `Data` | The cursor column holds a null, which no read past a value reads | Make the column `NOT NULL`, fill its nulls, or name another cursor column |
 | `partition_invalid` | `Data` | A stream's state names a partition no plan of the table names, or ranges that overlap; or one written under another ordering of its key or its cursor, a column renamed, retyped or given another collation since | Reset the stream, so a new full read reads the table from its start |
 | `cursor_version` (SDK) | `Config` | A stream's state holds a cursor in another format than the source reads | Reset the stream, so a new full read reads the table from its start |
-| None (SDK) | `Data` | A stream's state holds a cursor in the source's format that its decoder cannot read, as the SDK refuses it, its message the decoder's | Reset the stream, so a new full read reads the table from its start |
 | `unknown_stream` (SDK) | `Config` | A read or a plan of a stream the source's catalog does not hold, which only a fault of the engine's asks for | Report it, with the run's report |
 | `value_unrepresentable` (SDK) | `Data` | A value the column's type holds and the type it is read as does not, as an infinite date ([types](#types)) | List the column in its table's `as_text` |
-| `value_refused` | `Data` | The server could not compute a value of a row a read reads, as of a view whose query divides by zero for it: a data exception, told by its `SQLSTATE` and condition; or a value past a limit of the server's own, `54000 program_limit_exceeded`, in the server's words | Mend the view's query, or leave its stream out of the pipeline |
+| `value_refused` (SDK) | `Data` | The server could not compute a value of a row a read reads, as of a view whose query divides by zero for it: a data exception, told by its `SQLSTATE` and condition; or a value past a limit of the server's own, `54000 program_limit_exceeded`, in the server's words | Mend the view's query, or leave its stream out of the pipeline |
 | `view_writes` | `Config` | A read of a view whose query writes, or takes a sequence's next value, which the read's read-only transaction refuses, `25006`, in the server's words: every read would meet it again | Read a table, or a view whose query only reads; or leave the view's stream out of the pipeline |
 | `limit_exceeded` (SDK) | `Config`; `Data` as a read meets it | As the source connects: `batch_rows` past 1,048,576, or more tables than a catalog holds, 65,536. As it reads: a row larger than a frame less 64 KiB and 768 bytes a column, or a cursor value a read ends at past the cursors whoever takes the read takes. Its error carries the limit and what passed it | Lower `batch_rows`; list fewer schemas in `schemas`; leave a row's largest columns out with the stream's `exclude`; name a cursor column of shorter values |
-| `lock_timeout` | `Transient` | A lock not had within `timeouts.lock`, as where a change of the table holds a stronger one | Raise `timeouts.lock`, or change tables apart from reads |
-| `statement_timeout` | `Transient` | A statement past `timeouts.statement`, which a read lifts for its own transaction, or one cancelled, as `pg_cancel_backend` cancels it | Raise `timeouts.statement` |
-| `transaction_timeout` | `Transient` | A transaction past the `transaction_timeout` a role or a database sets, on Postgres 17 and later, which a read lifts only once it has its lock and has read the catalog | Raise the role's or the database's `transaction_timeout`, or unset it |
-| `serialization_failed` | `Transient` | The server cancelled a statement to let another go on, as a standby does whose replay conflicts with a read | On a standby, set `hot_standby_feedback`, or raise `max_standby_streaming_delay` |
-| `deadlock` | `Transient` | The server aborted the transaction to break a deadlock | Nothing: the retry mends it |
-| `disk_full` | `Transient` | The server's disk is full, as the temporary files a sort spills can fill it | Free the server's disk |
-| `out_of_resources` | `Transient` | The server is out of memory, out of the shared memory it keeps locks in, or past another limit it is configured with | Lower `readers`, or give the server more |
+| `unsendable_type` (SDK) | `Unsupported` | A batch of a type the engine's protocol cannot carry, as a dictionary of dictionaries, which the SDK refuses before it sends it: the source reads each column as a type of [the read table](types.md#reading-a-table), none of which is one | Report it, with the run's report |
+| `unencodable_batch` (SDK) | `Internal` | A batch the SDK could not encode, to send it to the engine from a spawned or a remote source | Report it, with the run's report |
+| `barrier_unrequested` (SDK) | `Internal` | A checkpoint answering a barrier the engine never asked for, which the SDK refuses: the source answers no barrier, so only a fault of the source's gives it | Report it, with the run's report |
+| `lock_timeout` (SDK) | `Transient` | A lock not had within `timeouts.lock`, as where a change of the table holds a stronger one | Raise `timeouts.lock`, or change tables apart from reads |
+| `statement_timeout` (SDK) | `Transient` | A statement past `timeouts.statement`, which a read lifts for its own transaction, or one cancelled, as `pg_cancel_backend` cancels it | Raise `timeouts.statement` |
+| `transaction_timeout` (SDK) | `Transient` | A transaction past the `transaction_timeout` a role or a database sets, on Postgres 17 and later, which a read lifts only once it has its lock and has read the catalog | Raise the role's or the database's `transaction_timeout`, or unset it |
+| `serialization_failed` (SDK) | `Transient` | The server cancelled a statement to let another go on, as a standby does whose replay conflicts with a read | On a standby, set `hot_standby_feedback`, or raise `max_standby_streaming_delay` |
+| `deadlock` (SDK) | `Transient` | The server aborted the transaction to break a deadlock | Nothing: the retry mends it |
+| `disk_full` (SDK) | `Transient` | The server's disk is full, as the temporary files a sort spills can fill it | Free the server's disk |
+| `out_of_resources` (SDK) | `Transient` | The server is out of memory, out of the shared memory it keeps locks in, or past another limit it is configured with | Lower `readers`, or give the server more |
 | `transaction_aborted` | `Transient` | A statement sent into a transaction an earlier error aborted, where the driver lost that error | Nothing: the retry mends it |
 | None | `Internal` | A refusal of the server's that no code names, as `XX000 internal_error`; the driver's own failure, as a login whose messages are not the protocol's; or the source's own internal error: a bug, or a change behind the source that no other kind tells | Read the message, which names the `SQLSTATE` where the server refused, and report the rest |
 
