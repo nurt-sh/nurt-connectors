@@ -427,11 +427,13 @@ jobs:
         env:
           PACKAGE: ${{ inputs.package }}
 
-  # The package's tests with each property drawing 10,000 cases, at its default major, under
-  # nextest's `properties` profile, which leaves out the parts other jobs run that draw no case
-  # and ends a test after three hours: a run of the tests draws some 64 to 256 cases a property,
-  # so a case that fails one run in thousands is found here within days. It builds from the tests'
-  # cache, which it reads alone.
+  # The package's properties within an hour, at its default major, under nextest's `properties`
+  # profile, which leaves out the parts other jobs run that draw no case and ends a test at 45
+  # minutes: those that need no server draw 10,000 cases each, and those that send theirs to a
+  # server the cases the package declares, sized so its night ends within those 45 minutes. A run
+  # of the tests draws some 64 to 256 cases a property, so a case that fails one run in thousands
+  # is found here within days, and the hour holds a hundred connectors' nights within what the
+  # night can run. It builds from the tests' cache, which it reads alone.
   properties:
     if: inputs.properties != '[]'
     name: properties (${{ matrix.platform }})
@@ -439,7 +441,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(inputs.properties) }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 210
+    timeout-minutes: 60
     env:
       NURT_REQUIRE_SANDBOX: ${{ matrix.sandbox && '1' || '' }}
     steps:
@@ -469,7 +471,7 @@ jobs:
         if: matrix.sandbox
         timeout-minutes: 15
         run: ./.github/sandbox.sh
-      - run: just properties "$PACKAGE" 10000
+      - run: just properties "$PACKAGE"
         env:
           PACKAGE: ${{ inputs.package }}
 

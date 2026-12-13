@@ -402,23 +402,37 @@ soak *args: soak-build
     done
 
 # Run the tests of the packages named, or of each whose tests draw cases (a package that depends
-# on proptest), with each property drawing as many cases as the number after the packages says,
-# 10,000 where none does (`PROPTEST_CASES`, which proptest's own runner reads and so does
-# `nurt_testkit::cases`, which a runner given its cases in code takes them from), against one
-# server as `test` has it. A run of the tests draws some 64 to 256 cases a property; nightly runs
-# this for each such package, so a case that fails one run in thousands is found within days.
-# Nextest's `properties` profile leaves out the parts other jobs run that draw no case,
-# certification, the secret scan, the faults, the soak, the shipped binary and the cancellation
-# tests, and lets a property run for hours. The arguments after the number go to nextest
+# on proptest), with each property drawing many more cases than a run of the tests, some 64 to
+# 256, draws, against one server as `test` has it, in two passes that set `PROPTEST_CASES`, which
+# proptest's own runner reads and so does `nurt_testkit::cases`, which a runner given its cases in
+# code takes them from. A property that needs no server, a test of a module's outside its
+# `tests::server::`, draws as many cases as the first number after the packages says, 10,000 where
+# none does. One that sends its cases to a server, an integration test or a test in a module's
+# `tests::server::`, as ADR 0002 lays them out, draws as many as the second number says, or as
+# the package declares, `properties = { server-cases = <n> }`, or its own default where it
+# declares none. Nightly runs this for each such package within an hour, so a case that fails one
+# run in thousands is found within days: a package sizes its server cases so its night ends
+# within three quarters of the hour. Nextest's `properties` profile leaves out the parts other
+# jobs run that draw no case, certification, the secret scan, the faults, the soak, the shipped
+# binary and the cancellation tests, and ends a test at 45 minutes. The arguments after the
+# numbers go to nextest
 [positional-arguments]
 properties *args:
     #!/usr/bin/env bash
     set -euo pipefail
     source scripts/select.sh properties "$@"
-    cases=10000
+    cases=10000 server=""
     if [[ ${rest[0]:-} =~ ^[0-9]+$ ]]; then cases=${rest[0]}; rest=("${rest[@]:1}"); fi
+    if [[ ${rest[0]:-} =~ ^[0-9]+$ ]]; then server=${rest[0]}; rest=("${rest[@]:1}"); fi
     start_servers
-    PROPTEST_CASES="$cases" cargo nextest run "${package_flags[@]}" --all-features --profile properties --no-tests pass ${rest[@]+"${rest[@]}"}
+    served='binary(it) | test(/(^|::)tests::server::/)'
+    for package in "${packages[@]}"; do
+        drawn=${server:-$(xtask properties "$package")}
+        echo "properties: $package, $cases cases a property that needs no server, ${drawn:-its own default} one that needs a server" >&2
+        PROPTEST_CASES="$cases" cargo nextest run -p "$package" --all-features --profile properties --no-tests pass -E "not ($served)" ${rest[@]+"${rest[@]}"}
+        if [[ -n $drawn ]]; then export PROPTEST_CASES="$drawn"; else unset PROPTEST_CASES; fi
+        cargo nextest run -p "$package" --all-features --profile properties --no-tests pass -E "$served" ${rest[@]+"${rest[@]}"}
+    done
 
 # Certify the connectors named, or each that declares its certification (`certify`, the nextest
 # arguments that select it), in their three placements. The Postgres source's and destination's:

@@ -16,8 +16,8 @@ workspace = true
 # to its guide, `docs/connectors/postgres/`, runs too; its certification, the check of its shipped
 # binary and its coverage on each change, whose floors are the totals measured when they were set,
 # 97.62 % of lines and 96.80 % of branches, less half a point; and each night its faults, its soak,
-# its fuzz targets and its mutants, in eight shards. Each part is the nextest arguments that select its tests,
-# which the recipes run as `just certify` does. What ships is the one binary that serves, and
+# its properties, its fuzz targets and its mutants, in eight shards. Each part named by its tests
+# is the nextest arguments that select them, which the recipes run as `just certify` does. What ships is the one binary that serves, and
 # every feature of the crate adds a surface of a test's or certification's, which the engine's
 # check of what ships finds in no build of the crate alone.
 [package.metadata.nurt.ci]
@@ -34,6 +34,11 @@ faults = ["--all-features", "--test", "it", "-E", "test(/^faults::/)"]
 soak = ["--all-features", "--test", "it", "--run-ignored", "ignored-only", "-E", "test(/^soak::/)"]
 coverage = { lines = 97.12, branches = 96.3 }
 mutants = 8
+# Its properties that send their cases to a server each night, within the hour of its properties'
+# job: the drawn round trips of its types, the differential test and the array text a read binds,
+# each at 1,000 cases, where a run of the tests draws 64 to 256; those that need no server draw
+# 10,000. The count is sized from its measured nights, to end within three quarters of the hour.
+properties = { server-cases = 1000 }
 fuzz = ["postgres_copy_decode", "postgres_config", "postgres_login"]
 # What the connector owes of the bar it meets (CONTRIBUTING.md, Definition of done), by the id
 # `just bar` names each by, which it holds to what is still unmet, so a line goes once its work

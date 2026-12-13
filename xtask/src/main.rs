@@ -80,6 +80,9 @@ enum Command {
     /// Print the coverage floors a package declares, and the pattern of the files its coverage
     /// leaves out.
     Coverage { package: String },
+    /// Print the cases a package's properties that send them to a server draw each night, as it
+    /// declares them; an empty line where it declares none.
+    Properties { package: String },
     /// Print the files of a coverage report least covered by lines, each with its lines and
     /// branches covered, which the package's totals can hide.
     Lowest {
@@ -133,6 +136,7 @@ fn main() -> anyhow::Result<()> {
         Command::Arguments { part, package } => select::arguments(&repository, part, &package)?,
         Command::Ships { package } => select::ships(&repository, &package)?,
         Command::Coverage { package } => select::coverage(&repository, &package)?,
+        Command::Properties { package } => select::properties(&repository, &package)?,
         Command::Lowest { report, count } => {
             let text = fs::read_to_string(&report)
                 .with_context(|| format!("reading {}", report.display()))?;

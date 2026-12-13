@@ -123,7 +123,7 @@ jobs:
 
   # Each package's night, its jobs in `package.yml`: the tests, the certification and the examples
   # at every major, the fault tests twenty times over at the default major, an hour's soak, the
-  # tests with each property drawing 10,000 cases, each fuzz target for twenty minutes from the
+  # properties within an hour, each fuzz target for twenty minutes from the
   # corpus kept for it, minimised first on Sundays or where the run asks, the full mutation pass in
   # shards and the mutants of its change since the last green night, each where the package
   # declares it or has it.

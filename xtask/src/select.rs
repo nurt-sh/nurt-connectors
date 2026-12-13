@@ -369,6 +369,25 @@ pub(crate) fn ships(repository: &Repository, package: &str) -> anyhow::Result<St
     Ok(lines.concat())
 }
 
+/// The cases `package`'s properties that send them to a server draw each night, as it declares
+/// them, on a line, which is empty where it declares none and each draws its own default;
+/// refuses a package whose tests have no properties.
+pub(crate) fn properties(repository: &Repository, package: &str) -> anyhow::Result<String> {
+    let Some(package) = repository.named(package) else {
+        bail!("{package} is no package of the workspace");
+    };
+    ensure!(
+        Part::Properties.has(package),
+        "{} has no {} to run",
+        package.name,
+        Part::Properties.name()
+    );
+    Ok(package.needs.properties.map_or_else(
+        || "\n".to_owned(),
+        |drawn| format!("{}\n", drawn.server_cases),
+    ))
+}
+
 /// The coverage floors `package` declares, and the pattern of the files of every other package of
 /// the workspace, which its coverage leaves out: one line of three words.
 pub(crate) fn coverage(repository: &Repository, package: &str) -> anyhow::Result<String> {

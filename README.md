@@ -43,7 +43,7 @@ Install the tools with `mise install --locked`, then:
 | `just test [packages]` | unit, integration and doc tests, of the packages named, such as `postgres` or `testkit`, or of every one |
 | `just faults [packages] [times]` | the fault tests, repeated (20 times by default), stopping at the first failure |
 | `just soak [packages] [seconds]` | one pipeline following a growing log into an append table and a merge table, for a minute by default (`NURT_SOAK_SECONDS`), its connections held to its writers' and session's and every offset landed once; nightly runs it for an hour |
-| `just properties [packages] [cases]` | the tests of each package whose tests draw cases, each property drawing 10,000 by default (`PROPTEST_CASES`), but for the parts other jobs run that draw none; nightly runs it |
+| `just properties [packages] [cases] [server-cases]` | the tests of each package whose tests draw cases (`PROPTEST_CASES`), but for the parts other jobs run that draw none: a property that needs no server drawing 10,000 cases by default, and one that sends its cases to a server the `server-cases` its package declares; nightly runs it, within an hour a package |
 | `just bench-check [packages]` | each case of every bench run once, as a test |
 | `just bench <connector> <bench>` | one bench of a connector timed as its record is, such as `just bench postgres source`, the record written to `target/bench/<package>-<bench>-<commit>.txt`; it refuses above a one-minute load average of 1.0 |
 | `just certify [packages]` | the engine's certification of each connector, the Postgres source's and destination's: in process, and its binary spawned and listening over mutual TLS |

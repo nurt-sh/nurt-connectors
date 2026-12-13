@@ -2,7 +2,7 @@
 //! and this tool, two CLI examples and a Rust one, three fuzz targets, the options of one, and a
 //! Python connector.
 
-use crate::needs::{Floors, Needs, Platform, Server};
+use crate::needs::{Floors, Needs, Platform, Properties, Server};
 use crate::repository::{Bench, Example, ExampleKind, FuzzTarget, Package, Repository};
 
 /// Postgres at the majors the testkit runs.
@@ -29,6 +29,7 @@ pub(crate) fn bare(platforms: &[Platform]) -> Needs {
         soak: None,
         coverage: None,
         mutants: None,
+        properties: None,
         fuzz: Vec::new(),
         owes: Vec::new(),
     }
@@ -76,6 +77,7 @@ fn alpha() -> Package {
             branches: 94.0,
         }),
         mutants: Some(2),
+        properties: Some(Properties { server_cases: 1000 }),
         fuzz: vec!["alpha_decode".to_owned(), "alpha_config".to_owned()],
         ..bare(&[Platform::Linux, Platform::Macos])
     };

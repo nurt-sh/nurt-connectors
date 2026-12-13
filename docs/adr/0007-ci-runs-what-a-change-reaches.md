@@ -108,12 +108,14 @@ sandbox, unseen.
 | `ships`, `surfaces` | the binaries the package ships, and its features that add a test's or certification's surface, which the engine's `xtask shipped` checks a build of the package alone against, beside the engine's own; given with `shipped` alone, which needs `ships` and takes `surfaces` where the package adds any | `ships` refused with `shipped`; `surfaces` none, as without `shipped` |
 | `coverage` | `{ lines, branches }`, the floors of its own code's coverage | not measured |
 | `mutants` | the shards nightly cuts its mutation testing into | not run |
+| `properties` | `{ server-cases }`, the cases each of its properties that sends them to a server draws each night, sized from its measured nights so its properties' job ends within three quarters of its hour; refused where the package depends on no proptest | each such property draws its own default |
 | `fuzz` | the targets of `fuzz/` that fuzz its code, each declared by one package and named `<connector>_<name>` after its file, `fuzz/fuzz_targets/<connector>/<name>.rs`, in the directory of the declaring package's connector, with the libFuzzer options it needs, if any, in `<name>.options` beside its file, which the plan refuses beside no target's file | none |
 | `owes` | what a connector does not yet meet of the bar CONTRIBUTING.md's definition of done sets, each requirement by the id `just bar` names it by, which `just bar` holds to what is still unmet, so the list only shrinks | none |
 
 A bench is not declared: a package with a bench target runs `bench-check`. Nor are properties: a
 package that depends on proptest, whose cases `PROPTEST_CASES` sets, runs its properties at many
-cases each night. What reaches a shell, a
+cases each night, and declares, with `properties`, only how many those that need a server draw.
+What reaches a shell, a
 job's name or a variable's name is checked when it is read: a database is a lower-case word, a
 major a number, and a package, an example or a fuzz target a name of lower-case letters, digits,
 `-` and `_`.
@@ -137,8 +139,8 @@ major a number, and a package, an example or a fuzz target a name of lower-case 
   majors, then the check of its shipped binary, its coverage and benches at its default, its fuzz
   targets reached, built and run once over their seeds in one job, so the connector builds once
   for them, and its examples reached at its default, which their compose files name, in the
-  sandbox where a CLI example is among them. A job of `package.yml` that has no rows is skipped; the examples of a hundred
-  connectors so stay within a matrix's 256 jobs, as their tests do;
+  sandbox where a CLI example is among them. A job of `package.yml` that has no rows is skipped;
+  the examples of a hundred connectors so stay within a matrix's 256 jobs, as their tests do;
 - and `required`, the one check branch protection requires, since a matrix the plan writes cannot
   be required by name. It needs every job and runs whatever they did. It passes where the plan,
   `lint` and `pins` passed, `commits` on a pull request, and each matrix job passed or was skipped
@@ -163,9 +165,9 @@ each test, certification and coverage job of a package that declares it.
 **The caches are shared.** Every package's jobs of one kind share a cache on each system, so the
 connectors share the builds of the dependencies they have in common, the engine's, Arrow's,
 tokio's and rustls's: `<system>-dev` for the tests, the benches, the faults, the soak, the
-properties and the examples, `<system>-certify` for the certification and the shipped binary's release build,
-`<system>-coverage` for coverage's instrumented build and `<system>-check` for the compile
-checks. One job saves each, on `main` alone: the plan marks its row, the first of the package the
+properties and the examples, `<system>-certify` for the certification and the shipped binary's
+release build, `<system>-coverage` for coverage's instrumented build and `<system>-check` for the
+compile checks. One job saves each, on `main` alone: the plan marks its row, the first of the package the
 most packages use, which builds what they build alike, the testkit today, and the first compile
 job of each system. Every other job restores the cache and saves nothing, and a pull request saves
 none. The examples' jobs keep one more cache, of the `nurt` and the reference connectors they
@@ -191,11 +193,25 @@ the calls per package go.
 **The nightly run** plans every package with `--event nightly` and calls `package.yml` for each:
 its tests at every major on Linux, the newest with the tests of a server on a tmpfs; its
 certification and its examples at every major; its fault tests twenty times over, its soak for an
-hour and, where its tests depend on proptest, its tests with each property drawing 10,000 cases,
-at its default major; each of its fuzz targets for twenty minutes, from a corpus kept for it in a
-cache of its own, restored from the newest night's and saved anew under the run's key, minimised
-first on Sundays or where a run asks, and its crash, where it finds one, kept as an artifact of
-the run; and its mutants in the shards it declares. A package's night is a group of jobs of its own, so a red night names the package.
+hour and, where its tests depend on proptest, its properties within an hour, at its default
+major; each of its fuzz targets for twenty minutes, from a corpus kept for it in a cache of its
+own, restored from the newest night's and saved anew under the run's key, minimised first on
+Sundays or where a run asks, and its crash, where it finds one, kept as an artifact of the run;
+and its mutants in the shards it declares. A package's night is a group of jobs of its own, so a
+red night names the package.
+
+The properties' hour is a budget that scales: a hundred connectors' properties take a hundred
+runner-hours, where hours more each would not fit the night. In it, `just properties` runs a
+property that needs no server, a test of a module's outside its `tests::server::`, at 10,000
+cases, each a few microseconds to milliseconds; and one that sends its cases to a server, an
+integration test or a test in a module's `tests::server::`, as ADR 0002 lays them out, each case
+a round trip or a whole load, at the `server-cases` its package declares under `properties`, or
+at its own default where it declares none. A connector sizes that count from its measured nights,
+so its job ends within three quarters of the hour, which is where nextest's `properties` profile
+ends a test: one that outgrows it fails by its name, and its count comes down. Neither proptest
+nor nextest runs a property for a time rather than a count, so the count is what is sized.
+Postgres's is 1,000, beside the 64 to 256 a run of its tests draws.
+
 Each night also runs, for each package that declares its mutants and whose own directory changed
 since the last green night, the mutants of that change against that night's commit,
 `just mutants-diff <commit> 2 <package>`: a change merged without its author's `just ready` shows
@@ -205,6 +221,7 @@ workflow's runs and which runs nothing of the repository's, reads that commit fr
 scheduled run on `main` that passed, and the plan, `xtask plan --since <commit>`, names the
 packages; where no night was green, none runs, and the full pass stands. Each mutation job keeps
 cargo-mutants' `mutants.out`, its outcomes and each mutant's log, as an artifact of the run.
+
 `advisories` stays a job of the whole repository, and `report` reads every job as before, a job the
 plan named no rows of being skipped and not red.
 

@@ -95,8 +95,15 @@ at that commit, and applies here as it does there. This file holds what is this 
   property draws: proptest's own runner reads it, and so does `nurt_testkit::cases`, which a
   runner given its cases in code, as the Postgres differential test's and drawn round trips',
   takes them from; where it is unset each draws its own default, 256 or fewer. `just properties`
-  sets it, 10,000 where it is given no number, for each package whose tests depend on proptest,
-  which is how a package is found to have properties. Where each is set: CI sets, in each job
+  sets it for each package whose tests depend on proptest, which is how a package is found to
+  have properties, within the hour nightly gives each package's properties, so that a hundred
+  connectors' nights fit what a night can run: a property that needs no server, a test of a
+  module's outside its `tests::server::`, draws 10,000 cases; one that sends its cases to a
+  server, an integration test or a test in a module's `tests::server::` (ADR 0002), draws the
+  cases its package declares in `[package.metadata.nurt.ci]`, `properties = { server-cases = <n> }`,
+  or its own default where it declares none. A connector sizes its own from its measured nights:
+  the cases at which the properties job ends within three quarters of the hour, where nextest's
+  `properties` profile ends a test, as Postgres's 1,000 do. Where each is set: CI sets, in each job
   that starts a server, the variables of the database its package declares, from the plan's row
   (`.github/server.sh`): `NURT_POSTGRES_VERSION`, and `NURT_REQUIRE_POSTGRES` on Linux; it sets
   `NURT_REQUIRE_SANDBOX` in a package's test, certification and coverage jobs on Linux where the
@@ -140,13 +147,13 @@ at that commit, and applies here as it does there. This file holds what is this 
   and lists every case in reverse, through the same reading as a timed round's.
 - Nextest's profiles are in `.config/nextest.toml`: `default` by hand, `ci` in every CI and
   nightly job that runs this workspace's tests, `mutants` for each mutant's, and `properties` for
-  `just properties`, which leaves out the parts other jobs run that draw no case and lets a test
-  run three hours. Each ends a hung test, and its `server` group runs at most 24 tests at once,
-  which the one server's 500 connections hold. Their overrides and filters find a package's tests by the names
-  [the layout of its tests](#integration-tests) gives them, in any package. `ci` and `mutants`
-  run each cancellation test on the real clock (`cancel::`) alone: a load that rises beside one
-  can fail it as a wait no run reached, a failure of the machine's that tests nothing of the
-  code, and in a mutant's run no mutant.
+  `just properties`, which leaves out the parts other jobs run that draw no case and ends a test
+  at 45 minutes. Each ends a hung test, and its `server` group runs at most 24 tests at once,
+  which the one server's 500 connections hold. Their overrides and filters find a package's tests
+  by the names [the layout of its tests](#integration-tests) gives them, in any package. `ci` and
+  `mutants` run each cancellation test on the real clock (`cancel::`) alone: a load that rises
+  beside one can fail it as a wait no run reached, a failure of the machine's that tests nothing
+  of the code, and in a mutant's run no mutant.
 - `just mutants-diff` runs each mutant's tests under nextest's `mutants` profile, which leaves
   every package's fault tests (`faults::`) out, whose loads of 200,000 rows and more would make
   each run long, and the Postgres source's continuous run (`source::loads::followed::`), which
@@ -357,8 +364,8 @@ Postgres, the first connector held to the bar.
     *Checked by* `just bar` [`mutants` declared]; nightly's shards, and its `mutants-diff` of each
     package changed since the last green night; `just ready` before a push, by review.
 15. **Drawn values** of every type a role reads or writes, round-tripped through it against its
-    system. *Checked by* review; nightly's `properties` draws them 10,000 times where they are
-    properties.
+    system. *Checked by* review; nightly's `properties` draws them at the server cases the
+    connector declares, where they are properties.
 16. **A differential test** of what the connector writes or reads against a reference.
     *Checked by* review.
 17. **Cancellation**: each role's calls cut at every wait by the engine's harness, in a module
@@ -368,5 +375,5 @@ Postgres, the first connector held to the bar.
 18. **A soak** of each role that runs continuously. *Checked by* `just bar` [`soak` declared, with
     `tests/it/soak.rs`]; nightly's hour of it; each role's, by review.
 19. **Properties** of the pure code that plans, splits, encodes and decodes. *Checked by* review;
-    nightly's `properties`, which draws each 10,000 times, for a package whose tests depend on
-    proptest.
+    nightly's `properties`, which draws each that needs no server 10,000 times, within the hour
+    of a package whose tests depend on proptest.
