@@ -373,13 +373,14 @@ fn a_dsn_names_its_database_by_its_path_as_written() {
     }
 }
 
-/// Where a drawn connection's server is: a name of any characters, or an address; its `Debug`
+/// Where a drawn connection's server is, as text: a name of any characters, an address of IPv4,
+/// or one of IPv6, in a dsn in brackets where it says so and else escaped as a name; its `Debug`
 /// names none of them.
 #[derive(Clone)]
 enum Address {
     Name(String),
-    V4(Ipv4Addr),
-    V6(Ipv6Addr),
+    V4(String),
+    V6 { text: String, bracketed: bool },
 }
 
 /// The parts of a drawn connection, which a test never shows: its `Debug` names none of them.
@@ -406,10 +407,10 @@ impl fmt::Debug for Parts {
     }
 }
 
-/// A part of a connection: most often of the characters a URL reserves or escapes, else of any
-/// printable ASCII or any character; at times a step of a path, `.` or `..`, as written or as a
-/// URL's reader takes it escaped, or such a step beside a slash.
-fn part() -> impl Strategy<Value = String> {
+/// A part of a connection of `least` characters or more: most often of the characters a URL
+/// reserves or escapes, else of any printable ASCII or any character; at times a step of a path,
+/// `.` or `..`, as written or as a URL's reader takes it escaped, or such a step beside a slash.
+fn part(least: usize) -> impl Strategy<Value = String> {
     let reserved: Vec<char> = ":/?#[]@!$&'()*+,;=% \"<>\\^`{|}~.-_".chars().collect();
     let character = prop_oneof![
         3 => prop::sample::select(reserved),
@@ -418,22 +419,53 @@ fn part() -> impl Strategy<Value = String> {
     ];
     let steps = vec![".", "..", "%2e", ".%2E", "./", "/.."];
     prop_oneof![
-        6 => prop::collection::vec(character, 0..12)
+        6 => prop::collection::vec(character, least..12)
             .prop_map(|characters| characters.into_iter().collect()),
         1 => prop::sample::select(steps).prop_map(ToOwned::to_owned),
     ]
 }
 
-/// The parts of a connection, its server's name never empty.
+/// `address` as text: canonical, its groups of hex digits in full, its groups of four digits each,
+/// or those in upper case, by `form`.
+fn ipv6_text(address: Ipv6Addr, form: u8) -> String {
+    let groups: Vec<String> = address
+        .segments()
+        .iter()
+        .map(|group| match form {
+            1 => format!("{group:x}"),
+            2 => format!("{group:04x}"),
+            _ => format!("{group:04X}"),
+        })
+        .collect();
+    if form == 0 {
+        address.to_string()
+    } else {
+        groups.join(":")
+    }
+}
+
+/// The parts of a connection, its server's name never empty, an address in any of its texts.
 fn parts() -> impl Strategy<Value = Parts> {
+    let v4 = (any::<Ipv4Addr>(), any::<bool>()).prop_map(|(address, zeros)| {
+        let octets = address.octets().map(|octet| format!("{octet:03}"));
+        Address::V4(if zeros {
+            octets.join(".")
+        } else {
+            address.to_string()
+        })
+    });
+    let v6 = (any::<Ipv6Addr>(), 0_u8..4, any::<bool>()).prop_map(|(address, form, bracketed)| {
+        Address::V6 {
+            text: ipv6_text(address, form),
+            bracketed,
+        }
+    });
     let address = prop_oneof![
-        4 => part()
-            .prop_filter("a server's name", |name| !name.is_empty())
-            .prop_map(Address::Name),
-        1 => any::<Ipv4Addr>().prop_map(Address::V4),
-        1 => any::<Ipv6Addr>().prop_map(Address::V6),
+        4 => part(1).prop_map(Address::Name),
+        1 => v4,
+        1 => v6,
     ];
-    let texts = || prop::option::of(part());
+    let texts = || prop::option::of(part(0));
     (
         address,
         prop::option::of(any::<u16>()),
@@ -466,7 +498,7 @@ fn escaped(text: &str, every: bool) -> String {
     written
 }
 
-/// The dsn that names `parts`: an address of IPv6 in brackets.
+/// The dsn that names `parts`.
 fn dsn(parts: &Parts) -> String {
     let part = |text: &String| escaped(text, parts.every);
     let mut dsn = String::from("postgres://");
@@ -477,9 +509,13 @@ fn dsn(parts: &Parts) -> String {
         None => {}
     }
     match &parts.address {
-        Address::Name(name) => dsn.push_str(&part(name)),
-        Address::V4(address) => write!(dsn, "{address}").unwrap(),
-        Address::V6(address) => write!(dsn, "[{address}]").unwrap(),
+        Address::V6 {
+            text,
+            bracketed: true,
+        } => write!(dsn, "[{text}]").unwrap(),
+        Address::Name(text) | Address::V4(text) | Address::V6 { text, .. } => {
+            dsn.push_str(&part(text));
+        }
     }
     if let Some(port) = parts.port {
         write!(dsn, ":{port}").unwrap();
@@ -492,7 +528,7 @@ fn dsn(parts: &Parts) -> String {
 
 /// A dsn names the target the same fields name: for drawn hosts, ports, databases, users and
 /// passwords, most often of the characters a URL reserves, each escaped as a URL escapes it or
-/// each byte escaped, and an address of IPv6 written as its reader writes it.
+/// each byte escaped, and addresses in any of their texts, of IPv6 in brackets or escaped.
 ///
 /// Nothing drawn reaches the test's output: a failure names the field that differs, and no value.
 #[test]
@@ -506,11 +542,8 @@ fn a_dsn_names_the_target_of_the_same_fields() {
     };
     TestRunner::new(properties(256))
         .run(&parts(), |parts| {
-            let host = match &parts.address {
-                Address::Name(name) => name.clone(),
-                Address::V4(address) => address.to_string(),
-                Address::V6(address) => address.to_string(),
-            };
+            let (Address::Name(host) | Address::V4(host) | Address::V6 { text: host, .. }) =
+                &parts.address;
             let fields = resolved(json!({
                 "host": host,
                 "port": parts.port,
