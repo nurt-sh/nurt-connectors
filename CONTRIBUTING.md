@@ -238,7 +238,7 @@ mutation tests' configuration and each manifest's declarations find tests by the
 modules, which the layout of a crate's tests below gives them. Each convention is checked where
 it can be: `xtask` refuses a fuzz target outside its connector's directory and a file of options
 beside no target, `scripts/fuzz.sh` an options line of another form, `just untested-check` a
-server's script without its phrases or the reader of its log, and `just bar` a connector without
+server's script without its phrases or the reader of its log, and `just lint` a connector without
 a part [the definition of done](#definition-of-done) finds where this layout puts it. What a
 shared file still names of
 Postgres is listed in the
@@ -284,17 +284,17 @@ cover every defect it fixes, and it uses the vocabulary above.
 A connector is done when it meets the bar below, each of its files where [the layout](#layout)
 puts it. Each line says what it requires and what checks it:
 
-- `just bar`, which `just lint` and CI's `lint` job run, for what a connector's manifest and its
-  files show without a build. It names each requirement by an id, in brackets below, a role's
-  with the role after a colon, as `cancel:source`, and checks that a file or a declaration is
-  there, not what it holds, which its tests and review hold. A connector is a package named
-  `nurt-connector-<name>`, and its roles are the modules of a role it has, `src/source.rs` and
-  `src/destination.rs`;
+- `just lint`, and so CI's `lint` job, for what a connector's manifest and its files show
+  without a build: among the checks of the whole repository, `xtask bar` holds each connector to
+  the bar. It names each requirement by an id, in brackets below, a role's with the role after a
+  colon, as `cancel:source`, and checks that a file or a declaration is there, not what it holds,
+  which its tests and review hold. A connector is a package named `nurt-connector-<name>`, and
+  its roles are the modules of a role it has, `src/source.rs` and `src/destination.rs`;
 - a test or a job of CI, as named;
 - review, where neither checks it yet: the reviewer of a connector's pull request holds it.
 
 A requirement a connector does not yet meet is named in its manifest's `owes`, by its id, with
-the work that meets it in a comment beside. `just bar` fails on a requirement unmet that `owes`
+the work that meets it in a comment beside. `just lint` fails on a requirement unmet that `owes`
 does not name, on one `owes` names that is met, so the list only shrinks as work lands, and on
 one the bar does not ask of the connector; a line added to `owes` is review's to accept. What a
 connector owes of what review holds, [the blueprint](docs/blueprint.md) names, line by line, for
@@ -302,18 +302,18 @@ Postgres, the first connector held to the bar.
 
 1. **One crate**, `nurt-connector-<name>`, with the module cut of the Postgres connector's, a
    module a role and the role's own tests in `tests/it/<role>.rs`; one shipped binary whose
-   `main` only serves; one certify binary behind a feature. *Checked by* `just bar` [`roles`,
+   `main` only serves; one certify binary behind a feature. *Checked by* `just lint` [`roles`,
    `tests:<role>`, `shipped` declared] and `just shipped`, the engine's check of what ships; the
    cut and the `main`, by review.
 2. **A configuration** type with a JSON Schema, every credential a `Secret`, unknown fields
    refused, and every refusal a typed `Config` error that quotes no value. *Checked by*
-   `just bar` [`config`, a fuzz target `<name>_config`, which resolves any JSON as the
+   `just lint` [`config`, a fuzz target `<name>_config`, which resolves any JSON as the
    configuration and fails where a refusal quotes a value of it]; what the target holds, and the
    rest, by review.
 3. **`check`** succeeds exactly when a run can read or write, and names the missing grant when it
    cannot. *Checked by* review, of the role's tests.
 4. **Certification** of each role in the three placements, in process, spawned, and listening
-   over mutual TLS, at every major the connector supports. *Checked by* `just bar` [`certify`
+   over mutual TLS, at every major the connector supports. *Checked by* `just lint` [`certify`
    declared, with `tests/it/certify.rs` in process and `tests/it/wire.rs` over the wire;
    `majors`, two or more where a `database` is declared]; CI's `certify` job at the oldest and
    newest majors, and nightly's at each; each role in each placement, by review, until the engine
@@ -322,26 +322,26 @@ Postgres, the first connector held to the bar.
    system, what it lands as, and what is refused. *Checked by* review.
 6. **Fuzzing**: a fuzz target for every parser of input the connector does not control, what its
    system sends, the state it stored, certificates and a catalog's text among them. *Checked by*
-   `just bar` [`fuzz`, one or more; `seeds:<target>`, a seed in `fuzz/seeds/<name>/<target>/`;
+   `just lint` [`fuzz`, one or more; `seeds:<target>`, a seed in `fuzz/seeds/<name>/<target>/`;
    `options:<target>`, its options setting `-malloc_limit_mb`]; CI's `fuzz-check`, which builds
    each target a pull request reaches and runs it over its seeds; nightly's `fuzz`; a target for
    every parser, by review.
 7. **Faults**: each role's fault tests, the connector killed, its connections cut and the system
    restarted, each converging to every row once; and each class of fault its system has, as a
    statement cancelled by the server, a TLS connection cut, latency, a silent network, a standby
-   promoted and a writer beside a read. *Checked by* `just bar` [`faults` declared;
+   promoted and a writer beside a read. *Checked by* `just lint` [`faults` declared;
    `faults:<role>`, `tests/it/faults/<role>.rs`]; nightly's twenty runs of them (`just faults`);
    the classes, by review.
 8. **Secrets and values**: no credential in any error, log, span or report, checked by a test that
-   plants one at every boundary, and no row's value in an error. *Checked by* `just bar`
+   plants one at every boundary, and no row's value in an error. *Checked by* `just lint`
    [`secrets`, `tests/it/secrets.rs`]; every boundary, and the values, by review.
 9. **Benchmarks** with a bare-system baseline, and a record in `docs/connectors/<name>/perf` with
-   its machine, method, commit and range. *Checked by* `just bar` [`bench`, one or more;
+   its machine, method, commit and range. *Checked by* `just lint` [`bench`, one or more;
    `paper:<bench>`, `perf/<bench>.md`]; CI's `bench-check`, which runs each case once; the
    baseline and the record, by review.
 10. **Examples** run through the `nurt` CLI and the connector's shipped binary, tested as their
     README's commands are written; a connector may add one Rust example that embeds it through
-    the facade, with a test of its own. *Checked by* `just bar` [`example`, a CLI example in
+    the facade, with a test of its own. *Checked by* `just lint` [`example`, a CLI example in
     `examples/<name>/`]; CI's `examples` job.
 11. **A user's guide**: setup of the system, least-privilege grants, every configuration field,
     the type table, the limits, and for each role an Errors table of every code that reaches its
@@ -350,18 +350,18 @@ Postgres, the first connector held to the bar.
     planner or its source adapter, give on its behalf, the SDK's each marked `(SDK)`. The codes
     the protocol, the host and certification give are the same for every connector: the
     engine's documentation lists them, and the guide names them once, with a link to that list,
-    its table leaving them out. *Checked by* `just bar` [`guide`,
+    its table leaving them out. *Checked by* `just lint` [`guide`,
     `docs/connectors/<name>/README.md`]; the Errors tables, by the guide's test; the rest, by
     review.
 12. **Decision records**, one for each choice a later connector would otherwise make again.
     *Checked by* review.
 13. **Coverage** floors no lower than 97 % of lines and 94 % of branches, each the total measured
-    when it was set less half a point. *Checked by* `just bar` [`coverage` declared, no floor
+    when it was set less half a point. *Checked by* `just lint` [`coverage` declared, no floor
     below the bar's]; CI's `coverage` job, which fails below a floor and names the files least
     covered; floors that follow the totals, and each file's coverage, by review, until the
     engine's gate holds a floor a file.
 14. **Mutation**: no mutant of a change survives its tests, nor of the whole package each night.
-    *Checked by* `just bar` [`mutants` declared]; nightly's shards, and its `mutants-diff` of each
+    *Checked by* `just lint` [`mutants` declared]; nightly's shards, and its `mutants-diff` of each
     package changed since the last green night; `just ready` before a push, by review.
 15. **Drawn values** of every type a role reads or writes, round-tripped through it against its
     system. *Checked by* review; nightly's `properties` draws them at the server cases the
@@ -369,10 +369,10 @@ Postgres, the first connector held to the bar.
 16. **A differential test** of what the connector writes or reads against a reference.
     *Checked by* review.
 17. **Cancellation**: each role's calls cut at every wait by the engine's harness, in a module
-    named `cancel`. *Checked by* `just bar` [`cancel:<role>`, a `cancel.rs` beneath a `tests`
+    named `cancel`. *Checked by* `just lint` [`cancel:<role>`, a `cancel.rs` beneath a `tests`
     module of `src/<role>/`, or in `tests/it/<role>/`]; CI's runs and each mutant's, which run it
     alone; every call cut, by review.
-18. **A soak** of each role that runs continuously. *Checked by* `just bar` [`soak` declared, with
+18. **A soak** of each role that runs continuously. *Checked by* `just lint` [`soak` declared, with
     `tests/it/soak.rs`]; nightly's hour of it; each role's, by review.
 19. **Properties** of the pure code that plans, splits, encodes and decodes. *Checked by* review;
     nightly's `properties`, which draws each that needs no server 10,000 times, within the hour

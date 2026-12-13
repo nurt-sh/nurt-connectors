@@ -2,10 +2,10 @@
 
 A connector of this repository, or of a later repository that copies it, is done when it meets
 the bar of [CONTRIBUTING.md's definition of done](../CONTRIBUTING.md#definition-of-done), each
-line of which says what checks it: `just bar`, a test or a job of CI, or review. Postgres is the
+line of which says what checks it: `just lint`, a test or a job of CI, or review. Postgres is the
 first connector held to it. For each line, this page names the files that show it done for the
 Postgres destination, which is what to read and copy, and what the Postgres source has done of
-it and still owes it. What `just bar` checks that Postgres owes is named in its manifest's
+it and still owes it. What `just lint` checks that Postgres owes is named in its manifest's
 `owes` too, `cancel:source` alone; the rest it owes, review holds, and this page names. A path
 under `crates/` is in `crates/nurt-connector-postgres` unless it names another crate.
 
@@ -42,7 +42,7 @@ value planted where its errors could say it.
 | 14 | No mutant of a change survives its tests, nor of the whole package each night | `mutants = 8` in `Cargo.toml`; `.cargo/mutants.toml`, which leaves out the testkit, what `tests/` holds and the one mutant of the destination no test can tell from the code, with why; nightly's eight shards and its `mutants-diff` of the change since the last green night, each keeping `mutants.out`; `just mutants-diff` before a push | The same pass, over the whole package. Owed: the text of its statements, which no mutant changes, as a mutation of each statement's terms would |
 | 15 | Values drawn of every type a role reads or writes, round-tripped through it against the system | `src/types/tests/server/drawn.rs`: `postgres_reads_what_is_encoded` and `what_is_decoded_is_what_was_encoded`, each type's batches drawn 256 times a run and 1,000 times a night, the server cases `properties` in `Cargo.toml` declares | Owed: values drawn through a read; `every_type_round_trips_through_both_roles` in `tests/it/source/round_trip.rs` reads a fixed set of each type's values, and no drawn oracle holds the order a cursor reads in |
 | 16 | A differential test of what the connector writes or reads against a reference | `tests/it/destination/loads/differential.rs`, `the_same_commits_land_the_same_rows_in_sqlite_and_postgres`: drawn commits staged and committed alike through the engine's SQLite destination and this one, a table merged by key and one merged from a change stream, the same rows and tombstones in each, 64 cases a run and 1,000 a night | Owed: none is written of the source's reads |
-| 17 | Each role's calls cut at every wait by the engine's harness, in a module named `cancel` | `src/destination/session/tests/cancel.rs`: a flush, a commit and an open, each cut at every wait by `nurt_testkit::cancel::at_every_wait`, each run alone in CI and in each mutant's run | Owed, as `owes = ["cancel:source"]` in `Cargo.toml` names it, which `just bar` holds: a read resumed from a key, a cursor read, a plan from nothing and from state, `connect` and `check`, each cut at every wait |
+| 17 | Each role's calls cut at every wait by the engine's harness, in a module named `cancel` | `src/destination/session/tests/cancel.rs`: a flush, a commit and an open, each cut at every wait by `nurt_testkit::cancel::at_every_wait`, each run alone in CI and in each mutant's run | Owed, as `owes = ["cancel:source"]` in `Cargo.toml` names it, which `just lint` holds: a read resumed from a key, a cursor read, a plan from nothing and from state, `connect` and `check`, each cut at every wait |
 | 18 | A soak of each role that runs continuously | `tests/it/soak.rs`, `a_followed_log_lands_every_offset_once_on_a_bounded_pool`: a log followed into an append and a merge table for as long as `NURT_SOAK_SECONDS` says, its connections held to its writers' and its session's, every offset landed once; `just soak` and nightly's hour | Owed: a table followed as it grows, its readers bounded, every row read once |
 | 19 | Properties of the pure code that plans, splits, encodes and decodes | proptest's properties in `src/types/decode/tests.rs`, `src/types/numeric/tests.rs`, `src/destination/dialect/tests.rs` and `src/destination/database/tests.rs`, beside the drawn round trips and the differential test; and of what both roles share: a DSN resolved as the same fields are, in `src/config/tests.rs`, the TLS material held to the dial's reader, in `src/connect/tls/tests.rs`, and the classification of every `SQLSTATE`, in `src/connect/tests.rs`; `just properties` and nightly's `properties` job | Its stored partition ids, which escape and read back and parse only to the range that writes them, in `src/source/part/tests.rs`; its range planner, whose ranges meet end to end, whose plans are sorted, contiguous and refuse an overlap, whose points rise within their bounds and whose weighing keeps the weight, in `src/source/ranges/tests.rs`; and the text of an array a read binds, which the server reads back and whose NUL it refuses as `value_refused`, in `src/source/query/tests/server.rs`. Owed: the cursor a read resumes from (`Position::starts`) |
 
@@ -77,7 +77,7 @@ name:
 - each variable whose meaning is its own named after it, `NURT_<NAME>_*`.
 
 A connector meets the bar line by line, and a line it cannot meet is a gap to close, named in its
-manifest's `owes` where `just bar` checks it and here where review holds it, not a line to drop.
+manifest's `owes` where `just lint` checks it and here where review holds it, not a line to drop.
 
 ### What a connector declares, and what still names Postgres
 
@@ -104,10 +104,11 @@ declares no table or leaves out `platforms` or `sandbox`, an input the repositor
 fuzz target that no package or two declare or that lies outside its connector's directory, a
 target `fuzz/` does not have, a file of libFuzzer options beside no target's file, and, until a
 workflow runs their checks, a change under `python/`; `just affected` prints what a change
-reaches, and runs. `just bar` holds a connector to the bar beside: its table declares `certify`,
-`shipped`, `faults`, `soak`, `mutants`, `coverage` at the bar's floors or above, two `majors`
-or more where it names a `database`, and `fuzz` with its `<name>_config` target, and names in
-`owes`, by its id, each requirement it does not yet meet, as Postgres's names `cancel:source`.
+reaches, and runs. `just lint`, through `xtask bar`, holds a connector to the bar beside: its
+table declares `certify`, `shipped`, `faults`, `soak`, `mutants`, `coverage` at the bar's floors
+or above, two `majors` or more where it names a `database`, and `fuzz` with its `<name>_config`
+target, and names in `owes`, by its id, each requirement it does not yet meet, as Postgres's
+names `cancel:source`.
 
 The recipes take the crate by its name or its connector's, as `just test <name>` and
 `just certify <name>`, refuse a name that is no package's, and read the same table, so none names

@@ -41,7 +41,7 @@ mutants = 8
 properties = { server-cases = 1000 }
 fuzz = ["postgres_copy_decode", "postgres_config", "postgres_login"]
 # What the connector owes of the bar it meets (CONTRIBUTING.md, Definition of done), by the id
-# `just bar` names each by, which it holds to what is still unmet, so a line goes once its work
+# `just lint` names each by, which it holds to what is still unmet, so a line goes once its work
 # lands: the source's calls cut at every wait, a read, a plan, `connect` and `check`, in a module
 # named `cancel`. It owes beside them what review holds, as the blueprint says: the source's soak
 # and a fuzz target of its stored state, among others.
