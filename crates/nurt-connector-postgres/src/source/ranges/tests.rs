@@ -15,6 +15,7 @@ use super::{
     weighed,
 };
 use crate::source::part::{BOUND_BYTES, Range};
+use crate::tests::properties;
 
 fn range(low: Option<&str>, high: Option<&str>) -> Range {
     Range {
@@ -313,15 +314,6 @@ fn a_bound_its_type_refuses_leaves_a_table_unsplit() {
     }
 }
 
-/// The cases each property of the planner draws: `PROPTEST_CASES` where set, as a nightly sets it.
-fn config() -> ProptestConfig {
-    ProptestConfig {
-        cases: nurt_testkit::cases(256),
-        failure_persistence: None,
-        ..ProptestConfig::default()
-    }
-}
-
 /// `value` as a text of the key, after `zeros` leading zeros: texts that print apart and rank
 /// alike, as `10` and `010` do.
 fn key_text(value: i64, zeros: usize) -> String {
@@ -383,7 +375,7 @@ fn span(range: &Range) -> (i64, i64) {
 }
 
 proptest! {
-    #![proptest_config(config())]
+    #![proptest_config(properties(256))]
 
     /// Points part the key from its open start to its open end, each range meeting the next at
     /// the next point, in the points' order.
