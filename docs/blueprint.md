@@ -76,8 +76,8 @@ name:
   each role's own tests in the module of its name (`destination::`, `source::`);
 - each variable whose meaning is its own named after it, `NURT_<NAME>_*`.
 
-A connector meets the checklist line by line, and a line it cannot meet is a gap to close,
-named here, not a line to drop.
+A connector meets the bar line by line, and a line it cannot meet is a gap to close, named in its
+manifest's `owes` where `just bar` checks it and here where review holds it, not a line to drop.
 
 ### What a connector declares, and what still names Postgres
 
