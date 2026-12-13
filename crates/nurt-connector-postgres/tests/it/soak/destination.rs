@@ -40,12 +40,14 @@ const PER_SECOND: u64 = 250;
 /// minute, and an hour's leak many times over.
 const STAGED_LIMIT: i64 = 30_000;
 
-/// The most bytes a staging table takes at once.
+/// The most bytes a staging table takes at once: four times the most measured, rounded up to a
+/// power of two.
 ///
 /// A commit of the soak's few hundred rows deletes them from staging rather than emptying it, and
-/// leaves them dead for autovacuum, whose visits come a minute apart: a minute of the log's rows,
-/// dead and live, takes some ten MiB with its index. This is several times that, and an hour of
-/// rows left dead takes hundreds of MiB.
+/// leaves them dead for autovacuum, which visits a minute apart. Measured on 2026-12-14, Postgres
+/// 18, in a `just soak` of 120 s beside the source's soak: the largest staging table, the merge's,
+/// took 15,343,616 bytes at most, its index among them, while none held more than 567 rows. An
+/// hour of rows left dead would take hundreds of MiB.
 const STAGING_BYTES: i64 = 64 << 20;
 
 /// The streams, each into a table of its name: one appended, one merged by its key.
