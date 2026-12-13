@@ -278,8 +278,9 @@ Postgres is the first to meet it.
    one at every boundary.
 9. Benchmarks with a bare-system baseline, and a record in `docs/connectors/<name>/perf` with its
    machine, method, commit and range.
-10. Examples that run through the `nurt` CLI and the connector's shipped binary, print what their
-    README shows, and are tested as their README's commands are written.
+10. Examples run through the `nurt` CLI and the connector's shipped binary, tested as their
+    README's commands are written; a connector may add one Rust example that embeds it through
+    the facade, with a test of its own.
 11. A user's guide: setup of the system, least-privilege grants, every configuration field, the
     type table, the limits, and for each role an Errors table of every code that reaches its
     user, which a test holds to the code both ways: the connector's own codes, the SDK's it gives
