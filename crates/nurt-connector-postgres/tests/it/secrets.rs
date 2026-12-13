@@ -5,6 +5,11 @@
 //! them, nor the `dsn`'s user, host or database, in anything the connector or the engine says
 //! there, in any form the engine's own scan looks for.
 //!
+//! Beside them, the values of rows (`valued`): a row's value planted beside a value the
+//! destination's server refuses and one the source refuses, which nothing said at any boundary
+//! may hold either; and a key and a range's bound a stream's state holds, which the source's
+//! refusal of them may not hold.
+//!
 //! The source's other boundaries say what the code the destination's scanned ones reach says: the
 //! SDK reads a configuration and `ConnectionConfig::resolved` refuses one, `Dialer` dials, logs in
 //! and handshakes TLS, and the mappers of `connect` word each refusal of the server, in the same
@@ -28,6 +33,7 @@
 mod panicking;
 mod planted;
 mod sink;
+mod valued;
 
 use std::env;
 use std::fmt::Write as _;
@@ -1129,7 +1135,8 @@ async fn no_secret_leaves_the_connector() {
             return;
         }
     };
-    let values = planted.values();
+    let mut values = planted.values();
+    values.push(("row's value".to_owned(), valued::ROW_VALUE.to_owned()));
     sink::install(watched(&values));
     let shipped = found(SHIPPED, "nurt-connector-postgres");
     let panicking = found(PANICKING, "nurt-connector-postgres-panicking");
@@ -1139,6 +1146,9 @@ async fn no_secret_leaves_the_connector() {
     ];
     let shipped_binary = shipped.path().join("nurt-connector-postgres");
     let mut said = boundaries(&planted, &database, &proxy, &hosts, &shipped_binary).await;
+    let stored = valued::stored(&planted).await;
+    let quoted = valued::quoted(&stored);
+    said.extend(stored);
     said.extend(spawned_panic(&planted, &spawning(&planted, panicking.path())).await);
     let directories = [shipped.path(), panicking.path()]
         .map(|directory| std::fs::canonicalize(directory).expect("a directory of the scan's"));
@@ -1150,6 +1160,12 @@ async fn no_secret_leaves_the_connector() {
         "{} leaks:\n{}",
         leaked.len(),
         leaked.join("\n")
+    );
+    assert!(
+        quoted.is_empty(),
+        "{} refusals quote what a stream's state holds:\n{}",
+        quoted.len(),
+        quoted.join("\n")
     );
 }
 
@@ -1213,6 +1229,7 @@ async fn boundaries(
     planted.readable(database, SOURCED, NULLED).await;
     said.extend(refused_read(planted, hosts).await);
     said.extend(stopped_read(planted, database, hosts).await);
+    said.extend(valued::row_values(planted, database, hosts).await);
     said.extend(panicked(planted, in_process).await);
     said.push(told_its_password(planted, in_process).await);
     said.extend(spawned_load(planted, spawned).await);
