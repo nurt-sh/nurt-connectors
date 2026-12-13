@@ -291,6 +291,33 @@ fn fields_and_a_dsn_name_the_same_target() {
     assert_eq!(fields.resolved().unwrap(), target("h", 6432, "d", "u", "p"));
 }
 
+/// A dsn names its database by its path as written, as libpq reads it: `.` and `..`, escaped or
+/// not, which a URL's reader takes as steps of a path, name the databases of those names, and a
+/// path of such steps is a database's name with a slash; the path is read as the rest of the
+/// URL is, without the tabs and line breaks in it and the spaces around it.
+#[test]
+fn a_dsn_names_its_database_by_its_path_as_written() {
+    for (dsn, database) in [
+        ("postgres://h/.", "."),
+        ("postgres://h/..", ".."),
+        ("postgres://h/%2e", "."),
+        ("postgres://h/.%2E", ".."),
+        ("postgres://u:p@h:6432/%2E%2e?sslmode=verify-full", ".."),
+        (" postgres://h/d\tb\n", "db"),
+    ] {
+        let target = config(json!({ "dsn": dsn })).resolved().unwrap();
+        assert_eq!(target.database.as_deref(), Some(database), "{dsn}");
+    }
+    for dsn in [
+        "postgres://h/./d",
+        "postgres://h/../d",
+        "postgres://h/d/..",
+        "postgres://h/d/.",
+    ] {
+        refused(json!({ "dsn": dsn }), DSN_INVALID, &[dsn]);
+    }
+}
+
 #[test]
 fn the_port_defaults() {
     let fields = config(json!({"host": "h"})).resolved().unwrap();
