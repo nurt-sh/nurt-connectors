@@ -1,0 +1,11 @@
+# The libFuzzer options of `postgres_state`, which `just fuzz` passes after its own, one a line as
+# libFuzzer's command line takes it.
+#
+# The target is handed inputs of at most 4 KiB: a partition's id, of at most 256 bytes, and a
+# cursor's JSON, which a read writes of one key or one value of its table.
+-max_len=4096
+# Of an input it holds the id, the cursor and what decoding each makes, a few times the input's
+# bytes, for each of four tables and for each changed input its check of a refusal reads: 1 MiB is
+# far above that, so an allocation of that size in one call is a decoder allocating what a length
+# or a count in the input says, which no input of that size holds, and is a finding.
+-malloc_limit_mb=1

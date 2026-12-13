@@ -48,10 +48,10 @@ pub(crate) struct Ordering {
     pub greater: Operator,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "fuzzing"))]
 impl Ordering {
     /// The ordering whose operators are `<`, `=`, `>=` and `>` of `schema`, as a built-in type's
-    /// are of `pg_catalog`.
+    /// are of `pg_catalog`: a test's, and a fuzz target's tables'.
     pub(crate) fn of(schema: &str) -> Self {
         let operator = |name: &str| Operator {
             schema: schema.to_owned(),

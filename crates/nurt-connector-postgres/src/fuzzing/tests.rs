@@ -1,7 +1,10 @@
 use bytes::Bytes;
 use nurt_connector::arrow_array::RecordBatch;
 
-use super::{Column, Decoder, Inspector, Verdict, bytes_held, resolve, resolve_source};
+use super::{
+    CURSOR_INVALID, Column, ConnectorErrorKind, Decoder, Inspector, PARTITION_INVALID, Table,
+    Verdict, bytes_held, resolve, resolve_source, start,
+};
 use crate::types::{COPY_HEADER, COPY_TRAILER};
 use crate::{ConnectionConfig, PostgresSourceConfig};
 
@@ -233,4 +236,107 @@ fn the_inspector_is_of_a_fixed_size() {
     // Nine bytes of a message at most, the place of the follower and what is allowed: a few dozen
     // bytes, not a buffer that grows with what the server sends.
     assert!(size_of::<Inspector>() <= 64);
+}
+
+/// The tag of the key of [`Table::Keyed`], `k bigint`, which its ids carry, as the seeds of
+/// `postgres_state` hold them.
+const KEYED: &str = "e8c5c74d677d5ad0";
+
+/// The tag of the key of [`Table::Composite`], `id bigint` and `line integer`.
+const COMPOSITE: &str = "f25242859cbe450e";
+
+/// The tag of the cursor column of [`Table::Cursor`], `at timestamptz`.
+const AT: &str = "e90306d645db1a05";
+
+/// Each table starts a read from the state a read of it stores, as the seeds of `postgres_state`
+/// hold it, each id carrying the tag of the table's ordering: so the target reaches past the part
+/// a partition reads to where the read starts in it.
+#[test]
+fn each_table_starts_a_read_from_the_state_a_read_of_it_stores() {
+    let whole = format!("whole:{KEYED}");
+    let range = format!("r:{KEYED}:20:60");
+    let open = format!("r:{KEYED}::11");
+    let pair = format!("r:{COMPOSITE}:10:20");
+    let by_cursor = format!("cursor:{AT}:at");
+    let states = [
+        (Table::Keyless, "whole", None),
+        (Table::Keyed, whole.as_str(), Some(r#"{"key":["200000"]}"#)),
+        (Table::Keyed, range.as_str(), Some(r#"{"key":["30"]}"#)),
+        (Table::Keyed, open.as_str(), Some(r#""start""#)),
+        (
+            Table::Composite,
+            pair.as_str(),
+            Some(r#"{"key":["10","2"]}"#),
+        ),
+        (
+            Table::Cursor,
+            by_cursor.as_str(),
+            Some(r#"{"value":"2026-12-08 00:00:09+00"}"#),
+        ),
+        (Table::Cursor, by_cursor.as_str(), None),
+    ];
+    for (table, id, cursor) in states {
+        let started = start(table, id, cursor.map(str::as_bytes));
+        assert!(
+            matches!(started, Some(Ok(()))),
+            "{table:?} from {id}: {started:?}"
+        );
+    }
+}
+
+/// A state no read of a table stores is refused as `Data`, coded as what of it is refused: a
+/// partition no plan of the table names, `partition_invalid`; and a cursor no read of the part
+/// sends, or one that does not decode, `cursor_invalid`, which a read decodes first.
+#[test]
+fn a_state_no_read_of_a_table_stores_is_refused_with_its_code() {
+    let whole = format!("whole:{KEYED}");
+    let pair = format!("whole:{COMPOSITE}");
+    let by_cursor = format!("cursor:{AT}:at");
+    let undecodable = Some(r#"{"key":"#);
+    let refused = [
+        (Table::Keyless, whole.as_str(), None, PARTITION_INVALID),
+        (Table::Keyed, "whole", None, PARTITION_INVALID),
+        (Table::Cursor, "whole", None, PARTITION_INVALID),
+        (
+            Table::Keyed,
+            whole.as_str(),
+            Some(r#"{"value":"1"}"#),
+            CURSOR_INVALID,
+        ),
+        (
+            Table::Composite,
+            pair.as_str(),
+            Some(r#"{"key":["10"]}"#),
+            CURSOR_INVALID,
+        ),
+        (
+            Table::Cursor,
+            by_cursor.as_str(),
+            Some(r#"{"key":["1"]}"#),
+            CURSOR_INVALID,
+        ),
+        (Table::Keyless, "whole", undecodable, CURSOR_INVALID),
+        (Table::Keyless, "secret-7f", undecodable, CURSOR_INVALID),
+    ];
+    for (table, id, cursor, code) in refused {
+        let error = match start(table, id, cursor.map(str::as_bytes)) {
+            Some(Err(error)) => error,
+            other => panic!("{table:?} from {id}: {other:?}"),
+        };
+        assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
+        assert_eq!(error.code(), Some(code), "{table:?} from {id}: {error}");
+    }
+}
+
+/// What the SDK refuses before a source is given it reaches no table: an id that is empty, longer
+/// than 256 bytes or holds a control character, and a cursor of more than 4 MiB.
+#[test]
+fn a_state_the_sdk_refuses_reaches_no_table() {
+    for id in [String::new(), "x".repeat(257), "a\tb".to_owned()] {
+        assert!(start(Table::Keyed, &id, None).is_none(), "{id:?}");
+    }
+    assert!(start(Table::Keyed, &"x".repeat(256), None).is_some());
+    let past = vec![b' '; (4 << 20) + 1];
+    assert!(start(Table::Keyless, "whole", Some(past.as_slice())).is_none());
+    assert!(start(Table::Keyless, "whole", Some(&past[1..])).is_some());
 }

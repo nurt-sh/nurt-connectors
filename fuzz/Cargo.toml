@@ -35,5 +35,12 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "postgres_state"
+path = "fuzz_targets/postgres/state.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]
 members = ["."]
