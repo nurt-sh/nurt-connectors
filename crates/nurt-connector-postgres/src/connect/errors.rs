@@ -19,9 +19,8 @@
 
 use std::{error::Error as _, io};
 
-use nurt_connector::{
-    ConnectorError, ConnectorErrorKind, PERMISSION_DENIED, SCHEMA_MISSING, in_quotes,
-};
+use nurt_connector::codes::{PERMISSION_DENIED, SCHEMA_MISSING};
+use nurt_connector::{ConnectorError, ConnectorErrorKind, in_quotes};
 use tokio_postgres::Error;
 
 /// The code of a connection that was lost, or never made, or ended by the server.

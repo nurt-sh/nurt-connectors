@@ -18,12 +18,10 @@ mod written;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use nurt_connector::codes::{PERMISSION_DENIED, SCHEMA_CONFLICT, SCHEMA_MISSING};
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{SqlDialect as _, SqlPlanner, SqlValue, Statement};
-use nurt_connector::{
-    Epoch, GenerationId, MergeKey, PERMISSION_DENIED, PipelineId, SCHEMA_CONFLICT, SCHEMA_MISSING,
-    StateRecord,
-};
+use nurt_connector::{Epoch, GenerationId, MergeKey, PipelineId, StateRecord};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, IsolationLevel};
 

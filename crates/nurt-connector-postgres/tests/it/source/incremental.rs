@@ -9,11 +9,12 @@ use std::time::Duration;
 
 use connectors_testkit::{Database, Postgres};
 use nurt_connector::arrow_array::RecordBatch;
+use nurt_connector::codes::LIMIT_EXCEEDED;
 use nurt_connector::limits::MIN_CURSOR_BYTES;
 use nurt_connector::testing::{Drain, Drained, Emitted, PartitionEnd};
 use nurt_connector::{
-    ConnectorErrorKind, Cursor, Exclusion, LIMIT_EXCEEDED, Limits, Partition, PartitionId,
-    PartitionState, ReadMode, ReadRequest, Source, StreamState, partition_channel,
+    ConnectorErrorKind, Cursor, Exclusion, Limits, Partition, PartitionId, PartitionState,
+    ReadMode, ReadRequest, Source, StreamState, partition_channel,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};

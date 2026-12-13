@@ -14,9 +14,11 @@ use nurt_connector::arrow_array::{
 };
 use nurt_connector::arrow_buffer::{ArrowNativeType as _, i256};
 use nurt_connector::arrow_schema::{DataType, Field, Schema};
+use nurt_connector::codes::{
+    LIMIT_EXCEEDED, TEXT_UNSTORABLE, TYPE_UNSTORABLE, VALUE_OUT_OF_RANGE, VALUE_UNREPRESENTABLE,
+};
 use nurt_connector::{
-    ConnectorError, ConnectorErrorKind, DecimalType, LIMIT_EXCEEDED, LimitExceeded, LogicalType,
-    TEXT_UNSTORABLE, TYPE_UNSTORABLE, TimeUnit, VALUE_OUT_OF_RANGE, VALUE_UNREPRESENTABLE,
+    ConnectorError, ConnectorErrorKind, DecimalType, LimitExceeded, LogicalType, TimeUnit,
 };
 
 use super::values::length;

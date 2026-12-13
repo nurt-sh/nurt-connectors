@@ -10,11 +10,12 @@ use std::sync::Arc;
 use bytes::{BufMut as _, Bytes, BytesMut};
 use futures_util::{Sink, SinkExt as _};
 use nurt_connector::arrow_array::RecordBatch;
+use nurt_connector::codes::{COLUMN_MISSING, TYPE_UNSTORABLE};
 use nurt_connector::prelude::*;
 use nurt_connector::sqlgen::{
     self, BulkStage, Column, Owned, SqlDialect as _, SqlPlanner, SqlValue, Statement,
 };
-use nurt_connector::{COLUMN_MISSING, Epoch, PipelineId, SegmentId, TYPE_UNSTORABLE};
+use nurt_connector::{Epoch, PipelineId, SegmentId};
 use tokio_postgres::error::{Severity, SqlState};
 
 use super::super::database::{Flight, Tx, columns, copy_in, listed, run_all};

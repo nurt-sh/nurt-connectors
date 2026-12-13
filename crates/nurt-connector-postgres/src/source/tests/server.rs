@@ -2,7 +2,8 @@
 //! connect does at the edges the public surface cannot reach.
 
 use connectors_testkit::Postgres;
-use nurt_connector::{ConnectorErrorKind, LIMIT_EXCEEDED, LimitExceeded, SourceConnector};
+use nurt_connector::codes::LIMIT_EXCEEDED;
+use nurt_connector::{ConnectorErrorKind, LimitExceeded, SourceConnector};
 use serde_json::json;
 
 use tokio_postgres::error::SqlState;

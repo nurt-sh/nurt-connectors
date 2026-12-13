@@ -133,7 +133,7 @@ binaries, in the sandbox on Linux, and grants the source the network it asks for
 `access: { network: true }`, and the destination the directory it writes in, with
 `access: { write: [/tmp/postgres-query] }`. Install `nurt` and the reference connectors as the
 engine's README
-[shows](https://github.com/nurt-sh/nurt/blob/646d751d20540140b6e3c90752f3e46d1d0bab1c/README.md#from-the-command-line),
+[shows](https://github.com/nurt-sh/nurt/blob/b8a28d621083dc58fad38b5cf68392ce63c98656/README.md#from-the-command-line),
 then build the source's binary from the repository's root and put it beside them:
 
 ```sh

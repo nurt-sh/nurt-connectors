@@ -9,10 +9,8 @@ use nurt_connector::arrow_array::{
 };
 use nurt_connector::arrow_buffer::i256;
 use nurt_connector::arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
-use nurt_connector::{
-    ConnectorError, ConnectorErrorKind, LIMIT_EXCEEDED, LimitExceeded, LogicalType,
-    VALUE_UNREPRESENTABLE,
-};
+use nurt_connector::codes::{LIMIT_EXCEEDED, VALUE_UNREPRESENTABLE};
+use nurt_connector::{ConnectorError, ConnectorErrorKind, LimitExceeded, LogicalType};
 use proptest::prelude::*;
 
 use super::builder::Builder;

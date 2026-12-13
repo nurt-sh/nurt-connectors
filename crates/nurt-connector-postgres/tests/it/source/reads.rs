@@ -10,11 +10,12 @@ use connectors_testkit::Postgres;
 use nurt_connector::arrow_array::RecordBatch;
 use nurt_connector::arrow_array::cast::AsArray;
 use nurt_connector::arrow_array::types::Int32Type;
+use nurt_connector::codes::{LIMIT_EXCEEDED, VALUE_UNREPRESENTABLE};
 use nurt_connector::limits::{MIN_BATCH_ROWS, MIN_FRAME_BYTES};
 use nurt_connector::testing::Drain;
 use nurt_connector::{
-    ConnectorError, ConnectorErrorKind, Exclusion, LIMIT_EXCEEDED, LimitExceeded, Limits, Push,
-    SourceEvent, StreamState, VALUE_UNREPRESENTABLE, partition_channel,
+    ConnectorError, ConnectorErrorKind, Exclusion, LimitExceeded, Limits, Push, SourceEvent,
+    StreamState, partition_channel,
 };
 use serde_json::json;
 use tokio::time;

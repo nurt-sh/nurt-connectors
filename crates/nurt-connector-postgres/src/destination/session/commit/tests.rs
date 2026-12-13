@@ -1,7 +1,8 @@
 mod server;
 
+use nurt_connector::codes::PERMISSION_DENIED;
 use nurt_connector::sqlgen::SqlValue;
-use nurt_connector::{ConnectorError, ConnectorErrorKind, GenerationId, PERMISSION_DENIED};
+use nurt_connector::{ConnectorError, ConnectorErrorKind, GenerationId};
 
 use super::clear::{Cleared, EMPTIES_FROM, empties, held_elsewhere};
 use super::staged_segment;

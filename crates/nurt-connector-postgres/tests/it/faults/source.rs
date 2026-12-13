@@ -46,10 +46,9 @@ use nurt::{
     Commit, Connector, ErrorKind, Host, Kills, Outcome, Pipeline, PipelineBuilder, Retry,
     RunStatus, Side, Stream, WriteMode,
 };
-use nurt_connector::wire::TRANSPORT;
+use nurt_connector::codes::{CONNECTOR_LOST, TRANSPORT};
 use nurt_connector::{ConnectContext, StreamName, StreamState, source_factory};
 use nurt_connector_postgres::{PostgresDestination, PostgresSource};
-use nurt_host::CONNECTOR_LOST;
 use serde_json::{Value, json};
 use tokio_postgres::Client;
 
