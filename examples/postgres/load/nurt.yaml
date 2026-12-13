@@ -1,6 +1,6 @@
 # The reference generator's rows loaded into Postgres four times, once in each write mode, each
 # stream into a table of its name. The connection string comes from the environment, which the
-# host allows by name. This example's README says how `nurt run` runs it.
+# host allows by name. This example's README runs it with `nurt`.
 version: 1
 pipeline: postgres-load
 source:
@@ -21,6 +21,8 @@ destination:
     dsn: "${env:POSTGRES_LOAD_DSN}"
     tls: { mode: disable }
     allow_plaintext: true
+  # The sandbox shares this machine's network with the destination, which `--allow-network`
+  # lets a document ask for.
   access: { network: true }
 streams:
   - name: appended

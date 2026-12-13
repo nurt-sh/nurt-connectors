@@ -74,6 +74,10 @@ enum Command {
     /// Print the features a package's bench needs, joined by commas, refusing a bench the package
     /// does not have.
     Bench { package: String, bench: String },
+    /// Print what `just examples` runs for the examples named: a line of the Rust examples, a
+    /// line of the CLI examples, then a line for each connector the CLI examples run, its
+    /// package and the binaries it ships.
+    Examples { names: Vec<String> },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -100,6 +104,7 @@ fn main() -> anyhow::Result<()> {
         Command::Ships { package } => select::ships(&repository, &package)?,
         Command::Coverage { package } => select::coverage(&repository, &package)?,
         Command::Bench { package, bench } => select::bench(&repository, &package, &bench)?,
+        Command::Examples { names } => select::examples_run(&repository, &names)?,
     };
     io::stdout().write_all(printed.as_bytes())?;
     Ok(())

@@ -10,8 +10,8 @@ use nurt_connector_reference::GeneratorSource;
 use tokio_postgres::NoTls;
 
 /// The variable holding the connection string, which the program counts rows through and the
-/// destination's `${env:POSTGRES_LOAD_DSN}` resolves from.
-const DSN: &str = "POSTGRES_LOAD_DSN";
+/// destination's `${env:POSTGRES_EMBEDDED_DSN}` resolves from.
+const DSN: &str = "POSTGRES_EMBEDDED_DSN";
 
 /// The pipeline, as `nurt run` reads it from the file beside this program.
 const DOCUMENT: &str = include_str!("../nurt.yaml");

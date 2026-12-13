@@ -48,6 +48,10 @@ on:
         description: The shards of the mutation testing, a job each
         type: string
         default: "[]"
+      examples:
+        description: The rows of the job that runs the package's examples, a major each
+        type: string
+        default: "[]"
 
 # Every job's token can read the repository and nothing else, as the calling workflow's can.
 permissions:
@@ -256,6 +260,64 @@ jobs:
       - run: just bench-check "$PACKAGE" --profile ci
         env:
           PACKAGE: ${{ inputs.package }}
+
+  # The package's examples, on Linux, at its default major on a pull request and on `main`, and at
+  # every major each night: its CLI examples, which the harness runs as their READMEs show, each
+  # `nurt` command spawning the connectors' binaries in the sandbox where its row makes one, and
+  # its Rust example of embedding the engine, which runs its own test. `nurt` and the reference
+  # connectors build once an engine commit, which a cache of their own keeps, by the commit, the
+  # toolchain and the system; the rest builds from the tests' cache, which this job reads alone.
+  examples:
+    if: inputs.examples != '[]'
+    name: examples (${{ matrix.database && format('{0} {1}', matrix.database, matrix.major) || matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.examples) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ inputs.nightly && 45 || 30 }}
+    env:
+      NURT_REQUIRE_SANDBOX: ${{ matrix.sandbox && '1' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just aqua:nextest-rs/nextest/cargo-nextest
+          cache_key_prefix: mise-v1-examples
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: ${{ matrix.platform }}-dev
+          save-if: false
+      - name: Name the engine's commit
+        id: engine
+        run: echo "commit=$(just --quiet engine-pin)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/engine-bin/${{ steps.engine.outputs.commit }}
+          key: engine-bin-${{ runner.os }}-${{ steps.engine.outputs.commit }}-${{ hashFiles('rust-toolchain.toml') }}
+      - name: Name the server
+        if: matrix.database != ''
+        run: ./.github/server.sh "$DATABASE" "$MAJOR" "$TMPFS"
+        env:
+          DATABASE: ${{ matrix.database }}
+          MAJOR: ${{ matrix.major }}
+          TMPFS: ${{ matrix.tmpfs }}
+      - name: Make a sandbox available
+        if: matrix.sandbox
+        timeout-minutes: 15
+        run: ./.github/sandbox.sh
+      # The examples' names, each a word the plan holds to lower-case letters, digits, - and _.
+      - run: |
+          read -r -a examples <<< "${EXAMPLES}"
+          just examples "${examples[@]}" --profile ci
+        env:
+          EXAMPLES: ${{ matrix.examples }}
 
   # The fault tests, loads under cut connections, restarts, a killed connector and a full disk,
   # twenty times over at the default major, each time against the one server the recipe starts,

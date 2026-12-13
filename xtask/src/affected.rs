@@ -10,7 +10,8 @@ mod tests;
 use std::collections::BTreeSet;
 
 use crate::repository::{
-    EXAMPLES, FUZZ, FUZZ_OPTIONS, FUZZ_SEEDS, FUZZ_TARGETS, PYTHON, Repository,
+    EXAMPLES, ExampleKind, FUZZ, FUZZ_OPTIONS, FUZZ_SEEDS, FUZZ_TARGETS, HARNESS, PYTHON,
+    RUST_EXAMPLES, Repository,
 };
 
 /// Files that every package's checks read, a change to which runs everything: the workspace's
@@ -80,7 +81,9 @@ pub(crate) enum Reach {
     Packages(Vec<String>),
     /// One example.
     Example(String),
-    /// Every example: the examples' workspace's own files.
+    /// Every CLI example: the harness that runs them.
+    CliExamples,
+    /// Every example: the examples' workspace's own files, which the harness builds from too.
     Examples,
     /// One fuzz target: its code or its seeds.
     FuzzTarget(String),
@@ -121,14 +124,23 @@ pub(crate) fn reach(repository: &Repository, path: &str) -> Reach {
     if GLOBAL_FILES.contains(&path) || under(path, GLOBAL_DIRS) {
         return Reach::Global;
     }
+    if let Some(example) = repository
+        .examples
+        .iter()
+        .find(|example| path.starts_with(&example.dir))
+    {
+        return Reach::Example(example.name.clone());
+    }
+    if path.starts_with(HARNESS) {
+        return Reach::CliExamples;
+    }
+    if path.starts_with(RUST_EXAMPLES) {
+        return Reach::Examples;
+    }
+    // A path under `examples/` of no example: a directory of a connector that holds none, which
+    // the repository's load refuses, so nothing narrower is known.
     if path.starts_with(EXAMPLES) {
-        return repository
-            .examples
-            .iter()
-            .find(|example| path.starts_with(&example.dir))
-            .map_or(Reach::Examples, |example| {
-                Reach::Example(example.name.clone())
-            });
+        return Reach::Everything;
     }
     if let Some(rest) = path.strip_prefix(FUZZ) {
         let has = |target: &String| {
@@ -219,7 +231,8 @@ impl Affected {
     pub(crate) fn of(repository: &Repository, changed: &[String]) -> Self {
         let mut affected = Self::default();
         let mut everything = Vec::new();
-        let (mut all_examples, mut all_fuzz, mut all_python) = (false, false, false);
+        let (mut all_examples, mut all_cli, mut all_fuzz, mut all_python) =
+            (false, false, false, false);
         for path in changed {
             match reach(repository, path) {
                 Reach::Everything => everything.push(path.clone()),
@@ -228,6 +241,7 @@ impl Affected {
                 Reach::Example(name) => {
                     affected.examples.insert(name);
                 }
+                Reach::CliExamples => all_cli = true,
                 Reach::Examples => all_examples = true,
                 Reach::FuzzTarget(target) => {
                     affected.fuzz.insert(target);
@@ -253,6 +267,7 @@ impl Affected {
         affected.packages = dependents(repository, affected.packages);
         for example in &repository.examples {
             if all_examples
+                || (all_cli && example.kind == ExampleKind::Cli)
                 || example
                     .uses
                     .iter()

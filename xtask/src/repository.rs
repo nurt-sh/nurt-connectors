@@ -1,5 +1,6 @@
 //! The repository as a plan reads it: the packages of its workspace with what each declares, the
-//! examples' workspace, the fuzz targets' workspace and the Python connectors.
+//! examples, CLI examples found by their directories and the examples' workspace, the fuzz
+//! targets' workspace and the Python connectors.
 
 #[cfg(test)]
 mod tests;
@@ -13,8 +14,21 @@ use cargo_metadata::{Metadata, MetadataCommand, Package as Manifest, TargetKind}
 
 use crate::needs::{self, Needs, Server};
 
-/// The directory of the examples' workspace, relative to the repository root.
-pub(crate) const EXAMPLES: &str = "examples/rust/";
+/// The directory of the examples, relative to the repository root: a CLI example is a directory
+/// `<connector>/<example>/` in it, beside the examples' workspace, [`RUST_EXAMPLES`].
+pub(crate) const EXAMPLES: &str = "examples/";
+
+/// The directory of the examples' workspace, relative to the repository root: its Rust example of
+/// embedding the engine, `<connector>-<example>/`, and the harness, [`HARNESS`].
+pub(crate) const RUST_EXAMPLES: &str = "examples/rust/";
+
+/// The directory of the harness that runs each CLI example, a package of the examples' workspace
+/// that is no example, relative to the repository root.
+pub(crate) const HARNESS: &str = "examples/rust/harness/";
+
+/// The file that makes a directory `<connector>/<example>/` of [`EXAMPLES`] a CLI example: the
+/// pipeline it runs.
+const DOCUMENT: &str = "nurt.yaml";
 
 /// The directory of the fuzz targets' workspace, relative to the repository root.
 pub(crate) const FUZZ: &str = "fuzz/";
@@ -59,14 +73,30 @@ pub(crate) struct Bench {
     pub(crate) features: Vec<String>,
 }
 
-/// An example of the examples' workspace.
+/// An example: a CLI example, which the harness runs, or a Rust example of the examples'
+/// workspace, which runs its own test.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Example {
+    /// Its name, `<connector>-<example>` of a CLI example, its package's of a Rust one.
     pub(crate) name: String,
     /// Its directory, relative to the repository root and ending in `/`.
     pub(crate) dir: String,
-    /// The packages of the repository's workspace it depends on.
+    /// The package of the connector its directory names, whose jobs run it.
+    pub(crate) package: String,
+    /// The packages of the repository's workspace it is built on: a CLI example's connector's,
+    /// whose shipped binary it runs, or a Rust example's dependencies by path.
     pub(crate) uses: Vec<String>,
+    pub(crate) kind: ExampleKind,
+}
+
+/// The kind of an example, which says what runs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExampleKind {
+    /// Files alone in `examples/<connector>/<example>/`, which the harness runs as its README
+    /// shows, through `nurt` and its connector's shipped binary.
+    Cli,
+    /// A package of the examples' workspace, which embeds the engine and runs its own test.
+    Rust,
 }
 
 /// A target of the fuzzing workspace.
@@ -115,14 +145,34 @@ impl Repository {
                 needs,
             });
         }
-        let mut examples = Vec::new();
-        if root.join(EXAMPLES).join("Cargo.toml").is_file() {
-            let workspace = metadata(root, &format!("{EXAMPLES}Cargo.toml"))?;
+        let mut examples = cli_examples(root, &packages)?;
+        if root.join(RUST_EXAMPLES).join("Cargo.toml").is_file() {
+            let workspace = metadata(root, &format!("{RUST_EXAMPLES}Cargo.toml"))?;
             for manifest in workspace.workspace_packages() {
+                let dir = format!("{RUST_EXAMPLES}{}", directory(&workspace, manifest)?);
+                if dir == HARNESS {
+                    continue;
+                }
+                let uses = path_dependencies(manifest, &names);
+                let connector = dir
+                    .strip_prefix(RUST_EXAMPLES)
+                    .and_then(|rest| rest.split_once('-'))
+                    .map(|(connector, _)| connector);
+                let package = connector
+                    .and_then(|connector| named_in(&packages, connector))
+                    .filter(|package| uses.contains(&package.name))
+                    .with_context(|| {
+                        format!(
+                            "the Rust example in {dir} is named after no connector it is built on: \
+                             it lies in {RUST_EXAMPLES}<connector>-<example>/"
+                        )
+                    })?;
                 examples.push(Example {
                     name: manifest.name.to_string(),
-                    dir: format!("{EXAMPLES}{}", directory(&workspace, manifest)?),
-                    uses: path_dependencies(manifest, &names),
+                    package: package.name.clone(),
+                    dir,
+                    uses,
+                    kind: ExampleKind::Rust,
                 });
             }
         }
@@ -146,9 +196,7 @@ impl Repository {
     /// `nurt-connector-postgres`, or by what follows `connectors-`, as `testkit` names
     /// `connectors-testkit`.
     pub(crate) fn named(&self, word: &str) -> Option<&Package> {
-        self.package(word)
-            .or_else(|| self.package(&format!("nurt-connector-{word}")))
-            .or_else(|| self.package(&format!("connectors-{word}")))
+        named_in(&self.packages, word)
     }
 
     /// The example named `name`.
@@ -175,8 +223,8 @@ impl Repository {
 
     /// Checks that names are fit for a shell and a job's name, that each fuzz target is declared
     /// by exactly one package, in the directory of that package's connector, each declared target
-    /// is one, and each file of options lies beside a target's file, and that the packages an
-    /// example uses start one database at most.
+    /// is one, and each file of options lies beside a target's file, and that each example's name
+    /// is its own and the packages it uses start one database at most.
     pub(crate) fn check(&self) -> anyhow::Result<()> {
         let named = self
             .packages
@@ -216,7 +264,14 @@ impl Repository {
                 );
             }
         }
+        let mut seen = BTreeSet::new();
         for example in &self.examples {
+            ensure!(
+                seen.insert(example.name.as_str()),
+                "two examples are named {}: a CLI example's name is <connector>-<example>, and a \
+                 Rust example takes another",
+                example.name
+            );
             let databases: BTreeSet<&str> = example
                 .uses
                 .iter()
@@ -270,6 +325,75 @@ impl Repository {
         );
         Ok(())
     }
+}
+
+/// The package of `packages` that `word` names, as [`Repository::named`] has it.
+fn named_in<'a>(packages: &'a [Package], word: &str) -> Option<&'a Package> {
+    let named = |name: &str| packages.iter().find(|package| package.name == name);
+    named(word)
+        .or_else(|| named(&format!("nurt-connector-{word}")))
+        .or_else(|| named(&format!("connectors-{word}")))
+}
+
+/// The CLI examples of the repository at `root`: each directory `<connector>/<example>/` of
+/// [`EXAMPLES`] but the examples' workspace, which holds a [`DOCUMENT`] and runs the shipped
+/// binary of the package of `packages` its connector names.
+///
+/// A directory of a connector that names no package, or one of its directories without a
+/// document, is refused.
+fn cli_examples(root: &Path, packages: &[Package]) -> anyhow::Result<Vec<Example>> {
+    let dir = root.join(EXAMPLES);
+    let mut examples = Vec::new();
+    if !dir.is_dir() {
+        return Ok(examples);
+    }
+    let workspace = RUST_EXAMPLES
+        .trim_start_matches(EXAMPLES)
+        .trim_end_matches('/');
+    for connector in directories(&dir)? {
+        if connector == workspace {
+            continue;
+        }
+        let Some(package) = named_in(packages, &connector) else {
+            bail!(
+                "{EXAMPLES}{connector}/ names no package of the workspace: a CLI example lies in \
+                 {EXAMPLES}<connector>/<example>/, its connector's directory"
+            );
+        };
+        for example in directories(&dir.join(&connector))? {
+            let path = format!("{EXAMPLES}{connector}/{example}/");
+            ensure!(
+                root.join(&path).join(DOCUMENT).is_file(),
+                "{path} holds no {DOCUMENT}: a CLI example is a directory of files, the pipeline \
+                 it runs among them"
+            );
+            examples.push(Example {
+                name: format!("{connector}-{example}"),
+                dir: path,
+                package: package.name.clone(),
+                uses: vec![package.name.clone()],
+                kind: ExampleKind::Cli,
+            });
+        }
+    }
+    Ok(examples)
+}
+
+/// The names of the directories in `dir`, sorted.
+fn directories(dir: &Path) -> anyhow::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(dir).with_context(|| format!("listing {}", dir.display()))? {
+        let path = entry
+            .with_context(|| format!("listing {}", dir.display()))?
+            .path();
+        if path.is_dir()
+            && let Some(name) = path.file_name().and_then(|name| name.to_str())
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names.sort();
+    Ok(names)
 }
 
 /// The `inputs` `package` declares, each a path of the repository at `root` that it has, a

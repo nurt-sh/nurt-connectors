@@ -33,8 +33,8 @@ env:
 # the mutants', which run its `mutants` profile.
 jobs:
   # Every package and the jobs each needs each night: its tests at every major it supports on
-  # Linux, the newest with the tests of a server on a tmpfs, its certification at each, and its
-  # faults, soak, fuzz targets and mutants where it declares them.
+  # Linux, the newest with the tests of a server on a tmpfs, its certification and its examples at
+  # each, and its faults, soak, fuzz targets and mutants where it declares them.
   plan:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -83,10 +83,10 @@ jobs:
           cache_key_prefix: mise-v1-deny
       - run: just deny
 
-  # Each package's night, its jobs in `package.yml`: the tests and the certification at every
-  # major, the fault tests twenty times over at the default major, an hour's soak, each fuzz
-  # target for twenty minutes and the full mutation pass in shards, each where the package
-  # declares it.
+  # Each package's night, its jobs in `package.yml`: the tests, the certification and the examples
+  # at every major, the fault tests twenty times over at the default major, an hour's soak, each
+  # fuzz target for twenty minutes and the full mutation pass in shards, each where the package
+  # declares it or has it.
   packages:
     needs: plan
     if: needs.plan.outputs.packages != '[]'
@@ -105,6 +105,7 @@ jobs:
       soak: ${{ matrix.soak }}
       fuzz: ${{ matrix.fuzz }}
       mutants: ${{ matrix.mutants }}
+      examples: ${{ matrix.examples }}
 
   # A red scheduled night, the newest, opens the issue that tracks red nights, labelled
   # `nightly`, or comments on it where it is open, naming the run and its failed jobs. An older

@@ -1,7 +1,7 @@
 # A Postgres table read into SQLite by its cursor column: each run reads the rows changed since
 # the last run, and merges them into SQLite by the table's primary key. The connection string
-# comes from the environment, which the host allows by name. This example's README says how
-# `nurt run` runs it, and how its program reads the table in full first.
+# comes from the environment, which the host allows by name. Its paths are relative to this
+# file's directory, wherever `nurt` is run from. This example's README runs it with `nurt`.
 version: 1
 pipeline: postgres-query
 source:
@@ -17,11 +17,15 @@ source:
     tables:
       public:
         nurt_example_orders: { cursor: updated_at }
+  # The sandbox shares this machine's network with the source, which `--allow-network` lets a
+  # document ask for.
   access: { network: true }
 destination:
   connector: sh.nurt.sqlite
-  config: { path: /tmp/postgres-query/orders.db }
-  access: { write: [/tmp/postgres-query] }
+  # The database lies in `data`, beside this file, the one directory the destination may write,
+  # which `--writable` lets a document grant.
+  config: { path: data/orders.db }
+  access: { write: [data] }
 streams:
   - name: public.nurt_example_orders
     read: incremental

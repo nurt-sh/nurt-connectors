@@ -63,7 +63,7 @@ fn jobs(text: &mut String, plan: &Plan, event: Event) {
         text,
         "\n{run} these jobs, beside the checks of the whole repository:"
     );
-    if plan.compile.is_empty() && plan.packages.is_empty() && plan.examples.is_empty() {
+    if plan.compile.is_empty() && plan.packages.is_empty() {
         text.push_str("  none\n");
     }
     for compile in &plan.compile {
@@ -100,14 +100,10 @@ fn jobs(text: &mut String, plan: &Plan, event: Event) {
                 describe(&shard.row)
             );
         }
-    }
-    for example in &plan.examples {
-        let _ = writeln!(
-            text,
-            "  example {}: {}",
-            example.name,
-            describe(&example.row)
-        );
+        if let Some(first) = jobs.examples.first() {
+            let rows: Vec<String> = jobs.examples.iter().map(|row| describe(&row.row)).collect();
+            let _ = writeln!(text, "    examples {}: {}", first.examples, rows.join("; "));
+        }
     }
 }
 
@@ -163,7 +159,11 @@ fn recipes(plan: &Plan, affected: &Affected, event: Event) -> Vec<String> {
     each("soak", with(|jobs| !jobs.soak.is_empty()));
     each(
         "examples",
-        plan.examples.iter().map(|row| row.name.as_str()).collect(),
+        plan.packages
+            .iter()
+            .filter_map(|jobs| jobs.examples.first())
+            .map(|row| row.examples.as_str())
+            .collect(),
     );
     for jobs in &plan.packages {
         if !jobs.mutants.is_empty() {
