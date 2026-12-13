@@ -41,12 +41,14 @@
 //!
 //! Beside them, a read's `COPY` the server cancels (`cancelled`), a read's connections cut by the
 //! client's side mid-`COPY` (`cut`), a plan's and discovery's cut as they read the catalog
-//! (`planned`), and a read through a network that delays each message (`delayed`).
+//! (`planned`), a read through a network that delays each message (`delayed`), and a writer
+//! committing beside a read, held to what the guide says of each read (`written`).
 
 mod cancelled;
 mod cut;
 mod delayed;
 mod planned;
+mod written;
 
 use std::time::{Duration, Instant};
 
