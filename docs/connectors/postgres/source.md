@@ -333,7 +333,7 @@ which the engine takes without them.
 ### Ranges of a key
 
 A partition's rows are a function of its id alone
-([ADR 0010](../../adr/0010-key-ranges-carry-their-bounds.md)). A range is a stretch of the key's
+([ADR 0010](adr/0010-key-ranges-carry-their-bounds.md)). A range is a stretch of the key's
 leading column, from its low bound, inclusive, to its high bound, exclusive, either of which may
 be open, and its id carries both after the tag of the key's ordering: `r:<tag>:<low>:<high>`,
 each bound the column's text, its type's output, with each byte that is not printable ASCII, the
@@ -350,7 +350,7 @@ holds of each column: its name, its type's schema, name and typmod, and what its
 provider, whether it is deterministic, its locale, `LC_COLLATE` and `LC_CTYPE` for libc's alone,
 and its ICU rules, read for the database's default collation from the database, never the
 collation's name nor text the server renders, as
-[ADR 0010](../../adr/0010-key-ranges-carry-their-bounds.md) lists the fields. Two databases whose
+[ADR 0010](adr/0010-key-ranges-carry-their-bounds.md) lists the fields. Two databases whose
 default is defined by the same fields give a column of it one tag: an ICU or builtin database's
 default is the named collation of its locale, whatever libc locale the database has beside it. A
 stream's state written before a column was renamed, retyped or given another collation names
@@ -535,7 +535,7 @@ A table that `tables` gives a cursor column, a table, a view or a materialized v
 is one partition, `cursor:<tag>:<column>`, which carries the tag of the column's ordering and its
 name, escaped as a range's bound is, as `cursor:a32f806a3b9d03cd:updated_at` for a `timestamptz`
 column, which every plan of it names, never split
-([ADR 0011](../../adr/0011-cursor-reads-checkpoint-between-values.md)). Its stream offers `full`
+([ADR 0011](adr/0011-cursor-reads-checkpoint-between-values.md)). Its stream offers `full`
 and `incremental`, and reads the same way in both: a read from no cursor reads the table from its
 start, and a read from a cursor reads the rows whose value is past it. The engine starts a new full
 read of the stream from no cursor, and an incremental run from where the last read left the

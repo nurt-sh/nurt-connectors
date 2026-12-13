@@ -135,7 +135,7 @@ ordering: `TimeZone`, `DateStyle`, `IntervalStyle`, `extra_float_digits` and `by
 that output. `lc_monetary` changes a `money`'s, and the source leaves it as the server sets it, on
 purpose, so a value's text is as the server prints it: so it orders no key or cursor by `money`
 (below), whose text would read back as another amount under another locale of the same symbol, as
-the [types guide](../connectors/postgres/types.md#reading-a-table) says. A bare operator is found
+the [types guide](../types.md#reading-a-table) says. A bare operator is found
 through `search_path`, and a literal's backslashes read through `standard_conforming_strings`. The
 names the catalog renders, as `format_type` renders a type for the type mapping, follow
 `quote_all_identifiers`, which is set first, since the server renders a setting's value as it is
