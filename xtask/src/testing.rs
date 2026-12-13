@@ -30,6 +30,7 @@ pub(crate) fn bare(platforms: &[Platform]) -> Needs {
         coverage: None,
         mutants: None,
         fuzz: Vec::new(),
+        owes: Vec::new(),
     }
 }
 

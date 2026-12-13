@@ -74,7 +74,8 @@ lock:
 # The static checks of the whole repository, which every CI run runs, whatever it changes: the
 # lockfiles, STYLE.md and the links to the engine, each example's image, the formatting of each
 # workspace's Rust, the fuzzing crate's and the examples' included, and of TOML, typos, the
-# engine's lint, the advisories, the workflows and the scripts. Each runs whatever an earlier one
+# engine's lint, the advisories, the workflows, the scripts and the bar each connector meets
+# (`bar`). Each runs whatever an earlier one
 # found, and the recipe fails at the end naming each that failed (scripts/steps.sh); none after
 # `locked` brings a lockfile up to date
 global-checks:
@@ -96,6 +97,7 @@ global-checks:
     step shellcheck --shell=bash scripts/*/server.sh scripts/fuzz.sh scripts/select.sh scripts/steps.sh scripts/untested.sh
     step shellcheck -x scripts/untested-check.sh
     step just untested-check
+    step just bar
     steps_end global-checks
 
 # Check the mutation recipes' scans (scripts/untested.sh): each fails on a log holding any one of
@@ -105,6 +107,15 @@ global-checks:
 # reads its log
 untested-check:
     bash scripts/untested-check.sh
+
+# Check that each connector, each package `nurt-connector-<name>`, meets the bar CONTRIBUTING.md's
+# definition of done sets, in what its manifest and its files show without a build, each
+# requirement by its id, as `cancel:source`, and print what each owes. A requirement unmet that
+# the connector's `owes` does not name fails, and so does one it names that is met, so the list
+# only shrinks as work lands, or one the bar does not ask of it. `global-checks` runs it, and so
+# CI's `lint`
+bar:
+    cargo run --quiet -p xtask -- bar
 
 # Clippy with every warning an error, rustdoc and cargo-hack over each feature, of the packages
 # named, each by its name or its connector's (`just compile-checks postgres`), or of every package

@@ -35,8 +35,10 @@ fn a_connector_declares_its_server_its_majors_and_each_part() {
         "coverage": { "lines": 97, "branches": 94.5 },
         "mutants": 8,
         "fuzz": ["alpha_decode"],
+        "owes": ["cancel:source"],
     }))
     .unwrap();
+    assert_eq!(needs.owes, ["cancel:source"]);
     assert_eq!(needs.platforms, [Platform::Linux, Platform::Macos]);
     let server = needs.server.unwrap();
     assert_eq!((server.oldest(), server.newest()), ("15", "17"));

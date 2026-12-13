@@ -1,6 +1,6 @@
 //! What a package declares that its CI needs, in `[package.metadata.nurt.ci]` of its manifest:
-//! the systems its tests run on, the server they start and its majors, and the parts beyond its
-//! tests that it has.
+//! the systems its tests run on, the server they start and its majors, the parts beyond its
+//! tests that it has, and what a connector owes of the bar it meets.
 
 #[cfg(test)]
 mod tests;
@@ -103,6 +103,9 @@ pub(crate) struct Needs {
     pub(crate) mutants: Option<u32>,
     /// The targets of the fuzzing workspace that fuzz its code.
     pub(crate) fuzz: Vec<String>,
+    /// What a connector owes of the bar it meets, each requirement by the id
+    /// [`bar::check`](crate::bar::check) names it by.
+    pub(crate) owes: Vec<String>,
 }
 
 /// The table as a manifest writes it.
@@ -129,6 +132,8 @@ struct Declared {
     mutants: Option<u32>,
     #[serde(default)]
     fuzz: Vec<String>,
+    #[serde(default)]
+    owes: Vec<String>,
 }
 
 impl Needs {
@@ -192,6 +197,7 @@ impl Declared {
             coverage: self.coverage,
             mutants: self.mutants,
             fuzz: self.fuzz,
+            owes: self.owes,
         })
     }
 

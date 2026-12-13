@@ -1,9 +1,10 @@
 //! The repository's automation: what a change reaches, the jobs CI runs for it, and what the
-//! recipes run over (ADR 0007).
+//! recipes run over (ADR 0007); and the bar each connector meets.
 
 #![forbid(unsafe_code)]
 
 mod affected;
+mod bar;
 mod changes;
 mod coverage;
 mod needs;
@@ -95,6 +96,9 @@ enum Command {
     /// line of the CLI examples, then a line for each connector the CLI examples run, its
     /// package and the binaries it ships.
     Examples { names: Vec<String> },
+    /// Check that each connector meets the bar CONTRIBUTING.md's definition of done sets, in what
+    /// its manifest and its files show, but for what it owes, and print what each owes.
+    Bar,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -136,6 +140,7 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Bench { package, bench } => select::bench(&repository, &package, &bench)?,
         Command::Examples { names } => select::examples_run(&repository, &names)?,
+        Command::Bar => bar::check(&root, &repository)?,
     };
     io::stdout().write_all(printed.as_bytes())?;
     Ok(())

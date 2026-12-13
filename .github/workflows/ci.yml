@@ -74,7 +74,8 @@ jobs:
 
   # The static checks of the whole repository, which no package's change narrows: the lockfiles,
   # STYLE.md and the links to the engine, each example's image, formatting, typos, the engine's
-  # lint, the advisories, the workflows and the scripts. None depends on the runner's system.
+  # lint, the advisories, the workflows, the scripts and the bar each connector meets. None
+  # depends on the runner's system.
   lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

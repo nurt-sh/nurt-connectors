@@ -109,6 +109,7 @@ sandbox, unseen.
 | `coverage` | `{ lines, branches }`, the floors of its own code's coverage | not measured |
 | `mutants` | the shards nightly cuts its mutation testing into | not run |
 | `fuzz` | the targets of `fuzz/` that fuzz its code, each declared by one package and named `<connector>_<name>` after its file, `fuzz/fuzz_targets/<connector>/<name>.rs`, in the directory of the declaring package's connector, with the libFuzzer options it needs, if any, in `<name>.options` beside its file, which the plan refuses beside no target's file | none |
+| `owes` | what a connector does not yet meet of the bar CONTRIBUTING.md's definition of done sets, each requirement by the id `just bar` names it by, which `just bar` holds to what is still unmet, so the list only shrinks | none |
 
 A bench is not declared: a package with a bench target runs `bench-check`. Nor are properties: a
 package that depends on proptest, whose cases `PROPTEST_CASES` sets, runs its properties at many

@@ -65,10 +65,10 @@ const GLOBAL_DIRS: &[&str] = &["docs/"];
 
 /// The directory of the connectors' guides, each `<connector>/` in it read by the tests of the
 /// connector it names, whose tables and grants they check.
-const GUIDES: &str = "docs/connectors/";
+pub(crate) const GUIDES: &str = "docs/connectors/";
 
 /// The directory in a connector's guide that holds its perf papers, which no test reads.
-const PAPERS: &str = "perf/";
+pub(crate) const PAPERS: &str = "perf/";
 
 /// The directory in a connector's guide that holds its decision records, which no test reads.
 const RECORDS: &str = "adr/";

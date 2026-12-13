@@ -34,7 +34,8 @@ Install the tools with `mise install --locked`, then:
 
 | Command | What it does |
 |---|---|
-| `just lint` | the lockfiles against their manifests, `STYLE.md` and the documents' links to the engine against the pin, each example's image against the testkit's, rustfmt, taplo, typos, the engine's own lint, cargo-deny, actionlint, shellcheck and the mutation recipes' scans; then clippy, rustdoc and cargo-hack over each feature, which are skipped where a lockfile is behind; then `committed` over the branch's commits: each runs whatever an earlier one found, and the recipe fails at the end naming each that failed |
+| `just lint` | the lockfiles against their manifests, `STYLE.md` and the documents' links to the engine against the pin, each example's image against the testkit's, rustfmt, taplo, typos, the engine's own lint, cargo-deny, actionlint, shellcheck, the mutation recipes' scans and the bar each connector meets (`just bar`); then clippy, rustdoc and cargo-hack over each feature, which are skipped where a lockfile is behind; then `committed` over the branch's commits: each runs whatever an earlier one found, and the recipe fails at the end naming each that failed |
+| `just bar` | that each connector meets the bar of CONTRIBUTING.md's definition of done, in what its manifest and its files show, but for what its manifest's `owes` names, and what each owes |
 | `just lock` | every workspace's lockfile, the fuzzing crate's and the examples' included, brought up to its manifests after a dependency changes, moving no other dependency |
 | `just pins` | that each action in the workflows is pinned to the commit of the version beside it |
 | `just affected [base] [head]` | what a change against `base` (`origin/main` by default, or `main` where there is no `origin/main`) reaches, the jobs a pull request runs for it, and the recipes that run the same by hand |
