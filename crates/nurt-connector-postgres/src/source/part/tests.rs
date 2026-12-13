@@ -1,18 +1,22 @@
 //! What a partition reads, apart from a server: the part its id names, the ids of ranges, which
-//! carry their bounds, and the tag of the ordering every id of a part bounded by one carries.
+//! carry their bounds, and the tag of the ordering every id of a part bounded by one carries; and
+//! the escaping of a bound and the parse of a range's id, by properties of drawn texts and ids.
 
 use nurt_connector::codes::PARTITION_ID_INVALID;
 use nurt_connector::limits::MAX_PARTITION_ID_BYTES;
 use nurt_connector::{
     ConnectorErrorKind, IdError, LimitExceeded, Partition, PartitionId, StreamName,
 };
+use proptest::prelude::*;
 
 use super::whole as whole_of;
 use super::{
-    BOUND_BYTES, CURSOR, PARTITION_INVALID, Part, Range, TAG_BYTES, cursor, reordered, tag,
+    BOUND_BYTES, CURSOR, PARTITION_INVALID, Part, Range, TAG_BYTES, cursor, escaped, reordered,
+    tag, unescaped,
 };
 use crate::source::catalog::ordering::Ordering;
 use crate::source::catalog::{CursorColumn, Table, TableKind};
+use crate::tests::properties;
 use crate::types::{CatalogColumn, Collation, Order, Tree, Typed, reading};
 
 fn range(low: Option<&str>, high: Option<&str>) -> Range {
@@ -455,4 +459,121 @@ fn a_cursor_column_whose_name_takes_no_id_is_refused() {
     );
     let error = Part::of(&past, &Partition::new(PartitionId::whole())).unwrap_err();
     assert_eq!(error.kind(), ConnectorErrorKind::Config, "{error}");
+}
+
+/// A character of a bound, drawn most often from what escaping turns on: `%`, `:`, hex digits of
+/// either case, a space, a tab, a quote, a control and a character past ASCII.
+fn bound_character() -> impl Strategy<Value = char> {
+    let turning = vec![
+        '%', ':', ' ', '\t', '"', 'a', 'F', '0', '9', '~', '\u{7f}', '\u{e9}',
+    ];
+    prop_oneof![
+        3 => prop::sample::select(turning),
+        2 => prop::char::range('!', '~'),
+        1 => any::<char>(),
+    ]
+}
+
+/// A text of as many characters as `size` says: a bound of a range, or any text an id holds
+/// escaped.
+fn bound(size: impl Into<prop::collection::SizeRange>) -> impl Strategy<Value = String> {
+    prop::collection::vec(bound_character(), size)
+        .prop_map(|characters| characters.into_iter().collect())
+}
+
+/// What [`escaped`] never writes in a bound: an escape of a byte it leaves bare, or in lower case,
+/// an escape cut short or not of hex, a bare `%` or `:`, a character past ASCII, and a byte that is
+/// not UTF-8 alone.
+const NEVER_WRITTEN: [&str; 11] = [
+    "%41", "%31", "%22", "%3a", "%c3%a4", "%", ":", "%4", "%4g", "\u{e9}", "%FF",
+];
+
+/// The places in `written`, a bound as [`escaped`] writes it, between a byte or an escape and the
+/// next, its start and its end among them.
+fn places(written: &str) -> Vec<usize> {
+    let mut places = vec![0];
+    let mut at = 0;
+    while at < written.len() {
+        at += if written.as_bytes()[at] == b'%' { 3 } else { 1 };
+        places.push(at);
+    }
+    places
+}
+
+proptest! {
+    #![proptest_config(properties(256))]
+
+    /// Any text escapes to printable ASCII that holds no `:`, which parts an id, and reads back
+    /// as itself.
+    #[test]
+    fn a_bound_escapes_to_printable_ascii_with_no_colon_and_reads_back(text in bound(0..=24)) {
+        let written = escaped(&text);
+        prop_assert!(
+            written.bytes().all(|byte| byte.is_ascii_graphic() && byte != b':'),
+            "{:?} escapes to {:?}",
+            text,
+            written
+        );
+        prop_assert_eq!(unescaped(&written), Some(text));
+    }
+
+    /// A range whose id fits parses back from it under its tag, and under no other tag; a range
+    /// with no id has an empty bound, or bounds that take its id past the SDK's limit.
+    #[test]
+    fn a_range_parses_back_from_its_id_under_its_tag_alone(
+        low in prop::option::of(bound(0..=10)),
+        high in prop::option::of(bound(0..=10)),
+        tag in "[0-9a-f]{16}",
+        other in "[0-9a-f]{16}",
+    ) {
+        let range = Range { low, high };
+        let Some(id) = range.id(&tag) else {
+            let bounds = [&range.low, &range.high].map(Option::as_deref);
+            let empty = bounds.contains(&Some(""));
+            let written: usize = bounds.iter().flatten().map(|bound| escaped(bound).len()).sum();
+            let length = "r:".len() + TAG_BYTES + "::".len() + written;
+            prop_assert!(empty || length > MAX_PARTITION_ID_BYTES, "{:?} has no id", range);
+            return Ok(());
+        };
+        prop_assert_eq!(Range::parse(&id, &tag), Some(range));
+        if other != tag {
+            prop_assert_eq!(Range::parse(&id, &other), None);
+        }
+    }
+
+    /// Any printable id parses under a tag to none, or to a range whose id is the id it parsed,
+    /// and never panics: in each case the id a range writes, which parses; that id with each of
+    /// [`NEVER_WRITTEN`] put in its low bound, at a place between a byte or an escape and the
+    /// next; and any printable text.
+    #[test]
+    fn any_printable_id_parses_to_none_or_to_a_range_that_writes_it_back(
+        low in prop::option::of(bound(1..=6)),
+        high in prop::option::of(bound(1..=6)),
+        tag in prop::sample::select(vec![K, AT]),
+        place in any::<prop::sample::Index>(),
+        text in "\\PC{1,40}",
+    ) {
+        let range = Range { low, high };
+        let Some(written) = range.id(tag) else {
+            return Err(TestCaseError::fail(format!("{range:?} has no id")));
+        };
+        prop_assert_eq!(Range::parse(&written, tag), Some(range.clone()));
+        let low = escaped(range.low.as_deref().unwrap_or_default());
+        let high = escaped(range.high.as_deref().unwrap_or_default());
+        let places = places(&low);
+        let (before, after) = low.split_at(places[place.index(places.len())]);
+        let mut ids = vec![written];
+        for never in NEVER_WRITTEN {
+            let edited = format!("r:{tag}:{before}{never}{after}:{high}");
+            ids.push(PartitionId::parse(edited).expect("a printable id within the limit"));
+        }
+        ids.extend(PartitionId::parse(text).ok());
+        for id in &ids {
+            for tag in [K, AT] {
+                if let Some(parsed) = Range::parse(id, tag) {
+                    prop_assert_eq!(parsed.id(tag), Some(id.clone()), "under {}", tag);
+                }
+            }
+        }
+    }
 }
