@@ -36,18 +36,18 @@ fn jobs<'a>(plan: &'a Plan, package: &str) -> &'a Jobs {
 fn at(rows: &[Row]) -> Vec<String> {
     rows.iter()
         .map(|row| {
-            let mut said = format!("{} {} {}", row.platform, row.database, row.major);
+            let mut said = vec![row.platform, row.database.as_str(), row.major.as_str()];
             for (flag, name) in [
                 (row.sandbox, "sandbox"),
                 (row.tmpfs, "tmpfs"),
                 (row.shipped, "shipped"),
             ] {
                 if flag {
-                    said.push(' ');
-                    said.push_str(name);
+                    said.push(name);
                 }
             }
-            said.trim().to_owned()
+            said.retain(|part| !part.is_empty());
+            said.join(" ")
         })
         .collect()
 }
@@ -87,11 +87,36 @@ fn a_pull_request_tests_the_oldest_and_newest_majors_on_linux_and_the_default_on
     assert_eq!(plan.compile.len(), 2);
     assert_eq!(plan.compile[0].packages, "nurt-connector-alpha");
     assert_eq!(plan.compile[1].runner, "macos-15");
-    assert_eq!(plan.examples.len(), 1);
-    assert_eq!(plan.examples[0].name, "alpha-load");
+    // Its examples at its default major, which their compose files name, in the sandbox the CLI
+    // example spawns its binary in.
+    assert_eq!(alpha.examples.len(), 1);
+    assert_eq!(alpha.examples[0].examples, "alpha-load alpha-embedded");
     assert_eq!(
-        at(std::slice::from_ref(&plan.examples[0].row)),
-        ["linux postgres 18"]
+        at(std::slice::from_ref(&alpha.examples[0].row)),
+        ["linux postgres 18 sandbox"]
+    );
+}
+
+#[test]
+fn a_change_to_an_example_alone_runs_its_package_s_examples_alone() {
+    let cli = plan(&["examples/alpha/load/README.md"], Event::PullRequest);
+    assert!(cli.compile.is_empty(), "{cli:?}");
+    let alpha = jobs(&cli, "nurt-connector-alpha");
+    assert!(
+        alpha.test.is_empty() && alpha.certify.is_empty(),
+        "{alpha:?}"
+    );
+    assert_eq!(alpha.examples[0].examples, "alpha-load");
+    let embedding = plan(
+        &["examples/rust/alpha-embedded/src/main.rs"],
+        Event::PullRequest,
+    );
+    let rows = &jobs(&embedding, "nurt-connector-alpha").examples;
+    assert_eq!(rows[0].examples, "alpha-embedded");
+    assert_eq!(
+        at(std::slice::from_ref(&rows[0].row)),
+        ["linux postgres 18"],
+        "an example compiled in spawns no binary, so needs no sandbox"
     );
 }
 
@@ -122,7 +147,10 @@ fn a_package_of_one_major_or_none_runs_one_job_a_system() {
     let gamma = jobs(&plan, "nurt-connector-gamma");
     assert_eq!(at(&gamma.test), ["linux", "macos"]);
     assert!(gamma.certify.is_empty() && gamma.coverage.is_empty() && gamma.bench.is_empty());
-    assert_eq!(at(std::slice::from_ref(&plan.examples[0].row)), ["linux"]);
+    assert_eq!(
+        at(std::slice::from_ref(&gamma.examples[0].row)),
+        ["linux sandbox"]
+    );
     let linux: Vec<&str> = plan.compile[0].packages.split(' ').collect();
     assert_eq!(linux, ["nurt-connector-beta", "nurt-connector-gamma"]);
     assert_eq!(plan.compile[1].packages, "nurt-connector-gamma");
@@ -131,11 +159,19 @@ fn a_package_of_one_major_or_none_runs_one_job_a_system() {
 #[test]
 fn the_nightly_run_tests_every_major_on_linux_and_runs_the_long_parts() {
     let plan = everything(Event::Nightly);
-    assert!(
-        plan.compile.is_empty() && plan.examples.is_empty(),
-        "{plan:?}"
-    );
+    assert!(plan.compile.is_empty(), "{plan:?}");
     let alpha = jobs(&plan, "nurt-connector-alpha");
+    let examples: Vec<String> = alpha
+        .examples
+        .iter()
+        .map(|row| row.row.major.clone())
+        .collect();
+    assert_eq!(
+        examples,
+        ["15", "16", "17", "18", "19"],
+        "the examples at every major"
+    );
+    assert!(alpha.examples.iter().all(|row| row.row.sandbox));
     assert_eq!(
         at(&alpha.test),
         [
@@ -174,10 +210,7 @@ fn a_change_that_reaches_no_package_runs_no_job() {
         Event::PullRequest,
     );
     assert_eq!(plan, Plan::default());
-    assert_eq!(
-        plan.outputs().unwrap(),
-        "compile=[]\npackages=[]\nexamples=[]\n"
-    );
+    assert_eq!(plan.outputs().unwrap(), "compile=[]\npackages=[]\n");
 }
 
 #[test]
@@ -189,7 +222,7 @@ fn the_outputs_are_a_line_a_matrix_each_its_rows_as_json() {
     .outputs()
     .unwrap();
     let lines: Vec<&str> = outputs.lines().collect();
-    assert_eq!(lines.len(), 3, "{outputs}");
+    assert_eq!(lines.len(), 2, "{outputs}");
     let packages = lines[1].strip_prefix("packages=").unwrap();
     let parsed: serde_json::Value = serde_json::from_str(packages).unwrap();
     assert_eq!(parsed[0]["package"], "nurt-connector-beta");
@@ -213,7 +246,8 @@ fn the_text_names_what_runs_everything_and_the_recipes_that_run_the_same() {
         "    certify: linux, postgres 15, sandbox, shipped; linux, postgres 19, sandbox, shipped",
         "just test connectors-testkit nurt-connector-alpha nurt-connector-beta",
         "just shipped nurt-connector-alpha",
-        "just examples alpha-load gamma-copy",
+        "    examples alpha-load alpha-embedded: linux, postgres 18, sandbox",
+        "just examples alpha-load alpha-embedded gamma-copy",
         "just fuzz beta_decode",
     ] {
         assert!(text.contains(said), "{said:?} in:\n{text}");
@@ -353,12 +387,10 @@ fn required(event: &str, changed: &[(&str, &str)]) -> i32 {
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap());
     command.env("EVENT", event);
-    for name in [
-        "PLAN", "LINT", "PINS", "COMMITS", "COMPILE", "PACKAGES", "EXAMPLES",
-    ] {
+    for name in ["PLAN", "LINT", "PINS", "COMMITS", "COMPILE", "PACKAGES"] {
         command.env(name, "success");
     }
-    for name in ["COMPILE_PLANNED", "PACKAGES_PLANNED", "EXAMPLES_PLANNED"] {
+    for name in ["COMPILE_PLANNED", "PACKAGES_PLANNED"] {
         command.env(name, "true");
     }
     for (name, value) in changed {
@@ -375,7 +407,7 @@ fn the_required_check_passes_exactly_where_each_job_the_plan_named_passed() {
         // A job the plan named no rows of is skipped, and a push runs no commits' check.
         (
             pull,
-            &[("EXAMPLES", "skipped"), ("EXAMPLES_PLANNED", "false")][..],
+            &[("COMPILE", "skipped"), ("COMPILE_PLANNED", "false")][..],
             0,
         ),
         ("push", &[("COMMITS", "skipped")][..], 0),
@@ -392,7 +424,6 @@ fn the_required_check_passes_exactly_where_each_job_the_plan_named_passed() {
                 ("PLAN", "failure"),
                 ("COMPILE", "skipped"),
                 ("PACKAGES", "skipped"),
-                ("EXAMPLES", "skipped"),
             ][..],
             1,
         ),

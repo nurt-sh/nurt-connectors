@@ -22,5 +22,4 @@ ran pins "$PINS"
 [[ $EVENT != pull_request ]] || ran commits "$COMMITS"
 planned compile "$COMPILE" "$COMPILE_PLANNED"
 planned packages "$PACKAGES" "$PACKAGES_PLANNED"
-planned examples "$EXAMPLES" "$EXAMPLES_PLANNED"
 [[ -z $red ]]

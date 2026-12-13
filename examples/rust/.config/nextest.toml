@@ -1,0 +1,12 @@
+# The examples' workspace's profiles: `default` by hand, and `ci`, which CI's examples job runs.
+# A CLI example's trial builds no code, but runs `nurt` a few times, each placing connectors in
+# the sandbox; the embedding example's test runs its program twice. Each is ended where it hangs.
+
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 5 }
+leak-timeout = "500ms"
+
+[profile.ci]
+fail-fast = false
+slow-timeout = { period = "120s", terminate-after = 5 }
+leak-timeout = "500ms"

@@ -1,6 +1,10 @@
 # The Postgres this example loads into: the image of the major the repository's tests run on by
-# default, by the digest its testkit names, listening on this machine alone. From this
-# directory, `docker compose up --detach --wait` starts it and `docker compose down` removes it.
+# default, by the digest its testkit names, listening on this machine alone. Its user, password
+# and database are throwaway values for this example alone. Its project is named after the
+# example, so no other example's compose file shares its containers. From this directory,
+# `docker compose up --detach --wait` starts it and `docker compose down --volumes` removes it
+# and what it holds.
+name: postgres-load
 services:
   postgres:
     image: docker.io/library/postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328

@@ -1,6 +1,6 @@
 use std::fs;
 
-use super::{FuzzTarget, Repository, fuzz_options, inputs};
+use super::{ExampleKind, FuzzTarget, HARNESS, Repository, cli_examples, fuzz_options, inputs};
 use crate::testing::{fuzz_target, repository};
 
 /// The repository this crate is in, as the plan reads it.
@@ -42,13 +42,33 @@ fn every_package_of_the_workspace_declares_its_needs() {
 #[test]
 fn the_examples_and_the_fuzz_targets_are_each_their_connector_s() {
     let repository = this_one();
-    let example = repository.example("postgres-load").unwrap();
-    assert_eq!(example.dir, "examples/rust/postgres-load/");
-    assert_eq!(
-        example.uses,
-        ["connectors-testkit", "nurt-connector-postgres"]
+    for (name, dir) in [
+        ("postgres-load", "examples/postgres/load/"),
+        ("postgres-query", "examples/postgres/query/"),
+    ] {
+        let example = repository.example(name).unwrap();
+        assert_eq!(
+            (example.dir.as_str(), example.kind),
+            (dir, ExampleKind::Cli)
+        );
+        assert_eq!(
+            example.uses,
+            ["nurt-connector-postgres"],
+            "its shipped binary"
+        );
+        assert_eq!(repository.server_of(example).unwrap().database, "postgres");
+    }
+    let embedding = repository.example("postgres-embedded").unwrap();
+    assert_eq!(embedding.dir, "examples/rust/postgres-embedded/");
+    assert_eq!(embedding.kind, ExampleKind::Rust);
+    assert_eq!(embedding.package, "nurt-connector-postgres");
+    assert!(
+        repository
+            .examples
+            .iter()
+            .all(|example| example.dir != HARNESS),
+        "the harness runs examples and is none"
     );
-    assert_eq!(repository.server_of(example).unwrap().database, "postgres");
     // Each target is the package's its connector's directory names, whichever connector it is.
     for target in &repository.fuzz_targets {
         let (connector, _) = target.name.split_once('_').unwrap();
@@ -203,6 +223,51 @@ fn an_example_whose_packages_start_two_databases_is_refused() {
         .push("nurt-connector-beta".to_owned());
     let refused = mixed.check().unwrap_err().to_string();
     assert!(refused.contains("start different databases"), "{refused}");
+}
+
+#[test]
+fn a_cli_example_is_a_directory_of_its_connector_s_that_holds_a_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let packages = repository().packages;
+    for path in ["examples/alpha/load", "examples/rust/alpha-embedded"] {
+        fs::create_dir_all(root.join(path)).unwrap();
+    }
+    fs::write(root.join("examples/alpha/load/nurt.yaml"), "version: 1\n").unwrap();
+    fs::write(root.join("examples/README.md"), "The index.\n").unwrap();
+    let found = cli_examples(root, &packages).unwrap();
+    let found: Vec<(&str, &str, &str)> = found
+        .iter()
+        .map(|example| {
+            (
+                example.name.as_str(),
+                example.dir.as_str(),
+                example.package.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [("alpha-load", "examples/alpha/load/", "nurt-connector-alpha")]
+    );
+    fs::create_dir_all(root.join("examples/alpha/draft")).unwrap();
+    let undocumented = cli_examples(root, &packages).unwrap_err().to_string();
+    assert!(
+        undocumented.contains("holds no nurt.yaml"),
+        "{undocumented}"
+    );
+    fs::remove_dir(root.join("examples/alpha/draft")).unwrap();
+    fs::create_dir_all(root.join("examples/delta/load")).unwrap();
+    let unknown = cli_examples(root, &packages).unwrap_err().to_string();
+    assert!(unknown.contains("names no package"), "{unknown}");
+}
+
+#[test]
+fn two_examples_of_one_name_are_refused() {
+    let mut twice = repository();
+    twice.examples[1].name = "alpha-load".to_owned();
+    let refused = twice.check().unwrap_err().to_string();
+    assert!(refused.contains("two examples are named"), "{refused}");
 }
 
 #[test]

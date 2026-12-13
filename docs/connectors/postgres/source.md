@@ -14,8 +14,8 @@ it as it places the destination ([Placement](#placement)), and a program embeds 
 its code and what to do.
 
 It supports Postgres 15 to 19, as the PostgreSQL project builds them, on Linux and macOS. The
-example [`postgres-query`](../../../examples/rust/postgres-query) reads a table into SQLite with
-it, in full and then incrementally by its cursor column.
+example [`postgres/query`](../../../examples/postgres/query) reads a table into SQLite with it,
+incrementally by its cursor column, through `nurt` and the shipped binary.
 
 ## Setting up
 

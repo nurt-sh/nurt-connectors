@@ -517,7 +517,7 @@ A change stream, read with `read: cdc`, is merged by key or kept as a log of eve
 its deletes are hard, removing the row; soft, setting `_nurt_deleted_at`; or ignored, as its
 `deletes` says, and a truncate deletes as they do, or is ignored, as its `on_truncate` says. An
 update that leaves columns unchanged changes only the others. The example
-[`postgres-load`](../../../examples/rust/postgres-load) loads a stream in each of the four modes.
+[`postgres/load`](../../../examples/postgres/load) loads a stream in each of the four modes.
 
 A merged change stream's table holds at most 829 columns where its deletes remove rows or are
 ignored, and 826 where they mark them, with a key of one column, the columns the destination adds

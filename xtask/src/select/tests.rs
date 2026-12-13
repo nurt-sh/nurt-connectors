@@ -1,4 +1,4 @@
-use super::{Part, arguments, bench, coverage, select, ships};
+use super::{Part, arguments, bench, coverage, examples_run, select, ships};
 use crate::testing::{names, repository};
 
 fn chosen(part: Part, words: &[&str]) -> (Vec<String>, Vec<String>, usize) {
@@ -90,8 +90,45 @@ fn the_examples_are_named_by_their_own_names_and_start_their_connector_s_server(
     let (every, servers, _) = chosen(Part::Examples, &[]);
     assert_eq!(
         (every, servers),
-        (names(&["alpha-load", "gamma-copy"]), names(&["postgres"]))
+        (
+            names(&["alpha-load", "alpha-embedded", "gamma-copy"]),
+            names(&["postgres"])
+        )
     );
+}
+
+#[test]
+fn a_connector_s_name_selects_every_example_of_it_once() {
+    let (examples, _, named) = chosen(Part::Examples, &["alpha", "alpha-load", "gamma-copy"]);
+    assert_eq!(
+        (examples, named),
+        (names(&["alpha-load", "alpha-embedded", "gamma-copy"]), 3)
+    );
+    let refused = select(&repository(), Part::Examples, &names(&["beta"])).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("every example of nurt-connector-alpha (alpha)"),
+        "a connector with no example names none: {refused}"
+    );
+}
+
+#[test]
+fn what_just_examples_builds_and_runs_is_printed_a_line_a_kind() {
+    let repository = repository();
+    let listed = examples_run(&repository, &names(&["alpha-load", "alpha-embedded"])).unwrap();
+    assert_eq!(
+        listed,
+        "alpha-embedded\nalpha-load\nnurt-connector-alpha nurt-connector-alpha\n"
+    );
+    let unshipped = examples_run(&repository, &names(&["gamma-copy"])).unwrap_err();
+    assert!(
+        unshipped
+            .to_string()
+            .contains("declares no binary it ships"),
+        "{unshipped}"
+    );
+    assert!(examples_run(&repository, &names(&["alpha"])).is_err());
 }
 
 #[test]

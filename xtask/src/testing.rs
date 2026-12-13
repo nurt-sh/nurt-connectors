@@ -1,8 +1,9 @@
 //! A repository the tests of several modules share, built in code: three connectors, the testkit
-//! and this tool, two examples, three fuzz targets, the options of one, and a Python connector.
+//! and this tool, two CLI examples and a Rust one, three fuzz targets, the options of one, and a
+//! Python connector.
 
 use crate::needs::{Floors, Needs, Platform, Server};
-use crate::repository::{Bench, Example, FuzzTarget, Package, Repository};
+use crate::repository::{Bench, Example, ExampleKind, FuzzTarget, Package, Repository};
 
 /// Postgres at the majors the testkit runs.
 pub(crate) fn postgres() -> Server {
@@ -138,11 +139,15 @@ pub(crate) fn repository() -> Repository {
             xtask,
         ],
         examples: vec![
-            example(
-                "alpha-load",
-                &["nurt-connector-alpha", "connectors-testkit"],
-            ),
-            example("gamma-copy", &["nurt-connector-gamma"]),
+            cli_example("alpha", "load"),
+            Example {
+                name: "alpha-embedded".to_owned(),
+                dir: "examples/rust/alpha-embedded/".to_owned(),
+                package: "nurt-connector-alpha".to_owned(),
+                uses: names(&["connectors-testkit", "nurt-connector-alpha"]),
+                kind: ExampleKind::Rust,
+            },
+            cli_example("gamma", "copy"),
         ],
         fuzz_targets: vec![
             fuzz_target("alpha", "config"),
@@ -162,11 +167,16 @@ pub(crate) fn fuzz_target(connector: &str, name: &str) -> FuzzTarget {
     }
 }
 
-fn example(name: &str, uses: &[&str]) -> Example {
+/// The CLI example `<connector>-<example>`, in its connector's directory, run with its shipped
+/// binary.
+fn cli_example(connector: &str, example: &str) -> Example {
+    let package = format!("nurt-connector-{connector}");
     Example {
-        name: name.to_owned(),
-        dir: format!("examples/rust/{name}/"),
-        uses: uses.iter().map(|used| (*used).to_owned()).collect(),
+        name: format!("{connector}-{example}"),
+        dir: format!("examples/{connector}/{example}/"),
+        uses: vec![package.clone()],
+        package,
+        kind: ExampleKind::Cli,
     }
 }
 

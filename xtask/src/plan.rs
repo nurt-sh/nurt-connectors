@@ -1,6 +1,6 @@
 //! The jobs a run needs for what a change reaches: each package's tests on the systems and at the
-//! majors it declares, its certification, coverage and benches, and each night its faults, soak,
-//! fuzz targets and mutants; the compile checks of each system; and the examples.
+//! majors it declares, its certification, coverage, benches and examples, and each night its
+//! faults, soak, fuzz targets and mutants; and the compile checks of each system.
 
 #[cfg(test)]
 mod tests;
@@ -14,7 +14,7 @@ use serde::{Serialize, Serializer, ser};
 
 use crate::affected::Affected;
 use crate::needs::{Platform, Server};
-use crate::repository::{Package, Repository};
+use crate::repository::{Example, ExampleKind, Package, Repository};
 
 pub(crate) use text::render;
 
@@ -38,10 +38,8 @@ pub(crate) struct Plan {
     /// Clippy, rustdoc and cargo-hack over the packages reached, a job a system for each
     /// [`COMPILE_CHUNK`] of them.
     pub(crate) compile: Vec<Compile>,
-    /// Each package reached, with the jobs it runs.
+    /// Each package reached, or whose examples are, with the jobs it runs.
     pub(crate) packages: Vec<Jobs>,
-    /// Each example reached, run against its connector's server.
-    pub(crate) examples: Vec<ExampleRow>,
 }
 
 /// The compile checks of one system over some of the packages reached.
@@ -80,6 +78,10 @@ pub(crate) struct Jobs {
     pub(crate) fuzz: Vec<Target>,
     #[serde(serialize_with = "as_text")]
     pub(crate) mutants: Vec<MutantShard>,
+    /// Its examples reached, the CLI examples of its connector and its Rust examples, at each
+    /// major a row.
+    #[serde(serialize_with = "as_text")]
+    pub(crate) examples: Vec<ExampleRow>,
 }
 
 /// Writes `rows` as the text of their JSON.
@@ -127,11 +129,11 @@ pub(crate) struct MutantShard {
     pub(crate) shards: u32,
 }
 
-/// One example, run against its connector's server.
+/// A package's examples, run against its connector's server at one major.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct ExampleRow {
-    /// The example's name.
-    pub(crate) name: String,
+    /// The examples' names, separated by spaces, as `just examples` takes them.
+    pub(crate) examples: String,
     #[serde(flatten)]
     pub(crate) row: Row,
 }
@@ -161,8 +163,20 @@ impl Plan {
                 .iter()
                 .filter(|package| affected.packages.contains(&package.name))
         };
-        for package in reached() {
-            let jobs = Jobs::new(package, affected, event);
+        for package in &repository.packages {
+            let examples: Vec<&Example> = repository
+                .examples
+                .iter()
+                .filter(|example| {
+                    example.package == package.name && affected.examples.contains(&example.name)
+                })
+                .collect();
+            let mut jobs = if affected.packages.contains(&package.name) {
+                Jobs::new(package, affected, event)
+            } else {
+                Jobs::named(&package.name)
+            };
+            jobs.examples = example_rows(package, &examples, event);
             if jobs != Jobs::named(&package.name) {
                 plan.packages.push(jobs);
             }
@@ -186,15 +200,6 @@ impl Plan {
                     packages: chunk.join(" "),
                     chunk: format!("{} of {chunks}", index + 1),
                     save: index == 0 && event == Event::Main,
-                });
-            }
-        }
-        for example in &repository.examples {
-            if affected.examples.contains(&example.name) {
-                let server = repository.server_of(example);
-                plan.examples.push(ExampleRow {
-                    name: example.name.clone(),
-                    row: Row::new(Platform::Linux, server.map(|s| (s, s.default.as_str()))),
                 });
             }
         }
@@ -350,6 +355,36 @@ fn tests(package: &Package, event: Event) -> Vec<Row> {
     rows
 }
 
+/// The rows of `package`'s `examples` reached for `event`: none where none is; else on Linux, at
+/// the default major of its server, which the examples' compose files name, on a pull request and
+/// on `main`, and at every major it supports each night; in the sandbox where a CLI example is
+/// among them, as each spawns its connectors' binaries there.
+fn example_rows(package: &Package, examples: &[&Example], event: Event) -> Vec<ExampleRow> {
+    if examples.is_empty() {
+        return Vec::new();
+    }
+    let names: Vec<&str> = examples
+        .iter()
+        .map(|example| example.name.as_str())
+        .collect();
+    let sandbox = examples
+        .iter()
+        .any(|example| example.kind == ExampleKind::Cli);
+    let server = package.needs.server.as_ref();
+    let majors = if event == Event::Nightly {
+        at_majors(server, event)
+    } else {
+        vec![server.map(|server| (server, server.default.as_str()))]
+    };
+    majors
+        .into_iter()
+        .map(|at| ExampleRow {
+            examples: names.join(" "),
+            row: Row::new(Platform::Linux, at).sandboxed(sandbox),
+        })
+        .collect()
+}
+
 /// The server and each major a job on Linux takes for `event`: the oldest and the newest for a
 /// pull request, the default for `main`, every one each night; one job without a server where
 /// there is none.
@@ -404,10 +439,9 @@ impl Plan {
     /// as JSON.
     pub(crate) fn outputs(&self) -> anyhow::Result<String> {
         Ok(format!(
-            "compile={}\npackages={}\nexamples={}\n",
+            "compile={}\npackages={}\n",
             serde_json::to_string(&self.compile)?,
             serde_json::to_string(&self.packages)?,
-            serde_json::to_string(&self.examples)?,
         ))
     }
 }
