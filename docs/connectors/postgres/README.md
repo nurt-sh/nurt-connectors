@@ -38,8 +38,10 @@ compiled into a Rust program instead.
   never itself.
 - **Exactly once.** Each commit is one transaction, fenced by the pipeline's epoch, so a retried
   or racing run lands each row once. A load converges to every row once through faults: into the
-  destination, its connections cut, its binary killed and its server restarted; from the source,
-  a read's backend ended, its binary killed and its server restarted.
+  destination, its connections cut, its binary killed, its server restarted, its statements
+  cancelled by the server and its messages delayed; from the source, a read's backend ended, its
+  connection cut, its binary killed, its server restarted, its statement cancelled by the server
+  and its messages delayed.
 - **Every write mode:** `append`, `replace`, `merge` and `history`, and change streams merged
   with hard, soft or ignored deletes, or kept as a log.
 - **Every placement:** in process, spawned in the sandbox or trusted, and remote over mutual TLS,
