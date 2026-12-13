@@ -103,14 +103,22 @@ impl Part {
 /// refusal's hint says: its state reset, so the read starts over from none.
 pub(crate) const RESET: &str = "reset the stream, so a new full read plans it again";
 
-/// `id` as a refusal names it: quoted, but a range's, whose bounds are key values, which a refusal
-/// never quotes, as `of a range of its key`.
+/// `id` as a refusal names it: `whole`, which holds its kind alone, quoted, and any other by its
+/// kind, as `of a range of its key`, never by its text.
+///
+/// A stream's state holds the id, which a refusal never quotes: a range's carries key values, the
+/// whole of a key's and a cursor column's the tag of an ordering, and one of no kind the source
+/// writes may hold anything.
 pub(crate) fn named(id: &PartitionId) -> String {
-    if id.as_str().starts_with("r:") {
-        "of a range of its key".to_owned()
-    } else {
-        in_quotes(id)
-    }
+    let kind = id.as_str().split_once(':').map(|(kind, _)| kind);
+    let named = match kind {
+        None if id.as_str() == WHOLE => return in_quotes(id),
+        Some(RANGE) => "of a range of its key",
+        Some(WHOLE) => "of the whole of its key",
+        Some(CURSOR) => "of a cursor column",
+        Some(_) | None => "of an id the source does not write",
+    };
+    named.to_owned()
 }
 
 /// The columns each partition of `table` is bounded or positioned by, in order: its cursor

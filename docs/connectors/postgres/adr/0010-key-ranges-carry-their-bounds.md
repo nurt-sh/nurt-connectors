@@ -352,8 +352,8 @@ it too. Its rows are as of its own snapshot, not one the table's ranges share.
   no such column reads none.
 - A split point is a value of the key, taken from the table's statistics, and an id carries it:
   so does everything that names a partition by its id, the stream's state, the engine's events
-  and reports, and the logs. A `partition_invalid` refusal never quotes a range's id: it names it
-  "a range of its key". The stream's state
+  and reports, and the logs. A `partition_invalid` refusal quotes no id a state holds but
+  `whole`: it names a range's "a range of its key", and any other by its kind. The stream's state
   holds keys of rows too: each partition a read leaves at a checkpoint, `whole:<tag>` or a range,
   split or not, is kept at the key of the last row it pushed past. A table keyed by values that
   are secret shows some of them in both.
