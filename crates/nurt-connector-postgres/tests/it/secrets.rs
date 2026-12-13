@@ -16,13 +16,14 @@
 //! are. Each value is planted twice: by a reference the host resolves, as an operator plants a
 //! secret, and written out, where nothing knows it is one and nothing scrubs it, so what is found
 //! is what was said. What is read at each boundary: the error, as `Display` and `Debug` down its
-//! causes and as its report in JSON; a run's report in JSON and its events, a line of JSON each;
-//! a certification's report, plain and in JSON; everything the process traces at every level
-//! and logs, the driver's log among it, from the scan's start to its end, which holds what a host
-//! logs of a spawned connector's standard error: a binary of the tests' own, which panics once
-//! its session is open, is spawned so that its panic, written there, is heard and read; and every
-//! panic the process's panic hook is shown, a hook installed before any connector's code runs, as
-//! an embedder installs its own, which an in-process connector's panic reaches only scrubbed.
+//! causes, its own `Debug` as the report a program prints and in full, and as its report in JSON;
+//! a run's report in JSON and its events, a line of JSON each; a certification's report, plain
+//! and in JSON; everything the process traces at every level and logs, the driver's log among it,
+//! from the scan's start to its end, which holds what a host logs of a spawned connector's
+//! standard error: a binary of the tests' own, which panics once its session is open, is spawned
+//! so that its panic, written there, is heard and read; and every panic the process's panic hook
+//! is shown, a hook installed before any connector's code runs, as an embedder installs its own,
+//! which an in-process connector's panic reaches only scrubbed.
 
 mod panicking;
 mod planted;
@@ -118,10 +119,11 @@ impl Said {
     }
 }
 
-/// Every text `error` holds, its own and each cause's, as `Display` and `Debug`; and its report
-/// as JSON.
+/// Every text `error` holds, its own and each cause's, as `Display` and `Debug`, its own `Debug`
+/// both the report a program's `main` prints and every field in the alternate form; and its
+/// report as JSON.
 fn error_texts(error: &nurt::Error) -> Vec<(&'static str, String)> {
-    let mut chain = format!("{error} {error:?}");
+    let mut chain = format!("{error} {error:?} {error:#?}");
     let mut cause = std::error::Error::source(error);
     while let Some(error) = cause {
         write!(chain, " {error} {error:?}").expect("a string takes what is written");
