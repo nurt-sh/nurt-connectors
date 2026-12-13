@@ -858,6 +858,29 @@ fn an_ipv6_host_is_the_same_in_fields_and_a_dsn() {
     assert_eq!(dsn.resolved().unwrap().host, "::1");
 }
 
+/// An address is held as its canonical text, whatever text names it: in the fields, in a dsn's
+/// brackets, or escaped as a name in a dsn; a host that is no address, as one of zeros before an
+/// octet, is held as it is written.
+#[test]
+fn an_address_is_held_as_its_canonical_text_in_fields_and_a_dsn() {
+    let host = |value: Value| config(value).resolved().unwrap().host;
+    for (written, escaped, canonical) in [
+        ("0:0:0:0:0:0:0:1", "0%3A0%3A0%3A0%3A0%3A0%3A0%3A1", "::1"),
+        ("0000:0000::0001", "0000%3A0000%3A%3A0001", "::1"),
+        ("::FFFF:A00:1", "%3A%3AFFFF%3AA00%3A1", "::ffff:10.0.0.1"),
+        ("127.0.0.1", "%31%32%37.0.0.1", "127.0.0.1"),
+        ("127.000.000.001", "127.000.000.001", "127.000.000.001"),
+    ] {
+        assert_eq!(host(json!({ "host": written })), canonical, "{written}");
+        let named = format!("postgres://{escaped}");
+        assert_eq!(host(json!({ "dsn": named })), canonical, "{named}");
+        if written.contains(':') {
+            let bracketed = format!("postgres://[{written}]");
+            assert_eq!(host(json!({ "dsn": bracketed })), canonical, "{bracketed}");
+        }
+    }
+}
+
 #[test]
 fn an_ipv4_host_is_the_same_in_fields_and_a_dsn() {
     let fields = config(json!({"host": "127.0.0.1", "user": "u", "password": "p"}));

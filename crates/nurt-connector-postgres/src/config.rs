@@ -6,6 +6,7 @@ mod tests;
 mod tls;
 
 use std::fmt;
+use std::net::IpAddr;
 use std::time::Duration;
 
 use nurt_connector::units::{self, DurationText};
@@ -204,9 +205,8 @@ impl ConnectionConfig {
         if let Some(dsn) = &self.dsn {
             return parse_dsn(dsn.expose(), self.tls.mode);
         }
-        let host = self.host.clone().unwrap_or_default();
         Ok(Target {
-            host,
+            host: canonical(self.host.clone().unwrap_or_default()),
             port: self.port.unwrap_or(DEFAULT_PORT),
             database: self.database.clone().filter(|text| !text.is_empty()),
             user: self.user.clone().filter(|text| !text.is_empty()),
@@ -217,6 +217,13 @@ impl ConnectionConfig {
                 .map(Secret::duplicate),
         })
     }
+}
+
+/// `host` as a target holds it: an address of IPv4 or of IPv6 as its canonical text, as a dsn's
+/// reader writes an address in brackets, whatever text names it; any other host as it is.
+fn canonical(host: String) -> String {
+    host.parse::<IpAddr>()
+        .map_or(host, |address| address.to_string())
 }
 
 /// How far a `sslmode` or a TLS mode checks the server, weakest first.
@@ -271,7 +278,7 @@ fn parse_dsn(dsn: &str, mode: TlsMode) -> Result<Target, ConnectorError> {
         }
     }
     let host = match url.host() {
-        Some(Host::Domain(domain)) => decode(domain)?,
+        Some(Host::Domain(domain)) => canonical(decode(domain)?),
         Some(Host::Ipv4(address)) => address.to_string(),
         Some(Host::Ipv6(address)) => address.to_string(),
         None => return Err(invalid("has no host")),
