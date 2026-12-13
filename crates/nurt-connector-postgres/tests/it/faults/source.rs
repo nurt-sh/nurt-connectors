@@ -39,10 +39,11 @@
 //! Each test holds the landed table to the source's exactly: every row once, none missing, none
 //! twice.
 //!
-//! Beside them, a read's connections cut by the client's side mid-`COPY` (`cut`), a plan's and
-//! discovery's cut as they read the catalog (`planned`), and a read through a network that delays
-//! each message (`delayed`).
+//! Beside them, a read's `COPY` the server cancels (`cancelled`), a read's connections cut by the
+//! client's side mid-`COPY` (`cut`), a plan's and discovery's cut as they read the catalog
+//! (`planned`), and a read through a network that delays each message (`delayed`).
 
+mod cancelled;
 mod cut;
 mod delayed;
 mod planned;
@@ -154,11 +155,16 @@ fn host() -> Host {
 /// A run of `source`'s `shop.items` appended to `landing`, a commit due every 100 ms; a failed
 /// attempt tried again within a quarter of a second.
 fn appending(source: Side, landing: &Database) -> PipelineBuilder {
+    appending_of(source, landing, "shop.items")
+}
+
+/// A run of `source`'s `stream` appended to `landing`, as [`appending`] runs `shop.items`.
+fn appending_of(source: Side, landing: &Database, stream: &str) -> PipelineBuilder {
     let retry = Retry::new()
         .initial(Duration::from_millis(50))
         .max_delay(Duration::from_millis(250));
     Pipeline::builder("read", source, destination(landing))
-        .stream(Stream::new("shop.items").write(WriteMode::Append))
+        .stream(Stream::new(stream).write(WriteMode::Append))
         .commit(Commit::new().every(Duration::from_millis(100)))
         .retry(retry)
 }
@@ -367,6 +373,12 @@ fn fell<T>(fault: Result<T, Missed>, outcome: &Outcome) -> T {
 /// Asserts that the table `landing` holds, appended, holds each row of `source`'s `shop.items`
 /// once, as the table holds it: none twice, none missing, none other.
 async fn every_row_once(source: &Database, landing: &Database) {
+    every_row_once_in(source, landing, LANDED).await;
+}
+
+/// Asserts that `landed`, a table of `landing` appended to, holds each row of `source`'s
+/// `shop.items` once, as [`every_row_once`] asserts of the table `shop.items` lands in.
+async fn every_row_once_in(source: &Database, landing: &Database, landed: &str) {
     let read = |database: &Database, table: &str| {
         let sql = format!("SELECT id, md5(body) FROM {table} ORDER BY id, 2");
         let database = database.clone();
@@ -378,7 +390,7 @@ async fn every_row_once(source: &Database, landing: &Database) {
                 .collect::<Vec<(i64, String)>>()
         }
     };
-    let held = read(landing, LANDED).await;
+    let held = read(landing, landed).await;
     let table = read(source, "shop.items").await;
     let twice: Vec<i64> = held
         .windows(2)
