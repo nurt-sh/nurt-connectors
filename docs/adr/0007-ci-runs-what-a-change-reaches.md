@@ -210,7 +210,9 @@ at its own default where it declares none. A connector sizes that count from its
 so its job ends within three quarters of the hour, which is where nextest's `properties` profile
 ends a test: one that outgrows it fails by its name, and its count comes down. Neither proptest
 nor nextest runs a property for a time rather than a count, so the count is what is sized.
-Postgres's is 1,000, beside the 64 to 256 a run of its tests draws.
+Postgres's is 4,000, beside the 64 to 256 a run of its tests draws: the part of its job no count
+moves, its build, its server and its pass of 10,000 cases, takes some eleven minutes, and its
+differential test, which takes the server pass's time, 0.37 s a case, so the job ends near 36.
 
 Each night also runs, for each package that declares its mutants and whose own directory changed
 since the last green night, the mutants of that change against that night's commit,

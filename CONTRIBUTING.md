@@ -103,7 +103,7 @@ at that commit, and applies here as it does there. This file holds what is this 
   cases its package declares in `[package.metadata.nurt.ci]`, `properties = { server-cases = <n> }`,
   or its own default where it declares none. A connector sizes its own from its measured nights:
   the cases at which the properties job ends within three quarters of the hour, where nextest's
-  `properties` profile ends a test, as Postgres's 1,000 do. Where each is set: CI sets, in each job
+  `properties` profile ends a test, as Postgres's 4,000 do. Where each is set: CI sets, in each job
   that starts a server, the variables of the database its package declares, from the plan's row
   (`.github/server.sh`): `NURT_POSTGRES_VERSION`, and `NURT_REQUIRE_POSTGRES` on Linux; it sets
   `NURT_REQUIRE_SANDBOX` in a package's test, certification and coverage jobs on Linux where the
