@@ -54,13 +54,14 @@ const REFUSAL_CASES: u32 = 8;
 /// package's properties: 4,000 refused reads, as many as the night's server cases.
 ///
 /// A refused read ends the connection its `COPY` ran on, which the source does not keep, so each
-/// of a case's eight reads dials and logs in anew, and a case cost 0.54 s on CI's runner beside
-/// the night's other properties: 4,000 of them would take 36 minutes, past the 25 a test may.
+/// of a case's eight reads dials and logs in anew, and a case cost 0.38 s on CI's runner beside
+/// the night's other properties: 4,000 of them would take 25 minutes, all a test may.
 const MOST_REFUSALS: u32 = 500;
 
 /// Why the property of the refusals draws no more than [`MOST_REFUSALS`] cases.
 const REFUSALS_HELD: &str = "each of a case's eight refused reads ends its connection, which the \
-    next dials anew, so 500 cases are its night's 4,000 refusals, within the minutes a test may take";
+    next dials anew, so 500 cases are its night's 4,000 refusals, within the minutes a test may \
+    take";
 
 /// The schema of the tables the property reads, the source's only one.
 const SCHEMA: &str = "drawn";

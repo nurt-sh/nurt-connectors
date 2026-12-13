@@ -104,14 +104,16 @@ at that commit, and applies here as it does there. This file holds what is this 
   or its own default where it declares none. A connector sizes its own from its measured nights:
   the cases at which the properties job ends within three quarters of the hour, where nextest's
   `properties` profile ends a test, as Postgres's 4,000 do, and no test takes more than 25
-  minutes of it. A property whose case costs more than those minutes hold at its package's cases
-  draws fewer: a limit of its own, written once in the test beside its reason and its cost
-  measured on CI's runner, which the test prints where it holds the count down, and which
-  nextest's `properties` profile shows where the test passes, so the night's log names it. Two of
-  Postgres's do: its source's drawn names (`source::drawn::names::`), 500 cases, each of eight
-  sets of names read through every statement and the first landed through the engine's facade;
-  and its refusals of special values (`source::drawn::values::`), 500 cases, each of eight reads
-  refused, each of which ends the connection its read ran on. Where each is set: CI sets, in each
+  minutes of it, nor holds another test past its own night's time. A property whose case costs
+  more than those minutes hold at its package's cases draws fewer: a limit of its own, written
+  once in the test beside its reason and its cost measured on CI's runner, which the test prints
+  where it holds the count down, and which nextest's `properties` profile shows where the test
+  passes, so the night's log names it. Three of Postgres's do, each of its source's drawn reads
+  (`source::drawn::`), which together held its differential test a fifth past its own night's
+  time at 4,000 cases: its refusals of special values, 500 cases, each of eight reads refused,
+  each of which ends the connection its read ran on; its cursor's order, 2,000 cases, each some
+  twenty reads; and its names, 250 cases, each of eight sets of names read through every
+  statement and the first landed through the engine's facade. Where each is set: CI sets, in each
   job that starts a server, the variables of the database its package declares, from the plan's row
   (`.github/server.sh`): `NURT_POSTGRES_VERSION`, and `NURT_REQUIRE_POSTGRES` on Linux; it sets
   `NURT_REQUIRE_SANDBOX` in a package's test, certification and coverage jobs on Linux where the

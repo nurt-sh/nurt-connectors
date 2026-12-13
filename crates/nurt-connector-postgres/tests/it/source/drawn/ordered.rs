@@ -21,6 +21,8 @@
 //!   value, and every row after it is past it;
 //! - a read that sends a row ends at a checkpoint.
 //!
+//! A case costs some twenty reads, and the property draws fewer cases at night ([`MOST`]).
+//!
 //! The resumed reads are written here, as the source's own tests of a cursor write them: a driver
 //! that resumes any source at each of its checkpoints and holds the union of its reads is the
 //! SDK's to give, in `nurt_connector::testing`, which does not give it yet.
@@ -36,11 +38,27 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio_postgres::Client;
 
-use super::{executed, literal, property, runtime};
+use super::{capped, executed, literal, property, runtime};
 use crate::source::{arrow_and_checkpoints, connected, numbers, planned_ids, stream};
 
 /// Cases the property draws where `PROPTEST_CASES` names no other number.
 const CASES: u32 = 16;
+
+/// The most cases the property draws, below the server cases the night gives the package's
+/// properties: 8,000 multisets, two thousand of each cursor type, read from their start and past
+/// every checkpoint.
+///
+/// A case reads each of its four tables from its start and again past every checkpoint, some
+/// twenty reads, each a transaction with the table's lock and its catalog read, and cost 0.18 s
+/// on CI's runner beside the night's other properties: 4,000 cases took 12 minutes, which, beside
+/// the source's other drawn properties, held the differential test of the destination a fifth
+/// past its own night's time.
+const MOST: u32 = 2_000;
+
+/// Why the property draws no more than [`MOST`] cases.
+const HELD: &str = "each case reads its four tables from their start and past every checkpoint, \
+    some twenty reads, so 2,000 cases keep the night's server pass to the differential test's own \
+    time";
 
 /// The schema of the tables the property reads, the source's only one.
 const SCHEMA: &str = "ordered";
@@ -628,6 +646,6 @@ fn a_read_by_a_cursor_column_reads_in_postgres_s_order_resumed_at_every_checkpoi
         return;
     };
     let tables = runtime.block_on(made(postgres));
-    let cases = nurt_testkit::cases(CASES);
+    let cases = capped(CASES, MOST, "the cursor's order", HELD);
     property(cases, &case(), |case| runtime.block_on(tables.check(&case)));
 }

@@ -35,14 +35,14 @@ soak = ["--all-features", "--test", "it", "--run-ignored", "ignored-only", "-E",
 coverage = { lines = 97.12, branches = 96.3 }
 mutants = 8
 # Its properties that send their cases to a server each night, within the hour of its properties'
-# job: the drawn round trips of its types, the differential test, the array text a read binds, the
-# values of every type a read reads and the order a cursor reads in, each at 4,000 cases, where a
-# run of the tests draws 4 to 256; and, at the 500 cases of their own their tests give with why,
-# the names a read carries and the special values a read refuses. Those that need no server draw
-# 10,000. The count is sized from its measured night to end the job near 36 minutes, within the
-# three quarters of the hour: the job's build, its server and its pass of 10,000 cases, whose
-# decoder's chunking property takes seven minutes, are some eleven minutes whatever the count, and
-# the differential test, which takes the server pass's time, 0.37 s a case.
+# job: the drawn round trips of its types, the differential test, the array text a read binds and
+# the values of every type a read reads, each at 4,000 cases, where a run of the tests draws 4 to
+# 256; and, at a count of their own their tests give with why, the special values a read refuses,
+# 500, the order a cursor reads in, 2,000, and the names a read carries, 250. Those that need no
+# server draw 10,000. The count is sized from its measured night to end the job within the three
+# quarters of the hour: the job's build, its server and its pass of 10,000 cases, whose decoder's
+# chunking property takes three minutes, are some five minutes whatever the count, and the
+# differential test, which takes the server pass's time, 19 minutes at 0.29 s a case.
 properties = { server-cases = 4000 }
 fuzz = ["postgres_copy_decode", "postgres_config", "postgres_login", "postgres_state"]
 # It owes nothing `just lint` checks of the bar it meets (CONTRIBUTING.md, Definition of done), so

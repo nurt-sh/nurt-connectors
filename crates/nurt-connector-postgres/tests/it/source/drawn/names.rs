@@ -54,17 +54,19 @@ const SETS: usize = 8;
 const LEADS: [char; SETS] = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
 
 /// The most cases the property draws, below the server cases the night gives the package's
-/// properties: 4,000 sets of names, as many as those cases, read through every statement, and 500
-/// of them landed.
+/// properties: 2,000 sets of names read through every statement, and 250 of them landed.
 ///
 /// A case connects the source once to its eight schemas and reads each set; its first set's load
 /// through the engine's facade, a pipeline built and run, is a third of the case. A case cost
-/// 1.6 s on CI's runner beside the night's other properties: 4,000 would take most of two hours.
-const MOST: u32 = 500;
+/// 1.32 s on CI's runner beside the night's other properties: 4,000 would take 88 minutes, and
+/// 500 took 11, which, beside the source's other drawn properties, held the differential test of
+/// the destination a fifth past its own night's time.
+const MOST: u32 = 250;
 
 /// Why the property draws no more than [`MOST`] cases.
 const HELD: &str = "each case reads eight sets of names and lands the first through the facade, \
-    so 500 cases are the night's 4,000 sets of names, within the minutes a test may take";
+    so 250 cases are the night's 2,000 sets of names, which keep the night's server pass to the \
+    differential test's own time";
 
 /// The schema the destination lands in.
 const LANDED: &str = "landed";
