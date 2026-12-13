@@ -167,6 +167,12 @@ fn psql(words: &[&str]) -> Result<Psql, Failure> {
         }
     }
     psql.rows = tuples && unaligned;
+    checked(psql)
+}
+
+/// `psql`, where it runs as the harness runs it: each `-c` or a file, quietly, a file stopping at
+/// its first error.
+fn checked(psql: Psql) -> Result<Psql, Failure> {
     if psql.statements.is_empty() == psql.file.is_none() {
         return Err(Failure::new(
             "psql runs either each `-c` or a file `<` gives it",

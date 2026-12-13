@@ -98,24 +98,7 @@ pub(crate) fn select(
     words: &[String],
 ) -> anyhow::Result<Selection> {
     if part == Part::Examples {
-        let selection = examples(repository, words);
-        let mut known: Vec<String> = repository
-            .examples
-            .iter()
-            .map(|example| example.name.clone())
-            .collect();
-        for package in &repository.packages {
-            if repository
-                .examples
-                .iter()
-                .any(|e| e.package == package.name)
-            {
-                known.push(format!("every example of {}", known_as(package)));
-            }
-        }
-        let known: Vec<&str> = known.iter().map(String::as_str).collect();
-        unknown(part, words.get(selection.named), "example", &known)?;
-        return Ok(selection);
+        return selected_examples(repository, words);
     }
     let mut chosen: Vec<&Package> = Vec::new();
     for word in words {
@@ -192,6 +175,31 @@ fn known_as(package: &Package) -> String {
         Some(short) => format!("{} ({short})", package.name),
         None => package.name.clone(),
     }
+}
+
+/// What the leading `words` that name an example, or a connector's examples, select, every
+/// example where none does, refusing a first word after them that names nothing.
+fn selected_examples(repository: &Repository, words: &[String]) -> anyhow::Result<Selection> {
+    let selection = examples(repository, words);
+    let mut known: Vec<String> = repository
+        .examples
+        .iter()
+        .map(|example| example.name.clone())
+        .collect();
+    for package in &repository.packages {
+        let mut examples = repository.examples.iter();
+        if examples.any(|example| example.package == package.name) {
+            known.push(format!("every example of {}", known_as(package)));
+        }
+    }
+    let known: Vec<&str> = known.iter().map(String::as_str).collect();
+    unknown(
+        Part::Examples,
+        words.get(selection.named),
+        "example",
+        &known,
+    )?;
+    Ok(selection)
 }
 
 /// The examples `word` names: that of its name, or every one of the connector it names.

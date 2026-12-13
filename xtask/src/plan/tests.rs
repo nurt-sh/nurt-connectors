@@ -36,18 +36,18 @@ fn jobs<'a>(plan: &'a Plan, package: &str) -> &'a Jobs {
 fn at(rows: &[Row]) -> Vec<String> {
     rows.iter()
         .map(|row| {
-            let mut said = format!("{} {} {}", row.platform, row.database, row.major);
+            let mut said = vec![row.platform, row.database.as_str(), row.major.as_str()];
             for (flag, name) in [
                 (row.sandbox, "sandbox"),
                 (row.tmpfs, "tmpfs"),
                 (row.shipped, "shipped"),
             ] {
                 if flag {
-                    said.push(' ');
-                    said.push_str(name);
+                    said.push(name);
                 }
             }
-            said.trim().to_owned()
+            said.retain(|part| !part.is_empty());
+            said.join(" ")
         })
         .collect()
 }

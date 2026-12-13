@@ -124,23 +124,8 @@ pub(crate) fn reach(repository: &Repository, path: &str) -> Reach {
     if GLOBAL_FILES.contains(&path) || under(path, GLOBAL_DIRS) {
         return Reach::Global;
     }
-    if let Some(example) = repository
-        .examples
-        .iter()
-        .find(|example| path.starts_with(&example.dir))
-    {
-        return Reach::Example(example.name.clone());
-    }
-    if path.starts_with(HARNESS) {
-        return Reach::CliExamples;
-    }
-    if path.starts_with(RUST_EXAMPLES) {
-        return Reach::Examples;
-    }
-    // A path under `examples/` of no example: a directory of a connector that holds none, which
-    // the repository's load refuses, so nothing narrower is known.
     if path.starts_with(EXAMPLES) {
-        return Reach::Everything;
+        return examples_reach(repository, path);
     }
     if let Some(rest) = path.strip_prefix(FUZZ) {
         let has = |target: &String| {
@@ -161,6 +146,27 @@ pub(crate) fn reach(repository: &Repository, path: &str) -> Reach {
             Some((connector, _)) => Reach::Python(connector.to_owned()),
             None => Reach::PythonAll,
         };
+    }
+    Reach::Everything
+}
+
+/// What `path`, below [`EXAMPLES`], selects: the example whose directory holds it; every CLI
+/// example for the harness that runs them; every example for the examples' workspace's own
+/// files; and everything for any other path, as a directory of a connector that holds no
+/// example, which the repository's load refuses, so nothing narrower is known.
+fn examples_reach(repository: &Repository, path: &str) -> Reach {
+    if let Some(example) = repository
+        .examples
+        .iter()
+        .find(|example| path.starts_with(&example.dir))
+    {
+        return Reach::Example(example.name.clone());
+    }
+    if path.starts_with(HARNESS) {
+        return Reach::CliExamples;
+    }
+    if path.starts_with(RUST_EXAMPLES) {
+        return Reach::Examples;
     }
     Reach::Everything
 }

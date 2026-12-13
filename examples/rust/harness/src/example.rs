@@ -35,7 +35,8 @@ static CONNECTOR: LazyLock<Regex> =
 #[derive(Debug)]
 pub struct Example {
     connector: String,
-    example: String,
+    /// Its own name, its directory's, beside its connector's.
+    short: String,
     dir: PathBuf,
 }
 
@@ -60,7 +61,7 @@ pub fn examples() -> Result<Vec<Example>, Failure> {
             }
             examples.push(Example {
                 connector: connector.clone(),
-                example,
+                short: example,
                 dir,
             });
         }
@@ -88,12 +89,12 @@ fn directories(dir: &Path) -> Result<Vec<String>, Failure> {
 impl Example {
     /// Its name, `<connector>-<example>`, by which `just examples` names it.
     pub fn name(&self) -> String {
-        format!("{}-{}", self.connector, self.example)
+        format!("{}-{}", self.connector, self.short)
     }
 
     /// Its directory from the repository's root, as its README's first command enters it.
     fn relative(&self) -> String {
-        format!("examples/{}/{}", self.connector, self.example)
+        format!("examples/{}/{}", self.connector, self.short)
     }
 
     /// Runs its README's session, after holding its files to what the session needs.
@@ -167,7 +168,7 @@ impl Example {
     ) -> Result<(), Failure> {
         let index = fs::read_to_string(root().join("README.md"))
             .map_err(|error| Failure::new(format!("reading the examples' index: {error}")))?;
-        let linked = format!("({}/{})", self.connector, self.example);
+        let linked = format!("({}/{})", self.connector, self.short);
         if !index.contains(&linked) {
             return Err(Failure::new(
                 "the examples' index, examples/README.md, links no row to it",
