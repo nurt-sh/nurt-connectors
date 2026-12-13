@@ -234,6 +234,29 @@ fn edited(text: &str, edits: &[Edit]) -> String {
     text
 }
 
+/// Whether the configuration's check takes `tls` as a server's TLS.
+fn checked(tls: &Value) -> bool {
+    serde_json::from_value::<ConnectionConfig>(json!({ "host": "localhost", "tls": tls }))
+        .expect("a configuration")
+        .resolved()
+        .is_ok()
+}
+
+/// Whether the reader the dial's readers are of reads every block of `text`, one at least, each
+/// of `kinds` and of bytes.
+fn reads_every(text: &str, kinds: &[SectionKind]) -> bool {
+    let blocks: Option<Vec<(SectionKind, Vec<u8>)>> =
+        <(SectionKind, Vec<u8>)>::pem_slice_iter(text.as_bytes())
+            .collect::<Result<_, _>>()
+            .ok();
+    blocks.is_some_and(|blocks| {
+        !blocks.is_empty()
+            && blocks
+                .iter()
+                .all(|(kind, bytes)| kinds.contains(kind) && !bytes.is_empty())
+    })
+}
+
 /// What the configuration's check takes as TLS material is what the dial reads of it, both ways:
 /// where the check takes a text, the dial reads certificates from it, or a key, each of bytes; and
 /// where the reader the dial's readers are of reads every block of a text, one at least, each of
@@ -244,29 +267,12 @@ fn edited(text: &str, edits: &[Edit]) -> String {
 #[test]
 fn the_check_takes_the_tls_material_the_dial_reads() {
     let materials = materials();
-    let checked = |tls: Value| -> bool {
-        serde_json::from_value::<ConnectionConfig>(json!({ "host": "localhost", "tls": tls }))
-            .expect("a configuration")
-            .resolved()
-            .is_ok()
-    };
     let drawn = (0..materials.len(), prop::collection::vec(edit(), 0..4));
     TestRunner::new(properties(512))
         .run(&drawn, |(base, edits)| {
             let text = edited(&materials[base], &edits);
-            let blocks: Option<Vec<(SectionKind, Vec<u8>)>> =
-                <(SectionKind, Vec<u8>)>::pem_slice_iter(text.as_bytes())
-                    .collect::<Result<_, _>>()
-                    .ok();
-            let every = |kinds: &[SectionKind]| {
-                blocks.as_ref().is_some_and(|blocks| {
-                    !blocks.is_empty()
-                        && blocks
-                            .iter()
-                            .all(|(kind, bytes)| kinds.contains(kind) && !bytes.is_empty())
-                })
-            };
-            let ca = checked(json!({ "ca": text }));
+            let every = |kinds: &[SectionKind]| reads_every(&text, kinds);
+            let ca = checked(&json!({ "ca": text }));
             if ca {
                 let read = certificates(&text).unwrap_or_default();
                 prop_assert!(
@@ -284,7 +290,7 @@ fn the_check_takes_the_tls_material_the_dial_reads() {
                 base,
                 edits
             );
-            let key = checked(json!({ "client_cert": materials[0], "client_key": text }));
+            let key = checked(&json!({ "client_cert": materials[0], "client_key": text }));
             if key {
                 let read = private_key(&Secret::new(text.clone()));
                 prop_assert!(

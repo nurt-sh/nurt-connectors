@@ -283,8 +283,7 @@ fn parse_dsn(dsn: &str, mode: TlsMode) -> Result<Target, ConnectorError> {
         Some(Host::Ipv6(address)) => address.to_string(),
         None => return Err(invalid("has no host")),
     };
-    let written = written_path(dsn);
-    let path = written.strip_prefix('/').unwrap_or_default();
+    let path = written_path(dsn);
     if path.contains('/') {
         return Err(invalid("names a database with a slash"));
     }
@@ -298,15 +297,16 @@ fn parse_dsn(dsn: &str, mode: TlsMode) -> Result<Target, ConnectorError> {
     Ok(Target {
         host,
         port: url.port().unwrap_or(DEFAULT_PORT),
-        database: present(path)?,
+        database: present(path.as_str())?,
         user: present(url.username())?,
         password: url.password().map_or(Ok(None), present)?.map(Secret::new),
     })
 }
 
-/// The path of the URL `dsn` as written, which names its database as libpq reads it: [`Url`]
-/// takes a segment `.` or `..`, or either escaped, as a step of a path, which would leave no
-/// database, or name a database after it, where libpq reads the database of that name.
+/// The path of the URL `dsn` as written, after its first `/`, which names its database as libpq
+/// reads it: [`Url`] takes a segment `.` or `..`, or either escaped, as a step of a path, which
+/// would leave no database, or name a database after it, where libpq reads the database of that
+/// name.
 ///
 /// It reads `dsn` as [`Url`] does before it parses, without the tabs and line breaks in it and the
 /// control characters and spaces around it: from the end of the authority, at the first `/`, `?`
@@ -319,7 +319,8 @@ fn written_path(dsn: &str) -> String {
         .collect();
     let after = read.split_once("://").map_or("", |(_, after)| after);
     let path = &after[after.find(['/', '?', '#']).unwrap_or(after.len())..];
-    path.split(['?', '#']).next().unwrap_or_default().to_owned()
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    path.strip_prefix('/').unwrap_or_default().to_owned()
 }
 
 /// Whether Postgres keeps `schema` for itself: it starts with `pg_`, or is `information_schema`.
