@@ -95,11 +95,11 @@ destination's role only what the guide's setup grants it.
 in the sandbox on Linux, and grants the destination the network it asks for with
 `access: { network: true }`. Install `nurt` and the reference connectors as the engine's README
 [shows](https://github.com/nurt-sh/nurt/blob/b8a28d621083dc58fad38b5cf68392ce63c98656/README.md#from-the-command-line),
-then build the destination's binary from the repository's root and put it beside them:
+then build the destination's binary from the repository's root and install it beside them:
 
 ```sh
 cargo build --release -p nurt-connector-postgres
-cp target/release/nurt-connector-postgres "${XDG_DATA_HOME:-$HOME/.local/share}/nurt/connectors/"
+nurt connector install target/release/nurt-connector-postgres
 ```
 
 From `examples/rust`, with the server started and the variable exported as above:

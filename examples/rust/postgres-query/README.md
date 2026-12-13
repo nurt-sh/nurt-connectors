@@ -134,11 +134,11 @@ binaries, in the sandbox on Linux, and grants the source the network it asks for
 `access: { write: [/tmp/postgres-query] }`. Install `nurt` and the reference connectors as the
 engine's README
 [shows](https://github.com/nurt-sh/nurt/blob/b8a28d621083dc58fad38b5cf68392ce63c98656/README.md#from-the-command-line),
-then build the source's binary from the repository's root and put it beside them:
+then build the source's binary from the repository's root and install it beside them:
 
 ```sh
 cargo build --release -p nurt-connector-postgres
-cp target/release/nurt-connector-postgres "${XDG_DATA_HOME:-$HOME/.local/share}/nurt/connectors/"
+nurt connector install target/release/nurt-connector-postgres
 ```
 
 From `examples/rust`, with the server started, the table made by a run of the program, the

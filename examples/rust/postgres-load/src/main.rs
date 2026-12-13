@@ -4,7 +4,7 @@
 
 use std::error::Error;
 
-use nurt::{Access, Host, Pipeline};
+use nurt::{Host, Pipeline};
 use nurt_connector_postgres::PostgresDestination;
 use nurt_connector_reference::GeneratorSource;
 use tokio_postgres::NoTls;
@@ -29,13 +29,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .source::<GeneratorSource>()
         .destination::<PostgresDestination>()
         .allow_env([DSN]);
-    let mut document = Pipeline::from_text(DOCUMENT, "nurt.yaml")?
-        .document()
-        .clone();
-    // In this process the destination has the program's own access: the network the document
-    // asks for is a sandbox's grant, which `nurt run` gives a spawned binary.
-    document.destination.access = Access::new();
-    let pipeline = Pipeline::from_document(document).build(&host).await?;
+    // In this process the destination has the program's own access, the network the document
+    // grants among it, which `nurt run` gives a spawned binary in its sandbox.
+    let pipeline = Pipeline::from_text(DOCUMENT, "nurt.yaml")?
+        .build(&host)
+        .await?;
     let outcome = pipeline.start().await;
     if let Some(error) = outcome.error {
         return Err(error.into());
