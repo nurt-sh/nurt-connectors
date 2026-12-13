@@ -18,7 +18,7 @@ use super::model::{Code, Expected, expected, own};
 use super::{client, copy_in, copy_out, decimal, leaf, numeric, runtime, table, texts};
 use crate::types::{Native, storable};
 
-/// Cases a property draws for each type of column.
+/// Cases a property draws for each type of column, where `PROPTEST_CASES` names no other number.
 const CASES: u32 = 256;
 
 /// A batch of a column `n`, each row's index, then `v` of `shape`, holding `values`.
@@ -145,8 +145,8 @@ thread_local! {
     static SENT: Cell<u32> = const { Cell::new(0) };
 }
 
-/// Runs `check` on [`CASES`] cases of each column type, with one client on `runtime`, each of
-/// which sends the server a batch.
+/// Runs `check` on [`CASES`] cases of each column type, or as many as `PROPTEST_CASES` names,
+/// with one client on `runtime`, each of which sends the server a batch.
 fn each_type<F>(check: F)
 where
     F: Fn(&Runtime, &Client, Native, &Shape, &[Scalar]) -> Result<(), TestCaseError> + Copy,
@@ -157,8 +157,9 @@ where
     };
     for native in NATIVES {
         SENT.set(0);
+        let cases = nurt_testkit::cases(CASES);
         let config = Config {
-            cases: CASES,
+            cases,
             failure_persistence: None,
             ..Config::default()
         };
@@ -167,7 +168,7 @@ where
                 check(&runtime, &client, native, &shape, &values)
             })
             .unwrap_or_else(|failure| panic!("{native}: {failure}"));
-        assert_eq!(SENT.get(), CASES, "{native}: cases sent to the server");
+        assert_eq!(SENT.get(), cases, "{native}: cases sent to the server");
     }
 }
 

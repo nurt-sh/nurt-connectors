@@ -1,6 +1,7 @@
 use std::fs;
 
 use super::{ExampleKind, FuzzTarget, HARNESS, Repository, cli_examples, fuzz_options, inputs};
+use crate::needs::Properties;
 use crate::testing::{fuzz_target, repository};
 
 /// The repository this crate is in, as the plan reads it.
@@ -37,6 +38,11 @@ fn every_package_of_the_workspace_declares_its_needs() {
         [("destination", &bench[..]), ("source", &bench[..])]
     );
     assert!(!repository.package("xtask").unwrap().library);
+    // Postgres's tests draw cases, through proptest; the testkit's and this tool's draw none.
+    assert!(postgres.properties);
+    for name in ["connectors-testkit", "xtask"] {
+        assert!(!repository.package(name).unwrap().properties, "{name}");
+    }
 }
 
 #[test]
@@ -212,6 +218,18 @@ fn every_file_of_options_below_the_targets_is_found_at_any_depth() {
             "fuzz/fuzz_targets/alpha/decode/deep/stray.options",
             "fuzz/fuzz_targets/stray.options",
         ]
+    );
+}
+
+#[test]
+fn how_properties_draw_is_declared_only_by_a_package_whose_tests_have_them() {
+    repository().check().unwrap();
+    let mut beta = repository();
+    beta.packages[2].needs.properties = Some(Properties { server_cases: 100 });
+    let refused = beta.check().unwrap_err().to_string();
+    assert!(
+        refused.contains("nurt-connector-beta declares how its properties draw"),
+        "{refused}"
     );
 }
 

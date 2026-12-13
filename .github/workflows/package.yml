@@ -40,12 +40,28 @@ on:
         description: The soak job's rows
         type: string
         default: "[]"
+      properties:
+        description: The rows of the job that runs the tests with each property drawing many cases
+        type: string
+        default: "[]"
       fuzz:
         description: The fuzz targets, a job each
         type: string
         default: "[]"
+      fuzz-check:
+        description: The fuzz targets built and run over their seeds, in one job
+        type: string
+        default: "[]"
+      minimise:
+        description: Whether each fuzz target's corpus is minimised before it runs, as on Sundays
+        type: boolean
+        default: false
       mutants:
         description: The shards of the mutation testing, a job each
+        type: string
+        default: "[]"
+      mutants-diff:
+        description: The rows of the job that tests the mutants of the change since the last green night
         type: string
         default: "[]"
       examples:
@@ -73,7 +89,7 @@ env:
 # be made. Each job that runs the workspace's tests runs nextest's `ci` profile
 # (.config/nextest.toml). Every package's jobs of a kind share one cache on each system, so the
 # connectors share their dependencies' builds: `<system>-dev` for the tests, the benches, the
-# faults and the soak, `-certify` and `-coverage`. One row of a run on `main`, which the plan
+# faults, the soak and the properties, `-certify` and `-coverage`. One row of a run on `main`, which the plan
 # marks, saves each: the first of the package the most packages use.
 jobs:
   # The package's tests, on each system and at each major of its rows: on Linux, the oldest and
@@ -176,8 +192,9 @@ jobs:
   # The line and branch coverage of the package's code that ships, its integration tests among
   # those that run, at its default major and in the sandbox where its row makes one, so that the
   # tests that spawn a binary run rather than skip. What such a binary runs is not counted: in the
-  # sandbox it can write no coverage profile the run reads. It fails where either total falls below
-  # the floor the package declares.
+  # sandbox it can write no coverage profile the run reads. It prints the files least covered,
+  # which the totals can hide, and fails where either total falls below the floor the package
+  # declares.
   coverage:
     if: inputs.coverage != '[]'
     # A matrix job named by an expression keeps that name; a fixed name gets every matrix value
@@ -410,8 +427,93 @@ jobs:
         env:
           PACKAGE: ${{ inputs.package }}
 
-  # Each of the package's fuzz targets for twenty minutes, from the seeds in fuzz/seeds: a run
-  # keeps no corpus and uploads no crash, so a finding is read from the job's log.
+  # The package's properties within an hour, at its default major, under nextest's `properties`
+  # profile, which leaves out the parts other jobs run that draw no case and ends a test at 45
+  # minutes: those that need no server draw 10,000 cases each, and those that send theirs to a
+  # server the cases the package declares, sized so its night ends within those 45 minutes. A run
+  # of the tests draws some 64 to 256 cases a property, so a case that fails one run in thousands
+  # is found here within days, and the hour holds a hundred connectors' nights within what the
+  # night can run. It builds from the tests' cache, which it reads alone.
+  properties:
+    if: inputs.properties != '[]'
+    name: properties (${{ matrix.platform }})
+    strategy:
+      matrix:
+        include: ${{ fromJSON(inputs.properties) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      NURT_REQUIRE_SANDBOX: ${{ matrix.sandbox && '1' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ runner.os == 'macOS' && env.SETUP_MISE_SHA256_MACOS || env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just aqua:nextest-rs/nextest/cargo-nextest
+          cache_key_prefix: mise-v1-test
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: ${{ matrix.platform }}-dev
+          save-if: false
+      - name: Name the server
+        if: matrix.database != ''
+        run: ./.github/server.sh "$DATABASE" "$MAJOR" "$TMPFS"
+        env:
+          DATABASE: ${{ matrix.database }}
+          MAJOR: ${{ matrix.major }}
+          TMPFS: ${{ matrix.tmpfs }}
+      - name: Make a sandbox available
+        if: matrix.sandbox
+        timeout-minutes: 15
+        run: ./.github/sandbox.sh
+      - run: just properties "$PACKAGE"
+        env:
+          PACKAGE: ${{ inputs.package }}
+
+  # The package's fuzz targets the change reaches, each built and run once over its seeds in
+  # fuzz/seeds, with its libFuzzer options: a target that no longer builds, in its own code or in
+  # the connector's it reaches, or a seed that now fails, fails the pull request, a night before
+  # the nightly run would find it. One job builds the package's targets, so the connector builds
+  # once for them all.
+  fuzz-check:
+    if: inputs.fuzz-check != '[]'
+    name: fuzz-check
+    strategy:
+      matrix:
+        include: ${{ fromJSON(inputs.fuzz-check) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just github:rust-fuzz/cargo-fuzz
+          cache_key_prefix: mise-v2-fuzz
+      # The targets' names, each a word the plan holds to lower-case letters, digits, - and _.
+      - run: |
+          read -r -a targets <<< "${TARGETS}"
+          just fuzz-check "${targets[@]}"
+        env:
+          TARGETS: ${{ matrix.targets }}
+
+  # Each of the package's fuzz targets for twenty minutes, from the corpus kept for it and the
+  # seeds in fuzz/seeds. The corpus is a cache of its own a target, restored from the newest
+  # night's and saved anew under the run's own key whatever the run found, as a cache's key is
+  # never written twice; GitHub evicts the oldest as its ten gigabytes fill. On Sundays, and on a
+  # run asked for with `minimise`, the corpus is minimised first, within its own limit, so it
+  # grows no larger than twenty minutes run through. A crash is kept as an artifact of the run,
+  # the inputs libFuzzer wrote to fuzz/artifacts, and named in the job's log.
   fuzz:
     if: inputs.fuzz != '[]'
     name: fuzz (${{ matrix.target }})
@@ -433,17 +535,54 @@ jobs:
           github_token: ""
           install_args: --locked just github:rust-fuzz/cargo-fuzz
           cache_key_prefix: mise-v2-fuzz
+      # A target `<connector>_<name>` keeps its corpus in fuzz/corpus/<connector>/<name>.
+      - name: Name the corpus
+        id: corpus
+        run: echo "dir=fuzz/corpus/${TARGET/_//}" >> "$GITHUB_OUTPUT"
+        env:
+          TARGET: ${{ matrix.target }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.corpus.outputs.dir }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Minimise the corpus
+        timeout-minutes: 10
+        run: |
+          if [[ $MINIMISE == true || $(date -u +%u) == 7 ]]; then
+            just fuzz-cmin "$TARGET"
+          else
+            echo "the corpus is minimised on Sundays and where a run asks"
+          fi
+        env:
+          MINIMISE: ${{ inputs.minimise }}
+          TARGET: ${{ matrix.target }}
       - run: just fuzz "$TARGET" 1200
         env:
           TARGET: ${{ matrix.target }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() }}
+        with:
+          path: ${{ steps.corpus.outputs.dir }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: failure()
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}/
+          if-no-files-found: warn
+          retention-days: 30
 
   # The full mutation pass over the package: its mutants against its own tests, the integration
   # tests among them, at its default major and, where a test spawns a binary, in the sandbox nurt
-  # ships. A change's mutants run before it merges (`just ready`), which nothing enforces, so a
-  # survivor that reached `main` is found here. The mutants are cut into the shards the package
-  # declares, which run at once; a shard cut off at its limit reports none of its mutants, so the
-  # limit is well above a shard's run. The fault tests are left out of each mutant's run, as
-  # `just mutants-diff` leaves them out: the paths they load keep tests that run.
+  # ships. A change's mutants run before it merges (`just ready`), and each night against the last
+  # green night (`mutants-diff`, below), so a survivor that reached `main` is found here. The
+  # mutants are cut into the shards the package declares, which run at once; a shard cut off at
+  # its limit reports none of its mutants, so the limit is well above a shard's run. The fault
+  # tests are left out of each mutant's run, as `just mutants-diff` leaves them out: the paths they
+  # load keep tests that run. Each shard keeps what cargo-mutants wrote of its run,
+  # `mutants.out`, its outcomes, the mutants caught, missed and unviable and each one's log, as an
+  # artifact of the run, whether the shard passed or failed.
   mutants:
     if: inputs.mutants != '[]'
     name: mutants (${{ matrix.shard }} of ${{ matrix.shards }})
@@ -492,3 +631,68 @@ jobs:
           SHARDS: ${{ matrix.shards }}
           NEXTEST_TEST_THREADS: "2"
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          name: mutants-${{ inputs.package }}-${{ matrix.shard }}-of-${{ matrix.shards }}
+          path: target/mutants/${{ inputs.package }}/mutants.out
+          if-no-files-found: warn
+          retention-days: 30
+
+  # The mutants of the package's change since the last green night, against that night's commit,
+  # at its default major, as `just mutants-diff` runs them before a push: a change merged without
+  # that run shows within a day, at the cost of its own mutants alone, as the plan names this job
+  # only for a package whose own directory changed. Where no night was green, it does not run, and
+  # the full pass above stands. It keeps `mutants.out` as each shard does.
+  mutants-diff:
+    if: inputs.mutants-diff != '[]'
+    name: mutants-diff (${{ matrix.platform }})
+    strategy:
+      matrix:
+        include: ${{ fromJSON(inputs.mutants-diff) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    env:
+      NURT_REQUIRE_SANDBOX: ${{ matrix.sandbox && '1' || '' }}
+    steps:
+      # The whole history, which the change since the night's commit is read from.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just github:sourcefrog/cargo-mutants aqua:nextest-rs/nextest/cargo-nextest aqua:rui314/mold
+          cache_key_prefix: mise-v1-mutants
+      - name: Name the server
+        if: matrix.database != ''
+        run: ./.github/server.sh "$DATABASE" "$MAJOR" "$TMPFS"
+        env:
+          DATABASE: ${{ matrix.database }}
+          MAJOR: ${{ matrix.major }}
+          TMPFS: ${{ matrix.tmpfs }}
+      - name: Make a sandbox available
+        if: matrix.sandbox
+        timeout-minutes: 15
+        run: ./.github/sandbox.sh
+      - name: Free the disk the mutants' builds take
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h / /tmp
+      - run: just mutants-diff "$BASE" 2 "$PACKAGE"
+        env:
+          BASE: ${{ matrix.base }}
+          PACKAGE: ${{ inputs.package }}
+          NEXTEST_TEST_THREADS: "2"
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          name: mutants-diff-${{ inputs.package }}
+          path: target/mutants/${{ inputs.package }}/mutants.out
+          if-no-files-found: ignore
+          retention-days: 30

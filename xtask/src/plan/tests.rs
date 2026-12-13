@@ -52,6 +52,14 @@ fn at(rows: &[Row]) -> Vec<String> {
         .collect()
 }
 
+/// The fuzz targets each of `jobs`' rows of `fuzz-check` builds and runs over their seeds.
+fn checked(jobs: &Jobs) -> Vec<&str> {
+    jobs.fuzz_check
+        .iter()
+        .map(|check| check.targets.as_str())
+        .collect()
+}
+
 #[test]
 fn a_pull_request_tests_the_oldest_and_newest_majors_on_linux_and_the_default_on_macos() {
     let plan = plan(
@@ -77,13 +85,15 @@ fn a_pull_request_tests_the_oldest_and_newest_majors_on_linux_and_the_default_on
     );
     assert_eq!(at(&alpha.coverage), ["linux postgres 18 sandbox"]);
     assert_eq!(at(&alpha.bench), ["linux postgres 18"]);
-    for nightly in [&alpha.faults, &alpha.soak] {
+    for nightly in [&alpha.faults, &alpha.soak, &alpha.properties] {
         assert!(nightly.is_empty(), "{alpha:?}");
     }
     assert!(
         alpha.fuzz.is_empty() && alpha.mutants.is_empty(),
         "{alpha:?}"
     );
+    // Its fuzz targets built and run over their seeds, in one job, so the connector builds once.
+    assert_eq!(checked(alpha), ["alpha_decode alpha_config"]);
     assert_eq!(plan.compile.len(), 2);
     assert_eq!(plan.compile[0].packages, "nurt-connector-alpha");
     assert_eq!(plan.compile[1].runner, "macos-15");
@@ -118,6 +128,39 @@ fn a_change_to_an_example_alone_runs_its_package_s_examples_alone() {
         ["linux postgres 18"],
         "an example compiled in spawns no binary, so needs no sandbox"
     );
+}
+
+#[test]
+fn a_change_to_a_fuzz_target_alone_builds_it_and_runs_its_seeds_alone() {
+    for event in [Event::PullRequest, Event::Main] {
+        for path in [
+            "fuzz/seeds/alpha/decode/header-only",
+            "fuzz/fuzz_targets/alpha/decode.options",
+        ] {
+            let plan = plan(&[path], event);
+            assert!(plan.compile.is_empty(), "{path}: {plan:?}");
+            assert_eq!(plan.packages.len(), 1, "{path}: {plan:?}");
+            let alpha = jobs(&plan, "nurt-connector-alpha");
+            assert_eq!(checked(alpha), ["alpha_decode"], "{path}");
+            assert!(
+                alpha.test.is_empty() && alpha.fuzz.is_empty(),
+                "{path}: no test, and no fuzzing for minutes: {alpha:?}"
+            );
+        }
+    }
+    // The fuzzing workspace's manifest reaches every target, each package's in one job.
+    let workspace = plan(&["fuzz/Cargo.toml"], Event::PullRequest);
+    assert_eq!(
+        checked(jobs(&workspace, "nurt-connector-alpha")),
+        ["alpha_decode alpha_config"]
+    );
+    assert_eq!(
+        checked(jobs(&workspace, "nurt-connector-beta")),
+        ["beta_decode"]
+    );
+    // The outputs name the job as `package.yml` takes it.
+    let outputs = workspace.outputs().unwrap();
+    assert!(outputs.contains(r#""fuzz-check":"[{"#), "{outputs}");
 }
 
 #[test]
@@ -188,12 +231,17 @@ fn the_nightly_run_tests_every_major_on_linux_and_runs_the_long_parts() {
     assert!(alpha.coverage.is_empty() && alpha.bench.is_empty());
     assert_eq!(at(&alpha.faults), ["linux postgres 18 sandbox tmpfs"]);
     assert_eq!(at(&alpha.soak), ["linux postgres 18"]);
+    // Its properties at many cases, as its tests run, at the default major; beta's tests draw
+    // no cases.
+    assert_eq!(at(&alpha.properties), ["linux postgres 18 sandbox"]);
+    assert!(jobs(&plan, "nurt-connector-beta").properties.is_empty());
     let targets: Vec<&str> = alpha
         .fuzz
         .iter()
         .map(|target| target.target.as_str())
         .collect();
     assert_eq!(targets, ["alpha_decode", "alpha_config"]);
+    assert!(alpha.fuzz_check.is_empty(), "{alpha:?}");
     let shards: Vec<(u32, u32)> = alpha.mutants.iter().map(|s| (s.shard, s.shards)).collect();
     assert_eq!(shards, [(0, 2), (1, 2)]);
     assert_eq!(
@@ -201,6 +249,61 @@ fn the_nightly_run_tests_every_major_on_linux_and_runs_the_long_parts() {
         ["linux postgres 18 tmpfs"]
     );
     assert_eq!(at(&jobs(&plan, "xtask").test), ["linux"]);
+}
+
+#[test]
+fn each_night_a_package_changed_since_the_last_green_night_runs_its_change_s_mutants() {
+    let repository = repository();
+    let mut plan = everything(Event::Nightly);
+    assert!(
+        plan.packages
+            .iter()
+            .all(|jobs| jobs.mutants_diff.is_empty()),
+        "no job of the kind where no green night is named"
+    );
+    // Alpha's code and the testkit's changed, and beta's, which declares no mutants; a document
+    // too, which mutates nothing.
+    let changed = names(&[
+        "crates/nurt-connector-alpha/src/destination.rs",
+        "crates/connectors-testkit/src/postgres.rs",
+        "crates/nurt-connector-beta/src/lib.rs",
+        "docs/blueprint.md",
+    ]);
+    plan.diff_mutants(&repository, &changed, "0123abc");
+    let alpha = jobs(&plan, "nurt-connector-alpha");
+    let rows: Vec<Row> = alpha
+        .mutants_diff
+        .iter()
+        .map(|diff| diff.row.clone())
+        .collect();
+    assert_eq!(at(&rows), ["linux postgres 18 sandbox"]);
+    assert_eq!(alpha.mutants_diff[0].base, "0123abc");
+    // The testkit and beta declare no mutants; gamma, built on nothing changed, holds no change.
+    for package in [
+        "connectors-testkit",
+        "nurt-connector-beta",
+        "nurt-connector-gamma",
+    ] {
+        assert!(jobs(&plan, package).mutants_diff.is_empty(), "{package}");
+    }
+    let outputs = plan.outputs().unwrap();
+    assert!(outputs.contains(r#""mutants-diff":"[{"#), "{outputs}");
+    let all = Affected {
+        python: BTreeSet::new(),
+        ..Affected::all(&repository, names(&["every package"]))
+    };
+    let text = render(&plan, &all, Event::Nightly, "No base: every package.");
+    for said in [
+        "    mutants-diff since 0123abc: linux, postgres 18, sandbox",
+        "just mutants-diff 0123abc 4 nurt-connector-alpha",
+    ] {
+        assert!(text.contains(said), "{said:?} in:\n{text}");
+    }
+    // A package the night's plan names no job of still runs its change's mutants.
+    let mut narrow = Plan::default();
+    narrow.diff_mutants(&repository, &changed, "0123abc");
+    assert_eq!(narrow.packages.len(), 1, "{narrow:?}");
+    assert_eq!(narrow.packages[0].package, "nurt-connector-alpha");
 }
 
 #[test]
@@ -248,9 +351,24 @@ fn the_text_names_what_runs_everything_and_the_recipes_that_run_the_same() {
         "just shipped nurt-connector-alpha",
         "    examples alpha-load alpha-embedded: linux, postgres 18, sandbox",
         "just examples alpha-load alpha-embedded gamma-copy",
-        "just fuzz beta_decode",
+        "    fuzz-check, built and run over seeds: alpha_decode alpha_config",
+        "just fuzz-check alpha_decode alpha_config beta_decode",
     ] {
         assert!(text.contains(said), "{said:?} in:\n{text}");
+    }
+    assert!(
+        !text.contains("just fuzz "),
+        "no fuzzing for minutes:\n{text}"
+    );
+    let nightly = everything(Event::Nightly);
+    let night = render(&nightly, &all, Event::Nightly, "No base: every package.");
+    for said in [
+        "    properties: linux, postgres 18, sandbox",
+        "just properties nurt-connector-alpha",
+        "    fuzz: alpha_decode, alpha_config",
+        "just fuzz beta_decode 1200",
+    ] {
+        assert!(night.contains(said), "{said:?} in:\n{night}");
     }
     let narrow = Affected::of(&repository, &names(&["docs/blueprint.md"]));
     let none = render(

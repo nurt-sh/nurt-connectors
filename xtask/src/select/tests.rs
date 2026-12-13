@@ -1,4 +1,4 @@
-use super::{Part, arguments, bench, coverage, examples_run, select, ships};
+use super::{Part, arguments, bench, coverage, examples_run, properties, select, ships};
 use crate::testing::{names, repository};
 
 fn chosen(part: Part, words: &[&str]) -> (Vec<String>, Vec<String>, usize) {
@@ -43,6 +43,16 @@ fn no_package_named_selects_every_one_that_has_the_part() {
     assert_eq!(
         chosen(Part::Faults, &["20"]).0,
         ["connectors-testkit", "nurt-connector-alpha"]
+    );
+    // The packages whose tests draw cases, before the number of cases each property draws.
+    assert_eq!(
+        chosen(Part::Properties, &["1000"]),
+        (names(&["nurt-connector-alpha"]), names(&["postgres"]), 0)
+    );
+    let refused = select(&repository(), Part::Properties, &names(&["beta"])).unwrap_err();
+    assert!(
+        refused.to_string().contains("has no properties"),
+        "{refused}"
     );
 }
 
@@ -154,6 +164,17 @@ fn coverage_leaves_out_every_other_package_s_files() {
         "97 94 /crates/connectors-testkit/|/crates/nurt-connector-beta/|/crates/nurt-connector-gamma/|/xtask/\n"
     );
     assert!(coverage(&repository, "beta").is_err());
+}
+
+#[test]
+fn a_package_s_properties_that_need_a_server_draw_what_it_declares() {
+    let mut repository = repository();
+    assert_eq!(properties(&repository, "alpha").unwrap(), "1000\n");
+    // Each draws its own default where none is declared; beta's tests draw no case.
+    repository.packages[1].needs.properties = None;
+    assert_eq!(properties(&repository, "alpha").unwrap(), "\n");
+    let refused = properties(&repository, "beta").unwrap_err().to_string();
+    assert!(refused.contains("has no properties"), "{refused}");
 }
 
 #[test]

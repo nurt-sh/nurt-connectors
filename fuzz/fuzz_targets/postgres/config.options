@@ -1,0 +1,12 @@
+# The libFuzzer options of `postgres_config`, which `just fuzz` passes after its own, one a line as
+# libFuzzer's command line takes it.
+#
+# The target is handed inputs of at most 4 KiB, a configuration's JSON, as libFuzzer's default
+# holds them where the seeds are small: a configuration is a few hundred bytes.
+-max_len=4096
+# Of an input it holds the JSON's value, twice where a refusal is checked against a value
+# rewritten, and its refusal's text, each a few times the input at most, beside the 24 KiB of the
+# configuration's own sources it reads once for the words a refusal may say. 1 MiB is far above
+# that, so an allocation of that size in one call is the configuration allocating what a number
+# in it says, as a batch's rows or a pool's places, and is a finding.
+-malloc_limit_mb=1

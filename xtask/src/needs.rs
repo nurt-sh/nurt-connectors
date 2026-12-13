@@ -1,6 +1,6 @@
 //! What a package declares that its CI needs, in `[package.metadata.nurt.ci]` of its manifest:
-//! the systems its tests run on, the server they start and its majors, and the parts beyond its
-//! tests that it has.
+//! the systems its tests run on, the server they start and its majors, the parts beyond its
+//! tests that it has, and what a connector owes of the bar it meets.
 
 #[cfg(test)]
 mod tests;
@@ -70,6 +70,15 @@ pub(crate) struct Floors {
     pub(crate) branches: f64,
 }
 
+/// How a package's properties that send their cases to a server draw them each night, within
+/// the hour its properties' job has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub(crate) struct Properties {
+    /// The cases each draws, which its measured nights fit within the hour.
+    pub(crate) server_cases: u32,
+}
+
 /// What a package's CI needs.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Needs {
@@ -101,8 +110,14 @@ pub(crate) struct Needs {
     pub(crate) coverage: Option<Floors>,
     /// The shards nightly cuts its mutation testing into, where it is run.
     pub(crate) mutants: Option<u32>,
+    /// How its properties that send their cases to a server draw them each night, where it
+    /// declares it; each draws its own default where it does not.
+    pub(crate) properties: Option<Properties>,
     /// The targets of the fuzzing workspace that fuzz its code.
     pub(crate) fuzz: Vec<String>,
+    /// What a connector owes of the bar it meets, each requirement by the id
+    /// [`bar::check`](crate::bar::check) names it by.
+    pub(crate) owes: Vec<String>,
 }
 
 /// The table as a manifest writes it.
@@ -127,8 +142,11 @@ struct Declared {
     soak: Option<Vec<String>>,
     coverage: Option<Floors>,
     mutants: Option<u32>,
+    properties: Option<Properties>,
     #[serde(default)]
     fuzz: Vec<String>,
+    #[serde(default)]
+    owes: Vec<String>,
 }
 
 impl Needs {
@@ -191,7 +209,9 @@ impl Declared {
             soak: self.soak,
             coverage: self.coverage,
             mutants: self.mutants,
+            properties: self.properties,
             fuzz: self.fuzz,
+            owes: self.owes,
         })
     }
 
@@ -234,6 +254,12 @@ impl Declared {
                 ensure!(name(named), "`{part}` holds what is no name: {named:?}");
             }
         }
+        self.check_measures()
+    }
+
+    /// Checks the floors, the counts and the names of what is measured beside the tests: the
+    /// coverage, the properties' cases, the mutants' shards and the fuzz targets.
+    fn check_measures(&self) -> anyhow::Result<()> {
         if let Some(floors) = self.coverage {
             ensure!(
                 [floors.lines, floors.branches]
@@ -242,6 +268,11 @@ impl Declared {
                 "`coverage` holds a floor outside 0 to 100"
             );
         }
+        ensure!(
+            self.properties
+                .is_none_or(|properties| properties.server_cases > 0),
+            "`properties` has its properties that send cases to a server draw none"
+        );
         ensure!(
             self.mutants != Some(0),
             "`mutants` cuts the mutants into no shard"

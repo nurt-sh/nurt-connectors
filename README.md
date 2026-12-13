@@ -25,8 +25,8 @@ changes both, `STYLE.md` and the documents' links to the engine in one commit.
 - The decision records, each choice a later connector would otherwise make again: [the
   repository's](docs/adr), which every connector keeps to, and each connector's in its guide's
   `adr/`, as [Postgres's](docs/connectors/postgres/adr).
-- [The blueprint](docs/blueprint.md): the checklist a connector meets, each line with the files
-  that show it done for Postgres, and what is still owed.
+- [The blueprint](docs/blueprint.md): the bar a connector meets, each line with the files that
+  show it done for Postgres, and what is still owed.
 
 ## Commands
 
@@ -34,7 +34,7 @@ Install the tools with `mise install --locked`, then:
 
 | Command | What it does |
 |---|---|
-| `just lint` | the lockfiles against their manifests, `STYLE.md` and the documents' links to the engine against the pin, each example's image against the testkit's, rustfmt, taplo, typos, the engine's own lint, cargo-deny, actionlint, shellcheck and the mutation recipes' scans; then clippy, rustdoc and cargo-hack over each feature, which are skipped where a lockfile is behind; then `committed` over the branch's commits: each runs whatever an earlier one found, and the recipe fails at the end naming each that failed |
+| `just lint` | the lockfiles against their manifests, `STYLE.md` and the documents' links to the engine against the pin, each example's image against the testkit's, rustfmt, taplo, typos, the engine's own lint, cargo-deny, actionlint, shellcheck, the mutation recipes' scans and the bar each connector meets (`xtask bar`), but for what its manifest's `owes` names; then clippy, rustdoc and cargo-hack over each feature, which are skipped where a lockfile is behind; then `committed` over the branch's commits: each runs whatever an earlier one found, and the recipe fails at the end naming each that failed |
 | `just lock` | every workspace's lockfile, the fuzzing crate's and the examples' included, brought up to its manifests after a dependency changes, moving no other dependency |
 | `just pins` | that each action in the workflows is pinned to the commit of the version beside it |
 | `just affected [base] [head]` | what a change against `base` (`origin/main` by default, or `main` where there is no `origin/main`) reaches, the jobs a pull request runs for it, and the recipes that run the same by hand |
@@ -47,11 +47,12 @@ Install the tools with `mise install --locked`, then:
 | `just certify [packages]` | the engine's certification of each connector, the Postgres source's and destination's: in process, and its binary spawned and listening over mutual TLS |
 | `just shipped [packages]` | that each shipped binary, built as a release builds it, holds no surface of a test or of certification, by the engine's check of what ships, and that it builds |
 | `just examples [examples]` | each example named, by its name or its connector's, or every one, run as its README shows: a CLI example's commands by the harness, through `nurt` and the shipped binary in the sandbox, and the Rust example's test; with clippy and the docs of the examples' workspace |
-| `just coverage [packages]` | line and branch coverage of each connector's code, held to the floors it declares |
-| `just mutants-diff [base]` | mutation testing of the change against `base`, as `affected` defaults it, files not yet added included |
+| `just coverage [packages]` | line and branch coverage of each connector's code, held to the floors it declares, with the files least covered named |
+| `just mutants-diff [base] [jobs] [packages]` | mutation testing of the change against `base`, as `affected` defaults it, files not yet added included, in `jobs` builds at once (4 by default), of the crates named or of every one the change holds; nightly runs it against the last green night |
 | `just mutants <package>` | mutation testing of a whole crate, which nightly runs in shards |
-| `just fuzz <target> [seconds]` | one fuzz target, from its corpus and seeds, for a number of seconds (60 by default); needs nightly Rust and `cargo-fuzz` |
-| `just ci` | everything the pull-request workflow runs: lint, pins, test, bench-check, certify, shipped, examples and coverage |
+| `just fuzz <target> [seconds]` | one fuzz target, from its corpus and seeds, for a number of seconds (60 by default), a crash written to `fuzz/artifacts/<target>/`; needs nightly Rust and `cargo-fuzz` |
+| `just fuzz-check [targets]` | each fuzz target named, or every one, built and run once over its seeds, as a pull request that reaches it runs it; on Linux, where `cargo-fuzz` runs |
+| `just ci` | everything the pull-request workflow runs: lint, pins, test, fuzz-check, bench-check, certify, shipped, examples and coverage |
 | `just ready [base]` | before a push: `just ci` and mutants-diff against `base`; `committed`, in `just lint`, reads its base from `NURT_BASE`, with the same default |
 | `just engine <args>` | one of the engine's `xtask` commands, run from the pinned commit |
 

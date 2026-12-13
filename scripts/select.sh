@@ -2,8 +2,8 @@
 # (ADR 0007). The leading arguments that name a package, by its name, by its connector's
 # (`postgres` for `nurt-connector-postgres`) or by what follows `connectors-` (`testkit`), select
 # it; where none does, every package that has the part is selected; the arguments after them go
-# on to the command the recipe runs, each a flag but for the count `faults` and `soak` take, and
-# a word that names nothing is refused. For the examples, the arguments name examples. `xtask
+# on to the command the recipe runs, each a flag but for the counts `faults`, `soak` and
+# `properties` take, and a word that names nothing is refused. For the examples, the arguments name examples. `xtask
 # select` reads what each package declares.
 #
 # It sets `packages`, the names selected, `package_flags`, a `-p` for each, `library_flags`, a

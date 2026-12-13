@@ -1,7 +1,10 @@
 //! The jobs a run needs for what a change reaches: each package's tests on the systems and at the
-//! majors it declares, its certification, coverage, benches and examples, and each night its
-//! faults, soak, fuzz targets and mutants; and the compile checks of each system.
+//! majors it declares, its certification, coverage, benches and examples, its fuzz targets built
+//! and run over their seeds, and each night its faults, soak, properties at many cases, fuzz
+//! targets and mutants, and the mutants of its change since the last green night; and the compile
+//! checks of each system.
 
+mod rows;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -13,8 +16,9 @@ use clap::ValueEnum;
 use serde::{Serialize, Serializer, ser};
 
 use crate::affected::Affected;
-use crate::needs::{Platform, Server};
-use crate::repository::{Example, ExampleKind, Package, Repository};
+use crate::needs::Platform;
+use crate::repository::{Example, Package, Repository};
+use rows::{at_majors, example_rows, fuzz_rows, tests};
 
 pub(crate) use text::render;
 
@@ -74,10 +78,21 @@ pub(crate) struct Jobs {
     pub(crate) faults: Vec<Row>,
     #[serde(serialize_with = "as_text")]
     pub(crate) soak: Vec<Row>,
+    /// Its tests with each property drawing many more cases than a run of them draws.
+    #[serde(serialize_with = "as_text")]
+    pub(crate) properties: Vec<Row>,
+    /// Its fuzz targets reached, each fuzzed for twenty minutes, each night.
     #[serde(serialize_with = "as_text")]
     pub(crate) fuzz: Vec<Target>,
+    /// Its fuzz targets reached, built and run once over their seeds in one job, on a pull
+    /// request and on `main`.
+    #[serde(rename = "fuzz-check", serialize_with = "as_text")]
+    pub(crate) fuzz_check: Vec<FuzzCheck>,
     #[serde(serialize_with = "as_text")]
     pub(crate) mutants: Vec<MutantShard>,
+    /// The mutants of the change to its own code since the last green night, each night.
+    #[serde(rename = "mutants-diff", serialize_with = "as_text")]
+    pub(crate) mutants_diff: Vec<MutantsDiff>,
     /// Its examples reached, the CLI examples of its connector and its Rust examples, at each
     /// major a row.
     #[serde(serialize_with = "as_text")]
@@ -114,10 +129,18 @@ pub(crate) struct Row {
     pub(crate) save: bool,
 }
 
-/// One fuzz target, run for twenty minutes.
+/// One fuzz target, run for twenty minutes from the corpus nightly keeps for it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Target {
     pub(crate) target: String,
+}
+
+/// A package's fuzz targets, each built and run once over its seeds, in one job, so that their
+/// connector builds once for them all.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct FuzzCheck {
+    /// The targets' names, separated by spaces, as `just fuzz-check` takes them.
+    pub(crate) targets: String,
 }
 
 /// One shard of a package's mutation testing.
@@ -127,6 +150,15 @@ pub(crate) struct MutantShard {
     pub(crate) row: Row,
     pub(crate) shard: u32,
     pub(crate) shards: u32,
+}
+
+/// The mutants of a package's change since a commit, `just mutants-diff` against it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct MutantsDiff {
+    #[serde(flatten)]
+    pub(crate) row: Row,
+    /// The commit the change is read against: the last green night's.
+    pub(crate) base: String,
 }
 
 /// A package's examples, run against its connector's server at one major.
@@ -172,11 +204,12 @@ impl Plan {
                 })
                 .collect();
             let mut jobs = if affected.packages.contains(&package.name) {
-                Jobs::new(package, affected, event)
+                Jobs::new(package, event)
             } else {
                 Jobs::named(&package.name)
             };
             jobs.examples = example_rows(package, &examples, event);
+            fuzz_rows(&mut jobs, package, affected, event);
             if jobs != Jobs::named(&package.name) {
                 plan.packages.push(jobs);
             }
@@ -204,6 +237,35 @@ impl Plan {
             }
         }
         Ok(plan)
+    }
+
+    /// Adds a job of the mutants of its change for each package `changed` holds a path of.
+    ///
+    /// `changed` are the paths changed since `base`, the last green night's commit. A package that
+    /// declares its mutants and whose own directory holds one of them runs its change's mutants
+    /// against that commit, at its default major on Linux and in the sandbox where it declares
+    /// one. A package whose directory holds no changed path has no mutant in the change, whatever
+    /// it is built on, so it runs no such job.
+    pub(crate) fn diff_mutants(&mut self, repository: &Repository, changed: &[String], base: &str) {
+        for package in &repository.packages {
+            let needs = &package.needs;
+            let holds = changed.iter().any(|path| path.starts_with(&package.dir));
+            if needs.mutants.is_none() || !holds {
+                continue;
+            }
+            let at = needs.server.as_ref().map(|s| (s, s.default.as_str()));
+            let diff = MutantsDiff {
+                row: Row::new(Platform::Linux, at).sandboxed(needs.sandbox),
+                base: base.to_owned(),
+            };
+            if let Some(jobs) = self.packages.iter_mut().find(|j| j.package == package.name) {
+                jobs.mutants_diff.push(diff);
+            } else {
+                let mut jobs = Jobs::named(&package.name);
+                jobs.mutants_diff.push(diff);
+                self.packages.push(jobs);
+            }
+        }
     }
 
     /// Marks, for each cache the jobs of one kind share on one system, the row that saves it:
@@ -274,7 +336,7 @@ impl Jobs {
         }
     }
 
-    fn new(package: &Package, affected: &Affected, event: Event) -> Self {
+    fn new(package: &Package, event: Event) -> Self {
         let needs = &package.needs;
         let server = needs.server.as_ref();
         let nightly = event == Event::Nightly;
@@ -307,14 +369,9 @@ impl Jobs {
         if needs.soak.is_some() {
             jobs.soak.push(Row::new(Platform::Linux, default));
         }
-        jobs.fuzz = needs
-            .fuzz
-            .iter()
-            .filter(|target| affected.fuzz.contains(*target))
-            .map(|target| Target {
-                target: target.clone(),
-            })
-            .collect();
+        if package.properties {
+            jobs.properties.push(linux(default));
+        }
         if let Some(shards) = needs.mutants {
             jobs.mutants = (0..shards)
                 .map(|shard| MutantShard {
@@ -325,112 +382,6 @@ impl Jobs {
                 .collect();
         }
         jobs
-    }
-}
-
-/// The rows of `package`'s tests for `event`: on Linux at each major [`at_majors`] names, the
-/// newest running the tests of a server on a tmpfs each night, and on macOS at the default.
-fn tests(package: &Package, event: Event) -> Vec<Row> {
-    let needs = &package.needs;
-    let server = needs.server.as_ref();
-    let nightly = event == Event::Nightly;
-    let mut rows = Vec::new();
-    for &platform in &needs.platforms {
-        match platform {
-            Platform::Linux => {
-                rows.extend(at_majors(server, event).into_iter().map(|at| {
-                    let row = Row::new(platform, at).sandboxed(needs.sandbox);
-                    let newest = at.is_some_and(|(server, major)| major == server.newest());
-                    row.on_tmpfs(nightly && newest)
-                }));
-            }
-            // Nightly runs Linux alone, and macOS's runners have no container runtime, so its
-            // tests skip each server's and take its default major.
-            Platform::Macos if nightly => {}
-            Platform::Macos => {
-                rows.push(Row::new(platform, server.map(|s| (s, s.default.as_str()))));
-            }
-        }
-    }
-    rows
-}
-
-/// The rows of `package`'s `examples` reached for `event`: none where none is; else on Linux, at
-/// the default major of its server, which the examples' compose files name, on a pull request and
-/// on `main`, and at every major it supports each night; in the sandbox where a CLI example is
-/// among them, as each spawns its connectors' binaries there.
-fn example_rows(package: &Package, examples: &[&Example], event: Event) -> Vec<ExampleRow> {
-    if examples.is_empty() {
-        return Vec::new();
-    }
-    let names: Vec<&str> = examples
-        .iter()
-        .map(|example| example.name.as_str())
-        .collect();
-    let sandbox = examples
-        .iter()
-        .any(|example| example.kind == ExampleKind::Cli);
-    let server = package.needs.server.as_ref();
-    let majors = if event == Event::Nightly {
-        at_majors(server, event)
-    } else {
-        vec![server.map(|server| (server, server.default.as_str()))]
-    };
-    majors
-        .into_iter()
-        .map(|at| ExampleRow {
-            examples: names.join(" "),
-            row: Row::new(Platform::Linux, at).sandboxed(sandbox),
-        })
-        .collect()
-}
-
-/// The server and each major a job on Linux takes for `event`: the oldest and the newest for a
-/// pull request, the default for `main`, every one each night; one job without a server where
-/// there is none.
-fn at_majors(server: Option<&Server>, event: Event) -> Vec<Option<(&Server, &str)>> {
-    let Some(server) = server else {
-        return vec![None];
-    };
-    let mut majors: Vec<&str> = match event {
-        Event::PullRequest => vec![server.oldest(), server.newest()],
-        Event::Main => vec![server.default.as_str()],
-        Event::Nightly => server.majors.iter().map(String::as_str).collect(),
-    };
-    majors.dedup();
-    majors
-        .into_iter()
-        .map(|major| Some((server, major)))
-        .collect()
-}
-
-impl Row {
-    fn new(platform: Platform, at: Option<(&Server, &str)>) -> Self {
-        let (database, major) = at.map_or_else(Default::default, |(server, major)| {
-            (server.database.clone(), major.to_owned())
-        });
-        Self {
-            platform: platform.name(),
-            runner: platform.runner(),
-            database,
-            major,
-            sandbox: false,
-            tmpfs: false,
-            shipped: false,
-            save: false,
-        }
-    }
-
-    /// The row, making the sandbox where `sandbox` asks and the row runs on Linux.
-    fn sandboxed(self, sandbox: bool) -> Self {
-        let sandbox = sandbox && self.platform == Platform::Linux.name();
-        Self { sandbox, ..self }
-    }
-
-    /// The row, running the tests of a server on a tmpfs where `tmpfs` asks and it starts one.
-    fn on_tmpfs(self, tmpfs: bool) -> Self {
-        let tmpfs = tmpfs && !self.database.is_empty();
-        Self { tmpfs, ..self }
     }
 }
 

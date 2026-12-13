@@ -74,9 +74,12 @@ lock:
 # The static checks of the whole repository, which every CI run runs, whatever it changes: the
 # lockfiles, STYLE.md and the links to the engine, each example's image, the formatting of each
 # workspace's Rust, the fuzzing crate's and the examples' included, and of TOML, typos, the
-# engine's lint, the advisories, the workflows and the scripts. Each runs whatever an earlier one
-# found, and the recipe fails at the end naming each that failed (scripts/steps.sh); none after
-# `locked` brings a lockfile up to date
+# engine's lint, the advisories, the workflows, the scripts, and the bar each connector meets
+# (`xtask bar`): each package `nurt-connector-<name>` held to CONTRIBUTING.md's definition of done
+# in what its manifest and files show, each requirement by its id, as `cancel:source`, but for
+# what its manifest's `owes` names, which fails where it names one met, so it only shrinks. Each
+# runs whatever an earlier one found, and the recipe fails at the end naming each that failed
+# (scripts/steps.sh); none after `locked` brings a lockfile up to date
 global-checks:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -93,9 +96,10 @@ global-checks:
     step just --no-deps deny
     step actionlint
     step shellcheck .github/sandbox.sh .github/server.sh .github/required.sh
-    step shellcheck --shell=bash scripts/*/server.sh scripts/select.sh scripts/steps.sh scripts/untested.sh
+    step shellcheck --shell=bash scripts/*/server.sh scripts/fuzz.sh scripts/select.sh scripts/steps.sh scripts/untested.sh
     step shellcheck -x scripts/untested-check.sh
     step just untested-check
+    step cargo run --quiet -p xtask -- bar
     steps_end global-checks
 
 # Check the mutation recipes' scans (scripts/untested.sh): each fails on a log holding any one of
@@ -135,14 +139,17 @@ affected base=default_base head="":
 
 # The plan of a CI run (ADR 0007): `event` is `pull-request`, `main` or `nightly`, `base` the
 # revision the change's commits are compared with, every package where it is empty, and `format`
-# `github`, the step outputs a workflow reads, one matrix a line, or `text`, as `affected` prints
+# `github`, the step outputs a workflow reads, one matrix a line, or `text`, as `affected` prints;
+# `since`, for the nightly run, is the commit of the last green night, against which each package
+# changed since runs the mutants of its change, none where it is empty
 [private]
-plan event base="" format="github":
+[positional-arguments]
+plan event base="" format="github" since="":
     #!/usr/bin/env bash
     set -euo pipefail
-    base="{{ base }}"
-    github=$([[ "{{ format }}" == github ]] && echo --github || true)
-    cargo run --quiet -p xtask -- plan --event "{{ event }}" ${base:+--base "$base" --head HEAD} $github
+    event=$1 base=$2 format=$3 since=$4
+    github=$([[ $format == github ]] && echo --github || true)
+    cargo run --quiet -p xtask -- plan --event "$event" ${base:+--base "$base" --head HEAD} ${since:+--since "$since"} $github
 
 # Check that each action is pinned to the commit of the version beside it; GITHUB_TOKEN, where
 # set, keeps the lookups within GitHub's rate limit. CI runs this in a job of its own, the only
@@ -244,42 +251,67 @@ compose-check:
 # are in `fuzz/fuzz_targets/<connector>/<name>.options` beside it, where it needs any: one a line,
 # `-<name>=<value>` as libFuzzer's command line takes it, after the recipe's `-max_total_time`,
 # which the file may not give, and the reason for each in the comments between them, each line
-# starting with `#`. `xtask` refuses an options file of no target. The run prints the options
-# before it starts
+# starting with `#`. `xtask` refuses an options file of no target, and `scripts/fuzz.sh`, which
+# each fuzzing recipe reads a target's files with, a line of another form. The run prints the
+# options before it starts. A crash it finds is written to `fuzz/artifacts/<target>/`, which
+# nightly keeps as an artifact of its run
 fuzz target seconds="60":
     #!/usr/bin/env bash
     set -euo pipefail
-    fuzz="{{ justfile_directory() }}/fuzz" target="{{ target }}"
-    dir=${target/_//}
-    [[ -f "$fuzz/fuzz_targets/$dir.rs" ]] || {
-        echo "$target is no fuzz target: <connector>_<name> is fuzz/fuzz_targets/<connector>/<name>.rs, and fuzz/fuzz_targets/$dir.rs is not there" >&2
-        exit 2
-    }
-    options=(-max_total_time={{ seconds }})
-    given="fuzz/fuzz_targets/$dir.options"
-    if [[ -f "$fuzz/fuzz_targets/$dir.options" ]]; then
-        while IFS= read -r line || [[ -n $line ]]; do
-            case $line in
-                '' | '#'*) ;;
-                -max_total_time=*)
-                    echo "$given gives -max_total_time, which the recipe's seconds give" >&2
-                    exit 2
-                    ;;
-                -[a-z]*=*) options+=("$line") ;;
-                *)
-                    echo "$given holds \"$line\": a line is a libFuzzer option, -<name>=<value>, or a comment starting with #" >&2
-                    exit 2
-                    ;;
-            esac
-        done < "$fuzz/fuzz_targets/$dir.options"
-    fi
+    source scripts/fuzz.sh "{{ nightly }}" "{{ target }}"
+    options=(-max_total_time={{ seconds }} ${options[@]+"${options[@]}"})
     echo "fuzz: $target with ${options[*]}" >&2
-    rustup toolchain install {{ nightly }} --profile minimal
-    corpora=("$fuzz/corpus/$dir")
-    mkdir -p "${corpora[0]}"
-    if [[ -d "$fuzz/seeds/$dir" ]]; then corpora+=("$fuzz/seeds/$dir"); fi
-    cd fuzz
-    cargo +{{ nightly }} fuzz run "$target" --target "$(rustc -vV | sed -n 's/host: //p')" "${corpora[@]}" -- "${options[@]}"
+    corpora=("$corpus")
+    mkdir -p "$corpus"
+    if [[ -d $seeds ]]; then corpora+=("$seeds"); fi
+    cargo_fuzz run "${corpora[@]}" -- "${options[@]}"
+
+# Build each fuzz target named, or every one where none is, and run each once over its seeds,
+# `fuzz/seeds/<connector>/<name>`, with the libFuzzer options its file gives and `-runs=0`, which
+# runs each input once and draws none: a target that no longer builds, in its own code or in the
+# connector's it reaches, or a seed that now fails, as one past the largest allocation its options
+# allow, fails here, on the pull request, where nightly would find it a day later. A target
+# without seeds is refused. CI runs it for the targets a change reaches, a job a package, so the
+# connector builds once for them all. cargo-fuzz runs on Linux, where mise installs it, so the
+# recipe says so and runs nothing on another system, as `just ci` reaches it there
+[positional-arguments]
+fuzz-check *targets:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ "$(uname -s)" != Linux ]]; then
+        echo "fuzz-check: cargo-fuzz runs on Linux, as CI runs this recipe, and not on $(uname -s): nothing is run" >&2
+        exit 0
+    fi
+    if (( $# == 0 )); then
+        rustup toolchain install {{ nightly }} --profile minimal >&2
+        while IFS= read -r listed; do set -- "$@" "$listed"; done < <(cd fuzz && cargo +{{ nightly }} fuzz list)
+    fi
+    for named in "$@"; do
+        source scripts/fuzz.sh "{{ nightly }}" "$named"
+        [[ -d $seeds ]] || { echo "$target has no seeds to run: fuzz/seeds/$dir is not there" >&2; exit 2; }
+        echo "fuzz-check: $target over its seeds, with ${options[*]-no option of its own}" >&2
+        cargo_fuzz build
+        cargo_fuzz run "$seeds" -- -runs=0 ${options[@]+"${options[@]}"}
+    done
+
+# Minimise the corpus a fuzz target keeps, `fuzz/corpus/<connector>/<name>`, to the fewest inputs
+# that reach all its inputs reach, with the libFuzzer options its file gives, so that the corpus
+# nightly keeps for it grows no larger than its twenty minutes can run through. Nightly runs it
+# before each target's run on Sundays, and on a run of the workflow asked for with `minimise`; a
+# target with no corpus yet has none to minimise
+[private]
+fuzz-cmin target:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source scripts/fuzz.sh "{{ nightly }}" "{{ target }}"
+    if [[ ! -d $corpus || -z "$(ls -A "$corpus")" ]]; then
+        echo "fuzz-cmin: $target has no corpus to minimise" >&2
+        exit 0
+    fi
+    before=$(find "$corpus" -type f | wc -l | tr -d ' ')
+    cargo_fuzz cmin "$corpus" -- ${options[@]+"${options[@]}"}
+    after=$(find "$corpus" -type f | wc -l | tr -d ' ')
+    echo "fuzz-cmin: $target's corpus minimised from $before inputs to $after" >&2
 
 # Run the test suite of the packages named, each by its name, its connector's or as `testkit`
 # (`just test postgres`), or of every package where none is, against one server of each database
@@ -361,6 +393,40 @@ soak *args: soak-build
     for package in "${packages[@]}"; do
         declared soak "$package"
         NURT_SOAK_SECONDS="$seconds" cargo nextest run -p "$package" "${declared_arguments[@]}" ${rest[@]+"${rest[@]}"}
+    done
+
+# Run the tests of the packages named, or of each whose tests draw cases (a package that depends
+# on proptest), with each property drawing many more cases than a run of the tests, some 64 to
+# 256, draws, against one server as `test` has it, in two passes that set `PROPTEST_CASES`, which
+# proptest's own runner reads and so does `nurt_testkit::cases`, which a runner given its cases in
+# code takes them from. A property that needs no server, a test of a module's outside its
+# `tests::server::`, draws as many cases as the first number after the packages says, 10,000 where
+# none does. One that sends its cases to a server, an integration test or a test in a module's
+# `tests::server::`, as ADR 0002 lays them out, draws as many as the second number says, or as
+# the package declares, `properties = { server-cases = <n> }`, or its own default where it
+# declares none. Nightly runs this for each such package within an hour, so a case that fails one
+# run in thousands is found within days: a package sizes its server cases so its night ends
+# within three quarters of the hour. Nextest's `properties` profile leaves out the parts other
+# jobs run that draw no case, certification, the secret scan, the faults, the soak, the shipped
+# binary and the cancellation tests, and ends a test at 45 minutes. The arguments after the
+# numbers go to nextest
+[private]
+[positional-arguments]
+properties *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source scripts/select.sh properties "$@"
+    cases=10000 server=""
+    if [[ ${rest[0]:-} =~ ^[0-9]+$ ]]; then cases=${rest[0]}; rest=("${rest[@]:1}"); fi
+    if [[ ${rest[0]:-} =~ ^[0-9]+$ ]]; then server=${rest[0]}; rest=("${rest[@]:1}"); fi
+    start_servers
+    served='binary(it) | test(/(^|::)tests::server::/)'
+    for package in "${packages[@]}"; do
+        drawn=${server:-$(xtask properties "$package")}
+        echo "properties: $package, $cases cases a property that needs no server, ${drawn:-its own default} one that needs a server" >&2
+        PROPTEST_CASES="$cases" cargo nextest run -p "$package" --all-features --profile properties --no-tests pass -E "not ($served)" ${rest[@]+"${rest[@]}"}
+        if [[ -n $drawn ]]; then export PROPTEST_CASES="$drawn"; else unset PROPTEST_CASES; fi
+        cargo nextest run -p "$package" --all-features --profile properties --no-tests pass -E "$served" ${rest[@]+"${rest[@]}"}
     done
 
 # Certify the connectors named, or each that declares its certification (`certify`, the nextest
@@ -586,10 +652,12 @@ bench $connector $bench $cores="" $filter="" $server="":
 # test infrastructure, which the shared server leaves its start-up unrun in), each matched below
 # the workspace's root alone, so a checkout whose own path holds a directory of such a name, as
 # `bench-…`, still measures the code below it, print both totals
-# into `target/coverage/<package>.json` and apply the engine's gate with the package's floors.
-# Postgres's are the spec's, 97 for lines and 94 for branches, which the totals measured when they
-# were set cleared (97.82 and 98.90): a floor is a limit to hold, not the last total. A run in which
-# none of the package's code ran fails, as llvm-cov has no data
+# into `target/coverage/<package>.json`, print the ten files least covered by lines, which the
+# package's totals can hide, as a new module at 70 % beside a package at 97, and apply the engine's
+# gate with the package's floors. A package's floors are its totals measured when they were set,
+# less half a point, as Postgres's manifest says of its own: a change that leaves more than half a
+# point of its code unrun fails, where a floor far below the totals would let it pass. A run in
+# which none of the package's code ran fails, as llvm-cov has no data
 [positional-arguments]
 coverage *packages:
     #!/usr/bin/env bash
@@ -606,6 +674,7 @@ coverage *packages:
         ignored="^$root/(.*/)?(tests?(\.rs|/)|bench|fixtures(\.rs|/)|generated/)${others:+|^$root($others)}"
         rm -f "target/coverage/$package.json"
         cargo +{{ nightly }} llvm-cov nextest --failure-mode all --branch -p "$package" --all-features --no-tests pass --json --summary-only --output-path "target/coverage/$package.json" --ignore-filename-regex "$ignored"
+        xtask lowest "target/coverage/$package.json"
         just engine coverage-gate "target/coverage/$package.json" --lines "$lines" --branches "$branches"
     done
 
@@ -622,28 +691,36 @@ coverage *packages:
 # engine to plan its streams again; the source's incremental loads run. `test` and CI run both,
 # and nightly repeats the fault tests. A mutant that a failure
 # not its own counted caught fails the run, as scripts/untested.sh tells it from the run's logs
-# and the log of each server, which its database's script reads
-mutants-diff base=default_base jobs="4":
+# and the log of each server, which its database's script reads. The packages named after `jobs`,
+# each by its name or its connector's, are the crates whose changes it mutates, against the server
+# of their own database alone, as `just mutants-diff <commit> 2 postgres`; every crate the change
+# holds where none is named. Nightly runs it so for each package changed since the last green
+# night, against that night's commit, so a change merged without its author's run of this recipe
+# is found within a day
+[positional-arguments]
+mutants-diff base=default_base jobs="4" *packages:
     #!/usr/bin/env bash
     set -euo pipefail
+    base=$1 jobs=$2
+    source scripts/select.sh test "${@:3}"
+    [[ ${#rest[@]} -eq 0 ]] || { echo "${rest[0]} is no package of the workspace" >&2; exit 2; }
     mkdir -p target/mutants
-    git diff --src-prefix=a/ --dst-prefix=b/ "$(git merge-base {{ base }} HEAD)" > target/mutants.diff
+    git diff --src-prefix=a/ --dst-prefix=b/ "$(git merge-base "$base" HEAD)" > target/mutants.diff
     # A file not yet added is no part of that diff; each one's whole text is one more addition
     git ls-files --others --exclude-standard -z crates/ | while IFS= read -r -d '' file; do
         git diff --no-index --src-prefix=a/ --dst-prefix=b/ /dev/null "$file" >> target/mutants.diff || true
     done
     {{ mutant_test_limit }}
     source scripts/untested.sh
-    source scripts/select.sh test
     start_servers
     failed=0
-    for dir in crates/*/; do
-        crate=$(basename "$dir")
+    # Each package selected that is a crate of `crates/`, as `xtask` is not
+    for crate in "${packages[@]}"; do
         grep -q "^+++ b/crates/$crate/" target/mutants.diff || continue
         # A crate whose changes hold no mutant leaves no logs; one an earlier run left is not this one's
         rm -rf "target/mutants/$crate/mutants.out"
         CARGO_INCREMENTAL=1 cargo mutants --package "$crate" \
-            --in-diff target/mutants.diff -j {{ jobs }} --output "target/mutants/$crate" \
+            --in-diff target/mutants.diff -j "$jobs" --output "target/mutants/$crate" \
             -- --profile mutants --no-tests pass || failed=1
         if [[ -d "target/mutants/$crate/mutants.out" ]]; then
             untested "target/mutants/$crate" || failed=1
@@ -678,7 +755,7 @@ mutants crate *args:
     exit "$failed"
 
 # Everything the pull-request workflow runs
-ci: lint pins test bench-check certify shipped examples coverage
+ci: lint pins test fuzz-check bench-check certify shipped examples coverage
 
 # Everything to run before pushing: all that the pull-request workflow runs, and mutation testing
 # of the change since it meets `base`, which CI does not repeat; `commits`, which `ci` runs,

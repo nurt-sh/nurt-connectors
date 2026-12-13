@@ -1,10 +1,12 @@
 //! The repository's automation: what a change reaches, the jobs CI runs for it, and what the
-//! recipes run over (ADR 0007).
+//! recipes run over (ADR 0007); and the bar each connector meets.
 
 #![forbid(unsafe_code)]
 
 mod affected;
+mod bar;
 mod changes;
+mod coverage;
 mod needs;
 mod plan;
 mod repository;
@@ -13,9 +15,11 @@ mod select;
 #[cfg(test)]
 mod testing;
 
+use std::fs;
 use std::io::{self, Write as _};
 use std::path::PathBuf;
 
+use anyhow::{Context as _, ensure};
 use clap::{Parser, Subcommand};
 
 use crate::plan::{Event, Plan};
@@ -44,6 +48,11 @@ enum Command {
         /// The run the plan is for.
         #[arg(long, value_enum, default_value = "pull-request")]
         event: Event,
+        /// For the nightly run, the commit of the last green night: each package that declares
+        /// its mutants and whose own directory holds a path changed since that commit runs the
+        /// mutants of its change against it.
+        #[arg(long)]
+        since: Option<String>,
         /// Print the lines a workflow step writes to `GITHUB_OUTPUT`, a matrix each, instead of
         /// the plan as a person reads it.
         #[arg(long)]
@@ -71,6 +80,18 @@ enum Command {
     /// Print the coverage floors a package declares, and the pattern of the files its coverage
     /// leaves out.
     Coverage { package: String },
+    /// Print the cases a package's properties that send them to a server draw each night, as it
+    /// declares them; an empty line where it declares none.
+    Properties { package: String },
+    /// Print the files of a coverage report least covered by lines, each with its lines and
+    /// branches covered, which the package's totals can hide.
+    Lowest {
+        /// The report, an llvm-cov JSON export, as `just coverage` writes it.
+        report: PathBuf,
+        /// How many files to print.
+        #[arg(long, default_value_t = 10)]
+        count: usize,
+    },
     /// Print the features a package's bench needs, joined by commas, refusing a bench the package
     /// does not have.
     Bench { package: String, bench: String },
@@ -78,6 +99,9 @@ enum Command {
     /// line of the CLI examples, then a line for each connector the CLI examples run, its
     /// package and the binaries it ships.
     Examples { names: Vec<String> },
+    /// Check that each connector meets the bar `CONTRIBUTING.md`'s definition of done sets, in what
+    /// its manifest and its files show, but for what it owes, and print what each owes.
+    Bar,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -88,11 +112,20 @@ fn main() -> anyhow::Result<()> {
             base,
             head,
             event,
+            since,
             github,
         } => {
             let (affected, changes) =
                 changes::reached(&repository, &root, base.as_deref(), head.as_deref());
-            let plan = Plan::new(&repository, &affected, event)?;
+            let mut plan = Plan::new(&repository, &affected, event)?;
+            if let Some(since) = since {
+                ensure!(
+                    event == Event::Nightly,
+                    "--since names the last green night, which only the nightly run reads"
+                );
+                let night = changes::changed(&root, &since, Some("HEAD"))?;
+                plan.diff_mutants(&repository, &night.paths, &night.since);
+            }
             if github {
                 plan.outputs()?
             } else {
@@ -103,8 +136,15 @@ fn main() -> anyhow::Result<()> {
         Command::Arguments { part, package } => select::arguments(&repository, part, &package)?,
         Command::Ships { package } => select::ships(&repository, &package)?,
         Command::Coverage { package } => select::coverage(&repository, &package)?,
+        Command::Properties { package } => select::properties(&repository, &package)?,
+        Command::Lowest { report, count } => {
+            let text = fs::read_to_string(&report)
+                .with_context(|| format!("reading {}", report.display()))?;
+            coverage::lowest(&text, &root, count)?
+        }
         Command::Bench { package, bench } => select::bench(&repository, &package, &bench)?,
         Command::Examples { names } => select::examples_run(&repository, &names)?,
+        Command::Bar => bar::check(&root, &repository)?,
     };
     io::stdout().write_all(printed.as_bytes())?;
     Ok(())

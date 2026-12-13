@@ -47,6 +47,10 @@ pub(crate) const FUZZ_OPTIONS: &str = ".options";
 /// The directory each Python connector has a directory of its own in, relative to the root.
 pub(crate) const PYTHON: &str = "python/";
 
+/// The crate a package's property tests are written with: a package that depends on it, as a
+/// dev-dependency or otherwise, has property tests, whose cases `PROPTEST_CASES` sets.
+pub(crate) const PROPERTIES: &str = "proptest";
+
 /// A package of the repository's workspace.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Package {
@@ -60,6 +64,9 @@ pub(crate) struct Package {
     pub(crate) benches: Vec<Bench>,
     /// Whether it has a library, whose doc tests `just test` runs.
     pub(crate) library: bool,
+    /// Whether its tests draw cases, as a package that depends on [`PROPERTIES`] does, which
+    /// nightly runs at many more cases than a run of its tests takes (`just properties`).
+    pub(crate) properties: bool,
     pub(crate) needs: Needs,
 }
 
@@ -140,6 +147,10 @@ impl Repository {
                 uses: path_dependencies(manifest, &names),
                 benches: benches(manifest),
                 library: has_target(manifest, &TargetKind::Lib),
+                properties: manifest
+                    .dependencies
+                    .iter()
+                    .any(|dependency| dependency.name == PROPERTIES),
                 needs,
             });
         }
@@ -192,8 +203,9 @@ impl Repository {
 
     /// Checks that names are fit for a shell and a job's name, that each fuzz target is declared
     /// by exactly one package, in the directory of that package's connector, each declared target
-    /// is one, and each file of options lies beside a target's file, and that each example's name
-    /// is its own and the packages it uses start one database at most.
+    /// is one, and each file of options lies beside a target's file, that a package declares how
+    /// its properties draw only where its tests have properties, and that each example's name is
+    /// its own and the packages it uses start one database at most.
     pub(crate) fn check(&self) -> anyhow::Result<()> {
         let named = self
             .packages
@@ -225,6 +237,12 @@ impl Repository {
             );
         }
         for package in &self.packages {
+            ensure!(
+                package.properties || package.needs.properties.is_none(),
+                "{} declares how its properties draw their cases, and its tests depend on no \
+                 {PROPERTIES}, so they draw none",
+                package.name
+            );
             for target in &package.needs.fuzz {
                 ensure!(
                     self.fuzz_targets.iter().any(|known| &known.name == target),
@@ -233,6 +251,12 @@ impl Repository {
                 );
             }
         }
+        self.check_examples()
+    }
+
+    /// Checks that each example's name is its own and the packages it uses start one database
+    /// at most.
+    fn check_examples(&self) -> anyhow::Result<()> {
         let mut seen = BTreeSet::new();
         for example in &self.examples {
             ensure!(

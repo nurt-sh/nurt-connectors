@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::{Floors, Needs, Platform};
+use super::{Floors, Needs, Platform, Properties};
 
 fn declared(table: &Value) -> anyhow::Result<Needs> {
     Needs::from_metadata("nurt-connector-alpha", &json!({ "nurt": { "ci": table } }))
@@ -34,9 +34,13 @@ fn a_connector_declares_its_server_its_majors_and_each_part() {
         "surfaces": ["certify"],
         "coverage": { "lines": 97, "branches": 94.5 },
         "mutants": 8,
+        "properties": { "server-cases": 1000 },
         "fuzz": ["alpha_decode"],
+        "owes": ["cancel:source"],
     }))
     .unwrap();
+    assert_eq!(needs.owes, ["cancel:source"]);
+    assert_eq!(needs.properties, Some(Properties { server_cases: 1000 }));
     assert_eq!(needs.platforms, [Platform::Linux, Platform::Macos]);
     let server = needs.server.unwrap();
     assert_eq!((server.oldest(), server.newest()), ("15", "17"));
@@ -141,6 +145,17 @@ fn what_does_not_hold_together_is_refused() {
         let refusal = refusal(&table);
         assert!(refusal.contains(said), "{table}: {refusal}");
         assert!(refusal.contains("nurt-connector-alpha"), "{refusal}");
+    }
+}
+
+#[test]
+fn a_package_s_properties_that_need_a_server_draw_one_case_or_more() {
+    for (table, said) in [
+        (json!({ "properties": { "server-cases": 0 } }), "draw none"),
+        (json!({ "properties": { "cases": 10000 } }), "unknown field"),
+    ] {
+        let refusal = refusal(&table);
+        assert!(refusal.contains(said), "{table}: {refusal}");
     }
 }
 

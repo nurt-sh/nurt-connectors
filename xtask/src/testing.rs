@@ -2,7 +2,7 @@
 //! and this tool, two CLI examples and a Rust one, three fuzz targets, the options of one, and a
 //! Python connector.
 
-use crate::needs::{Floors, Needs, Platform, Server};
+use crate::needs::{Floors, Needs, Platform, Properties, Server};
 use crate::repository::{Bench, Example, ExampleKind, FuzzTarget, Package, Repository};
 
 /// Postgres at the majors the testkit runs.
@@ -29,7 +29,9 @@ pub(crate) fn bare(platforms: &[Platform]) -> Needs {
         soak: None,
         coverage: None,
         mutants: None,
+        properties: None,
         fuzz: Vec::new(),
+        owes: Vec::new(),
     }
 }
 
@@ -49,12 +51,13 @@ fn package(name: &str, dir: &str, uses: &[&str], needs: Needs) -> Package {
         uses: uses.iter().map(|used| (*used).to_owned()).collect(),
         benches: Vec::new(),
         library: true,
+        properties: false,
         needs,
     }
 }
 
 /// Alpha, a Postgres connector with every part, a page of its guide and a perf paper among its
-/// inputs, and a bench.
+/// inputs, a bench and property tests.
 fn alpha() -> Package {
     let needs = Needs {
         server: Some(postgres()),
@@ -74,6 +77,7 @@ fn alpha() -> Package {
             branches: 94.0,
         }),
         mutants: Some(2),
+        properties: Some(Properties { server_cases: 1000 }),
         fuzz: vec!["alpha_decode".to_owned(), "alpha_config".to_owned()],
         ..bare(&[Platform::Linux, Platform::Macos])
     };
@@ -87,6 +91,7 @@ fn alpha() -> Package {
         name: "destination".to_owned(),
         features: vec!["bench".to_owned()],
     }];
+    alpha.properties = true;
     alpha
 }
 

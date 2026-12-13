@@ -65,10 +65,13 @@ const GLOBAL_DIRS: &[&str] = &["docs/"];
 
 /// The directory of the connectors' guides, each `<connector>/` in it read by the tests of the
 /// connector it names, whose tables and grants they check.
-const GUIDES: &str = "docs/connectors/";
+pub(crate) const GUIDES: &str = "docs/connectors/";
 
 /// The directory in a connector's guide that holds its perf papers, which no test reads.
-const PAPERS: &str = "perf/";
+pub(crate) const PAPERS: &str = "perf/";
+
+/// The directory in a connector's guide that holds its decision records, which no test reads.
+const RECORDS: &str = "adr/";
 
 /// What one changed path selects.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,10 +175,10 @@ fn examples_reach(repository: &Repository, path: &str) -> Reach {
 }
 
 /// The connector whose guide `path` lies in, as the directory under [`GUIDES`] names it; none for
-/// a perf paper, under the guide's [`PAPERS`].
+/// a perf paper, under the guide's [`PAPERS`], or a decision record, under its [`RECORDS`].
 fn guided(path: &str) -> Option<&str> {
     let (connector, page) = path.strip_prefix(GUIDES)?.split_once('/')?;
-    (!page.starts_with(PAPERS)).then_some(connector)
+    (!under(page, &[PAPERS, RECORDS])).then_some(connector)
 }
 
 /// The fuzz target `<connector>_<name>` that `under`, a path below [`FUZZ_TARGETS`] or

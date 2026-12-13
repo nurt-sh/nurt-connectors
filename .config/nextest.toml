@@ -62,6 +62,15 @@ slow-timeout = { period = "120s", terminate-after = 5 }
 filter = "package(nurt-connector-postgres) & ((binary(it) & test(/^destination::loads::differential::/)) | (kind(lib) & test(/^types::tests::server::drawn::/)))"
 slow-timeout = { period = "120s", terminate-after = 5 }
 
+# The cancellation tests on the real clock cut a call at each time it waits for the server, and
+# must reach every wait their measured runs reached. A run on a busier machine finds more answers
+# there already and waits fewer times, so a load that rises beside one after its measured runs
+# fails it with "which must be cut", a failure of the machine's and not of the code. Each runs
+# alone in CI, as in each mutant's run below, so no test of the run loads the machine beside it.
+[[profile.ci.overrides]]
+filter = "test(/(^|::)cancel::/)"
+threads-required = "num-test-threads"
+
 # Mutation testing: a test hung on its mutant is terminated, which fails it and catches the
 # mutant, and a mutant is caught by its first failing test, the rest terminated at once. Each of
 # cargo-mutants' jobs runs four tests at a time, so `just mutants-diff`'s four jobs run sixteen.
@@ -80,12 +89,28 @@ leak-timeout = "500ms"
 fail-fast = { max-fail = 1, terminate = "immediate" }
 default-filter = "not ((binary(it) & test(/^faults::/)) | (package(nurt-connector-postgres) & binary(it) & test(/^source::loads::followed::/)))"
 
-# The cancellation tests on the real clock cut a call at each time it waits for the server, and
-# must reach every wait their measured runs reached. A run on a busier machine finds more answers
-# there already and waits fewer times, so a load that rises after the measured runs fails them
-# with "which must be cut", which no mutant caused and the mutation recipes rightly count as a
-# run that tested nothing. Each runs alone in its mutant's tests, so none of that run's tests
-# loads the machine beside it.
+# The cancellation tests run alone in each mutant's tests too, as in CI's: there a failure
+# "which must be cut" is one no mutant caused, which the mutation recipes rightly count as a run
+# that tested nothing.
 [[profile.mutants.overrides]]
 filter = "test(/(^|::)cancel::/)"
 threads-required = "num-test-threads"
+
+# The properties at many cases (`just properties`): a package's tests with `PROPTEST_CASES` set,
+# those that need no server at 10,000 cases and those that send theirs to a server at what the
+# package declares, but for the parts other jobs run that draw no case, certification, the secret
+# scan, the faults, the soak, the shipped binary and the cancellation tests, all within the hour
+# nightly gives each package's properties. A property that sends its cases to a server, as the
+# drawn round trips and the differential test do, runs for many minutes: each test here is
+# reported as slow every five minutes and ended at 45, three quarters of that hour, so a property
+# that outgrows it fails by its name before the job's limit ends the job, its override holding
+# that above the shorter limits the default profile's overrides give those tests.
+[profile.properties]
+fail-fast = false
+failure-output = "immediate-final"
+slow-timeout = { period = "300s", terminate-after = 9 }
+default-filter = "not ((binary(it) & test(/^(certify|wire|secrets|faults|soak|shipped)::/)) | test(/(^|::)cancel::/))"
+
+[[profile.properties.overrides]]
+filter = "all()"
+slow-timeout = { period = "300s", terminate-after = 9 }
