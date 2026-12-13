@@ -20,6 +20,8 @@ const FILES: &[&str] = &[
     "crates/nurt-connector-alpha/tests/it/wire.rs",
     "crates/nurt-connector-alpha/tests/it/secrets.rs",
     "crates/nurt-connector-alpha/tests/it/soak.rs",
+    "crates/nurt-connector-alpha/tests/it/soak/source.rs",
+    "crates/nurt-connector-alpha/tests/it/soak/destination.rs",
     "crates/nurt-connector-alpha/tests/it/faults/source.rs",
     "crates/nurt-connector-alpha/tests/it/faults/destination.rs",
     "fuzz/seeds/alpha/decode/header-only",
@@ -104,7 +106,7 @@ fn each_file_a_connector_lacks_is_named_by_its_id() {
         ),
         (&["tests/it/wire.rs"], "certify: no `tests/it/wire.rs`"),
         (&["tests/it/secrets.rs"], "secrets: "),
-        (&["tests/it/soak.rs"], "soak: "),
+        (&["tests/it/soak/destination.rs"], "soak:destination: "),
         (&["tests/it/faults/destination.rs"], "faults:destination: "),
         (&["src/source/read/tests/cancel.rs"], "cancel:source: "),
     ];
@@ -139,6 +141,38 @@ fn each_file_a_connector_lacks_is_named_by_its_id() {
     }
 }
 
+/// Each role a connector has needs a soak of its own, under `soak::<role>::`: one role's soak
+/// meets nothing of the other's, and a connector of one role is asked the soak of that role alone.
+#[test]
+fn each_role_needs_a_soak_of_its_own() {
+    let alpha = "crates/nurt-connector-alpha/";
+    let removed = format!("{alpha}tests/it/soak/source.rs");
+    let refused = refusal(&[removed.as_str()], |_| {});
+    assert!(
+        refused.contains(
+            "  nurt-connector-alpha: soak:source: no `tests/it/soak/source.rs` holds the \
+             source's soak"
+        ),
+        "{refused}"
+    );
+    assert!(!refused.contains("soak:destination"), "{refused}");
+    // A connector of the destination alone owes no soak of a source.
+    let (dir, repository) = fixture();
+    for file in [
+        "src/source.rs",
+        "src/source/read/tests/cancel.rs",
+        "tests/it/source.rs",
+        "tests/it/faults/source.rs",
+        "tests/it/soak/source.rs",
+    ] {
+        fs::remove_file(dir.path().join(alpha).join(file)).unwrap();
+    }
+    assert_eq!(
+        check(dir.path(), &repository).unwrap(),
+        "nurt-connector-alpha meets the bar.\n"
+    );
+}
+
 #[test]
 fn a_cancel_module_counts_only_among_tests() {
     // A module of the source's own code named `cancel` cuts nothing; the integration tests'
@@ -165,7 +199,7 @@ fn each_declaration_a_connector_lacks_is_named_by_its_id() {
         (|r| alpha(r).needs.faults = None, "faults: "),
         (
             |r| alpha(r).needs.soak = None,
-            "soak: `soak` is not declared",
+            "soak:source: `soak` is not declared",
         ),
         (|r| alpha(r).needs.coverage = None, "coverage: "),
         (|r| alpha(r).needs.mutants = None, "mutants: "),

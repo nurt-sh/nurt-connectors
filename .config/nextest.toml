@@ -23,9 +23,9 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 server = { max-threads = 24 }
 
 # A soak loads for as long as `NURT_SOAK_SECONDS` says, outside the group, and is reported as slow,
-# never terminated: a package's soaks, one a role that runs continuously, each on a database of its
-# own, run beside each other, so that a night's hour holds every role's. `just soak` selects them
-# alone. What each saw is printed when it passes too.
+# never terminated: a package's soaks, one under `soak::<role>::` for each role that runs
+# continuously, each on a database of its own, run beside each other, so that a night's hour holds
+# every role's. `just soak` selects them alone. What each saw is printed when it passes too.
 [[profile.default.overrides]]
 filter = "binary(it) & test(/^soak::/)"
 test-group = "@global"

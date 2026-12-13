@@ -187,14 +187,14 @@ fn tests(connector: &Connector<'_>, roles: &[&str], found: &mut Found) {
     found.require("secrets", connector.has("tests/it/secrets.rs"), || {
         "no `tests/it/secrets.rs` scans what it says for a secret".to_owned()
     });
-    let soaked = if needs.soak.is_none() {
-        Some("`soak` is not declared".to_owned())
-    } else {
-        (!connector.has("tests/it/soak.rs"))
-            .then(|| "no `tests/it/soak.rs` holds its soak".to_owned())
-    };
-    found.add("soak", soaked);
     for role in roles {
+        let soaked = if needs.soak.is_none() {
+            Some("`soak` is not declared".to_owned())
+        } else {
+            let soak = format!("tests/it/soak/{role}.rs");
+            (!connector.has(&soak)).then(|| format!("no `{soak}` holds the {role}'s soak"))
+        };
+        found.add(&format!("soak:{role}"), soaked);
         found.require(
             &format!("tests:{role}"),
             connector.has(&format!("tests/it/{role}.rs")),
