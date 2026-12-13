@@ -1,5 +1,6 @@
-//! Key ranges apart from a server: the points a split takes from a histogram, how many ranges a
-//! table's size asks for, and how a plan from state covers what its ranges leave out.
+//! Key ranges apart from a server, by examples and by properties over drawn keys: the points a
+//! split takes from a histogram, how many ranges a table's size asks for, and how a plan from state
+//! covers what its ranges leave out.
 
 pub(crate) mod server;
 
@@ -7,12 +8,14 @@ use std::num::NonZeroU64;
 
 use nurt_connector::codes::VALUE_REFUSED;
 use nurt_connector::{ConnectorError, ConnectorErrorKind};
+use proptest::prelude::*;
 
 use super::{
     Histogram, MAX_RANGES, RANGE_BYTES, count, covered, parted, placed, points, ranked, splits,
     weighed,
 };
 use crate::source::part::{BOUND_BYTES, Range};
+use crate::tests::properties;
 
 fn range(low: Option<&str>, high: Option<&str>) -> Range {
     Range {
@@ -308,5 +311,182 @@ fn a_bound_its_type_refuses_leaves_a_table_unsplit() {
         let failure = ConnectorError::new(kind, "a failure").with_code(code);
         let failed = ranked(Err(failure)).unwrap_err();
         assert_eq!((failed.kind(), failed.code()), (kind, code));
+    }
+}
+
+/// `value` as a text of the key, after `zeros` leading zeros: texts that print apart and rank
+/// alike, as `10` and `010` do.
+fn key_text(value: i64, zeros: usize) -> String {
+    let digits = format!("{}{}", "0".repeat(zeros), value.unsigned_abs());
+    if value < 0 {
+        format!("-{digits}")
+    } else {
+        digits
+    }
+}
+
+/// A text of a key of few values, so that drawn ranges meet, overlap and hold none often.
+fn key() -> impl Strategy<Value = String> {
+    (-12_i64..12, 0_usize..3).prop_map(|(value, zeros)| key_text(value, zeros))
+}
+
+/// Ranges as a plan from state names them: some of those that part the key at drawn points, so
+/// that they never overlap, or any ranges at all, which overlap or hold no key often; one or more,
+/// in any order.
+fn named() -> impl Strategy<Value = Vec<Range>> {
+    let parts = (
+        prop::collection::btree_set(-12_i64..12, 1..6),
+        prop::collection::vec(0_usize..3, 7),
+        prop::collection::vec(any::<bool>(), 7),
+    )
+        .prop_map(|(points, zeros, kept)| {
+            let texts: Vec<String> = points
+                .iter()
+                .zip(&zeros)
+                .map(|(point, zeros)| key_text(*point, *zeros))
+                .collect();
+            let mut ranges = parted(texts).into_iter().zip(&kept);
+            // The first is kept where no other is, so that one at least is.
+            let first = ranges.next().map(|(range, _)| range);
+            let rest: Vec<Range> = ranges
+                .filter(|(_, kept)| **kept)
+                .map(|(range, _)| range)
+                .collect();
+            first
+                .filter(|_| rest.is_empty() || kept[0])
+                .into_iter()
+                .chain(rest)
+                .collect::<Vec<Range>>()
+        });
+    let drawn = prop::collection::vec(
+        (prop::option::of(key()), prop::option::of(key()))
+            .prop_map(|(low, high)| Range { low, high }),
+        1..5,
+    );
+    prop_oneof![parts, drawn].prop_shuffle()
+}
+
+/// Where `range` starts and ends by the ranks of its bounds, an open end past every key.
+fn span(range: &Range) -> (i64, i64) {
+    (
+        range.low.as_deref().map_or(i64::MIN, integer),
+        range.high.as_deref().map_or(i64::MAX, integer),
+    )
+}
+
+proptest! {
+    #![proptest_config(properties(256))]
+
+    /// Points part the key from its open start to its open end, each range meeting the next at
+    /// the next point, in the points' order.
+    #[test]
+    fn points_part_the_key_open_at_both_ends_each_range_meeting_the_next(
+        points in prop::collection::btree_set(any::<i64>(), 0..12),
+    ) {
+        let points: Vec<String> = points.iter().map(ToString::to_string).collect();
+        let ranges = parted(points.clone());
+        if points.is_empty() {
+            prop_assert!(ranges.is_empty(), "{:?}", ranges);
+            return Ok(());
+        }
+        prop_assert_eq!(ranges.len(), points.len() + 1);
+        prop_assert_eq!(&ranges[0].low, &None);
+        prop_assert_eq!(&ranges[points.len()].high, &None);
+        for (pair, point) in ranges.windows(2).zip(&points) {
+            prop_assert_eq!(pair[0].high.as_ref(), Some(point));
+            prop_assert_eq!(pair[1].low.as_ref(), Some(point));
+        }
+    }
+
+    /// A plan from state covers the key from its open start to its open end in ranges sorted by
+    /// their bounds' ranks, each meeting the next, every range it names among them; and answers
+    /// none exactly where two of them overlap or one holds no key.
+    #[test]
+    fn a_plan_from_state_covers_the_key_or_answers_none_where_ranges_overlap(named in named()) {
+        let spans: Vec<(i64, i64)> = named.iter().map(span).collect();
+        let empty = spans.iter().any(|(low, high)| low >= high);
+        let overlap = spans.iter().enumerate().any(|(at, one)| {
+            spans[at + 1..]
+                .iter()
+                .any(|other| one.0.max(other.0) < one.1.min(other.1))
+        });
+        let Some(ranges) = covered(named.clone(), &integer) else {
+            prop_assert!(empty || overlap, "no plan of {:?}", named);
+            return Ok(());
+        };
+        prop_assert!(!empty && !overlap, "{:?} covers {:?}", ranges, named);
+        prop_assert_eq!(&ranges[0].low, &None, "{:?}", ranges);
+        prop_assert_eq!(&ranges[ranges.len() - 1].high, &None, "{:?}", ranges);
+        for pair in ranges.windows(2) {
+            let (this, next) = (span(&pair[0]), span(&pair[1]));
+            prop_assert!(this.0 < this.1 && next.0 < next.1, "{:?}", pair);
+            prop_assert!(this.0 < next.0, "out of order: {:?}", pair);
+            prop_assert!(pair[0].high.is_some() && this.1 == next.0, "apart: {:?}", pair);
+        }
+        for range in &named {
+            prop_assert!(ranges.contains(range), "{:?} leaves out {:?}", ranges, range);
+        }
+    }
+
+    /// A split takes fewer points than the ranges it asks for, each a bound of the histogram
+    /// other than its first and its last, in the column's order, each once.
+    #[test]
+    fn a_split_takes_fewer_points_than_ranges_rising_and_never_an_end_bound(
+        values in prop::collection::btree_set(-1_000_i64..1_000, 0..40),
+        weights in prop::collection::vec(
+            prop_oneof![Just(0_u64), 0_u64..4, any::<u64>()],
+            40,
+        ),
+        ranges in 1_usize..=40,
+    ) {
+        let bounds: Vec<(String, u128)> = values
+            .iter()
+            .zip(&weights)
+            .map(|(value, weight)| (value.to_string(), u128::from(*weight)))
+            .collect();
+        let taken = points(&bounds, ranges);
+        prop_assert!(taken.len() < ranges, "{} points for {} ranges", taken.len(), ranges);
+        let inner: Vec<&str> = bounds
+            .get(1..bounds.len().saturating_sub(1))
+            .unwrap_or_default()
+            .iter()
+            .map(|(bound, _)| bound.as_str())
+            .collect();
+        for point in &taken {
+            prop_assert!(inner.contains(&point.as_str()), "{} of {:?}", point, bounds);
+        }
+        let ranks: Vec<i64> = taken.iter().map(|point| integer(point)).collect();
+        prop_assert!(ranks.windows(2).all(|pair| pair[0] < pair[1]), "{:?}", taken);
+    }
+
+    /// Weighing histograms keeps the weight of every bucket, the bytes of each histogram's table
+    /// shared among its buckets, and of bounds equal by rank keeps one, in rank order.
+    #[test]
+    fn weighing_keeps_the_weight_of_every_bucket(
+        histograms in prop::collection::vec(
+            (prop::collection::vec(key(), 0..10), any::<u64>()),
+            0..5,
+        ),
+    ) {
+        let histograms: Vec<Histogram> = histograms
+            .into_iter()
+            .map(|(bounds, bytes)| Histogram { bounds, bytes })
+            .collect();
+        let ranks: Vec<i64> = histograms
+            .iter()
+            .flat_map(|histogram| histogram.bounds.iter().map(|bound| integer(bound)))
+            .collect();
+        let mut whole = 0_u128;
+        for histogram in &histograms {
+            let buckets = u64::try_from(histogram.bounds.len().saturating_sub(1)).unwrap();
+            if buckets > 0 {
+                whole += bucket(histogram.bytes, buckets) * u128::from(buckets);
+            }
+        }
+        let weighed_out = weighed(&histograms, &ranks);
+        let kept: u128 = weighed_out.iter().map(|(_, weight)| weight).sum();
+        prop_assert_eq!(kept, whole);
+        let ranked: Vec<i64> = weighed_out.iter().map(|(bound, _)| integer(bound)).collect();
+        prop_assert!(ranked.windows(2).all(|pair| pair[0] < pair[1]), "{:?}", weighed_out);
     }
 }

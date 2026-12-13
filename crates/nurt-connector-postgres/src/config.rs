@@ -6,6 +6,7 @@ mod tests;
 mod tls;
 
 use std::fmt;
+use std::net::IpAddr;
 use std::time::Duration;
 
 use nurt_connector::units::{self, DurationText};
@@ -204,9 +205,8 @@ impl ConnectionConfig {
         if let Some(dsn) = &self.dsn {
             return parse_dsn(dsn.expose(), self.tls.mode);
         }
-        let host = self.host.clone().unwrap_or_default();
         Ok(Target {
-            host,
+            host: canonical(self.host.clone().unwrap_or_default()),
             port: self.port.unwrap_or(DEFAULT_PORT),
             database: self.database.clone().filter(|text| !text.is_empty()),
             user: self.user.clone().filter(|text| !text.is_empty()),
@@ -217,6 +217,13 @@ impl ConnectionConfig {
                 .map(Secret::duplicate),
         })
     }
+}
+
+/// `host` as a target holds it: an address of IPv4 or of IPv6 as its canonical text, as a dsn's
+/// reader writes an address in brackets, whatever text names it; any other host as it is.
+fn canonical(host: String) -> String {
+    host.parse::<IpAddr>()
+        .map_or(host, |address| address.to_string())
 }
 
 /// How far a `sslmode` or a TLS mode checks the server, weakest first.
@@ -271,12 +278,12 @@ fn parse_dsn(dsn: &str, mode: TlsMode) -> Result<Target, ConnectorError> {
         }
     }
     let host = match url.host() {
-        Some(Host::Domain(domain)) => decode(domain)?,
+        Some(Host::Domain(domain)) => canonical(decode(domain)?),
         Some(Host::Ipv4(address)) => address.to_string(),
         Some(Host::Ipv6(address)) => address.to_string(),
         None => return Err(invalid("has no host")),
     };
-    let path = url.path().strip_prefix('/').unwrap_or_default();
+    let path = written_path(dsn);
     if path.contains('/') {
         return Err(invalid("names a database with a slash"));
     }
@@ -290,10 +297,30 @@ fn parse_dsn(dsn: &str, mode: TlsMode) -> Result<Target, ConnectorError> {
     Ok(Target {
         host,
         port: url.port().unwrap_or(DEFAULT_PORT),
-        database: present(path)?,
+        database: present(path.as_str())?,
         user: present(url.username())?,
         password: url.password().map_or(Ok(None), present)?.map(Secret::new),
     })
+}
+
+/// The path of the URL `dsn` as written, after its first `/`, which names its database as libpq
+/// reads it: [`Url`] takes a segment `.` or `..`, or either escaped, as a step of a path, which
+/// would leave no database, or name a database after it, where libpq reads the database of that
+/// name.
+///
+/// It reads `dsn` as [`Url`] does before it parses, without the tabs and line breaks in it and the
+/// control characters and spaces around it: from the end of the authority, at the first `/`, `?`
+/// or `#` after the scheme's `://`, to the query or the fragment.
+fn written_path(dsn: &str) -> String {
+    let read: String = dsn
+        .trim_matches(|character: char| character <= ' ')
+        .chars()
+        .filter(|character| !matches!(character, '\t' | '\n' | '\r'))
+        .collect();
+    let after = read.split_once("://").map_or("", |(_, after)| after);
+    let path = &after[after.find(['/', '?', '#']).unwrap_or(after.len())..];
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    path.strip_prefix('/').unwrap_or_default().to_owned()
 }
 
 /// Whether Postgres keeps `schema` for itself: it starts with `pg_`, or is `information_schema`.

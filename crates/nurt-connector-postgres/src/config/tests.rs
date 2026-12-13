@@ -1,10 +1,16 @@
 //! The refusals and the readings of the connection's configuration.
 
+use std::fmt::Write as _;
+use std::net::{Ipv4Addr, Ipv6Addr};
+
 use nurt_connector::{ConnectorError, ConnectorErrorKind, Secret};
+use proptest::prelude::*;
+use proptest::test_runner::TestRunner;
 use schemars::schema_for;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::tests::properties;
 
 /// The configuration `value` says.
 fn config(value: Value) -> ConnectionConfig {
@@ -132,7 +138,6 @@ fn tls_material_is_pem() {
         "-----BEGIN CERTIFICATE-----\nAAAA\n-----END PRIVATE KEY-----\n",
         "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n",
         "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n",
-        "-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----\n",
         "-----BEGIN CERTIFICATE-----\nA===\n-----END CERTIFICATE-----\n",
         // Text with no block, or with a line that starts a block and is not one.
         "# a label, and no certificate\n",
@@ -199,6 +204,56 @@ fn pem_may_hold_text_outside_its_blocks() {
             &[],
         );
     }
+}
+
+/// TLS material is held to what the dial reads of it, by the reader the dial reads it with: a
+/// block's lines at the start of their lines and nothing but spaces after a `BEGIN` line's dashes,
+/// and a key of a kind the dial reads, never an encrypted one or another program's; and, as that
+/// reader reads them, a body of base64 without its padding, text after an `END` line's dashes,
+/// lines each ended by a carriage return alone, and a block of a label it does not know beside
+/// one it reads, which it skips.
+#[test]
+fn tls_material_is_what_the_dial_reads() {
+    let for_ca = |ca: &str| json!({"host": "h", "tls": {"ca": ca}});
+    let for_key = |key: &str| json!({"host": "h", "tls": {"client_cert": PEM, "client_key": key}});
+    let indented: Vec<String> = PEM.lines().map(|line| format!(" {line}")).collect();
+    for ca in [
+        indented.join("\n"),
+        PEM.replace("-----END", "  -----END"),
+        PEM.replace("CERTIFICATE-----\nAAAA", "CERTIFICATE-----\t\nAAAA"),
+    ] {
+        refused(for_ca(&ca), TLS_MATERIAL_INVALID, &[]);
+    }
+    for label in [
+        "ENCRYPTED PRIVATE KEY",
+        "OPENSSH PRIVATE KEY",
+        "DSA PRIVATE KEY",
+    ] {
+        let key = KEY.replace("PRIVATE KEY", label);
+        refused(for_key(&key), TLS_MATERIAL_INVALID, &["AAAAAAAA"]);
+    }
+    for ca in [
+        "-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----\n".to_owned(),
+        PEM.replace(
+            "-----END CERTIFICATE-----",
+            "-----END CERTIFICATE----- # a label",
+        ),
+        PEM.replace('\n', "\r"),
+        format!(
+            "-----BEGIN TRUSTED CERTIFICATE-----\nAAAA\n-----END TRUSTED CERTIFICATE-----\n{PEM}"
+        ),
+    ] {
+        config(for_ca(&ca))
+            .resolved()
+            .unwrap_or_else(|error| panic!("{error}: {ca:?}"));
+    }
+    let parameters = format!(
+        "-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n-----END EC PARAMETERS-----\n{}",
+        KEY.replace("PRIVATE KEY", "EC PRIVATE KEY")
+    );
+    config(for_key(&parameters))
+        .resolved()
+        .expect("a key after its parameters");
 }
 
 #[test]
@@ -289,6 +344,226 @@ fn fields_and_a_dsn_name_the_same_target() {
     let dsn = config(json!({"dsn": "postgres://u:p@h:6432/d"}));
     assert_eq!(fields.resolved().unwrap(), dsn.resolved().unwrap());
     assert_eq!(fields.resolved().unwrap(), target("h", 6432, "d", "u", "p"));
+}
+
+/// A dsn names its database by its path as written, as libpq reads it: `.` and `..`, escaped or
+/// not, which a URL's reader takes as steps of a path, name the databases of those names, and a
+/// path of such steps is a database's name with a slash; the path is read as the rest of the
+/// URL is, without the tabs and line breaks in it and the spaces around it.
+#[test]
+fn a_dsn_names_its_database_by_its_path_as_written() {
+    for (dsn, database) in [
+        ("postgres://h/.", "."),
+        ("postgres://h/..", ".."),
+        ("postgres://h/%2e", "."),
+        ("postgres://h/.%2E", ".."),
+        ("postgres://u:p@h:6432/%2E%2e?sslmode=verify-full", ".."),
+        (" postgres://h/d\tb\n", "db"),
+    ] {
+        let target = config(json!({ "dsn": dsn })).resolved().unwrap();
+        assert_eq!(target.database.as_deref(), Some(database), "{dsn}");
+    }
+    for dsn in [
+        "postgres://h/./d",
+        "postgres://h/../d",
+        "postgres://h/d/..",
+        "postgres://h/d/.",
+    ] {
+        refused(json!({ "dsn": dsn }), DSN_INVALID, &[dsn]);
+    }
+}
+
+/// Where a drawn connection's server is, as text: a name of any characters, an address of IPv4,
+/// or one of IPv6, in a dsn in brackets where it says so and else escaped as a name; its `Debug`
+/// names none of them.
+#[derive(Clone)]
+enum Address {
+    Name(String),
+    V4(String),
+    V6 { text: String, bracketed: bool },
+}
+
+/// The parts of a drawn connection, which a test never shows: its `Debug` names none of them.
+#[derive(Clone)]
+struct Parts {
+    address: Address,
+    port: Option<u16>,
+    database: Option<String>,
+    user: Option<String>,
+    password: Option<String>,
+    /// Whether the dsn escapes each byte of a part, or each but a URL's unreserved.
+    every: bool,
+}
+
+impl fmt::Debug for Address {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("Address").finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for Parts {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("Parts").finish_non_exhaustive()
+    }
+}
+
+/// A part of a connection of `least` characters or more: most often of the characters a URL
+/// reserves or escapes, else of any printable ASCII or any character; at times a step of a path,
+/// `.` or `..`, as written or as a URL's reader takes it escaped, or such a step beside a slash.
+fn part(least: usize) -> impl Strategy<Value = String> {
+    let reserved: Vec<char> = ":/?#[]@!$&'()*+,;=% \"<>\\^`{|}~.-_".chars().collect();
+    let character = prop_oneof![
+        3 => prop::sample::select(reserved),
+        2 => prop::char::range('!', '~'),
+        1 => any::<char>(),
+    ];
+    let steps = vec![".", "..", "%2e", ".%2E", "./", "/.."];
+    prop_oneof![
+        6 => prop::collection::vec(character, least..12)
+            .prop_map(|characters| characters.into_iter().collect()),
+        1 => prop::sample::select(steps).prop_map(ToOwned::to_owned),
+    ]
+}
+
+/// `address` as text: canonical, its groups of hex digits in full, its groups of four digits each,
+/// or those in upper case, by `form`.
+fn ipv6_text(address: Ipv6Addr, form: u8) -> String {
+    let groups: Vec<String> = address
+        .segments()
+        .iter()
+        .map(|group| match form {
+            1 => format!("{group:x}"),
+            2 => format!("{group:04x}"),
+            _ => format!("{group:04X}"),
+        })
+        .collect();
+    if form == 0 {
+        address.to_string()
+    } else {
+        groups.join(":")
+    }
+}
+
+/// The parts of a connection, its server's name never empty, an address in any of its texts.
+fn parts() -> impl Strategy<Value = Parts> {
+    let v4 = (any::<Ipv4Addr>(), any::<bool>()).prop_map(|(address, zeros)| {
+        let octets = address.octets().map(|octet| format!("{octet:03}"));
+        Address::V4(if zeros {
+            octets.join(".")
+        } else {
+            address.to_string()
+        })
+    });
+    let v6 = (any::<Ipv6Addr>(), 0_u8..4, any::<bool>()).prop_map(|(address, form, bracketed)| {
+        Address::V6 {
+            text: ipv6_text(address, form),
+            bracketed,
+        }
+    });
+    let address = prop_oneof![
+        4 => part(1).prop_map(Address::Name),
+        1 => v4,
+        1 => v6,
+    ];
+    let texts = || prop::option::of(part(0));
+    (
+        address,
+        prop::option::of(any::<u16>()),
+        texts(),
+        texts(),
+        texts(),
+        any::<bool>(),
+    )
+        .prop_map(|(address, port, database, user, password, every)| Parts {
+            address,
+            port,
+            database,
+            user,
+            password,
+            every,
+        })
+}
+
+/// `text` as a dsn writes a part of it: each byte escaped where `every` says so, else each but a
+/// URL's unreserved.
+fn escaped(text: &str, every: bool) -> String {
+    let mut written = String::with_capacity(3 * text.len());
+    for byte in text.bytes() {
+        if !every && (byte.is_ascii_alphanumeric() || b"-._~".contains(&byte)) {
+            written.push(char::from(byte));
+        } else {
+            write!(written, "%{byte:02X}").unwrap();
+        }
+    }
+    written
+}
+
+/// The dsn that names `parts`.
+fn dsn(parts: &Parts) -> String {
+    let part = |text: &String| escaped(text, parts.every);
+    let mut dsn = String::from("postgres://");
+    let user = parts.user.as_ref().map(part).unwrap_or_default();
+    match &parts.password {
+        Some(password) => write!(dsn, "{user}:{}@", part(password)).unwrap(),
+        None if parts.user.is_some() => write!(dsn, "{user}@").unwrap(),
+        None => {}
+    }
+    match &parts.address {
+        Address::V6 {
+            text,
+            bracketed: true,
+        } => write!(dsn, "[{text}]").unwrap(),
+        Address::Name(text) | Address::V4(text) | Address::V6 { text, .. } => {
+            dsn.push_str(&part(text));
+        }
+    }
+    if let Some(port) = parts.port {
+        write!(dsn, ":{port}").unwrap();
+    }
+    if let Some(database) = &parts.database {
+        write!(dsn, "/{}", part(database)).unwrap();
+    }
+    dsn
+}
+
+/// A dsn names the target the same fields name: for drawn hosts, ports, databases, users and
+/// passwords, most often of the characters a URL reserves, each escaped as a URL escapes it or
+/// each byte escaped, and addresses in any of their texts, of IPv6 in brackets or escaped.
+///
+/// Nothing drawn reaches the test's output: a failure names the field that differs, and no value.
+#[test]
+fn a_dsn_names_the_target_of_the_same_fields() {
+    let resolved = |value: Value| -> Result<Target, TestCaseError> {
+        let config: ConnectionConfig = serde_json::from_value(value)
+            .map_err(|_| TestCaseError::fail("the fields are no configuration"))?;
+        config.resolved().map_err(|error| {
+            TestCaseError::fail(format!("a configuration refused, coded {:?}", error.code()))
+        })
+    };
+    TestRunner::new(properties(256))
+        .run(&parts(), |parts| {
+            let (Address::Name(host) | Address::V4(host) | Address::V6 { text: host, .. }) =
+                &parts.address;
+            let fields = resolved(json!({
+                "host": host,
+                "port": parts.port,
+                "database": parts.database,
+                "user": parts.user,
+                "password": parts.password,
+            }))?;
+            let named = resolved(json!({ "dsn": dsn(&parts) }))?;
+            for (field, same) in [
+                ("host", named.host == fields.host),
+                ("port", named.port == fields.port),
+                ("database", named.database == fields.database),
+                ("user", named.user == fields.user),
+                ("password", named.password == fields.password),
+            ] {
+                prop_assert!(same, "the dsn names another {} than the fields", field);
+            }
+            Ok(())
+        })
+        .unwrap_or_else(|failure| panic!("{failure}"));
 }
 
 #[test]
@@ -614,6 +889,29 @@ fn an_ipv6_host_is_the_same_in_fields_and_a_dsn() {
     let dsn = config(json!({"dsn": "postgres://u:p@[::1]:5432"}));
     assert_eq!(fields.resolved().unwrap(), dsn.resolved().unwrap());
     assert_eq!(dsn.resolved().unwrap().host, "::1");
+}
+
+/// An address is held as its canonical text, whatever text names it: in the fields, in a dsn's
+/// brackets, or escaped as a name in a dsn; a host that is no address, as one of zeros before an
+/// octet, is held as it is written.
+#[test]
+fn an_address_is_held_as_its_canonical_text_in_fields_and_a_dsn() {
+    let host = |value: Value| config(value).resolved().unwrap().host;
+    for (written, escaped, canonical) in [
+        ("0:0:0:0:0:0:0:1", "0%3A0%3A0%3A0%3A0%3A0%3A0%3A1", "::1"),
+        ("0000:0000::0001", "0000%3A0000%3A%3A0001", "::1"),
+        ("::FFFF:A00:1", "%3A%3AFFFF%3AA00%3A1", "::ffff:10.0.0.1"),
+        ("127.0.0.1", "%31%32%37.0.0.1", "127.0.0.1"),
+        ("127.000.000.001", "127.000.000.001", "127.000.000.001"),
+    ] {
+        assert_eq!(host(json!({ "host": written })), canonical, "{written}");
+        let named = format!("postgres://{escaped}");
+        assert_eq!(host(json!({ "dsn": named })), canonical, "{named}");
+        if written.contains(':') {
+            let bracketed = format!("postgres://[{written}]");
+            assert_eq!(host(json!({ "dsn": bracketed })), canonical, "{bracketed}");
+        }
+    }
 }
 
 #[test]

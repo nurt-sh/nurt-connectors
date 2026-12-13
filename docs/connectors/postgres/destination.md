@@ -172,9 +172,13 @@ destination:
 | `allow_plaintext` | `false` | Allow `tls.mode` `disable` |
 
 The connection is either the five fields or `dsn`. TLS material is PEM text, never a path: a
-`${file:…}` reference has the host read the file. Text outside its blocks, such as the `# label`
-line a system's CA bundle has before each certificate, is skipped. A key is unencrypted. A timeout
-is written as a document writes a duration: `"250ms"`, `"30s"`, `"5m"`.
+`${file:…}` reference has the host read the file. The configuration's check reads it as the TLS
+client does. Text outside its blocks, such as the `# label` line a system's CA bundle has before
+each certificate, is skipped, and so is a block of a label the TLS client does not read, such as
+the `EC PARAMETERS` that `openssl ecparam` writes before a key. Every other block is whole, its
+`BEGIN` and `END` lines each at the start of its line, and of its field's kind: certificates in
+`tls.ca` and `tls.client_cert`, and in `tls.client_key` an unencrypted key, of PKCS #8, PKCS #1 or
+SEC1. A timeout is written as a document writes a duration: `"250ms"`, `"30s"`, `"5m"`.
 
 ### The destination
 

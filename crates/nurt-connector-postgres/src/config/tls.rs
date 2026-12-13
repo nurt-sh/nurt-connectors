@@ -1,10 +1,22 @@
 //! How the connection is secured, and the PEM material it is secured with.
 
 use nurt_connector::{ConnectorError, Secret};
+use rustls::pki_types::pem::{PemObject, SectionKind};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{TLS_MATERIAL_INVALID, refusal};
+
+/// The kind of block `tls.ca` and `tls.client_cert` hold.
+const CERTIFICATES: [SectionKind; 1] = [SectionKind::Certificate];
+
+/// The kinds of block `tls.client_key` holds, each a key the dial reads, none encrypted: `PKCS #8`,
+/// `PKCS #1` and `SEC1`.
+const KEYS: [SectionKind; 3] = [
+    SectionKind::PrivateKey,
+    SectionKind::RsaPrivateKey,
+    SectionKind::EcPrivateKey,
+];
 
 /// How far the connection checks the server it reaches.
 // `Serialize` lets the schema write the default as a document writes it.
@@ -83,17 +95,17 @@ impl TlsConfig {
             )
         };
         if let Some(ca) = &self.ca
-            && !is_pem(ca, |label| label == "CERTIFICATE")
+            && !is_pem(ca, &CERTIFICATES)
         {
             return Err(invalid("ca"));
         }
         if let Some(cert) = &self.client_cert
-            && !is_pem(cert, |label| label == "CERTIFICATE")
+            && !is_pem(cert, &CERTIFICATES)
         {
             return Err(invalid("client_cert"));
         }
         if let Some(key) = &self.client_key
-            && !is_pem(key.expose(), |label| label.ends_with("PRIVATE KEY"))
+            && !is_pem(key.expose(), &KEYS)
         {
             return Err(invalid("client_key"));
         }
@@ -101,58 +113,23 @@ impl TlsConfig {
     }
 }
 
-/// Whether `text` is PEM: one block or more, each a `BEGIN` line, base64 and a matching `END`
-/// line, and each block's label one `label` accepts.
+/// Whether `text` is PEM the dial reads, by the reader it reads with: one block or more, each of
+/// a kind `kinds` holds and of bytes, and none the reader cannot read.
 ///
-/// A line outside the blocks is text that explains them, as RFC 7468 allows and the reader the
-/// dial uses skips: a CA bundle's `# label` before each certificate, or the attributes
-/// `openssl pkcs12` writes before a key. A line that starts a block must be a whole `BEGIN` line.
-fn is_pem(text: &str, label: impl Fn(&str) -> bool) -> bool {
-    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+/// The reader skips text outside the blocks, as RFC 7468 allows, such as a CA bundle's `# label`
+/// before each certificate or the attributes `openssl pkcs12` writes before a key, and a block of
+/// a label it does not know, such as the parameters `openssl ecparam` writes before a key. It
+/// cannot read a block whose `BEGIN` line does not start its line or ends in more than spaces after
+/// its dashes, whose `END` line does not start its line or is missing, or whose body is not
+/// base64. A block of a kind the field does not hold, as a key in `tls.ca`, is refused, as no use
+/// of the field reads it.
+fn is_pem(text: &str, kinds: &[SectionKind]) -> bool {
     let mut blocks = 0;
-    while let Some(line) = lines.next() {
-        let Some(begin) = line.strip_prefix("-----BEGIN ") else {
-            continue;
-        };
-        let Some(name) = begin.strip_suffix("-----") else {
-            return false;
-        };
-        if !label(name) {
-            return false;
+    for block in <(SectionKind, Vec<u8>)>::pem_slice_iter(text.as_bytes()) {
+        match block {
+            Ok((kind, bytes)) if kinds.contains(&kind) && !bytes.is_empty() => blocks += 1,
+            _ => return false,
         }
-        let mut body = String::new();
-        loop {
-            match lines.next() {
-                None => return false,
-                Some(line) if line.starts_with("-----END ") => {
-                    if line
-                        .strip_prefix("-----END ")
-                        .and_then(|r| r.strip_suffix("-----"))
-                        != Some(name)
-                    {
-                        return false;
-                    }
-                    break;
-                }
-                Some(line) => body.push_str(line),
-            }
-        }
-        if !is_base64(&body) {
-            return false;
-        }
-        blocks += 1;
     }
     blocks > 0
-}
-
-/// Whether `body` is standard base64 with its padding, and not empty.
-fn is_base64(body: &str) -> bool {
-    let data = body.trim_end_matches('=');
-    let padding = body.len() - data.len();
-    !data.is_empty()
-        && body.len().is_multiple_of(4)
-        && padding <= 2
-        && data
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/')
 }
