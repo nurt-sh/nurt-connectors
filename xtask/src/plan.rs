@@ -1,6 +1,7 @@
 //! The jobs a run needs for what a change reaches: each package's tests on the systems and at the
 //! majors it declares, its certification, coverage, benches and examples, and each night its
-//! faults, soak, fuzz targets and mutants; and the compile checks of each system.
+//! faults, soak, properties at many cases, fuzz targets and mutants; and the compile checks of
+//! each system.
 
 #[cfg(test)]
 mod tests;
@@ -74,6 +75,9 @@ pub(crate) struct Jobs {
     pub(crate) faults: Vec<Row>,
     #[serde(serialize_with = "as_text")]
     pub(crate) soak: Vec<Row>,
+    /// Its tests with each property drawing many more cases than a run of them draws.
+    #[serde(serialize_with = "as_text")]
+    pub(crate) properties: Vec<Row>,
     #[serde(serialize_with = "as_text")]
     pub(crate) fuzz: Vec<Target>,
     #[serde(serialize_with = "as_text")]
@@ -306,6 +310,9 @@ impl Jobs {
         }
         if needs.soak.is_some() {
             jobs.soak.push(Row::new(Platform::Linux, default));
+        }
+        if package.properties {
+            jobs.properties.push(linux(default));
         }
         jobs.fuzz = needs
             .fuzz

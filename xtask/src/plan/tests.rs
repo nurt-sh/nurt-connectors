@@ -77,7 +77,7 @@ fn a_pull_request_tests_the_oldest_and_newest_majors_on_linux_and_the_default_on
     );
     assert_eq!(at(&alpha.coverage), ["linux postgres 18 sandbox"]);
     assert_eq!(at(&alpha.bench), ["linux postgres 18"]);
-    for nightly in [&alpha.faults, &alpha.soak] {
+    for nightly in [&alpha.faults, &alpha.soak, &alpha.properties] {
         assert!(nightly.is_empty(), "{alpha:?}");
     }
     assert!(
@@ -188,6 +188,10 @@ fn the_nightly_run_tests_every_major_on_linux_and_runs_the_long_parts() {
     assert!(alpha.coverage.is_empty() && alpha.bench.is_empty());
     assert_eq!(at(&alpha.faults), ["linux postgres 18 sandbox tmpfs"]);
     assert_eq!(at(&alpha.soak), ["linux postgres 18"]);
+    // Its properties at many cases, as its tests run, at the default major; beta's tests draw
+    // no cases.
+    assert_eq!(at(&alpha.properties), ["linux postgres 18 sandbox"]);
+    assert!(jobs(&plan, "nurt-connector-beta").properties.is_empty());
     let targets: Vec<&str> = alpha
         .fuzz
         .iter()
@@ -251,6 +255,14 @@ fn the_text_names_what_runs_everything_and_the_recipes_that_run_the_same() {
         "just fuzz beta_decode",
     ] {
         assert!(text.contains(said), "{said:?} in:\n{text}");
+    }
+    let nightly = everything(Event::Nightly);
+    let night = render(&nightly, &all, Event::Nightly, "No base: every package.");
+    for said in [
+        "    properties: linux, postgres 18, sandbox",
+        "just properties nurt-connector-alpha",
+    ] {
+        assert!(night.contains(said), "{said:?} in:\n{night}");
     }
     let narrow = Affected::of(&repository, &names(&["docs/blueprint.md"]));
     let none = render(

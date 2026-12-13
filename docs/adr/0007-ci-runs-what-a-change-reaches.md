@@ -109,7 +109,9 @@ sandbox, unseen.
 | `mutants` | the shards nightly cuts its mutation testing into | not run |
 | `fuzz` | the targets of `fuzz/` that fuzz its code, each declared by one package and named `<connector>_<name>` after its file, `fuzz/fuzz_targets/<connector>/<name>.rs`, in the directory of the declaring package's connector, with the libFuzzer options it needs, if any, in `<name>.options` beside its file, which the plan refuses beside no target's file | none |
 
-A bench is not declared: a package with a bench target runs `bench-check`. What reaches a shell, a
+A bench is not declared: a package with a bench target runs `bench-check`. Nor are properties: a
+package that depends on proptest, whose cases `PROPTEST_CASES` sets, runs its properties at many
+cases each night. What reaches a shell, a
 job's name or a variable's name is checked when it is read: a database is a lower-case word, a
 major a number, and a package, an example or a fuzz target a name of lower-case letters, digits,
 `-` and `_`.
@@ -157,8 +159,8 @@ each test, certification and coverage job of a package that declares it.
 
 **The caches are shared.** Every package's jobs of one kind share a cache on each system, so the
 connectors share the builds of the dependencies they have in common, the engine's, Arrow's,
-tokio's and rustls's: `<system>-dev` for the tests, the benches, the faults, the soak and the
-examples, `<system>-certify` for the certification and the shipped binary's release build,
+tokio's and rustls's: `<system>-dev` for the tests, the benches, the faults, the soak, the
+properties and the examples, `<system>-certify` for the certification and the shipped binary's release build,
 `<system>-coverage` for coverage's instrumented build and `<system>-check` for the compile
 checks. One job saves each, on `main` alone: the plan marks its row, the first of the package the
 most packages use, which builds what they build alike, the testkit today, and the first compile
@@ -183,10 +185,10 @@ the calls per package go.
 
 **The nightly run** plans every package with `--event nightly` and calls `package.yml` for each:
 its tests at every major on Linux, the newest with the tests of a server on a tmpfs; its
-certification and its examples at every major; its fault tests twenty times over and its soak for
-an hour, at its
-default major; each of its fuzz targets for twenty minutes; and its mutants in the shards it
-declares. A package's night is a group of jobs of its own, so a red night names the package.
+certification and its examples at every major; its fault tests twenty times over, its soak for an
+hour and, where its tests depend on proptest, its tests with each property drawing 10,000 cases,
+at its default major; each of its fuzz targets for twenty minutes; and its mutants in the shards
+it declares. A package's night is a group of jobs of its own, so a red night names the package.
 `advisories` stays a job of the whole repository, and `report` reads every job as before, a job the
 plan named no rows of being skipped and not red.
 
@@ -195,7 +197,8 @@ mutants' eight shards of up to four hours and an hour's soak among them, so a hu
 ask some two thousand jobs and runner-hours a night, more than a night holds at a hosted runner's
 concurrency. The plan then splits the night: the short suite, each package's tests and
 certification at every major, runs every night for every package; the long parts, the faults,
-the soak, the fuzz targets and the mutants, run each night for the packages a change reached since
+the soak, the properties, the fuzz targets and the mutants, run each night for the packages a
+change reached since
 the last green night, which `xtask plan --base <that commit>` computes as a pull request's plan,
 and for a seventh of the rest, chosen by the package's place in the plan and the day of the week,
 so that each package's long parts run at least once a week. The last green night's commit is read
@@ -215,7 +218,8 @@ tagged. A Python connector's tag names it the same way, and its release publishe
 **The same scope by hand.** The recipes take packages, each by its name, by its connector's
 (`postgres`) or by what follows `connectors-` (`testkit`): `just test postgres`, `just certify
 postgres`, `just compile-checks postgres`, `just coverage postgres`, `just bench-check postgres`,
-`just faults postgres 5`, `just soak postgres 600` and `just mutants postgres`, and `just
+`just faults postgres 5`, `just soak postgres 600`, `just properties postgres 1000` and `just
+mutants postgres`, and `just
 examples` takes examples, each by its name, as `just examples postgres-load`, or every one of a
 connector by its name, as `just examples postgres`. Where none is named, a recipe runs every package that has
 the part, so `just ci` and `just ready` run everything, as before. A word after the names that

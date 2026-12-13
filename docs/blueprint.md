@@ -81,7 +81,9 @@ floors, its mutants' shards and its fuzz targets. Its guide needs no line: a cha
 `docs/connectors/<name>/` reaches the connector of that name, but for its perf papers in `perf/`
 and its decision records in `adr/`, which no test reads. `inputs` names any other path a
 connector's tests read, each of which must exist. A bench needs no line either: a crate with a
-bench target runs `bench-check`. The plan refuses a package that declares no table or leaves out
+bench target runs `bench-check`. Nor do its properties: a crate whose tests depend on proptest
+runs them each night with each property drawing 10,000 cases (`just properties`), which a runner
+given its cases in code takes from `nurt_testkit::cases`. The plan refuses a package that declares no table or leaves out
 `platforms` or `sandbox`, an input the repository does not have, a fuzz target that no package or
 two declare or that lies outside its connector's directory, a target `fuzz/` does not have, a file
 of libFuzzer options beside no target's file, and, until a workflow runs their checks, a change

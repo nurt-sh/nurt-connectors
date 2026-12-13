@@ -40,6 +40,10 @@ on:
         description: The soak job's rows
         type: string
         default: "[]"
+      properties:
+        description: The rows of the job that runs the tests with each property drawing many cases
+        type: string
+        default: "[]"
       fuzz:
         description: The fuzz targets, a job each
         type: string
@@ -73,7 +77,7 @@ env:
 # be made. Each job that runs the workspace's tests runs nextest's `ci` profile
 # (.config/nextest.toml). Every package's jobs of a kind share one cache on each system, so the
 # connectors share their dependencies' builds: `<system>-dev` for the tests, the benches, the
-# faults and the soak, `-certify` and `-coverage`. One row of a run on `main`, which the plan
+# faults, the soak and the properties, `-certify` and `-coverage`. One row of a run on `main`, which the plan
 # marks, saves each: the first of the package the most packages use.
 jobs:
   # The package's tests, on each system and at each major of its rows: on Linux, the oldest and
@@ -408,6 +412,52 @@ jobs:
           PACKAGE: ${{ inputs.package }}
       - run: just --no-deps soak "$PACKAGE" 3600 --profile ci
         timeout-minutes: 70
+        env:
+          PACKAGE: ${{ inputs.package }}
+
+  # The package's tests with each property drawing 10,000 cases, at its default major, under
+  # nextest's `properties` profile, which leaves out the parts other jobs run that draw no case
+  # and ends a test after three hours: a run of the tests draws some 64 to 256 cases a property,
+  # so a case that fails one run in thousands is found here within days. It builds from the tests'
+  # cache, which it reads alone.
+  properties:
+    if: inputs.properties != '[]'
+    name: properties (${{ matrix.platform }})
+    strategy:
+      matrix:
+        include: ${{ fromJSON(inputs.properties) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 210
+    env:
+      NURT_REQUIRE_SANDBOX: ${{ matrix.sandbox && '1' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ runner.os == 'macOS' && env.SETUP_MISE_SHA256_MACOS || env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just aqua:nextest-rs/nextest/cargo-nextest
+          cache_key_prefix: mise-v1-test
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: ${{ matrix.platform }}-dev
+          save-if: false
+      - name: Name the server
+        if: matrix.database != ''
+        run: ./.github/server.sh "$DATABASE" "$MAJOR" "$TMPFS"
+        env:
+          DATABASE: ${{ matrix.database }}
+          MAJOR: ${{ matrix.major }}
+          TMPFS: ${{ matrix.tmpfs }}
+      - name: Make a sandbox available
+        if: matrix.sandbox
+        timeout-minutes: 15
+        run: ./.github/sandbox.sh
+      - run: just properties "$PACKAGE" 10000
         env:
           PACKAGE: ${{ inputs.package }}
 

@@ -86,7 +86,12 @@ at that commit, and applies here as it does there. This file holds what is this 
   `docker inspect`'s `State.OOMKilled`, or the `oom_kill` count in the `memory.events` of the
   container's cgroup, says whether a process was killed.
   `NURT_SOAK_SECONDS` is how long `just soak` loads, a minute where it is unset; the suite
-  leaves the soak out, and nightly runs it for an hour. Where each is set: CI sets, in each job
+  leaves the soak out, and nightly runs it for an hour. `PROPTEST_CASES` is how many cases each
+  property draws: proptest's own runner reads it, and so does `nurt_testkit::cases`, which a
+  runner given its cases in code, as the Postgres differential test's and drawn round trips',
+  takes them from; where it is unset each draws its own default, 256 or fewer. `just properties`
+  sets it, 10,000 where it is given no number, for each package whose tests depend on proptest,
+  which is how a package is found to have properties. Where each is set: CI sets, in each job
   that starts a server, the variables of the database its package declares, from the plan's row
   (`.github/server.sh`): `NURT_POSTGRES_VERSION`, and `NURT_REQUIRE_POSTGRES` on Linux; it sets
   `NURT_REQUIRE_SANDBOX` in a package's test, certification and coverage jobs on Linux where the
@@ -95,7 +100,8 @@ at that commit, and applies here as it does there. This file holds what is this 
   `NURT_REQUIRE_SANDBOX` and `NURT_POSTGRES_VERSION` for every major from 15 to 19, never
   `NURT_CHECK_SHIPPED` or `NURT_CHECK_BENCHES`, and `NURT_TEST_POSTGRES_TMPFS` in its fault jobs,
   which repeat the fault tests twenty times (`just faults`), and in its test jobs of the newest
-  major. By hand, none is set, and a test that cannot run skips.
+  major, and `PROPTEST_CASES` through `just properties` in its properties jobs. By hand, none is
+  set, and a test that cannot run skips.
 - Three variables name a server and a runtime of your own. `NURT_TEST_POSTGRES_URL` is the
   superuser's URL of a server the tests use in place of a container, and `NURT_TEST_POSTGRES_CA`,
   which it needs, is the path of the PEM file of the CA the server's certificate is signed by;
@@ -128,9 +134,10 @@ at that commit, and applies here as it does there. This file holds what is this 
   either that is unset as `8192,2,16` and `reverse`, so its check runs the cases that set adds,
   and lists every case in reverse, through the same reading as a timed round's.
 - Nextest's profiles are in `.config/nextest.toml`: `default` by hand, `ci` in every CI and
-  nightly job that runs this workspace's tests, and `mutants` for each mutant's. Each ends a hung
-  test, and its `server` group runs at most 24 tests at once, which the one server's 500
-  connections hold. Their overrides and filters find a package's tests by the names
+  nightly job that runs this workspace's tests, `mutants` for each mutant's, and `properties` for
+  `just properties`, which leaves out the parts other jobs run that draw no case and lets a test
+  run three hours. Each ends a hung test, and its `server` group runs at most 24 tests at once,
+  which the one server's 500 connections hold. Their overrides and filters find a package's tests by the names
   [the layout of its tests](#integration-tests) gives them, in any package. `ci` and `mutants`
   run each cancellation test on the real clock (`cancel::`) alone: a load that rises beside one
   can fail it as a wait no run reached, a failure of the machine's that tests nothing of the

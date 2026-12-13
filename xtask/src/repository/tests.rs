@@ -37,6 +37,11 @@ fn every_package_of_the_workspace_declares_its_needs() {
         [("destination", &bench[..]), ("source", &bench[..])]
     );
     assert!(!repository.package("xtask").unwrap().library);
+    // Postgres's tests draw cases, through proptest; the testkit's and this tool's draw none.
+    assert!(postgres.properties);
+    for name in ["connectors-testkit", "xtask"] {
+        assert!(!repository.package(name).unwrap().properties, "{name}");
+    }
 }
 
 #[test]

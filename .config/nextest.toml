@@ -95,3 +95,20 @@ default-filter = "not ((binary(it) & test(/^faults::/)) | (package(nurt-connecto
 [[profile.mutants.overrides]]
 filter = "test(/(^|::)cancel::/)"
 threads-required = "num-test-threads"
+
+# The properties at many cases (`just properties`): a package's tests with `PROPTEST_CASES` set,
+# each property drawing forty times the cases of a run of the suite or more, but for the parts
+# other jobs run that draw no case, certification, the secret scan, the faults, the soak, the
+# shipped binary and the cancellation tests. A property that sends its cases to a server, as the
+# drawn round trips and the differential test do, runs for an hour or more: each test here is
+# reported as slow every five minutes and ended after three hours, the job's own limit, which its
+# override holds above the shorter limits the default profile's overrides give those tests.
+[profile.properties]
+fail-fast = false
+failure-output = "immediate-final"
+slow-timeout = { period = "300s", terminate-after = 36 }
+default-filter = "not ((binary(it) & test(/^(certify|wire|secrets|faults|soak|shipped)::/)) | test(/(^|::)cancel::/))"
+
+[[profile.properties.overrides]]
+filter = "all()"
+slow-timeout = { period = "300s", terminate-after = 36 }

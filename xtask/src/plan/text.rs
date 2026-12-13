@@ -82,6 +82,7 @@ fn jobs(text: &mut String, plan: &Plan, event: Event) {
             ("bench-check", &jobs.bench),
             ("faults", &jobs.faults),
             ("soak", &jobs.soak),
+            ("properties", &jobs.properties),
         ] {
             if !rows.is_empty() {
                 let rows: Vec<String> = rows.iter().map(describe).collect();
@@ -157,6 +158,7 @@ fn recipes(plan: &Plan, affected: &Affected, event: Event) -> Vec<String> {
     each("coverage", with(|jobs| !jobs.coverage.is_empty()));
     each("faults", with(|jobs| !jobs.faults.is_empty()));
     each("soak", with(|jobs| !jobs.soak.is_empty()));
+    each("properties", with(|jobs| !jobs.properties.is_empty()));
     each(
         "examples",
         plan.packages

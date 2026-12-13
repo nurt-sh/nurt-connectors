@@ -49,12 +49,13 @@ fn package(name: &str, dir: &str, uses: &[&str], needs: Needs) -> Package {
         uses: uses.iter().map(|used| (*used).to_owned()).collect(),
         benches: Vec::new(),
         library: true,
+        properties: false,
         needs,
     }
 }
 
 /// Alpha, a Postgres connector with every part, a page of its guide and a perf paper among its
-/// inputs, and a bench.
+/// inputs, a bench and property tests.
 fn alpha() -> Package {
     let needs = Needs {
         server: Some(postgres()),
@@ -87,6 +88,7 @@ fn alpha() -> Package {
         name: "destination".to_owned(),
         features: vec!["bench".to_owned()],
     }];
+    alpha.properties = true;
     alpha
 }
 

@@ -34,7 +34,8 @@ env:
 jobs:
   # Every package and the jobs each needs each night: its tests at every major it supports on
   # Linux, the newest with the tests of a server on a tmpfs, its certification and its examples at
-  # each, and its faults, soak, fuzz targets and mutants where it declares them.
+  # each, its faults, soak, fuzz targets and mutants where it declares them, and its properties at
+  # many cases where its tests draw them.
   plan:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -84,9 +85,9 @@ jobs:
       - run: just deny
 
   # Each package's night, its jobs in `package.yml`: the tests, the certification and the examples
-  # at every major, the fault tests twenty times over at the default major, an hour's soak, each
-  # fuzz target for twenty minutes and the full mutation pass in shards, each where the package
-  # declares it or has it.
+  # at every major, the fault tests twenty times over at the default major, an hour's soak, the
+  # tests with each property drawing 10,000 cases, each fuzz target for twenty minutes and the
+  # full mutation pass in shards, each where the package declares it or has it.
   packages:
     needs: plan
     if: needs.plan.outputs.packages != '[]'
@@ -103,6 +104,7 @@ jobs:
       certify: ${{ matrix.certify }}
       faults: ${{ matrix.faults }}
       soak: ${{ matrix.soak }}
+      properties: ${{ matrix.properties }}
       fuzz: ${{ matrix.fuzz }}
       mutants: ${{ matrix.mutants }}
       examples: ${{ matrix.examples }}

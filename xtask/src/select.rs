@@ -28,6 +28,9 @@ pub(crate) enum Part {
     Coverage,
     Faults,
     Soak,
+    /// Its tests at many more cases than a run of them takes, which a package whose tests draw
+    /// cases has.
+    Properties,
     Mutants,
     /// The examples, which the words name by their own names.
     Examples,
@@ -58,6 +61,7 @@ impl Part {
             Self::Test | Self::Compile => true,
             Self::Bench => !package.benches.is_empty(),
             Self::Coverage => needs.coverage.is_some(),
+            Self::Properties => package.properties,
             Self::Mutants => needs.mutants.is_some(),
             Self::Examples => false,
             Self::Certify | Self::Shipped | Self::Faults | Self::Soak => self
@@ -67,9 +71,9 @@ impl Part {
     }
 
     /// Whether the recipe takes a number after the packages: how many times the faults run, how
-    /// many seconds the soak loads.
+    /// many seconds the soak loads, how many cases each property draws.
     const fn takes_count(self) -> bool {
-        matches!(self, Self::Faults | Self::Soak)
+        matches!(self, Self::Faults | Self::Soak | Self::Properties)
     }
 
     const fn starts_servers(self) -> bool {

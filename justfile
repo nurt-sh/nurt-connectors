@@ -363,6 +363,25 @@ soak *args: soak-build
         NURT_SOAK_SECONDS="$seconds" cargo nextest run -p "$package" "${declared_arguments[@]}" ${rest[@]+"${rest[@]}"}
     done
 
+# Run the tests of the packages named, or of each whose tests draw cases (a package that depends
+# on proptest), with each property drawing as many cases as the number after the packages says,
+# 10,000 where none does (`PROPTEST_CASES`, which proptest's own runner reads and so does
+# `nurt_testkit::cases`, which a runner given its cases in code takes them from), against one
+# server as `test` has it. A run of the tests draws some 64 to 256 cases a property; nightly runs
+# this for each such package, so a case that fails one run in thousands is found within days.
+# Nextest's `properties` profile leaves out the parts other jobs run that draw no case,
+# certification, the secret scan, the faults, the soak, the shipped binary and the cancellation
+# tests, and lets a property run for hours. The arguments after the number go to nextest
+[positional-arguments]
+properties *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source scripts/select.sh properties "$@"
+    cases=10000
+    if [[ ${rest[0]:-} =~ ^[0-9]+$ ]]; then cases=${rest[0]}; rest=("${rest[@]:1}"); fi
+    start_servers
+    PROPTEST_CASES="$cases" cargo nextest run "${package_flags[@]}" --all-features --profile properties --no-tests pass ${rest[@]+"${rest[@]}"}
+
 # Certify the connectors named, or each that declares its certification (`certify`, the nextest
 # arguments that select it), in their three placements. The Postgres source's and destination's:
 # each in process, the destination read back through its own read-back; then over the wire, each

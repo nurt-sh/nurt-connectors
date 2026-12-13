@@ -47,6 +47,10 @@ pub(crate) const FUZZ_OPTIONS: &str = ".options";
 /// The directory each Python connector has a directory of its own in, relative to the root.
 pub(crate) const PYTHON: &str = "python/";
 
+/// The crate a package's property tests are written with: a package that depends on it, as a
+/// dev-dependency or otherwise, has property tests, whose cases `PROPTEST_CASES` sets.
+pub(crate) const PROPERTIES: &str = "proptest";
+
 /// A package of the repository's workspace.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Package {
@@ -60,6 +64,9 @@ pub(crate) struct Package {
     pub(crate) benches: Vec<Bench>,
     /// Whether it has a library, whose doc tests `just test` runs.
     pub(crate) library: bool,
+    /// Whether its tests draw cases, as a package that depends on [`PROPERTIES`] does, which
+    /// nightly runs at many more cases than a run of its tests takes (`just properties`).
+    pub(crate) properties: bool,
     pub(crate) needs: Needs,
 }
 
@@ -140,6 +147,10 @@ impl Repository {
                 uses: path_dependencies(manifest, &names),
                 benches: benches(manifest),
                 library: has_target(manifest, &TargetKind::Lib),
+                properties: manifest
+                    .dependencies
+                    .iter()
+                    .any(|dependency| dependency.name == PROPERTIES),
                 needs,
             });
         }
