@@ -142,7 +142,10 @@ How fast a table is read at the defaults of `readers` and `batch_rows`, and of i
 rows bare, is in the [performance paper](perf/source.md).
 
 A name is matched exactly, as the catalog keeps it: `Orders` is not `orders`, and a table named
-`a.b` is the entry `a.b` under its schema, not a schema `a`.
+`a.b` is the entry `a.b` under its schema, not a schema `a`. The host reads each text value of a
+configuration, as a name in `schemas`, a `cursor` or `as_text`, for secret references, so a name
+there that holds `${` is written with its `$` doubled, `$${`, which the host reads back as `${`; a
+schema or a table named as a key of `tables` is written as it is.
 
 ## Discovery
 

@@ -1,13 +1,16 @@
 //! What the source reads, drawn: values of every type it reads, held to what Postgres says each
-//! is (`values`); and the order a read by a cursor column reads in, resumed at every checkpoint,
-//! held to Postgres's own (`ordered`).
+//! is (`values`); the order a read by a cursor column reads in, resumed at every checkpoint, held
+//! to Postgres's own (`ordered`); and names of schemas, tables and columns, read through every
+//! statement the source builds and landed by the destination (`names`).
 //!
-//! Each property runs on a runtime of its own against one database, connects its sources once
-//! and empties and fills its tables for each case, so a case costs reads and not connections. It
-//! draws as many cases as `PROPTEST_CASES` names, as nightly's properties name the server cases
-//! the package declares, or its own default where it is unset, and fails with the smallest case
-//! that fails it.
+//! Each property runs on a runtime of its own against one database, and fails with the smallest
+//! case that fails it. Where its tables keep their names, it connects its sources once and empties
+//! and fills its tables for each case, so a case costs reads and not connections; where it draws
+//! the names, it connects to each case's. It draws as many cases as `PROPTEST_CASES` names, as
+//! nightly's properties name the server cases the package declares, or its own default where it
+//! is unset.
 
+mod names;
 mod ordered;
 mod values;
 

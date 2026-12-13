@@ -36,12 +36,14 @@ coverage = { lines = 97.12, branches = 96.3 }
 mutants = 8
 # Its properties that send their cases to a server each night, within the hour of its properties'
 # job: the drawn round trips of its types, the differential test, the array text a read binds, the
-# values of every type a read reads and the order a cursor reads in, each at 4,000 cases, where a
-# run of the tests draws 16 to 256; those that need no server draw 10,000. The count is sized from its measured night to end the
-# job near 36 minutes, within the three quarters of the hour: the job's build, its server and its
-# pass of 10,000 cases, whose decoder's chunking property takes seven minutes, are some eleven
-# minutes whatever the count, and the differential test, which takes the server pass's time, 0.37 s
-# a case.
+# values of every type a read reads, the order a cursor reads in and the names a read carries,
+# each at 4,000 cases, where a run of the tests draws 8 to 256; those that need no server draw
+# 10,000. The count is sized from its measured night to end the job near 36 minutes, within the
+# three quarters of the hour: the job's build, its server and its pass of 10,000 cases, whose
+# decoder's chunking property takes seven minutes, are some eleven minutes whatever the count, and
+# the differential test, which takes the server pass's time, 0.37 s a case. Each property of the
+# source's reads runs beside it in less, as measured alone at 4,000 cases by hand: the names, 0.32 s
+# a case, a load through the facade among it; the values, 0.24 s; and the cursor's order, 0.10 s.
 properties = { server-cases = 4000 }
 fuzz = ["postgres_copy_decode", "postgres_config", "postgres_login", "postgres_state"]
 # It owes nothing `just lint` checks of the bar it meets (CONTRIBUTING.md, Definition of done), so
@@ -140,7 +142,7 @@ nurt-connector-reference.workspace = true # the sources the pipelines load from,
 nurt-engine.workspace = true # `EngineConfig`'s in-process limits and read concurrency at its defaults, which the source's bench holds a read to: the limits, the partitions read at once and the events each buffers
 nurt-host.workspace = true # whether the sandbox a host spawns the binary in can be made here
 nurt-testkit.workspace = true # drawn batches of every type and encoding, what their values mean, a listening binary's certificates, and how many cases a property draws
-proptest.workspace = true # the properties of the types' encoding and decoding, the dialect, the database's values and the differential test; of the stored partition ids, the cursor a read resumes from, the range planner, the array text a read binds, the values of every type a read reads and the order a cursor reads in; of the classification of the server's refusals; and of the configuration's dsn and TLS material
+proptest.workspace = true # the properties of the types' encoding and decoding, the dialect, the database's values and the differential test; of the stored partition ids, the cursor a read resumes from, the range planner, the array text a read binds, the values of every type a read reads, the order a cursor reads in and the names a read carries; of the classification of the server's refusals; and of the configuration's dsn and TLS material
 rcgen.workspace = true # a CA the server does not use, for the tests of an untrusted certificate, the client key the secret scan plants, and the material the check of TLS material is held to the dial by
 rusqlite.workspace = true # reads the SQLite destination's tables by SQL, its tombstones among them
 tempfile.workspace = true # a test's SQLite databases and source files, and the directory a spawned binary is found in
