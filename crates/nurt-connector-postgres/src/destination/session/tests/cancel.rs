@@ -6,13 +6,14 @@
 //! Each is cut by the engine's `nurt_testkit::cancel::at_every_wait`, which runs every cut on a
 //! runtime of its own whose clock is real, since each wait is for the server, off that runtime.
 //! So the tests that use it are plain tests, the server reached before on a runtime that has
-//! ended, and each run's session and connections made in the run.
+//! ended, as the testkit's `before_runs` runs it, and each run's session and connections made in
+//! the run.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use connectors_testkit::{Database, Postgres as Server, Proxy};
+use connectors_testkit::{Database, Postgres as Server, Proxy, before_runs};
 use nurt_connector::arrow_array::{ArrayRef, Int64Array, RecordBatch};
 use nurt_connector::prelude::*;
 use nurt_connector::{
@@ -32,16 +33,6 @@ const ROWS: i64 = 100;
 
 /// How long one run of a call cut, from making its session to the end of its check, may take.
 const RUN: Duration = Duration::from_mins(1);
-
-/// The testkit's shared server, reached on a runtime of its own that has ended before the
-/// harness, which refuses to run within one, builds its runs'; none where none can run.
-fn shared() -> Option<&'static Server> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("a current-thread runtime builds")
-        .block_on(Server::shared())
-}
 
 /// A batch of [`ROWS`] ids from `first`.
 fn ids(first: i64) -> RecordBatch {
@@ -191,7 +182,7 @@ fn cut_at_every_wait(server: &'static Server, second: i64) -> usize {
 
 #[test]
 fn a_commit_dropped_at_any_wait_lands_when_sent_again() {
-    let Some(server) = shared() else {
+    let Some(server) = before_runs(Server::shared()) else {
         return;
     };
     let points = cut_at_every_wait(server, ROWS);
@@ -200,7 +191,7 @@ fn a_commit_dropped_at_any_wait_lands_when_sent_again() {
 
 #[test]
 fn an_emptying_commit_dropped_at_any_wait_lands_when_sent_again() {
-    let Some(server) = shared() else {
+    let Some(server) = before_runs(Server::shared()) else {
         return;
     };
     // As many rows as a staging alone in a commit must hold to be emptied.
@@ -245,7 +236,7 @@ async fn flushed(
 
 #[test]
 fn a_flush_dropped_at_any_wait_stages_its_rows_once() {
-    let Some(server) = shared() else {
+    let Some(server) = before_runs(Server::shared()) else {
         return;
     };
     let points = at_every_wait(
@@ -345,7 +336,7 @@ async fn reopened(
 
 #[test]
 fn an_open_dropped_at_any_wait_leaves_the_next_to_give_identities_and_load() {
-    let Some(server) = shared() else {
+    let Some(server) = before_runs(Server::shared()) else {
         return;
     };
     let points = at_every_wait(

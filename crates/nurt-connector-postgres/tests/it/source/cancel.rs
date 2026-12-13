@@ -7,7 +7,7 @@
 //! Each is cut by the engine's `nurt_testkit::cancel::at_every_wait`, which runs every cut on a
 //! runtime of its own whose clock is real, since each wait is for the server, off that runtime.
 //! So the tests that use it are plain tests, each table made before on a runtime that has ended,
-//! and each run's source and clients made in the run.
+//! as the testkit's `before_runs` runs it, and each run's source and clients made in the run.
 //!
 //! A read runs through the SDK's `Drain`, which takes each event as the read sends it. A read of
 //! one row a batch, of more events than the drain's channel holds, waits for the drain to take one
@@ -19,7 +19,7 @@
 
 use std::time::{Duration, Instant};
 
-use connectors_testkit::{Database, Postgres};
+use connectors_testkit::{Database, Postgres, before_runs};
 use nurt_connector::testing::{Drain, Drained, PartitionEnd};
 use nurt_connector::{
     ConnectorError, Cursor, Exclusion, Partition, PartitionId, PartitionPlan, PartitionState,
@@ -100,25 +100,12 @@ const CHECK_WAITS: usize = 9;
 /// of the relations and of their columns, and `COMMIT`.
 const CONNECT_WAITS: usize = 9;
 
-/// What `work` makes with the testkit's shared server, on a runtime of its own that has ended
-/// before the harness, which refuses to run within one, builds its runs'; none where no server
-/// can run.
-fn before<T>(work: impl AsyncFnOnce(&'static Postgres) -> T) -> Option<T> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("a current-thread runtime builds");
-    runtime.block_on(async {
-        let server = Postgres::shared().await?;
-        Some(work(server).await)
-    })
-}
-
-/// A database of `server` holding what `sql` makes, the table `table`, its role's.
-async fn made(server: &Postgres, sql: &str, table: &str) -> Database {
-    let database = server.database().await;
+/// A database of the testkit's shared server holding what `sql` makes, the table `table`, its
+/// role's; none where no server can run.
+async fn made(sql: &str, table: &str) -> Option<Database> {
+    let database = Postgres::shared().await?.database().await;
     given(&database, sql, &[table]).await;
-    database
+    Some(database)
 }
 
 /// The settings a run's source connects with: one connection to read with, and one row a batch.
@@ -242,12 +229,12 @@ async fn reads_again(
 /// 30, each once, in the key's order.
 #[test]
 fn a_range_read_resumed_from_a_key_dropped_at_any_wait_leaves_nothing_behind() {
-    let Some((database, resumed)) = before(async |server| {
-        let database = made(server, HUNDRED, "t").await;
+    let Some((database, resumed)) = before_runs(async {
+        let database = made(HUNDRED, "t").await?;
         let source = connected(&database, settings()).await;
         let id = tagged(&*source, "public", "t", &range(Some("20"), Some("60"))).await;
         let resumed = request("t", &id, Some(&json!({"key": ["30"]})));
-        (database, resumed)
+        Some((database, resumed))
     }) else {
         return;
     };
@@ -276,12 +263,12 @@ fn a_range_read_resumed_from_a_key_dropped_at_any_wait_leaves_nothing_behind() {
 /// second, each once, in the column's order, and ends at a checkpoint.
 #[test]
 fn a_cursor_read_dropped_at_any_wait_leaves_nothing_behind() {
-    let Some((database, resumed)) = before(async |server| {
-        let database = made(server, EVENTS, "events").await;
+    let Some((database, resumed)) = before_runs(async {
+        let database = made(EVENTS, "events").await?;
         let source = connected(&database, by_at()).await;
         let id = planned_ids(&*source, "public", "events").await.remove(0);
         let past = json!({"value": "2026-12-08 00:00:09+00"});
-        (database, request("events", &id, Some(&past)))
+        Some((database, request("events", &id, Some(&past))))
     }) else {
         return;
     };
@@ -352,12 +339,12 @@ async fn planned_again(
 /// which read every row once between them.
 #[test]
 fn a_plan_from_empty_state_dropped_at_any_wait_leaves_nothing_behind() {
-    let Some((database, ids)) = before(async |server| {
-        let database = made(server, SPLIT, "t").await;
+    let Some((database, ids)) = before_runs(async {
+        let database = made(SPLIT, "t").await?;
         let source = connected(&database, settings()).await;
         let ids = planned_ids(&*source, "public", "t").await;
         assert_eq!(ids.len(), 3, "a plan of t names three ranges: {ids:?}");
-        (database, ids)
+        Some((database, ids))
     }) else {
         return;
     };
@@ -385,8 +372,8 @@ fn a_plan_from_empty_state_dropped_at_any_wait_leaves_nothing_behind() {
 /// range between them, which read every row once between them.
 #[test]
 fn a_plan_from_state_dropped_at_any_wait_leaves_nothing_behind() {
-    let Some((database, ids)) = before(async |server| {
-        let database = made(server, HUNDRED, "t").await;
+    let Some((database, ids)) = before_runs(async {
+        let database = made(HUNDRED, "t").await?;
         let source = connected(&database, settings()).await;
         let mut ids = Vec::new();
         for (low, high) in [
@@ -396,7 +383,7 @@ fn a_plan_from_state_dropped_at_any_wait_leaves_nothing_behind() {
         ] {
             ids.push(tagged(&*source, "public", "t", &range(low, high)).await);
         }
-        (database, ids)
+        Some((database, ids))
     }) else {
         return;
     };
@@ -422,11 +409,11 @@ fn a_plan_from_state_dropped_at_any_wait_leaves_nothing_behind() {
 /// A database holding [`HUNDRED`]'s `t`, and a read of the whole of it, as a plan of it names it;
 /// none where no server can run.
 fn hundred() -> Option<(Database, ReadRequest)> {
-    before(async |server| {
-        let database = made(server, HUNDRED, "t").await;
+    before_runs(async {
+        let database = made(HUNDRED, "t").await?;
         let source = connected(&database, settings()).await;
         let read = whole(&*source, "public", "t").await;
-        (database, read)
+        Some((database, read))
     })
 }
 
