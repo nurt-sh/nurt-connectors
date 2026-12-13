@@ -36,7 +36,8 @@ $ cd examples/postgres/load
 $ docker compose up --detach --wait
 $ export POSTGRES_LOAD_DSN=postgres://loader:example-password@127.0.0.1:54329/loads
 $ nurt check nurt.yaml --allow-network --allow-env POSTGRES_LOAD_DSN
-✓ postgres-load  generator → postgres · 4 streams: appended, replaced, merged, versioned
+✓ postgres-load  generator → postgres · 4 streams: appended, replaced,
+  merged, versioned
 ```
 
 Then load, and count what each table holds:
@@ -44,13 +45,13 @@ Then load, and count what each table holds:
 ```console
 $ nurt run nurt.yaml --allow-network --allow-env POSTGRES_LOAD_DSN
 ✓ Succeeded  postgres-load
-  4,000 rows · 140.62 KiB · 1 commit · 0.4s · 10.0k rows/s
+  4,000 rows · 203.69 KiB · 1 commit · 794.7ms · 5.0k rows/s
 
   STREAM      ROWS    BYTES       COMMITS
-  appended    1,000   35.16 KiB   1
-  merged      1,000   35.16 KiB   1
-  replaced    1,000   35.16 KiB   1
-  versioned   1,000   35.16 KiB   1
+  appended    1,000   28.40 KiB   1
+  merged      1,000   47.93 KiB   1
+  replaced    1,000   28.40 KiB   1
+  versioned   1,000   98.96 KiB   1
 $ docker compose exec -T postgres psql -qtA -v ON_ERROR_STOP=1 -U loader -d loads < counts.sql
 appended|1000
 replaced|1000
@@ -65,13 +66,13 @@ time:
 ```console
 $ nurt run nurt.yaml --allow-network --allow-env POSTGRES_LOAD_DSN
 ✓ Succeeded  postgres-load
-  4,000 rows · 140.62 KiB · 1 commit · 0.3s · 13.3k rows/s
+  4,000 rows · 203.69 KiB · 1 commit · 537.2ms · 7.4k rows/s
 
   STREAM      ROWS    BYTES       COMMITS
-  appended    1,000   35.16 KiB   1
-  merged      1,000   35.16 KiB   1
-  replaced    1,000   35.16 KiB   1
-  versioned   1,000   35.16 KiB   1
+  appended    1,000   28.40 KiB   1
+  merged      1,000   47.93 KiB   1
+  replaced    1,000   28.40 KiB   1
+  versioned   1,000   98.96 KiB   1
 $ docker compose exec -T postgres psql -qtA -v ON_ERROR_STOP=1 -U loader -d loads < counts.sql
 appended|2000
 replaced|1000

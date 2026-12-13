@@ -57,6 +57,8 @@ impl Session {
         commands: Vec<Command>,
     ) -> Result<(), Failure> {
         for (index, (step, command)) in steps.iter().zip(commands).enumerate() {
+            // What ran is on record where the session passes too.
+            println!("step {}: {}", index + 1, step.named());
             if let Err(failure) = self.step(step, command).await {
                 let said = format!(
                     "step {} of the session, `{}`: {failure}",

@@ -51,8 +51,9 @@ change, which its examples' compose files name, and at every major it supports e
 
 - **A CLI example has no code of its own.** The harness, [`rust/harness`](rust/harness), runs
   the console blocks of its README, in order, as one shell session, and holds what each command
-  prints to what its block shows. Each `nurt` command runs as it is written, on a pseudo-terminal,
-  so it prints what a terminal shows; the bytes, durations and rates a run prints, which differ
+  prints to what its block shows. Each `nurt` command runs as it is written, on a pseudo-terminal
+  of 80 columns, so it prints what a terminal shows, a result wrapped where such a terminal wraps
+  it; the bytes, durations and rates a run prints, which differ
   from run to run, are masked on both sides before they are compared. The `nurt` and the
   reference connectors are built at the engine's commit, and the connector's shipped binary from
   its package alone, each installed by `nurt connector install` on a machine of the harness's

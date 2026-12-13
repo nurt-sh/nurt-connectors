@@ -53,24 +53,27 @@ the fifteen changed, and the one after finds nothing new:
 ```console
 $ nurt run nurt.yaml --allow-network --writable "$PWD/data" --allow-env POSTGRES_QUERY_DSN
 ✓ Succeeded  postgres-query
-  1,000 rows · 62.50 KiB · 1 commit · 0.2s · 5.0k rows/s
+  1,000 rows · 93.84 KiB · 1 commit · 148.3ms · 6.7k rows/s
 
   STREAM                       ROWS    BYTES       COMMITS
-  public.nurt_example_orders   1,000   62.50 KiB   1
+  public.nurt_example_orders   1,000   93.84 KiB   1
 $ docker compose exec postgres psql -q -U shop -d shop \
     -c "INSERT INTO public.nurt_example_orders (id, customer, total) SELECT i, 'customer ' || i % 100, i * 1.25 FROM generate_series(1001, 1010) AS i" \
     -c "UPDATE public.nurt_example_orders SET status = 'shipped', updated_at = now() WHERE id <= 5"
 $ nurt run nurt.yaml --allow-network --writable "$PWD/data" --allow-env POSTGRES_QUERY_DSN
 ✓ Succeeded  postgres-query
-  15 rows · 960 B · 1 commit · 0.1s · 150 rows/s
+  15 rows · 1.47 KiB · 1 commit · 93.4ms · 161 rows/s
 
-  STREAM                       ROWS   BYTES   COMMITS
-  public.nurt_example_orders   15     960 B   1
+  STREAM                       ROWS   BYTES      COMMITS
+  public.nurt_example_orders   15     1.47 KiB   1
 $ nurt run nurt.yaml --allow-network --writable "$PWD/data" --allow-env POSTGRES_QUERY_DSN
 ✓ Succeeded  postgres-query
-  0 rows · 0 B · 1 commit · 0.1s
+  0 rows · 0 B · 1 commit · 63.4ms
 $ sqlite3 data/orders.db "SELECT count(*), count(*) FILTER (WHERE status = 'shipped') FROM public__nurt_example_orders"
 1010|5
+$ sqlite3 data/orders.db "SELECT id, status, _nurt_load_epoch FROM public__nurt_example_orders WHERE id IN (5, 6) ORDER BY id"
+5|shipped|2
+6|placed|1
 ```
 
 - **The changes** are two statements, each a transaction of its own that sets its rows'
@@ -78,7 +81,10 @@ $ sqlite3 data/orders.db "SELECT count(*), count(*) FILTER (WHERE status = 'ship
 - **The second run** reads the rows past the first run's last value, the fifteen changed, and
   merges them by `id`, the primary key the source found: the ten new orders are added, and the
   five shipped replace their old rows. SQLite holds 1,010 orders, 5 of them shipped.
-- **The third** finds no row past the last value the second read, and commits nothing.
+- **The third** finds no row past the last value the second read, and commits no row.
+- **Each row carries the epoch of the load that wrote it**, `_nurt_load_epoch`: the shipped order
+  5 is the second run's, at epoch 2, and order 6, which nothing changed, is still the first run's,
+  at epoch 1.
 
 Your bytes, times and rates will differ.
 
@@ -95,10 +101,10 @@ $ nurt state reset nurt.yaml public.nurt_example_orders --writable "$PWD/data"
   stream   public.nurt_example_orders
 $ nurt run nurt.yaml --allow-network --writable "$PWD/data" --allow-env POSTGRES_QUERY_DSN
 ✓ Succeeded  postgres-query
-  1,010 rows · 63.13 KiB · 1 commit · 0.2s · 5.0k rows/s
+  1,010 rows · 94.78 KiB · 1 commit · 138.5ms · 7.3k rows/s
 
   STREAM                       ROWS    BYTES       COMMITS
-  public.nurt_example_orders   1,010   63.13 KiB   1
+  public.nurt_example_orders   1,010   94.78 KiB   1
 $ docker compose down --volumes
 ```
 
@@ -137,13 +143,8 @@ The table lands as `public__nurt_example_orders`, its schema and its name joined
 the destination's own tables, each named with the prefix `_nurt_`, its staging among them. Each
 row carries the epoch of the load that wrote it and when that load started, `_nurt_load_epoch`
 and `_nurt_loaded_at`, and its sequence, `_nurt_seq`, by which a merge keeps the newest row read
-for a key. This shows a shipped order, written again by the second run, at a later epoch than an
-order the first run wrote and none has changed since:
-
-```sh
-sqlite3 data/orders.db \
-  'SELECT id, status, _nurt_load_epoch FROM public__nurt_example_orders WHERE id IN (5, 6)'
-```
+for a key. A reset of the stream's position leaves its rows as they are, until the next run
+merges every row again, each then at that run's epoch.
 
 ### The connection and the role
 

@@ -23,8 +23,13 @@ use tokio::process::Command;
 
 use crate::Failure;
 
-/// The columns of the pseudo-terminal: wider than any line an example shows, so none wraps.
-const COLUMNS: u16 = 200;
+/// The size of the pseudo-terminal, a terminal's as it opens, 80 columns by 24 rows: `nurt` wraps
+/// a result to its terminal's width, so a README shows a line wrapped where such a terminal
+/// wraps it.
+const COLUMNS: u16 = 80;
+
+/// The rows of the pseudo-terminal, beside [`COLUMNS`].
+const ROWS: u16 = 24;
 
 /// How long the pseudo-terminal's reader waits, once the command has ended, for what is left.
 const DRAINED: Duration = Duration::from_secs(10);
@@ -52,7 +57,7 @@ pub(crate) struct Ended {
 /// Runs `command` with its standard output on a pseudo-terminal, within `bound`.
 pub(crate) async fn run(mut command: Command, bound: Duration) -> Result<Ended, Failure> {
     let size = Winsize {
-        ws_row: 50,
+        ws_row: ROWS,
         ws_col: COLUMNS,
         ws_xpixel: 0,
         ws_ypixel: 0,
