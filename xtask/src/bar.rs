@@ -1,8 +1,10 @@
-//! The bar a connector meets (CONTRIBUTING.md, Definition of done), in what its manifest and its
-//! files show without a build: each requirement by an id, as `cancel:source`, and what is unmet
-//! of it. A file's presence is what is checked, not what it holds, which its tests and review
-//! hold. A connector names what it does not yet meet in its manifest's `owes`, which the check
-//! holds to what is still unmet, so the list only shrinks.
+//! The bar a connector meets (`CONTRIBUTING.md`, Definition of done), in what its manifest and its
+//! files show without a build.
+//!
+//! Each requirement has an id, as `cancel:source`, and what is unmet of it. A file's presence is
+//! what is checked, not what it holds, which its tests and review hold. A connector names what it
+//! does not yet meet in its manifest's `owes`, which the check holds to what is still unmet, so
+//! the list only shrinks.
 
 #[cfg(test)]
 mod tests;

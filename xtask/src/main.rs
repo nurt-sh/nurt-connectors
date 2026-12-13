@@ -96,7 +96,7 @@ enum Command {
     /// line of the CLI examples, then a line for each connector the CLI examples run, its
     /// package and the binaries it ships.
     Examples { names: Vec<String> },
-    /// Check that each connector meets the bar CONTRIBUTING.md's definition of done sets, in what
+    /// Check that each connector meets the bar `CONTRIBUTING.md`'s definition of done sets, in what
     /// its manifest and its files show, but for what it owes, and print what each owes.
     Bar,
 }
