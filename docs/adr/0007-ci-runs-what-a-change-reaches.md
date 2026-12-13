@@ -40,16 +40,19 @@ path. Each path selects what reads it:
 | a package's directory, or a path among the `inputs` it declares | that package |
 | `docs/connectors/<connector>/`, a connector's guide, but its perf papers in `perf/` | the connector the directory names, as a recipe takes its name; everything where it names no package |
 | the rest of `docs/`, the root's Markdown files, `LICENSE`, `deny.toml`, `committed.toml`, `_typos.toml`, `taplo.toml`, `rustfmt.toml`, `.gitignore`, `.github/pull_request_template.md` and `examples/README.md` | no package: only the checks of the whole repository read them, which every run runs |
-| an example's directory under `examples/rust/` | that example |
+| an example's directory, a CLI example's `examples/<connector>/<example>/` or the Rust example's under `examples/rust/` | that example |
+| the harness, `examples/rust/harness/` | every CLI example |
 | the examples' workspace's own files, its manifest and lockfile | every example |
+| any other path under `examples/`, which a directory of no connector's would be, and which the plan refuses | everything |
 | `fuzz/fuzz_targets/<connector>/<name>.rs`, its libFuzzer options beside it, `<name>.options`, and `fuzz/seeds/<connector>/<name>/` | that fuzz target, `<connector>_<name>` |
 | the fuzzing workspace's own files | every fuzz target |
 | `python/` | nothing: the plan fails, as no CI covers `python/` yet |
 | any other path, such as a crate's directory no package holds any more | everything |
 
 Each package selected then selects every package that depends on it, as a normal, build or
-dev-dependency, directly or not; each example that uses a package selected; and each fuzz target
-of a package selected. A rule narrows only where it is known to be narrow: a path no rule names
+dev-dependency, directly or not; each example that uses a package selected, a CLI example the
+connector its directory names, whose shipped binary it runs; and each fuzz target of a package
+selected. A rule narrows only where it is known to be narrow: a path no rule names
 runs everything, and so does a base git cannot read.
 
 **What runs everything, and what is narrowed.**
@@ -115,8 +118,8 @@ major a number, and a package, an example or a fuzz target a name of lower-case 
 
 **The pull-request workflow.** `ci.yml` runs:
 
-- `plan`, which builds `xtask` and writes three matrices to its outputs, `compile`, `packages` and
-  `examples`, and the plan as `just affected` prints it to the run's summary;
+- `plan`, which builds `xtask` and writes two matrices to its outputs, `compile` and `packages`,
+  and the plan as `just affected` prints it to the run's summary;
 - the checks of the whole repository, which no change narrows: `lint`, `just global-checks`, the
   lockfiles, `STYLE.md` and the links to the engine, each example's image, the formatting of both
   workspaces, typos, the engine's lint, the advisories, actionlint and shellcheck, on Linux alone
@@ -126,11 +129,13 @@ major a number, and a package, an example or a fuzz target a name of lower-case 
   packages share. It is cheaper than a job a package, and as correct as the workspace's, since
   the plan holds every package that depends on one changed; twenty a job keeps each within its
   limit where a change reaches a hundred;
-- `packages`, a matrix of the packages reached, each calling `package.yml` with each of its jobs'
-  rows: its tests on Linux at the oldest and newest majors it supports and on macOS at its
-  default, its certification on Linux at the same majors, then the check of its shipped binary,
-  and its coverage and benches at its default. A job of `package.yml` that has no rows is skipped;
-- `examples`, a job an example reached, at its connector's default major;
+- `packages`, a matrix of the packages reached, and of those whose examples are, each calling
+  `package.yml` with each of its jobs' rows: its tests on Linux at the oldest and newest majors
+  it supports and on macOS at its default, its certification on Linux at the same majors, then
+  the check of its shipped binary, its coverage and benches at its default, and its examples
+  reached at its default, which their compose files name, in the sandbox where a CLI example is
+  among them. A job of `package.yml` that has no rows is skipped; the examples of a hundred
+  connectors so stay within a matrix's 256 jobs, as their tests do;
 - and `required`, the one check branch protection requires, since a matrix the plan writes cannot
   be required by name. It needs every job and runs whatever they did. It passes where the plan,
   `lint` and `pins` passed, `commits` on a pull request, and each matrix job passed or was skipped
@@ -160,7 +165,9 @@ examples, `<system>-certify` for the certification and the shipped binary's rele
 checks. One job saves each, on `main` alone: the plan marks its row, the first of the package the
 most packages use, which builds what they build alike, the testkit today, and the first compile
 job of each system. Every other job restores the cache and saves nothing, and a pull request saves
-none. Features unify within the package a job builds, so a connector finds in the cache what it
+none. The examples' jobs keep one more cache, of the `nurt` and the reference connectors they
+build from the engine's checkout, keyed by the engine's commit, the toolchain and the system: the
+first job to build them saves it, as a commit's binaries never change, so they build once a pin. Features unify within the package a job builds, so a connector finds in the cache what it
 builds as the testkit does, and builds the rest. The caches number about eight for each lockfile,
 whatever the number of connectors: Linux's four and macOS's `-dev` and `-check`, and `plan`'s and
 `lint`'s own, beside mise's, which are small. A change of the lockfile, or of the toolchain, saves
@@ -178,7 +185,8 @@ the calls per package go.
 
 **The nightly run** plans every package with `--event nightly` and calls `package.yml` for each:
 its tests at every major on Linux, the newest with the tests of a server on a tmpfs; its
-certification at every major; its fault tests twenty times over and its soak for an hour, at its
+certification and its examples at every major; its fault tests twenty times over and its soak for
+an hour, at its
 default major; each of its fuzz targets for twenty minutes; and its mutants in the shards it
 declares. A package's night is a group of jobs of its own, so a red night names the package.
 `advisories` stays a job of the whole repository, and `report` reads every job as before, a job the
@@ -210,7 +218,8 @@ tagged. A Python connector's tag names it the same way, and its release publishe
 (`postgres`) or by what follows `connectors-` (`testkit`): `just test postgres`, `just certify
 postgres`, `just compile-checks postgres`, `just coverage postgres`, `just bench-check postgres`,
 `just faults postgres 5`, `just soak postgres 600` and `just mutants postgres`, and `just
-examples postgres-load` takes examples. Where none is named, a recipe runs every package that has
+examples` takes examples, each by its name, as `just examples postgres-load`, or every one of a
+connector by its name, as `just examples postgres`. Where none is named, a recipe runs every package that has
 the part, so `just ci` and `just ready` run everything, as before. A word after the names that
 names nothing is refused, with every name a recipe takes, rather than handed to nextest as a
 filter that matches no test and passes: a test's name goes after `--` or in `-E`. The recipes

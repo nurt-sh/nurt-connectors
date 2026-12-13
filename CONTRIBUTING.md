@@ -147,14 +147,17 @@ at that commit, and applies here as it does there. This file holds what is this 
   change does not, and the change commits them; `just locked`, the first check of `just lint` and
   of CI, fails while one is behind.
 - The engine is pinned to one commit, named once in `Cargo.toml` for this repository's
-  workspaces, the fuzzing crate's through its path dependency. The examples are a workspace of
-  their own, as a user's project is, and name the engine themselves in `examples/rust/Cargo.toml`.
-  The build holds that naming equal: at another commit `nurt-connector` is another crate, whose
-  traits the connector does not implement, so the examples do not compile, and `just locked`
-  fails first where their lockfile was not brought along, as `just lock` brings it. A change of
-  the pin moves both, and `STYLE.md` and every document's `nurt-sh/nurt/blob/<commit>` link with
-  them, in one commit: `just style-check` fails while `STYLE.md` differs, or a link or the
-  examples' `rev` names another commit.
+  workspaces, the fuzzing crate's through its path dependency. The examples' workspace, the
+  embedding example and the harness, is a workspace of its own, as a user's project is, and names
+  the engine itself in `examples/rust/Cargo.toml`. The build holds that naming equal: at another
+  commit `nurt-connector` is another crate, whose traits the connector does not implement, so the
+  examples do not compile, and `just locked` fails first where their lockfile was not brought
+  along, as `just lock` brings it. The CLI examples run the `nurt` and the reference connectors
+  `just examples` builds from the engine's checkout at the pin, `target/engine`, so they follow it
+  with no edit, and the examples' index installs them with a `--rev` of the pin. A change of the
+  pin moves the pin, the examples' naming, `STYLE.md`, every document's
+  `nurt-sh/nurt/blob/<commit>` link and that `--rev` in one commit: `just style-check` fails while
+  `STYLE.md` differs, or a link, the examples' `rev` or a `--rev` names another commit.
 
 ## Vocabulary
 
@@ -200,7 +203,7 @@ manifest's `database` names it.
 | The user's guide | `docs/connectors/<name>/`, which the connector's tests read, so a change to it runs them |
 | Perf papers | `docs/connectors/<name>/perf/`, one a bench, named after it, which no test reads |
 | Decision records | a connector's in `docs/connectors/<name>/adr/`, which no test reads but which, in its guide's directory, runs the connector's tests as its guide does; and the repository's own, which every connector keeps to, in `docs/adr/`. No two records in the repository share a number, which the engine's lint holds, so a record named by its number is one record wherever it lies |
-| Examples | `examples/<name>/<example>/`, each run through the `nurt` CLI and the shipped binary, and one Rust example of embedding the engine in `examples/rust/`; Postgres's are still in `examples/rust/` |
+| Examples | `examples/<name>/<example>/`, each a CLI example of files alone, `nurt.yaml`, `compose.yaml` and a README whose console blocks the harness, `examples/rust/harness/`, runs through the `nurt` CLI and the shipped binary; and one Rust example of embedding the engine, `examples/rust/<name>-<example>/`, a package of the examples' workspace with its own test. `xtask` finds each by its directory, and refuses a directory of `examples/` that names no package, one of its examples without a `nurt.yaml`, and a Rust example named after no connector it is built on |
 | Fuzz targets | `fuzz/fuzz_targets/<name>/<target>.rs`, named `<name>_<target>`, as cargo-fuzz needs a name unique; the libFuzzer options a target needs, if any, in `fuzz/fuzz_targets/<name>/<target>.options` beside it, one a line with the reason for each in `#` comments, which `just fuzz` reads; and their seeds in `fuzz/seeds/<name>/<target>/` |
 | Scripts | `scripts/<database>/server.sh`, which the recipes source for each database the tests need, and which defines `<database>_server_log`, the reader of its server's log for the mutation recipes' scan; beside it, the phrases of its server's failures that scan reads, `untested-in-runs.txt` and `untested-in-server.txt`, which `just untested-check` requires; a script of no one system stays in `scripts/` |
 | Benches' records | `target/bench/<package>-<bench>-<commit>.txt`, which `just bench <name> <bench>` writes |
@@ -275,7 +278,8 @@ Postgres is the first to meet it.
    one at every boundary.
 9. Benchmarks with a bare-system baseline, and a record in `docs/connectors/<name>/perf` with its
    machine, method, commit and range.
-10. Examples that run with one command, print what their README shows, and are tested.
+10. Examples that run through the `nurt` CLI and the connector's shipped binary, print what their
+    README shows, and are tested as their README's commands are written.
 11. A user's guide: setup of the system, least-privilege grants, every configuration field, the
     type table, the limits, and for each role an Errors table of every code that reaches its
     user, which a test holds to the code both ways: the connector's own codes, the SDK's it gives

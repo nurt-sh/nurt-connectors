@@ -59,10 +59,12 @@ test as a test.
 
 **The repository's layout mirrors the engine's.** The crates are in `crates/`, beside
 `connectors-testkit`, which holds only what a second connector would also use: a server in a
-container, a proxy that cuts connections, and certification in each placement. The examples are
-a workspace of their own in `examples/rust`, and every connector's fuzz targets one workspace in
-`fuzz/`, both where the engine keeps its own, so the engine's lint, which knows that layout, runs
-here as it is, and a contributor finds things in the same places in both repositories.
+container, a proxy that cuts connections, and certification in each placement. A connector's
+examples are directories of files in `examples/<connector>/`, which a harness runs through the
+`nurt` CLI; the harness and the one Rust example of embedding the engine are a workspace of their
+own in `examples/rust`, and every connector's fuzz targets one workspace in `fuzz/`, both where
+the engine keeps its own, so the engine's lint, which knows that layout, runs here as it is, and a
+contributor finds things in the same places in both repositories.
 
 ## Consequences
 
