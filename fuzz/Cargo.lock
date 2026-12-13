@@ -1051,7 +1051,7 @@ dependencies = [
 [[package]]
 name = "nurt-connector"
 version = "0.0.0"
-source = "git+https://github.com/nurt-sh/nurt?rev=b8a28d621083dc58fad38b5cf68392ce63c98656#b8a28d621083dc58fad38b5cf68392ce63c98656"
+source = "git+https://github.com/nurt-sh/nurt?rev=70e8eec8cd2bfd256c598263575386738cf699c3#70e8eec8cd2bfd256c598263575386738cf699c3"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -1087,7 +1087,7 @@ dependencies = [
 [[package]]
 name = "nurt-connector-macros"
 version = "0.0.0"
-source = "git+https://github.com/nurt-sh/nurt?rev=b8a28d621083dc58fad38b5cf68392ce63c98656#b8a28d621083dc58fad38b5cf68392ce63c98656"
+source = "git+https://github.com/nurt-sh/nurt?rev=70e8eec8cd2bfd256c598263575386738cf699c3#70e8eec8cd2bfd256c598263575386738cf699c3"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1130,7 +1130,7 @@ dependencies = [
 [[package]]
 name = "nurt-fd"
 version = "0.0.0"
-source = "git+https://github.com/nurt-sh/nurt?rev=b8a28d621083dc58fad38b5cf68392ce63c98656#b8a28d621083dc58fad38b5cf68392ce63c98656"
+source = "git+https://github.com/nurt-sh/nurt?rev=70e8eec8cd2bfd256c598263575386738cf699c3#70e8eec8cd2bfd256c598263575386738cf699c3"
 dependencies = [
  "libc",
  "nix",
@@ -1139,7 +1139,7 @@ dependencies = [
 [[package]]
 name = "nurt-wire"
 version = "0.0.0"
-source = "git+https://github.com/nurt-sh/nurt?rev=b8a28d621083dc58fad38b5cf68392ce63c98656#b8a28d621083dc58fad38b5cf68392ce63c98656"
+source = "git+https://github.com/nurt-sh/nurt?rev=70e8eec8cd2bfd256c598263575386738cf699c3#70e8eec8cd2bfd256c598263575386738cf699c3"
 dependencies = [
  "arrow-array",
  "arrow-buffer",

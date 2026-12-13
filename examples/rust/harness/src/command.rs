@@ -8,9 +8,6 @@ use std::path::{Component, Path};
 
 use crate::Failure;
 
-/// The only variable a command may name, which the harness gives its own working directory.
-pub(crate) const WORKING_DIRECTORY: &str = "$PWD";
-
 /// A command of a console block, as the harness runs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
@@ -67,19 +64,14 @@ pub(crate) fn parse(text: &str) -> Result<Command, Failure> {
             "it pipes, lists or redirects output, which no step may",
         ));
     }
-    if text.replace(WORKING_DIRECTORY, "").contains('$') {
-        return Err(Failure::new(
-            "it names a variable, where a command names none but `$PWD`",
-        ));
+    if text.contains('$') {
+        return Err(Failure::new("it names a variable, which no command may"));
     }
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     if let ["nurt", rest @ ..] = words.as_slice() {
         return Ok(Command::Nurt(
             rest.iter().map(|word| (*word).to_owned()).collect(),
         ));
-    }
-    if text.contains(WORKING_DIRECTORY) {
-        return Err(Failure::new("only a `nurt` command names `$PWD`"));
     }
     let command = match words.as_slice() {
         ["cd", dir] => Command::Cd((*dir).to_owned()),

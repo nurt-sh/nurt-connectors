@@ -12,7 +12,7 @@ fn a_run_s_bytes_time_and_rate_are_masked_and_its_spacing_is_not_compared() {
     ];
     let printed = [
         "✓ Succeeded  alpha-load",
-        "  1,000 rows · 960 B · 1 commit · 12.5ms · 80.0k rows/s",
+        "  1,000 rows · 960 B · 1 commit · 1m 5s · 80.0k rows/s",
         "",
         "  STREAM   ROWS    BYTES   COMMITS",
         "  orders   1,000   960 B   1",
@@ -23,6 +23,20 @@ fn a_run_s_bytes_time_and_rate_are_masked_and_its_spacing_is_not_compared() {
         "1,000 rows · <bytes> · 1 commit · <time> · <rate>"
     );
     assert_ne!(compared(shown, false), compared(printed, false));
+}
+
+#[test]
+fn each_form_of_a_duration_is_masked_whole() {
+    for duration in ["0s", "0.1s", "12s", "59.9s", "1m 5s", "1h 2m 5s"] {
+        let line = format!("  1 commit · {duration} · 150 rows/s");
+        assert_eq!(
+            compared([line.as_str()], true),
+            ["1 commit · <time> · <rate>"],
+            "{duration}"
+        );
+    }
+    // The command line prints no duration in milliseconds.
+    assert_eq!(compared(["148.3ms"], true), ["148.3ms"]);
 }
 
 #[test]

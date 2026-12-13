@@ -37,9 +37,9 @@ fn each_command_of_the_closed_set_is_read() {
         }
     );
     assert_eq!(
-        parse("nurt run nurt.yaml --writable \"$PWD/data\"").unwrap(),
+        parse("nurt run nurt.yaml --allow-write data").unwrap(),
         Command::Nurt(
-            ["run", "nurt.yaml", "--writable", "$PWD/data"]
+            ["run", "nurt.yaml", "--allow-write", "data"]
                 .map(str::to_owned)
                 .to_vec()
         )
@@ -77,6 +77,7 @@ fn a_command_outside_the_set_is_refused() {
         "nurt run nurt.yaml > out",
         "echo $HOME",
         "nurt run \"$HOME/nurt.yaml\"",
+        "nurt run nurt.yaml --allow-write \"$PWD/data\"",
         "mkdir -m 700 $PWD/data",
         "rm -rf /",
         "rm -rf ../data",

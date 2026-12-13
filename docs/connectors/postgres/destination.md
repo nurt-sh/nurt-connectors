@@ -403,7 +403,7 @@ index named as its identity, or `REPLICA IDENTITY FULL`. It refuses whatever the
   a merge replaces, a change stream deletes or a history closes; the children a nested merge
   replaces; and the rows emptying a replaced table deletes.
   Deleting a million rows of about 100 bytes logged about 62 MB more and took 0.2 to 0.3 s more
-  on Postgres 18 ([the engine's ADR 0028](https://github.com/nurt-sh/nurt/blob/b8a28d621083dc58fad38b5cf68392ce63c98656/docs/adr/0028-portable-sqlgen.md)). A key the destination added instead would cost
+  on Postgres 18 ([the engine's ADR 0028](https://github.com/nurt-sh/nurt/blob/70e8eec8cd2bfd256c598263575386738cf699c3/docs/adr/0028-portable-sqlgen.md)). A key the destination added instead would cost
   every load at every `wal_level`.
 - **A table without its identity is given it at the next open.** A table of the destination's
   with the default identity and no primary key has none until a session of its pipeline opens.
@@ -566,7 +566,7 @@ every connector refuses alike with, given by the destination itself or by the SD
 behalf; the rest are the destination's own, those of its configuration and its connection among
 them, which it shares with [the source](source.md#errors). The protocol's codes and the host's,
 as `connector_lost` or `deadline_exceeded`, are the same for every connector, and
-[the engine lists them](https://github.com/nurt-sh/nurt/blob/b8a28d621083dc58fad38b5cf68392ce63c98656/crates/nurt-connector/src/codes/protocol.rs):
+[the engine lists them](https://github.com/nurt-sh/nurt/blob/70e8eec8cd2bfd256c598263575386738cf699c3/crates/nurt-connector/src/codes/protocol.rs):
 this table leaves them out. The codes are grouped by what they concern: the configuration, the
 connection, the tables and commits, the values and changes written, and the server's refusals a
 retry mends. A code met in more than one place, as `limit_exceeded`, stands once, and its row says

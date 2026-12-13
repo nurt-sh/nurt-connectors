@@ -36,10 +36,14 @@ const DRAINED: Duration = Duration::from_secs(10);
 
 /// What `nurt` prints that differs from run to run, each with what it is masked as: a duration,
 /// a rate of rows and a count of bytes, in the forms its results print them.
+///
+/// The command line prints every duration one way: under a minute in seconds to the tenth
+/// (`0.8s`, `2s`), then in minutes and whole seconds (`1m 5s`), then in hours, minutes and whole
+/// seconds (`1h 2m 5s`).
 static MASKS: LazyLock<[(Regex, &str); 3]> = LazyLock::new(|| {
     let mask = |pattern: &str| Regex::new(pattern).expect("a pattern that parses");
     [
-        (mask(r"\d+(\.\d+)?(ns|µs|ms|s)\b"), "<time>"),
+        (mask(r"\b((\d+h )?\d+m )?\d+(\.\d)?s\b"), "<time>"),
         (mask(r"\d+(\.\d+)?[kM]? rows/s"), "<rate>"),
         (mask(r"\d+(\.\d+)? (B|KiB|MiB|GiB|TiB)\b"), "<bytes>"),
     ]

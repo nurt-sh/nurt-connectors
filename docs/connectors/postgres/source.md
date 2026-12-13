@@ -663,7 +663,7 @@ the SDK on its behalf, as it decodes a stored cursor or sends a batch; the rest 
 own, those of its configuration and its connection among them, which it shares with
 [the destination](destination.md#errors). The protocol's codes and the host's, as
 `connector_lost` or `deadline_exceeded`, are the same for every connector, and
-[the engine lists them](https://github.com/nurt-sh/nurt/blob/b8a28d621083dc58fad38b5cf68392ce63c98656/crates/nurt-connector/src/codes/protocol.rs):
+[the engine lists them](https://github.com/nurt-sh/nurt/blob/70e8eec8cd2bfd256c598263575386738cf699c3/crates/nurt-connector/src/codes/protocol.rs):
 this table leaves them out. The codes are grouped by what they concern: the configuration, the
 connection, the catalog, a read, and the server's refusals a retry mends. A code met in more than
 one place, as `limit_exceeded`, stands once, and its row says each place. One row carries no

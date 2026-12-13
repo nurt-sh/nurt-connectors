@@ -7,7 +7,7 @@ use std::time::Duration;
 use connectors_testkit::Database;
 
 use crate::Failure;
-use crate::command::{Command, WORKING_DIRECTORY};
+use crate::command::Command;
 use crate::compose::Compose;
 use crate::machine::Machine;
 use crate::session::Step;
@@ -124,17 +124,10 @@ impl Session {
         compare(step, &printed, masked)
     }
 
-    /// What `nurt <words>` prints at a terminal, `$PWD` naming the copy of the example it runs in:
-    /// a failure where it exits other than 0, or prints a part of the database's connection.
+    /// What `nurt <words>` prints at a terminal, run in the copy of the example: a failure where
+    /// it exits other than 0, or prints a part of the database's connection.
     async fn nurt(&self, words: &[String]) -> Result<Vec<String>, Failure> {
-        let work =
-            self.machine.work.to_str().ok_or_else(|| {
-                Failure::new("the machine's directory has a path that is not text")
-            })?;
-        let mut arguments: Vec<String> = words
-            .iter()
-            .map(|word| word.replace(WORKING_DIRECTORY, work))
-            .collect();
+        let mut arguments = words.to_vec();
         // macOS has no sandbox: its user passes this, as each README says.
         if cfg!(target_os = "macos") {
             arguments.push("--trust-binaries".to_owned());
