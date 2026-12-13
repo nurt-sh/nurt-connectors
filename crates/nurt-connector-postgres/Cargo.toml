@@ -33,7 +33,7 @@ faults = ["--all-features", "--test", "it", "-E", "test(/^faults::/)"]
 soak = ["--all-features", "--test", "it", "--run-ignored", "ignored-only", "-E", "test(/^soak::/)"]
 coverage = { lines = 97, branches = 94 }
 mutants = 8
-fuzz = ["postgres_copy_decode", "postgres_config", "postgres_login"]
+fuzz = ["postgres_copy_decode", "postgres_config", "postgres_login", "postgres_state"]
 
 [features]
 # What the benches reach, through `bench`: rows as one binary COPY in the destination's encoding,
@@ -41,8 +41,9 @@ fuzz = ["postgres_copy_decode", "postgres_config", "postgres_login"]
 # range a size the bench names; and the statements the source sends, which the source's bare
 # baselines send alone. A build without it holds none of that.
 bench = []
-# What the fuzz targets in `fuzz/` reach: the COPY decoder and the configuration's resolution,
-# through `fuzzing`. A build without it holds none of that.
+# What the fuzz targets in `fuzz/` reach: the COPY decoder, the configuration's resolution, the
+# login inspector and the source's read started from a stream's stored state, through `fuzzing`.
+# A build without it holds none of that.
 fuzzing = []
 # The destination reading back what it published, which certification compares with what was
 # committed. The shipped binary leaves it out.

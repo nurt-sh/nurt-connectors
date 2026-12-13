@@ -7,6 +7,8 @@ mod boundary;
 mod catalog;
 mod config;
 mod cursor;
+#[cfg(feature = "fuzzing")]
+pub(crate) mod fuzzing;
 mod part;
 mod query;
 mod ranges;
