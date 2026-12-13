@@ -161,9 +161,7 @@ impl Tls {
         };
         let config = match (&tls.client_cert, &tls.client_key) {
             (Some(certificate), Some(key)) => {
-                let chain = CertificateDer::pem_slice_iter(certificate.as_bytes())
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|_| invalid("client_cert"))?;
+                let chain = certificates(certificate).ok_or_else(|| invalid("client_cert"))?;
                 let key = private_key(key).ok_or_else(|| invalid("client_key"))?;
                 builder
                     .with_client_auth_cert(chain, key)
@@ -198,10 +196,8 @@ enum Roots {
 fn roots(pem: Option<&str>) -> Result<RootCertStore, Roots> {
     let mut roots = RootCertStore::empty();
     if let Some(pem) = pem {
-        for certificate in CertificateDer::pem_slice_iter(pem.as_bytes()) {
-            roots
-                .add(certificate.map_err(|_| Roots::Invalid)?)
-                .map_err(|_| Roots::Invalid)?;
+        for certificate in certificates(pem).ok_or(Roots::Invalid)? {
+            roots.add(certificate).map_err(|_| Roots::Invalid)?;
         }
         if roots.is_empty() {
             return Err(Roots::Invalid);
@@ -213,6 +209,14 @@ fn roots(pem: Option<&str>) -> Result<RootCertStore, Roots> {
         }
     }
     Ok(roots)
+}
+
+/// The certificates `pem` holds, in order, as the dial reads `tls.ca` and `tls.client_cert`: none
+/// where a block of them does not read.
+fn certificates(pem: &str) -> Option<Vec<CertificateDer<'static>>> {
+    CertificateDer::pem_slice_iter(pem.as_bytes())
+        .collect::<Result<_, _>>()
+        .ok()
 }
 
 /// The private key `pem` holds, in any form rustls reads.

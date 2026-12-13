@@ -6,7 +6,7 @@ use rcgen::generate_simple_self_signed;
 use rustls::AlertDescription;
 use serde_json::json;
 
-use super::{Cause, Refused, Tls};
+use super::{Cause, Refused, Tls, certificates};
 use crate::connect::Dialer;
 use crate::{ConnectionConfig, TlsConfig, TlsMode};
 
@@ -28,27 +28,32 @@ fn a_refusal_says_why() {
     }
 }
 
+/// A CA the TLS client reads no certificate of, as one whose lines are each indented, is refused
+/// by the configuration's check, which reads it as the dial does, before any dial.
 #[test]
 fn a_ca_the_tls_client_reads_no_certificate_of_is_refused() {
     let pem = generate_simple_self_signed(vec!["localhost".to_owned()])
         .expect("a certificate")
         .cert
         .pem();
-    // Each line indented: PEM text still, which the TLS client finds no certificate in.
     let lines: Vec<String> = pem.lines().map(|line| format!("  {line}")).collect();
     let indented = lines.join("\n");
+    assert_eq!(certificates(&indented), Some(Vec::new()));
     let config = |ca: &str| -> ConnectionConfig {
         serde_json::from_value(json!({"host": "localhost", "user": "u", "tls": {"ca": ca}}))
             .expect("a configuration")
     };
     Dialer::new(&config(&pem)).expect("a CA the TLS client reads");
-    let error = Dialer::new(&config(&indented)).expect_err("a CA of no certificate");
-    assert_eq!(error.kind(), ConnectorErrorKind::Config);
-    assert_eq!(error.code(), Some("tls_material_invalid"));
-    assert_eq!(
-        error.to_string(),
-        "tls.ca is not usable PEM of the kind it holds"
-    );
+    let checked = config(&indented).resolved().err();
+    let dialed = Dialer::new(&config(&indented)).err();
+    for error in [checked, dialed].map(|refused| refused.expect("a CA of no certificate refused")) {
+        assert_eq!(error.kind(), ConnectorErrorKind::Config);
+        assert_eq!(error.code(), Some("tls_material_invalid"));
+        assert_eq!(
+            error.to_string(),
+            "tls.ca is not PEM text of the kind it holds"
+        );
+    }
 }
 
 /// What marks the process [`a_system_with_no_roots_checks_no_server`] starts of its own test

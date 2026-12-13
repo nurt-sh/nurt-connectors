@@ -138,7 +138,6 @@ fn tls_material_is_pem() {
         "-----BEGIN CERTIFICATE-----\nAAAA\n-----END PRIVATE KEY-----\n",
         "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n",
         "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n",
-        "-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----\n",
         "-----BEGIN CERTIFICATE-----\nA===\n-----END CERTIFICATE-----\n",
         // Text with no block, or with a line that starts a block and is not one.
         "# a label, and no certificate\n",
@@ -205,6 +204,56 @@ fn pem_may_hold_text_outside_its_blocks() {
             &[],
         );
     }
+}
+
+/// TLS material is held to what the dial reads of it, by the reader the dial reads it with: a
+/// block's lines at the start of their lines and nothing but spaces after a `BEGIN` line's dashes,
+/// and a key of a kind the dial reads, never an encrypted one or another program's; and, as that
+/// reader reads them, a body of base64 without its padding, text after an `END` line's dashes,
+/// lines each ended by a carriage return alone, and a block of a label it does not know beside
+/// one it reads, which it skips.
+#[test]
+fn tls_material_is_what_the_dial_reads() {
+    let for_ca = |ca: &str| json!({"host": "h", "tls": {"ca": ca}});
+    let for_key = |key: &str| json!({"host": "h", "tls": {"client_cert": PEM, "client_key": key}});
+    let indented: Vec<String> = PEM.lines().map(|line| format!(" {line}")).collect();
+    for ca in [
+        indented.join("\n"),
+        PEM.replace("-----END", "  -----END"),
+        PEM.replace("CERTIFICATE-----\nAAAA", "CERTIFICATE-----\t\nAAAA"),
+    ] {
+        refused(for_ca(&ca), TLS_MATERIAL_INVALID, &[]);
+    }
+    for label in [
+        "ENCRYPTED PRIVATE KEY",
+        "OPENSSH PRIVATE KEY",
+        "DSA PRIVATE KEY",
+    ] {
+        let key = KEY.replace("PRIVATE KEY", label);
+        refused(for_key(&key), TLS_MATERIAL_INVALID, &["AAAAAAAA"]);
+    }
+    for ca in [
+        "-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----\n".to_owned(),
+        PEM.replace(
+            "-----END CERTIFICATE-----",
+            "-----END CERTIFICATE----- # a label",
+        ),
+        PEM.replace('\n', "\r"),
+        format!(
+            "-----BEGIN TRUSTED CERTIFICATE-----\nAAAA\n-----END TRUSTED CERTIFICATE-----\n{PEM}"
+        ),
+    ] {
+        config(for_ca(&ca))
+            .resolved()
+            .unwrap_or_else(|error| panic!("{error}: {ca:?}"));
+    }
+    let parameters = format!(
+        "-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n-----END EC PARAMETERS-----\n{}",
+        KEY.replace("PRIVATE KEY", "EC PRIVATE KEY")
+    );
+    config(for_key(&parameters))
+        .resolved()
+        .expect("a key after its parameters");
 }
 
 #[test]
