@@ -15,7 +15,8 @@
 //! as a host does, and [`certify::listening`] starts one listening over mutual TLS.
 //! [`bench`](mod@bench) holds the method of a bench: a server of its own, synced to disk, which
 //! [`Postgres::bench`] starts, and a database for each run, copied from one that holds what the
-//! run starts from.
+//! run starts from. [`before_runs`] sets a test up, on a runtime of its own, before a harness
+//! that builds a runtime for each of its runs, as the engine's cancellation harness does.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -31,7 +32,9 @@
 pub mod bench;
 pub mod certify;
 mod postgres;
+mod runs;
 
 pub use postgres::{
     Armed, ClientCertificate, Counts, Cut, Database, Held, Login, Postgres, Proxy, Refused,
 };
+pub use runs::before_runs;
