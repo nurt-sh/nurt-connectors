@@ -3,7 +3,7 @@
 //! each point they wait (`cancel`); its loads through the engine's facade into both destinations,
 //! in each read mode and write mode (`loads`); every type read by it and loaded by the destination
 //! (`round_trip`); and, drawn, the values of every type it reads, held to what Postgres says each
-//! is (`drawn`).
+//! is, and the order a read by a cursor column reads in, held to Postgres's own (`drawn`).
 //!
 //! Its certification, its secret scan and its reads ended by faults (`faults::source`) are in the
 //! top-level modules of those names, which the shared configuration selects by name.

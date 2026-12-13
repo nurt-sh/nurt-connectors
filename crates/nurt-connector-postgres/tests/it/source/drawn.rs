@@ -1,12 +1,14 @@
 //! What the source reads, drawn: values of every type it reads, held to what Postgres says each
-//! is (`values`).
+//! is (`values`); and the order a read by a cursor column reads in, resumed at every checkpoint,
+//! held to Postgres's own (`ordered`).
 //!
-//! Each property runs on a runtime of its own against one database, connects the source once and
-//! empties and fills its tables for each case, so a case costs a read and not a connection. It
+//! Each property runs on a runtime of its own against one database, connects its sources once
+//! and empties and fills its tables for each case, so a case costs reads and not connections. It
 //! draws as many cases as `PROPTEST_CASES` names, as nightly's properties name the server cases
 //! the package declares, or its own default where it is unset, and fails with the smallest case
 //! that fails it.
 
+mod ordered;
 mod values;
 
 use std::fmt::Debug;
