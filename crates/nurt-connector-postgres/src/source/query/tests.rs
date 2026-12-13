@@ -1,5 +1,8 @@
 //! The statements a read runs, as text: what each selects, from where, and the lock it takes;
-//! and how a refusal of the texts they read by their columns' types is told.
+//! how a refusal of the texts they read by their columns' types is told; and, against a server,
+//! the text of an array they bind those texts as.
+
+mod server;
 
 use nurt_connector::arrow_schema::DataType;
 use nurt_connector::codes::VALUE_REFUSED;
