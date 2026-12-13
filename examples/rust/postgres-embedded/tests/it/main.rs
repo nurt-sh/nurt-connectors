@@ -9,11 +9,11 @@ use connectors_testkit::{Database, Postgres};
 use tokio::process::Command;
 
 /// The variable the program reads its connection string from.
-const DSN: &str = "POSTGRES_LOAD_DSN";
+const DSN: &str = "POSTGRES_EMBEDDED_DSN";
 
 /// How the program ends, given `dsn` as its connection string, or none.
 async fn ended(dsn: Option<&str>) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_postgres-load"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_postgres-embedded"));
     command.env_remove(DSN);
     if let Some(dsn) = dsn {
         command.env(DSN, dsn);

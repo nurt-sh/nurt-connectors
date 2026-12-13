@@ -165,14 +165,23 @@ deny: locked
     cargo deny --locked --manifest-path fuzz/Cargo.toml --config deny.toml check
     cargo deny --locked --manifest-path examples/rust/Cargo.toml --config deny.toml check
 
-# Check out the engine at the commit Cargo.toml pins, into target/engine: the one place the pin is
-# read, and what `engine` and `style-check` use. Quiet where the checkout is already there
+# Print the engine's commit Cargo.toml pins, on its nurt-connector line: the one place the pin is
+# read, by `engine-checkout` and by the examples' job, which caches the engine's binaries by it
 [private]
-engine-checkout:
+engine-pin:
     #!/usr/bin/env bash
     set -euo pipefail
     rev=$(sed -n 's/^nurt-connector = .*rev = "\([0-9a-f]\{40\}\)".*/\1/p' Cargo.toml)
     [[ -n "$rev" ]] || { echo "Cargo.toml pins no engine commit on its nurt-connector line" >&2; exit 1; }
+    echo "$rev"
+
+# Check out the engine at the commit Cargo.toml pins, into target/engine, which `engine`,
+# `engine-binaries` and `style-check` use. Quiet where the checkout is already there
+[private]
+engine-checkout:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    rev=$(just --quiet engine-pin)
     # Kept only where it is the pinned commit with nothing missing or changed: a cache restores
     # `target` with this checkout half removed, or at the commit of an earlier pin
     if [[ -d target/engine/.git && "$(git -C target/engine rev-parse HEAD 2> /dev/null || true)" == "$rev" ]] \
@@ -192,9 +201,10 @@ engine *args: engine-checkout
     cargo run --quiet --manifest-path target/engine/xtask/Cargo.toml -- {{ args }}
 
 # Fail when STYLE.md differs from the engine's at the pinned commit, or when a document names
-# the engine at another commit: a `nurt-sh/nurt/blob/<commit>` link or an examples manifest's
-# `rev`. The lockfiles follow their manifests (`locked`), and the plans under docs/superpowers
-# record the commit each was written at
+# the engine at another commit: a `nurt-sh/nurt/blob/<commit>` link, an examples manifest's
+# `rev`, or the `--rev` of a command that installs from the engine's repository, as the examples'
+# index does. The lockfiles follow their manifests (`locked`), and the plans under
+# docs/superpowers record the commit each was written at
 style-check: engine-checkout
     #!/usr/bin/env bash
     set -euo pipefail
@@ -203,19 +213,19 @@ style-check: engine-checkout
         exit 1
     }
     rev=$(git -C target/engine rev-parse HEAD)
-    stale=$(git ls-files -z -- . ':!:*.lock' ':!:docs/superpowers' | xargs -0 grep -InoE 'nurt-sh/nurt/blob/[0-9a-f]{7,40}|nurt-sh/nurt", rev = "[0-9a-f]{7,40}"' | grep -vF "$rev" || true)
+    stale=$(git ls-files -z -- . ':!:*.lock' ':!:docs/superpowers' | xargs -0 grep -InoE 'nurt-sh/nurt/blob/[0-9a-f]{7,40}|nurt-sh/nurt", rev = "[0-9a-f]{7,40}"|nurt-sh/nurt --rev [0-9a-f]{7,40}' | grep -vF "$rev" || true)
     [[ -z $stale ]] || {
         echo "these name the engine at a commit other than the pin, $rev: move them with it" >&2
         echo "$stale" >&2
         exit 1
     }
 
-# Fail when the image an example's compose.yaml names is not the testkit's for the same major, by
-# digest: each example runs on the server the tests do
+# Fail when the image an example's compose.yaml names, a CLI example's or the Rust one's, is not the
+# testkit's for the same major, by digest: each example runs on the server the tests do
 compose-check:
     #!/usr/bin/env bash
     set -euo pipefail
-    for compose in examples/rust/*/compose.yaml; do
+    for compose in examples/*/*/compose.yaml; do
         major='' digest=''
         read -r major digest < <(sed -n 's|^ *image: docker.io/library/postgres:\([0-9]*\)@\(sha256:[0-9a-f]*\) *$|\1 \2|p' "$compose") || true
         [[ -n $digest ]] || { echo "$compose names no Postgres image by major and digest" >&2; exit 1; }
@@ -397,24 +407,85 @@ shipped *args:
         NURT_CHECK_SHIPPED=1 cargo nextest run -p "$package" "${declared_arguments[@]}" ${rest[@]+"${rest[@]}"}
     done
 
-# Check the examples named (`just examples postgres-load`), or every one where none is, of a
-# workspace of their own that builds into this one's target directory: clippy with every warning
-# an error and their docs, then their tests, which run each example against one server of its
-# connector's database for the whole run as `test` has it. `global-checks` checks their formatting.
-# The arguments after the examples go to nextest
+# Check the examples named, each by its name (`just examples postgres-query`), or every one of a
+# connector by its name (`just examples postgres`), or every one where none is, against one server
+# of their connector's database for the whole run as `test` has it. A CLI example,
+# `examples/<connector>/<example>/`, is run by the harness, `examples/rust/harness`, which runs
+# its README's console blocks as one session: each `nurt` command as it is written, on a
+# pseudo-terminal, with the `nurt` and the reference connectors `engine-binaries` builds at the
+# engine's commit and the connector's shipped binary, built here of its package alone, each
+# installed by `nurt connector install` on a machine of the harness's own, and spawned in the
+# sandbox on Linux, where NURT_REQUIRE_SANDBOX=1 fails it if none can be made. The Rust example of
+# embedding the engine, `examples/rust/<connector>-<example>/`, runs its own test. Clippy with
+# every warning an error and the docs of the examples' workspace come first; `global-checks`
+# checks its formatting. The arguments after the examples go to nextest, as `--profile ci`
 [positional-arguments]
 examples *args: locked
     #!/usr/bin/env bash
     set -euo pipefail
     source scripts/select.sh examples "$@"
+    target=${CARGO_TARGET_DIR:-target}
+    chosen=$(xtask examples "${packages[@]}")
+    read -r -a embedding <<< "$(sed -n 1p <<< "$chosen")"
+    read -r -a cli <<< "$(sed -n 2p <<< "$chosen")"
+    flags=() filter=""
+    for example in ${embedding[@]+"${embedding[@]}"}; do
+        flags+=(-p "$example")
+        filter+="${filter:+ | }package($example)"
+    done
+    if (( ${#cli[@]} > 0 )); then
+        flags+=(-p examples-harness)
+        trials="kind(lib)"
+        for example in "${cli[@]}"; do trials+=" | test(=$example)"; done
+        filter+="${filter:+ | }(package(examples-harness) & ($trials))"
+        # nurt and the reference connectors, and each connector's shipped binary, built of its
+        # package alone, in the one directory the harness installs them from
+        bin="$target/examples-bin"
+        rm -rf "$bin"
+        mkdir -p "$bin"
+        cp "$(just engine-binaries)"/* "$bin/"
+        while read -r package binaries; do
+            for binary in $binaries; do
+                cargo build --locked -p "$package" --bin "$binary"
+                cp "$target/debug/$binary" "$bin/"
+            done
+        done < <(sed -n '3,$p' <<< "$chosen")
+        NURT_EXAMPLES_BIN=$(cd "$bin" && pwd)
+        export NURT_EXAMPLES_BIN
+    fi
     (
         cd examples/rust
-        cargo clippy --locked "${package_flags[@]}" --all-targets -- -D warnings
-        RUSTDOCFLAGS="-D warnings" cargo doc --locked "${package_flags[@]}" --no-deps
+        cargo clippy --locked "${flags[@]}" --all-targets -- -D warnings
+        RUSTDOCFLAGS="-D warnings" cargo doc --locked "${flags[@]}" --no-deps
     )
     start_servers
     cd examples/rust
-    cargo nextest run --locked "${package_flags[@]}" ${rest[@]+"${rest[@]}"}
+    cargo nextest run --locked "${flags[@]}" -E "$filter" ${rest[@]+"${rest[@]}"}
+
+# Build `nurt` and the reference connectors at the commit Cargo.toml pins, from the engine's own
+# workspace and lockfile in target/engine, as `cargo install --locked` builds them for a user, and
+# print the directory they are kept in, `<target>/engine-bin/<commit>`: kept where every one is
+# there, so they build once a commit, and CI caches that directory by the commit
+[private]
+engine-binaries: engine-checkout
+    #!/usr/bin/env bash
+    set -euo pipefail
+    target=${CARGO_TARGET_DIR:-target}
+    dir="$target/engine-bin/$(git -C target/engine rev-parse HEAD)"
+    binaries=(nurt nurt-connector-generator nurt-connector-memory nurt-connector-sqlite nurt-connector-files)
+    kept=1
+    for binary in "${binaries[@]}"; do [[ -x "$dir/$binary" ]] || kept=0; done
+    if (( kept == 0 )); then
+        # A package each, as the two `cargo install`s of the examples' index build them: a
+        # feature of one of two packages built at once leaves its binaries out without a word
+        built() { cargo build --locked --manifest-path target/engine/Cargo.toml --target-dir "$target" "$@" >&2; }
+        built -p nurt-cli --bin nurt
+        built -p nurt-connector-reference --features test-connectors --bins
+        rm -rf "$dir"
+        mkdir -p "$dir"
+        for binary in "${binaries[@]}"; do cp "$target/debug/$binary" "$dir/"; done
+    fi
+    cd "$dir" && pwd
 
 # Run each case of every bench of the packages named, or of each that has a bench, once, as a
 # test, against one server for the whole run as `test` has it, so a bench that breaks fails. Each

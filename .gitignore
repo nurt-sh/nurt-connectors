@@ -7,3 +7,6 @@
 *.profraw
 /fuzz/target
 /examples/rust/target
+# What a CLI example writes beside its document when its README is run by hand, as SQLite's
+# database in `data/`
+/examples/*/*/data/

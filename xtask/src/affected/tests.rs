@@ -16,7 +16,7 @@ fn a_change_to_a_connector_reaches_it_its_examples_and_its_fuzz_targets_alone() 
     let reached = affected(&["crates/nurt-connector-alpha/src/destination.rs"]);
     assert!(reached.everything.is_empty(), "{reached:?}");
     assert_eq!(reached.packages, set(&["nurt-connector-alpha"]));
-    assert_eq!(reached.examples, set(&["alpha-load"]));
+    assert_eq!(reached.examples, set(&["alpha-embedded", "alpha-load"]));
     assert_eq!(reached.fuzz, set(&["alpha_config", "alpha_decode"]));
     assert!(reached.python.is_empty());
 }
@@ -33,7 +33,7 @@ fn a_change_to_the_testkit_reaches_every_package_that_uses_it_even_in_its_tests(
             "nurt-connector-beta"
         ])
     );
-    assert_eq!(reached.examples, set(&["alpha-load"]));
+    assert_eq!(reached.examples, set(&["alpha-embedded", "alpha-load"]));
     assert_eq!(
         reached.fuzz,
         set(&["alpha_config", "alpha_decode", "beta_decode"])
@@ -130,17 +130,29 @@ fn a_guide_whose_directory_names_no_package_runs_everything() {
 
 #[test]
 fn an_example_s_files_reach_it_alone_and_its_workspace_s_files_every_example() {
-    let readme = affected(&["examples/rust/alpha-load/README.md"]);
-    assert_eq!(readme.examples, set(&["alpha-load"]));
-    assert!(
-        readme.packages.is_empty(),
-        "an example tests no package: {readme:?}"
+    for (path, example) in [
+        ("examples/alpha/load/README.md", "alpha-load"),
+        ("examples/alpha/load/nurt.yaml", "alpha-load"),
+        ("examples/rust/alpha-embedded/src/main.rs", "alpha-embedded"),
+    ] {
+        let reached = affected(&[path]);
+        assert_eq!(reached.examples, set(&[example]), "{path}");
+        assert!(
+            reached.packages.is_empty(),
+            "an example tests no package: {reached:?}"
+        );
+    }
+    let harness = affected(&["examples/rust/harness/src/lib.rs"]);
+    assert_eq!(
+        harness.examples,
+        set(&["alpha-load", "gamma-copy"]),
+        "the harness runs every CLI example"
     );
     for path in ["examples/rust/Cargo.toml", "examples/rust/Cargo.lock"] {
         let workspace = affected(&[path]);
         assert_eq!(
             workspace.examples,
-            set(&["alpha-load", "gamma-copy"]),
+            set(&["alpha-embedded", "alpha-load", "gamma-copy"]),
             "{path}"
         );
         assert!(workspace.packages.is_empty(), "{path}");

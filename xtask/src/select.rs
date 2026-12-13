@@ -5,12 +5,13 @@
 mod tests;
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 
-use anyhow::{bail, ensure};
+use anyhow::{Context as _, bail, ensure};
 use clap::ValueEnum;
 
 use crate::needs::Nextest;
-use crate::repository::{Package, Repository};
+use crate::repository::{Example, ExampleKind, Package, Repository};
 
 /// The part of a package's checks a recipe runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -97,14 +98,7 @@ pub(crate) fn select(
     words: &[String],
 ) -> anyhow::Result<Selection> {
     if part == Part::Examples {
-        let selection = examples(repository, words);
-        let known: Vec<&str> = repository
-            .examples
-            .iter()
-            .map(|e| e.name.as_str())
-            .collect();
-        unknown(part, words.get(selection.named), "example", &known)?;
-        return Ok(selection);
+        return selected_examples(repository, words);
     }
     let mut chosen: Vec<&Package> = Vec::new();
     for word in words {
@@ -183,19 +177,62 @@ fn known_as(package: &Package) -> String {
     }
 }
 
+/// What the leading `words` that name an example, or a connector's examples, select, every
+/// example where none does, refusing a first word after them that names nothing.
+fn selected_examples(repository: &Repository, words: &[String]) -> anyhow::Result<Selection> {
+    let selection = examples(repository, words);
+    let mut known: Vec<String> = repository
+        .examples
+        .iter()
+        .map(|example| example.name.clone())
+        .collect();
+    for package in &repository.packages {
+        let mut examples = repository.examples.iter();
+        if examples.any(|example| example.package == package.name) {
+            known.push(format!("every example of {}", known_as(package)));
+        }
+    }
+    let known: Vec<&str> = known.iter().map(String::as_str).collect();
+    unknown(
+        Part::Examples,
+        words.get(selection.named),
+        "example",
+        &known,
+    )?;
+    Ok(selection)
+}
+
+/// The examples `word` names: that of its name, or every one of the connector it names.
+fn examples_named<'a>(repository: &'a Repository, word: &str) -> Vec<&'a Example> {
+    if let Some(example) = repository.example(word) {
+        return vec![example];
+    }
+    let Some(package) = repository.named(word) else {
+        return Vec::new();
+    };
+    repository
+        .examples
+        .iter()
+        .filter(|example| example.package == package.name)
+        .collect()
+}
+
 fn examples(repository: &Repository, words: &[String]) -> Selection {
     let named = words
         .iter()
-        .take_while(|word| repository.example(word).is_some())
+        .take_while(|word| !examples_named(repository, word).is_empty())
         .count();
-    let chosen: Vec<_> = if named == 0 {
-        repository.examples.iter().collect()
-    } else {
-        words[..named]
-            .iter()
-            .filter_map(|word| repository.example(word))
-            .collect()
-    };
+    let mut chosen: Vec<&Example> = Vec::new();
+    if named == 0 {
+        chosen.extend(&repository.examples);
+    }
+    for word in &words[..named] {
+        for example in examples_named(repository, word) {
+            if !chosen.contains(&example) {
+                chosen.push(example);
+            }
+        }
+    }
     let servers: BTreeSet<String> = chosen
         .iter()
         .filter_map(|example| repository.server_of(example))
@@ -269,6 +306,41 @@ pub(crate) fn bench(repository: &Repository, package: &str, bench: &str) -> anyh
         );
     };
     Ok(format!("{}\n", found.features.join(",")))
+}
+
+/// What `just examples` builds and runs for the examples `names`: a line of the Rust examples, a
+/// line of the CLI examples, then a line for each connector a CLI example runs, its package and
+/// the binaries it ships, which the harness installs; each list separated by spaces.
+pub(crate) fn examples_run(repository: &Repository, names: &[String]) -> anyhow::Result<String> {
+    let (mut rust, mut cli, mut connectors) = (Vec::new(), Vec::new(), Vec::<&Package>::new());
+    for name in names {
+        let Some(example) = repository.example(name) else {
+            bail!("{name} is no example of the repository");
+        };
+        match example.kind {
+            ExampleKind::Rust => rust.push(name.as_str()),
+            ExampleKind::Cli => {
+                cli.push(name.as_str());
+                let package = repository
+                    .package(&example.package)
+                    .with_context(|| format!("{name} runs no package of the workspace"))?;
+                if !connectors.contains(&package) {
+                    connectors.push(package);
+                }
+            }
+        }
+    }
+    let mut lines = format!("{}\n{}\n", rust.join(" "), cli.join(" "));
+    for package in connectors {
+        let ships = &package.needs.ships;
+        ensure!(
+            !ships.is_empty(),
+            "{} declares no binary it ships (`ships`), which its CLI examples run",
+            package.name
+        );
+        writeln!(lines, "{} {}", package.name, ships.join(" "))?;
+    }
+    Ok(lines)
 }
 
 /// The arguments the engine's check of what ships (`xtask shipped`) takes for `package`, one a

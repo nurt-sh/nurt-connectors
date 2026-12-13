@@ -14,13 +14,14 @@ changes both, `STYLE.md` and the documents' links to the engine in one commit.
 
 | Connector | Id and crate | Status | Guide | Example |
 |---|---|---|---|---|
-| Postgres | `sh.nurt.postgres`, `nurt-connector-postgres` | destination complete; source available, reading each table whole, in ranges of its key, or by a cursor column, in full and incrementally, served by the same binary and certified, its change data capture still to come | [docs/connectors/postgres](docs/connectors/postgres/README.md) | [postgres-load](examples/rust/postgres-load), [postgres-query](examples/rust/postgres-query) |
+| Postgres | `sh.nurt.postgres`, `nurt-connector-postgres` | destination complete; source available, reading each table whole, in ranges of its key, or by a cursor column, in full and incrementally, served by the same binary and certified, its change data capture still to come | [docs/connectors/postgres](docs/connectors/postgres/README.md) | [postgres/load](examples/postgres/load), [postgres/query](examples/postgres/query) |
 
 ## Documentation
 
 - [The user's guides](docs/connectors), one directory a connector: setting up the system, the
   configuration, the type table and the limits.
-- [The examples](examples/README.md), each run with one command and tested.
+- [The examples](examples/README.md), each run with `nurt` and a connector's shipped binary, as
+  an operator runs one, its README's commands tested as they are written.
 - The decision records, each choice a later connector would otherwise make again: [the
   repository's](docs/adr), which every connector keeps to, and each connector's in its guide's
   `adr/`, as [Postgres's](docs/connectors/postgres/adr).
@@ -45,7 +46,7 @@ Install the tools with `mise install --locked`, then:
 | `just bench <connector> <bench>` | one bench of a connector timed as its record is, such as `just bench postgres source`, the record written to `target/bench/<package>-<bench>-<commit>.txt`; it refuses above a one-minute load average of 1.0 |
 | `just certify [packages]` | the engine's certification of each connector, the Postgres source's and destination's: in process, and its binary spawned and listening over mutual TLS |
 | `just shipped [packages]` | that each shipped binary, built as a release builds it, holds no surface of a test or of certification, by the engine's check of what ships, and that it builds |
-| `just examples [examples]` | the examples' workspace: clippy and docs, and each example run as its README shows |
+| `just examples [examples]` | each example named, by its name or its connector's, or every one, run as its README shows: a CLI example's commands by the harness, through `nurt` and the shipped binary in the sandbox, and the Rust example's test; with clippy and the docs of the examples' workspace |
 | `just coverage [packages]` | line and branch coverage of each connector's code, held to the floors it declares |
 | `just mutants-diff [base]` | mutation testing of the change against `base`, as `affected` defaults it, files not yet added included |
 | `just mutants <package>` | mutation testing of a whole crate, which nightly runs in shards |

@@ -1,10 +1,11 @@
-# The Rust examples, each a project of its own that depends on the connector by path and on the
-# engine from git, as a user's project depends on both. They are a workspace apart from the
-# product's, with a lockfile of their own, so what only an example needs, such as a client that
-# counts a table's rows, is in no product build.
+# The Rust example of embedding the engine, a project of its own that depends on the connector by
+# path and on the engine from git, as a user's project depends on both, and the harness that runs
+# each CLI example of `examples/<connector>/<example>/` as its README shows. They are a workspace
+# apart from the product's, with a lockfile of their own, so what only an example or the harness
+# needs, such as a client that counts a table's rows, is in no product build.
 [workspace]
 resolver = "3"
-members = ["postgres-load", "postgres-query"]
+members = ["harness", "postgres-embedded"]
 
 [workspace.package]
 version = "0.0.0"
@@ -22,18 +23,26 @@ publish = false
 # changes both in its one commit.
 # The facade a program runs a pipeline through.
 nurt = { git = "https://github.com/nurt-sh/nurt", rev = "b8a28d621083dc58fad38b5cf68392ce63c98656" }
-# The reference connectors: the generator an example loads from, and the SQLite destination
-# one loads into.
+# The reference connectors: the generator the embedding example loads from.
 nurt-connector-reference = { git = "https://github.com/nurt-sh/nurt", rev = "b8a28d621083dc58fad38b5cf68392ce63c98656" }
 nurt-connector-postgres = { path = "../../crates/nurt-connector-postgres" }
-# The repository's testkit, whose Postgres server the examples' tests run them against.
+# The repository's testkit, whose Postgres server the examples are run against, and which says
+# whether this machine can make the sandbox `nurt` runs a connector's binary in.
 connectors-testkit = { path = "../../crates/connectors-testkit" }
-# Counts what a load left in a table of the reference SQLite destination.
+# The harness's trials, one a CLI example, which nextest lists and runs as it does any test's.
+libtest-mimic = "0.8.1"
+# The pseudo-terminal a CLI example's `nurt` prints on, so it prints its results as at a terminal.
+nix = { version = "0.31.4", default-features = false }
+# The bytes, durations and rates a CLI example's `nurt` prints, which differ from run to run.
+regex = "1.13.2"
+# Reads what a CLI example's SQLite database holds, as `sqlite3` would print it.
 rusqlite = { version = "0.41.1", default-features = false, features = ["bundled"] }
-# The directory a test's SQLite database lives in, removed with it.
+# The words of a command a CLI example's README shows, as a shell splits them.
+shlex = "2.0.1"
+# The directory a CLI example runs in, with its own `nurt`, connectors and copy of the example.
 tempfile = "3.27.0"
 tokio = { version = "1.53.3", default-features = false }
-# Counts what a load left in each table, and makes and changes the rows an example reads.
+# Counts what a load left in each table, and runs the SQL a CLI example's `psql` would.
 tokio-postgres = "0.7.18"
 
 # The product's lints, but for printing: what an example prints is what it shows.

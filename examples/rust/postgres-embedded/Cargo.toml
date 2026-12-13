@@ -1,6 +1,6 @@
 [package]
-name = "postgres-load"
-description = "The reference generator's rows loaded into Postgres once in each write mode"
+name = "postgres-embedded"
+description = "The reference generator's rows loaded into Postgres, both connectors compiled in"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

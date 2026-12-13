@@ -10,7 +10,8 @@ vocabulary and the definition of done, which `just lint` enforces in part.
   differ). The examples are a workspace of their own, as a
   user's project is, and name the engine themselves in `examples/rust/Cargo.toml`. The build holds
   that naming equal: at another commit the examples do not compile, and `just locked` fails first
-  where their lockfile was not brought along. A pin move changes both in its one commit.
+  where their lockfile was not brought along. A pin move changes both in its one commit. The CLI
+  examples run `nurt` built from `target/engine` at the pin, so they follow it with no edit.
 - `just engine <args>` runs the engine's `xtask` from the pinned commit, checked out into
   `target/engine`. That directory is the engine's, not this repository's: do not edit it.
 - Docs describe what is: a change rewrites the sections of a guide, the blueprint or a perf paper
