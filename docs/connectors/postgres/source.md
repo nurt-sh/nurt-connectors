@@ -385,12 +385,12 @@ passed over. Reset the stream after such an upgrade or move.
 
 A split point is a value of the key, taken from the table's statistics, and the ids of the
 ranges it bounds carry it, as does everything that names a partition by its id: the stream's
-state, which the destination stores, the engine's events and reports, the logs, and the message
-of a refusal, though a `partition_invalid` refusal never quotes a range's id, and names it "a
-range of its key". The stream's state holds keys of rows too: each partition a read leaves at a
-checkpoint, the whole of a table or a range, split or not, is kept at the key of the last row it
-pushed past. A table keyed by values that are secret, as a table of sessions keyed by their
-tokens, shows some of them in both.
+state, which the destination stores, the engine's events and reports, and the logs; a
+`partition_invalid` refusal quotes no id the state holds but `whole`, and names any other by its
+kind, a range's as "a range of its key". The stream's state holds keys of rows too: each
+partition a read leaves at a checkpoint, the whole of a table or a range, split or not, is kept
+at the key of the last row it pushed past. A table keyed by values that are secret, as a table of
+sessions keyed by their tokens, shows some of them in both.
 
 A plan from empty state, which is where no position of the stream's full read has landed, as at
 the start of every new full read, splits the table afresh. It reads the histogram `ANALYZE` keeps

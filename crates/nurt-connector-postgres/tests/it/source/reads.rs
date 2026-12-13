@@ -2,8 +2,10 @@
 //! engine's limits bound, without the columns its stream excludes, and no checkpoint, so its one
 //! partition is done.
 
+use std::future::poll_fn;
 use std::num::NonZeroUsize;
 use std::pin::pin;
+use std::task::Poll;
 use std::time::Duration;
 
 use connectors_testkit::Postgres;
@@ -510,7 +512,9 @@ async fn a_long_read_is_not_cut_by_a_transaction_timeout() {
 /// A read the engine stops ends cleanly wherever it waits: for a connection the pool has none of,
 /// for rows the server has not sent, and for a batch the engine has not taken.
 ///
-/// Its connection is ended, and the next read reads.
+/// Its connection is ended, and the next read reads. A read waits for a place in the pool as it is
+/// first polled, and is stopped there; one waiting for its batch to be taken is stopped 200 ms
+/// after its first was taken, as nothing the SDK gives a test says that a read waits to push.
 #[tokio::test]
 async fn a_stopped_read_ends_cleanly_while_it_waits_for_a_connection_and_while_it_reads() {
     let Some(postgres) = Postgres::shared().await else {
@@ -535,15 +539,13 @@ async fn a_stopped_read_ends_cleanly_while_it_waits_for_a_connection_and_while_i
     let early = time::timeout(Duration::from_secs(1), &mut slow).await;
     assert!(early.is_err(), "the slow read waits for its rows");
 
-    // A second read waits for a place, and ends once stopped, while the slow read holds it.
+    // A second read waits for a place as it is first polled, while the slow read holds it, and
+    // ends once stopped there.
     let (waiting_sink, waiting_feed) = partition_channel(NonZeroUsize::MIN);
-    let waiting = async {
-        let stopping = async {
-            time::sleep(Duration::from_millis(300)).await;
-            waiting_feed.stop();
-        };
-        tokio::join!(source.read(kept.clone(), waiting_sink), stopping).0
-    };
+    let mut waiting = pin!(source.read(kept.clone(), waiting_sink));
+    let first = poll_fn(|context| Poll::Ready(waiting.as_mut().poll(context))).await;
+    assert!(first.is_pending(), "a read with no place waits: {first:?}");
+    waiting_feed.stop();
     let waited = tokio::select! {
         biased;
         ended = &mut slow => panic!("the slow read ended before it was stopped: {ended:?}"),

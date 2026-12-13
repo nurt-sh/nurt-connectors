@@ -1,5 +1,6 @@
 //! What the fuzz targets reach: binary `COPY` decoding, the resolution of the connection's and the
-//! source's configuration, and the login inspector.
+//! source's configuration, the login inspector, and a source's read started from the state its
+//! stream stored.
 //!
 //! Built only with the `fuzzing` feature, and not a surface to rely on.
 
@@ -12,11 +13,53 @@ use nurt_connector::arrow_array::cast::AsArray as _;
 use nurt_connector::arrow_schema::DataType;
 
 use crate::connect::login::{Allowed, Follower, Method, Progress, Stop};
+use crate::source;
 use crate::types::{self, BatchLimits, CatalogColumn, Tree, Typed, reading};
 use crate::{ConnectionConfig, PostgresSourceConfig};
 
 /// The batch a decoder answers, the SDK's, which a target reads without naming Arrow itself.
 pub use nurt_connector::arrow_array::RecordBatch;
+
+/// The kind of a refusal, the SDK's, which a target reads without naming the SDK itself.
+pub use nurt_connector::ConnectorErrorKind;
+
+/// The code of a refused cursor, the SDK's: one no read of its table sends, or one that does not
+/// decode.
+pub use nurt_connector::codes::CURSOR_INVALID;
+
+/// The code of a refused partition, one no plan of its table names.
+pub const PARTITION_INVALID: &str = source::fuzzing::PARTITION_INVALID;
+
+/// A table the source reads, made up as discovery would find it in `public`: one of each way the
+/// source reads a table, which a target starts reads of from a stored state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Table {
+    /// `log (n bigint NOT NULL)`, of no key: read whole, by no ordering, as `whole`.
+    Keyless,
+    /// `t (k bigint PRIMARY KEY, n bigint NOT NULL)`: read by its key, whole, as `whole:<tag>`, or
+    /// in ranges of it, as `r:<tag>:<low>:<high>`.
+    Keyed,
+    /// `orders (id bigint, line integer, PRIMARY KEY (id, line))`: read by a key of two columns.
+    Composite,
+    /// `events (n bigint PRIMARY KEY, at timestamptz NOT NULL)`, given the cursor column `at`: read
+    /// by it, as `cursor:<tag>:at`.
+    Cursor,
+}
+
+impl Table {
+    /// Every table, one of each way the source reads one.
+    pub const ALL: [Self; 4] = [Self::Keyless, Self::Keyed, Self::Composite, Self::Cursor];
+}
+
+/// Starts a read of `table` from a stored state, as a read starts before it asks anything of the
+/// server: `cursor`, where there is one, decoded as the SDK decodes a stream's cursor, the part of
+/// the table the partition `id` reads, and where the read starts in it.
+///
+/// None where the SDK refuses the id or the cursor before a source is given either: an id that is
+/// empty, longer than 256 bytes or holds a control character, or a cursor of more than 4 MiB.
+pub fn start(table: Table, id: &str, cursor: Option<&[u8]>) -> Option<Result<(), ConnectorError>> {
+    source::fuzzing::started(table, id, cursor)
+}
 
 /// A column as a source reads it: of a base type `format_type` names, or an array of one.
 #[derive(Clone, Debug)]

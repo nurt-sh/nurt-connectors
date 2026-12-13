@@ -1,11 +1,13 @@
 //! The source through its public surface: what it discovers, what `check` says of it, what its
-//! reads send, and that a refused login names no part of the connection; its loads through the
-//! engine's facade into both destinations, in each read mode and write mode (`loads`); and every
-//! type read by it and loaded by the destination (`round_trip`).
+//! reads send, and that a refused login names no part of the connection; its calls dropped at
+//! each point they wait (`cancel`); its loads through the engine's facade into both destinations,
+//! in each read mode and write mode (`loads`); and every type read by it and loaded by the
+//! destination (`round_trip`).
 //!
 //! Its certification, its secret scan and its reads ended by faults (`faults::source`) are in the
 //! top-level modules of those names, which the shared configuration selects by name.
 
+mod cancel;
 mod incremental;
 mod loads;
 mod orderings;

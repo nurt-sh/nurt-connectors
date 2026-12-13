@@ -71,10 +71,17 @@ const SOURCE: Role = Role {
 };
 
 /// The files of `src` that give a code and are neither role's, each with why no user meets it.
-const UNREACHED: [(&str, &str); 1] = [(
-    "bench.rs",
-    "what the benches reach, built with the `bench` feature alone",
-)];
+const UNREACHED: [(&str, &str); 2] = [
+    (
+        "bench.rs",
+        "what the benches reach, built with the `bench` feature alone",
+    ),
+    (
+        "fuzzing.rs",
+        "what the fuzz targets reach, built with the `fuzzing` feature alone, which names the \
+         codes a target holds the source's refusals to",
+    ),
+];
 
 /// The SDK's constructors that give what they make a code, by the code each gives: a module that
 /// calls one gives the code, though it names it nowhere.
