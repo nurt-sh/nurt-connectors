@@ -19,8 +19,8 @@ use std::num::NonZeroU64;
 
 use nurt_connector::codes::VALUE_REFUSED;
 use nurt_connector::{
-    ConnectorError, ContextExt as _, Partition, PartitionId, Result, StreamState, Unsigned as _,
-    in_quotes,
+    ConnectorError, ContextExt as _, Partition, PartitionId, Result, Signed as _, StreamState,
+    Unsigned as _, in_quotes,
 };
 use tokio_postgres::Transaction;
 
@@ -375,7 +375,7 @@ async fn split(
         .about(subject)?;
     let histogram: Option<Vec<String>> = row.try_get(0).map_err(&reading).about(subject)?;
     let size: i64 = row.try_get(1).map_err(&reading).about(subject)?;
-    let bytes = u64::try_from(size).unwrap_or_default();
+    let bytes: u64 = size.saturating_into();
     // A table too small for two ranges is read whole, whatever its leaves hold.
     let ranges = count(bytes, range_bytes);
     if ranges < 2 {
@@ -430,7 +430,7 @@ async fn leaves(tx: &Transaction<'_>, table: &Table, subject: &str) -> Result<Ve
     for row in rows {
         let bounds: Vec<String> = row.try_get(0).map_err(&reading).about(subject)?;
         let size: i64 = row.try_get(1).map_err(&reading).about(subject)?;
-        let bytes = u64::try_from(size).unwrap_or_default();
+        let bytes: u64 = size.saturating_into();
         histograms.push(Histogram { bounds, bytes });
     }
     Ok(histograms)
