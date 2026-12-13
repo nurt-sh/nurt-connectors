@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use super::{Event, Plan, Row};
+use super::{Event, Jobs, Plan, Row};
 use crate::affected::Affected;
 
 /// The most paths named as the reasons everything runs.
@@ -89,30 +89,43 @@ fn jobs(text: &mut String, plan: &Plan, event: Event) {
                 let _ = writeln!(text, "    {job}: {}", rows.join("; "));
             }
         }
-        if !jobs.fuzz.is_empty() {
-            let targets: Vec<&str> = jobs.fuzz.iter().map(|t| t.target.as_str()).collect();
-            let _ = writeln!(text, "    fuzz: {}", targets.join(", "));
-        }
-        if let Some(shard) = jobs.mutants.first() {
-            let _ = writeln!(
-                text,
-                "    mutants: {} shards, {}",
-                shard.shards,
-                describe(&shard.row)
-            );
-        }
-        for diff in &jobs.mutants_diff {
-            let _ = writeln!(
-                text,
-                "    mutants-diff since {}: {}",
-                diff.base,
-                describe(&diff.row)
-            );
-        }
-        if let Some(first) = jobs.examples.first() {
-            let rows: Vec<String> = jobs.examples.iter().map(|row| describe(&row.row)).collect();
-            let _ = writeln!(text, "    examples {}: {}", first.examples, rows.join("; "));
-        }
+        parts(text, jobs);
+    }
+}
+
+/// The jobs of one package's fuzz targets, its mutants and its examples, each with where its rows
+/// run.
+fn parts(text: &mut String, jobs: &Jobs) {
+    if !jobs.fuzz.is_empty() {
+        let targets: Vec<&str> = jobs.fuzz.iter().map(|t| t.target.as_str()).collect();
+        let _ = writeln!(text, "    fuzz: {}", targets.join(", "));
+    }
+    for check in &jobs.fuzz_check {
+        let _ = writeln!(
+            text,
+            "    fuzz-check, built and run over seeds: {}",
+            check.targets
+        );
+    }
+    if let Some(shard) = jobs.mutants.first() {
+        let _ = writeln!(
+            text,
+            "    mutants: {} shards, {}",
+            shard.shards,
+            describe(&shard.row)
+        );
+    }
+    for diff in &jobs.mutants_diff {
+        let _ = writeln!(
+            text,
+            "    mutants-diff since {}: {}",
+            diff.base,
+            describe(&diff.row)
+        );
+    }
+    if let Some(first) = jobs.examples.first() {
+        let rows: Vec<String> = jobs.examples.iter().map(|row| describe(&row.row)).collect();
+        let _ = writeln!(text, "    examples {}: {}", first.examples, rows.join("; "));
     }
 }
 
@@ -143,7 +156,7 @@ fn recipes(plan: &Plan, affected: &Affected, event: Event) -> Vec<String> {
             recipes.push(format!("just {recipe} {}", names.join(" ")));
         }
     };
-    let with = |has: fn(&super::Jobs) -> bool| -> Vec<&str> {
+    let with = |has: fn(&Jobs) -> bool| -> Vec<&str> {
         plan.packages
             .iter()
             .filter(|jobs| has(jobs))
@@ -168,6 +181,14 @@ fn recipes(plan: &Plan, affected: &Affected, event: Event) -> Vec<String> {
     each("soak", with(|jobs| !jobs.soak.is_empty()));
     each("properties", with(|jobs| !jobs.properties.is_empty()));
     each(
+        "fuzz-check",
+        plan.packages
+            .iter()
+            .flat_map(|jobs| &jobs.fuzz_check)
+            .flat_map(|check| check.targets.split(' '))
+            .collect(),
+    );
+    each(
         "examples",
         plan.packages
             .iter()
@@ -175,6 +196,13 @@ fn recipes(plan: &Plan, affected: &Affected, event: Event) -> Vec<String> {
             .map(|row| row.examples.as_str())
             .collect(),
     );
+    long_recipes(plan, &mut recipes);
+    recipes
+}
+
+/// Adds to `recipes` those that run what `plan` runs of the long parts of a night: the mutants,
+/// whole and of the change since the last green night, and the fuzzing.
+fn long_recipes(plan: &Plan, recipes: &mut Vec<String>) {
     for jobs in &plan.packages {
         if !jobs.mutants.is_empty() {
             recipes.push(format!("just mutants {}", jobs.package));
@@ -194,8 +222,7 @@ fn recipes(plan: &Plan, affected: &Affected, event: Event) -> Vec<String> {
         let packages: Vec<&str> = diffs.iter().map(|(_, package)| *package).collect();
         recipes.push(format!("just mutants-diff {base} 4 {}", packages.join(" ")));
     }
-    for target in &affected.fuzz {
-        recipes.push(format!("just fuzz {target}"));
+    for target in plan.packages.iter().flat_map(|jobs| &jobs.fuzz) {
+        recipes.push(format!("just fuzz {} 1200", target.target));
     }
-    recipes
 }

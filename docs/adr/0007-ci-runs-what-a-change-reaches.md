@@ -81,10 +81,11 @@ runs everything, and so does a base git cannot read.
   `adr/`, are read by no test, and reach no package. A package declares any other path its tests
   read among its `inputs`, and the example's README lies in the example's directory.
 - An example is its own: a change to it runs it, and not its connector. A fuzz target is its
-  own too: a change to it names it for its connector's nightly fuzzing and for `just fuzz`. No
-  pull-request job builds a fuzz target, as none did before, so a change that breaks one, in the
-  target or in the connector source a target includes, is found by the nightly run; a `cargo fuzz
-  build` of the targets a change reaches would find it on the pull request.
+  own too: a change to its file, its options or its seeds runs it alone, as a change to its
+  connector runs it beside the connector's jobs. A pull request and a push to `main` build each
+  target reached and run it once over its seeds (`just fuzz-check`), so a change that breaks one,
+  in the target or in the connector source a target includes, or that makes a seed fail, fails
+  there; the nightly run fuzzes it.
 - A Python connector, when one comes, lives in `python/<connector>/` and declares the same keys in
   its `pyproject.toml`, under `[tool.nurt.ci]`. Until a workflow runs its checks, a change under
   `python/` fails the plan, saying that no CI covers it: running everything would test none of it,
@@ -129,12 +130,13 @@ major a number, and a package, an example or a fuzz target a name of lower-case 
   packages share. It is cheaper than a job a package, and as correct as the workspace's, since
   the plan holds every package that depends on one changed; twenty a job keeps each within its
   limit where a change reaches a hundred;
-- `packages`, a matrix of the packages reached, and of those whose examples are, each calling
-  `package.yml` with each of its jobs' rows: its tests on Linux at the oldest and newest majors
-  it supports and on macOS at its default, its certification on Linux at the same majors, then
-  the check of its shipped binary, its coverage and benches at its default, and its examples
-  reached at its default, which their compose files name, in the sandbox where a CLI example is
-  among them. A job of `package.yml` that has no rows is skipped; the examples of a hundred
+- `packages`, a matrix of the packages reached, and of those whose examples or fuzz targets are,
+  each calling `package.yml` with each of its jobs' rows: its tests on Linux at the oldest and
+  newest majors it supports and on macOS at its default, its certification on Linux at the same
+  majors, then the check of its shipped binary, its coverage and benches at its default, its fuzz
+  targets reached, built and run once over their seeds in one job, so the connector builds once
+  for them, and its examples reached at its default, which their compose files name, in the
+  sandbox where a CLI example is among them. A job of `package.yml` that has no rows is skipped; the examples of a hundred
   connectors so stay within a matrix's 256 jobs, as their tests do;
 - and `required`, the one check branch protection requires, since a matrix the plan writes cannot
   be required by name. It needs every job and runs whatever they did. It passes where the plan,
@@ -170,7 +172,9 @@ build from the engine's checkout, keyed by the engine's commit, the toolchain an
 first job to build them saves it, as a commit's binaries never change, so they build once a pin. Features unify within the package a job builds, so a connector finds in the cache what it
 builds as the testkit does, and builds the rest. The caches number about eight for each lockfile,
 whatever the number of connectors: Linux's four and macOS's `-dev` and `-check`, and `plan`'s and
-`lint`'s own, beside mise's, which are small. A change of the lockfile, or of the toolchain, saves
+`lint`'s own, beside mise's, which are small. The nightly fuzzing keeps one more a fuzz target, its
+corpus, which grows with the targets, not with the lockfile, and which its weekly minimising keeps
+small. A change of the lockfile, or of the toolchain, saves
 a new set, and GitHub evicts the old as the ten gigabytes fill.
 
 **GitHub's limits.** A matrix runs at most 256 jobs. The packages are one matrix, and each
@@ -187,8 +191,10 @@ the calls per package go.
 its tests at every major on Linux, the newest with the tests of a server on a tmpfs; its
 certification and its examples at every major; its fault tests twenty times over, its soak for an
 hour and, where its tests depend on proptest, its tests with each property drawing 10,000 cases,
-at its default major; each of its fuzz targets for twenty minutes; and its mutants in the shards
-it declares. A package's night is a group of jobs of its own, so a red night names the package.
+at its default major; each of its fuzz targets for twenty minutes, from a corpus kept for it in a
+cache of its own, restored from the newest night's and saved anew under the run's key, minimised
+first on Sundays or where a run asks, and its crash, where it finds one, kept as an artifact of
+the run; and its mutants in the shards it declares. A package's night is a group of jobs of its own, so a red night names the package.
 Each night also runs, for each package that declares its mutants and whose own directory changed
 since the last green night, the mutants of that change against that night's commit,
 `just mutants-diff <commit> 2 <package>`: a change merged without its author's `just ready` shows
@@ -230,7 +236,8 @@ postgres`, `just compile-checks postgres`, `just coverage postgres`, `just bench
 `just faults postgres 5`, `just soak postgres 600`, `just properties postgres 1000` and `just
 mutants postgres`, and `just
 examples` takes examples, each by its name, as `just examples postgres-load`, or every one of a
-connector by its name, as `just examples postgres`. Where none is named, a recipe runs every package that has
+connector by its name, as `just examples postgres`, and `just fuzz-check` fuzz targets, as
+`just fuzz-check postgres_config`. Where none is named, a recipe runs every package that has
 the part, so `just ci` and `just ready` run everything, as before. A word after the names that
 names nothing is refused, with every name a recipe takes, rather than handed to nextest as a
 filter that matches no test and passes: a test's name goes after `--` or in `-E`. The recipes

@@ -93,7 +93,7 @@ global-checks:
     step just --no-deps deny
     step actionlint
     step shellcheck .github/sandbox.sh .github/server.sh .github/required.sh
-    step shellcheck --shell=bash scripts/*/server.sh scripts/select.sh scripts/steps.sh scripts/untested.sh
+    step shellcheck --shell=bash scripts/*/server.sh scripts/fuzz.sh scripts/select.sh scripts/steps.sh scripts/untested.sh
     step shellcheck -x scripts/untested-check.sh
     step just untested-check
     steps_end global-checks
@@ -247,42 +247,66 @@ compose-check:
 # are in `fuzz/fuzz_targets/<connector>/<name>.options` beside it, where it needs any: one a line,
 # `-<name>=<value>` as libFuzzer's command line takes it, after the recipe's `-max_total_time`,
 # which the file may not give, and the reason for each in the comments between them, each line
-# starting with `#`. `xtask` refuses an options file of no target. The run prints the options
-# before it starts
+# starting with `#`. `xtask` refuses an options file of no target, and `scripts/fuzz.sh`, which
+# each fuzzing recipe reads a target's files with, a line of another form. The run prints the
+# options before it starts. A crash it finds is written to `fuzz/artifacts/<target>/`, which
+# nightly keeps as an artifact of its run
 fuzz target seconds="60":
     #!/usr/bin/env bash
     set -euo pipefail
-    fuzz="{{ justfile_directory() }}/fuzz" target="{{ target }}"
-    dir=${target/_//}
-    [[ -f "$fuzz/fuzz_targets/$dir.rs" ]] || {
-        echo "$target is no fuzz target: <connector>_<name> is fuzz/fuzz_targets/<connector>/<name>.rs, and fuzz/fuzz_targets/$dir.rs is not there" >&2
-        exit 2
-    }
-    options=(-max_total_time={{ seconds }})
-    given="fuzz/fuzz_targets/$dir.options"
-    if [[ -f "$fuzz/fuzz_targets/$dir.options" ]]; then
-        while IFS= read -r line || [[ -n $line ]]; do
-            case $line in
-                '' | '#'*) ;;
-                -max_total_time=*)
-                    echo "$given gives -max_total_time, which the recipe's seconds give" >&2
-                    exit 2
-                    ;;
-                -[a-z]*=*) options+=("$line") ;;
-                *)
-                    echo "$given holds \"$line\": a line is a libFuzzer option, -<name>=<value>, or a comment starting with #" >&2
-                    exit 2
-                    ;;
-            esac
-        done < "$fuzz/fuzz_targets/$dir.options"
-    fi
+    source scripts/fuzz.sh "{{ nightly }}" "{{ target }}"
+    options=(-max_total_time={{ seconds }} ${options[@]+"${options[@]}"})
     echo "fuzz: $target with ${options[*]}" >&2
-    rustup toolchain install {{ nightly }} --profile minimal
-    corpora=("$fuzz/corpus/$dir")
-    mkdir -p "${corpora[0]}"
-    if [[ -d "$fuzz/seeds/$dir" ]]; then corpora+=("$fuzz/seeds/$dir"); fi
-    cd fuzz
-    cargo +{{ nightly }} fuzz run "$target" --target "$(rustc -vV | sed -n 's/host: //p')" "${corpora[@]}" -- "${options[@]}"
+    corpora=("$corpus")
+    mkdir -p "$corpus"
+    if [[ -d $seeds ]]; then corpora+=("$seeds"); fi
+    cargo_fuzz run "${corpora[@]}" -- "${options[@]}"
+
+# Build each fuzz target named, or every one where none is, and run each once over its seeds,
+# `fuzz/seeds/<connector>/<name>`, with the libFuzzer options its file gives and `-runs=0`, which
+# runs each input once and draws none: a target that no longer builds, in its own code or in the
+# connector's it reaches, or a seed that now fails, as one past the largest allocation its options
+# allow, fails here, on the pull request, where nightly would find it a day later. A target
+# without seeds is refused. CI runs it for the targets a change reaches, a job a package, so the
+# connector builds once for them all. cargo-fuzz runs on Linux, where mise installs it, so the
+# recipe says so and runs nothing on another system, as `just ci` reaches it there
+[positional-arguments]
+fuzz-check *targets:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ "$(uname -s)" != Linux ]]; then
+        echo "fuzz-check: cargo-fuzz runs on Linux, as CI runs this recipe, and not on $(uname -s): nothing is run" >&2
+        exit 0
+    fi
+    if (( $# == 0 )); then
+        rustup toolchain install {{ nightly }} --profile minimal >&2
+        while IFS= read -r listed; do set -- "$@" "$listed"; done < <(cd fuzz && cargo +{{ nightly }} fuzz list)
+    fi
+    for named in "$@"; do
+        source scripts/fuzz.sh "{{ nightly }}" "$named"
+        [[ -d $seeds ]] || { echo "$target has no seeds to run: fuzz/seeds/$dir is not there" >&2; exit 2; }
+        echo "fuzz-check: $target over its seeds, with ${options[*]-no option of its own}" >&2
+        cargo_fuzz build
+        cargo_fuzz run "$seeds" -- -runs=0 ${options[@]+"${options[@]}"}
+    done
+
+# Minimise the corpus a fuzz target keeps, `fuzz/corpus/<connector>/<name>`, to the fewest inputs
+# that reach all its inputs reach, with the libFuzzer options its file gives, so that the corpus
+# nightly keeps for it grows no larger than its twenty minutes can run through. Nightly runs it
+# before each target's run on Sundays, and on a run of the workflow asked for with `minimise`; a
+# target with no corpus yet has none to minimise
+fuzz-cmin target:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source scripts/fuzz.sh "{{ nightly }}" "{{ target }}"
+    if [[ ! -d $corpus || -z "$(ls -A "$corpus")" ]]; then
+        echo "fuzz-cmin: $target has no corpus to minimise" >&2
+        exit 0
+    fi
+    before=$(find "$corpus" -type f | wc -l | tr -d ' ')
+    cargo_fuzz cmin "$corpus" -- ${options[@]+"${options[@]}"}
+    after=$(find "$corpus" -type f | wc -l | tr -d ' ')
+    echo "fuzz-cmin: $target's corpus minimised from $before inputs to $after" >&2
 
 # Run the test suite of the packages named, each by its name, its connector's or as `testkit`
 # (`just test postgres`), or of every package where none is, against one server of each database
@@ -711,7 +735,7 @@ mutants crate *args:
     exit "$failed"
 
 # Everything the pull-request workflow runs
-ci: lint pins test bench-check certify shipped examples coverage
+ci: lint pins test fuzz-check bench-check certify shipped examples coverage
 
 # Everything to run before pushing: all that the pull-request workflow runs, and mutation testing
 # of the change since it meets `base`, which CI does not repeat; `commits`, which `ci` runs,

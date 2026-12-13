@@ -22,8 +22,10 @@ at that commit, and applies here as it does there. This file holds what is this 
   the new state, and a comparison with an earlier commit, such as a figure before and after, goes
   in the pull request, not the doc.
 - Run `just ready` before pushing: everything CI runs, which is `just ci` (`just lint`,
-  `just pins`, `just test`, `just bench-check`, `just certify`, `just shipped`, `just examples`
-  and `just coverage`), and mutation testing of your change, which CI does not repeat.
+  `just pins`, `just test`, `just fuzz-check`, `just bench-check`, `just certify`,
+  `just shipped`, `just examples` and `just coverage`), and mutation testing of your change,
+  which CI does not repeat. `just fuzz-check` builds each fuzz target and runs it once over its
+  seeds, on Linux, where cargo-fuzz runs; elsewhere it says so and runs nothing.
   Nightly runs the mutants of each whole package that declares them, in shards, and, for each
   such package whose own directory changed since the last green night, `just mutants-diff`
   against that night's commit, so a change merged without its author's run shows within a day,
@@ -216,7 +218,7 @@ manifest's `database` names it.
 | Perf papers | `docs/connectors/<name>/perf/`, one a bench, named after it, which no test reads |
 | Decision records | a connector's in `docs/connectors/<name>/adr/`, which no test reads, so a change to one runs only the checks of the whole repository, as a perf paper's does; and the repository's own, which every connector keeps to, in `docs/adr/`. No two records in the repository share a number, which the engine's lint holds, so a record named by its number is one record wherever it lies |
 | Examples | `examples/<name>/<example>/`, each a CLI example of files alone, `nurt.yaml`, `compose.yaml` and a README whose console blocks the harness, `examples/rust/harness/`, runs through the `nurt` CLI and the shipped binary; and one Rust example of embedding the engine, `examples/rust/<name>-<example>/`, a package of the examples' workspace with its own test, one directory deep, as the engine's lint holds an example's code to the rules of code that ships only in `examples/rust/<example>/src/`. `xtask` finds each by its directory, and refuses a directory of `examples/` that names no package, one of its examples without a `nurt.yaml`, and a Rust example named after no connector it is built on |
-| Fuzz targets | `fuzz/fuzz_targets/<name>/<target>.rs`, named `<name>_<target>`, as cargo-fuzz needs a name unique; the libFuzzer options a target needs, if any, in `fuzz/fuzz_targets/<name>/<target>.options` beside it, one a line with the reason for each in `#` comments, which `just fuzz` reads; and their seeds in `fuzz/seeds/<name>/<target>/` |
+| Fuzz targets | `fuzz/fuzz_targets/<name>/<target>.rs`, named `<name>_<target>`, as cargo-fuzz needs a name unique; the libFuzzer options a target needs, if any, in `fuzz/fuzz_targets/<name>/<target>.options` beside it, one a line with the reason for each in `#` comments, which `just fuzz`, `just fuzz-check` and `just fuzz-cmin` read; their seeds in `fuzz/seeds/<name>/<target>/`, which a pull request that reaches the target runs it once over (`just fuzz-check`); and the corpus a run keeps, `fuzz/corpus/<name>/<target>/`, which git ignores and nightly keeps in a cache |
 | Scripts | `scripts/<database>/server.sh`, which the recipes source for each database the tests need, and which defines `<database>_server_log`, the reader of its server's log for the mutation recipes' scan; beside it, the phrases of its server's failures that scan reads, `untested-in-runs.txt` and `untested-in-server.txt`, which `just untested-check` requires; a script of no one system stays in `scripts/` |
 | Benches' records | `target/bench/<package>-<bench>-<commit>.txt`, which `just bench <name> <bench>` writes |
 | Variables | `NURT_<NAME>_*` for one whose meaning is the connector's own, which its code alone reads, as `NURT_POSTGRES_BENCH_SOURCE_ORDER`; `NURT_<DATABASE>_VERSION`, `NURT_REQUIRE_<DATABASE>` and `NURT_TEST_<DATABASE>_*` for its database's server, which the testkit reads; a name of no connector only for one that a shared recipe or CI sets for every package with the part it steers, and that each reads alike, as `NURT_CHECK_BENCHES`, `NURT_CHECK_SHIPPED` and `NURT_SOAK_SECONDS`, which Postgres's tests are the first to read |

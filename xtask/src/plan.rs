@@ -1,7 +1,8 @@
 //! The jobs a run needs for what a change reaches: each package's tests on the systems and at the
-//! majors it declares, its certification, coverage, benches and examples, and each night its
-//! faults, soak, properties at many cases, fuzz targets and mutants, and the mutants of its change
-//! since the last green night; and the compile checks of each system.
+//! majors it declares, its certification, coverage, benches and examples, its fuzz targets built
+//! and run over their seeds, and each night its faults, soak, properties at many cases, fuzz
+//! targets and mutants, and the mutants of its change since the last green night; and the compile
+//! checks of each system.
 
 #[cfg(test)]
 mod tests;
@@ -78,8 +79,13 @@ pub(crate) struct Jobs {
     /// Its tests with each property drawing many more cases than a run of them draws.
     #[serde(serialize_with = "as_text")]
     pub(crate) properties: Vec<Row>,
+    /// Its fuzz targets reached, each fuzzed for twenty minutes, each night.
     #[serde(serialize_with = "as_text")]
     pub(crate) fuzz: Vec<Target>,
+    /// Its fuzz targets reached, built and run once over their seeds in one job, on a pull
+    /// request and on `main`.
+    #[serde(rename = "fuzz-check", serialize_with = "as_text")]
+    pub(crate) fuzz_check: Vec<FuzzCheck>,
     #[serde(serialize_with = "as_text")]
     pub(crate) mutants: Vec<MutantShard>,
     /// The mutants of the change to its own code since the last green night, each night.
@@ -121,10 +127,18 @@ pub(crate) struct Row {
     pub(crate) save: bool,
 }
 
-/// One fuzz target, run for twenty minutes.
+/// One fuzz target, run for twenty minutes from the corpus nightly keeps for it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Target {
     pub(crate) target: String,
+}
+
+/// A package's fuzz targets, each built and run once over its seeds, in one job, so that their
+/// connector builds once for them all.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct FuzzCheck {
+    /// The targets' names, separated by spaces, as `just fuzz-check` takes them.
+    pub(crate) targets: String,
 }
 
 /// One shard of a package's mutation testing.
@@ -188,11 +202,12 @@ impl Plan {
                 })
                 .collect();
             let mut jobs = if affected.packages.contains(&package.name) {
-                Jobs::new(package, affected, event)
+                Jobs::new(package, event)
             } else {
                 Jobs::named(&package.name)
             };
             jobs.examples = example_rows(package, &examples, event);
+            fuzz_rows(&mut jobs, package, affected, event);
             if jobs != Jobs::named(&package.name) {
                 plan.packages.push(jobs);
             }
@@ -319,7 +334,7 @@ impl Jobs {
         }
     }
 
-    fn new(package: &Package, affected: &Affected, event: Event) -> Self {
+    fn new(package: &Package, event: Event) -> Self {
         let needs = &package.needs;
         let server = needs.server.as_ref();
         let nightly = event == Event::Nightly;
@@ -355,14 +370,6 @@ impl Jobs {
         if package.properties {
             jobs.properties.push(linux(default));
         }
-        jobs.fuzz = needs
-            .fuzz
-            .iter()
-            .filter(|target| affected.fuzz.contains(*target))
-            .map(|target| Target {
-                target: target.clone(),
-            })
-            .collect();
         if let Some(shards) = needs.mutants {
             jobs.mutants = (0..shards)
                 .map(|shard| MutantShard {
@@ -373,6 +380,32 @@ impl Jobs {
                 .collect();
         }
         jobs
+    }
+}
+
+/// Fills `jobs` with the fuzz targets of `package` that `affected` holds, whether or not it holds
+/// the package, as a change to a target's file or seeds reaches the target alone: each night,
+/// each fuzzed for twenty minutes, a job a target; on a pull request and on `main`, all of them
+/// built and run once over their seeds in one job.
+fn fuzz_rows(jobs: &mut Jobs, package: &Package, affected: &Affected, event: Event) {
+    let targets: Vec<&str> = package
+        .needs
+        .fuzz
+        .iter()
+        .filter(|target| affected.fuzz.contains(*target))
+        .map(String::as_str)
+        .collect();
+    if event == Event::Nightly {
+        jobs.fuzz = targets
+            .iter()
+            .map(|target| Target {
+                target: (*target).to_owned(),
+            })
+            .collect();
+    } else if !targets.is_empty() {
+        jobs.fuzz_check.push(FuzzCheck {
+            targets: targets.join(" "),
+        });
     }
 }
 

@@ -48,6 +48,14 @@ on:
         description: The fuzz targets, a job each
         type: string
         default: "[]"
+      fuzz-check:
+        description: The fuzz targets built and run over their seeds, in one job
+        type: string
+        default: "[]"
+      minimise:
+        description: Whether each fuzz target's corpus is minimised before it runs, as on Sundays
+        type: boolean
+        default: false
       mutants:
         description: The shards of the mutation testing, a job each
         type: string
@@ -465,8 +473,45 @@ jobs:
         env:
           PACKAGE: ${{ inputs.package }}
 
-  # Each of the package's fuzz targets for twenty minutes, from the seeds in fuzz/seeds: a run
-  # keeps no corpus and uploads no crash, so a finding is read from the job's log.
+  # The package's fuzz targets the change reaches, each built and run once over its seeds in
+  # fuzz/seeds, with its libFuzzer options: a target that no longer builds, in its own code or in
+  # the connector's it reaches, or a seed that now fails, fails the pull request, a night before
+  # the nightly run would find it. One job builds the package's targets, so the connector builds
+  # once for them all.
+  fuzz-check:
+    if: inputs.fuzz-check != '[]'
+    name: fuzz-check
+    strategy:
+      matrix:
+        include: ${{ fromJSON(inputs.fuzz-check) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        timeout-minutes: 5
+        with:
+          version: ${{ env.SETUP_MISE_VERSION }}
+          sha256: ${{ env.SETUP_MISE_SHA256_LINUX }}
+          github_token: ""
+          install_args: --locked just github:rust-fuzz/cargo-fuzz
+          cache_key_prefix: mise-v2-fuzz
+      # The targets' names, each a word the plan holds to lower-case letters, digits, - and _.
+      - run: |
+          read -r -a targets <<< "${TARGETS}"
+          just fuzz-check "${targets[@]}"
+        env:
+          TARGETS: ${{ matrix.targets }}
+
+  # Each of the package's fuzz targets for twenty minutes, from the corpus kept for it and the
+  # seeds in fuzz/seeds. The corpus is a cache of its own a target, restored from the newest
+  # night's and saved anew under the run's own key whatever the run found, as a cache's key is
+  # never written twice; GitHub evicts the oldest as its ten gigabytes fill. On Sundays, and on a
+  # run asked for with `minimise`, the corpus is minimised first, within its own limit, so it
+  # grows no larger than twenty minutes run through. A crash is kept as an artifact of the run,
+  # the inputs libFuzzer wrote to fuzz/artifacts, and named in the job's log.
   fuzz:
     if: inputs.fuzz != '[]'
     name: fuzz (${{ matrix.target }})
@@ -488,9 +533,43 @@ jobs:
           github_token: ""
           install_args: --locked just github:rust-fuzz/cargo-fuzz
           cache_key_prefix: mise-v2-fuzz
+      # A target `<connector>_<name>` keeps its corpus in fuzz/corpus/<connector>/<name>.
+      - name: Name the corpus
+        id: corpus
+        run: echo "dir=fuzz/corpus/${TARGET/_//}" >> "$GITHUB_OUTPUT"
+        env:
+          TARGET: ${{ matrix.target }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.corpus.outputs.dir }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Minimise the corpus
+        timeout-minutes: 10
+        run: |
+          if [[ $MINIMISE == true || $(date -u +%u) == 7 ]]; then
+            just fuzz-cmin "$TARGET"
+          else
+            echo "the corpus is minimised on Sundays and where a run asks"
+          fi
+        env:
+          MINIMISE: ${{ inputs.minimise }}
+          TARGET: ${{ matrix.target }}
       - run: just fuzz "$TARGET" 1200
         env:
           TARGET: ${{ matrix.target }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() }}
+        with:
+          path: ${{ steps.corpus.outputs.dir }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: failure()
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}/
+          if-no-files-found: warn
+          retention-days: 30
 
   # The full mutation pass over the package: its mutants against its own tests, the integration
   # tests among them, at its default major and, where a test spawns a binary, in the sandbox nurt

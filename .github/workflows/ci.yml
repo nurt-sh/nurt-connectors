@@ -176,9 +176,10 @@ jobs:
         env:
           PACKAGES: ${{ matrix.packages }}
 
-  # Each package the change reaches, or whose examples it reaches, its jobs in a workflow of its
-  # own, `package.yml`, with the rows the plan lists: its tests on each system and major, its
-  # certification, its coverage, its benches and its examples. A package's jobs share no build
+  # Each package the change reaches, or whose examples or fuzz targets it reaches, its jobs in a
+  # workflow of its own, `package.yml`, with the rows the plan lists: its tests on each system and
+  # major, its certification, its coverage, its benches, its fuzz targets built and run over their
+  # seeds, and its examples. A package's jobs share no build
   # with another's, and a matrix of packages, each with its own small matrices, stays within
   # GitHub's limit of 256 jobs a matrix.
   packages:
@@ -196,6 +197,7 @@ jobs:
       certify: ${{ matrix.certify }}
       coverage: ${{ matrix.coverage }}
       bench: ${{ matrix.bench }}
+      fuzz-check: ${{ matrix.fuzz-check }}
       examples: ${{ matrix.examples }}
 
   # The check branch protection requires: a matrix the plan writes cannot be required by name.

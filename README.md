@@ -51,8 +51,10 @@ Install the tools with `mise install --locked`, then:
 | `just coverage [packages]` | line and branch coverage of each connector's code, held to the floors it declares, with the files least covered named |
 | `just mutants-diff [base] [jobs] [packages]` | mutation testing of the change against `base`, as `affected` defaults it, files not yet added included, in `jobs` builds at once (4 by default), of the crates named or of every one the change holds; nightly runs it against the last green night |
 | `just mutants <package>` | mutation testing of a whole crate, which nightly runs in shards |
-| `just fuzz <target> [seconds]` | one fuzz target, from its corpus and seeds, for a number of seconds (60 by default); needs nightly Rust and `cargo-fuzz` |
-| `just ci` | everything the pull-request workflow runs: lint, pins, test, bench-check, certify, shipped, examples and coverage |
+| `just fuzz <target> [seconds]` | one fuzz target, from its corpus and seeds, for a number of seconds (60 by default), a crash written to `fuzz/artifacts/<target>/`; needs nightly Rust and `cargo-fuzz` |
+| `just fuzz-check [targets]` | each fuzz target named, or every one, built and run once over its seeds, as a pull request that reaches it runs it; on Linux, where `cargo-fuzz` runs |
+| `just fuzz-cmin <target>` | a fuzz target's corpus minimised to the fewest inputs that reach what it reaches, as nightly does on Sundays |
+| `just ci` | everything the pull-request workflow runs: lint, pins, test, fuzz-check, bench-check, certify, shipped, examples and coverage |
 | `just ready [base]` | before a push: `just ci` and mutants-diff against `base`; `committed`, in `just lint`, reads its base from `NURT_BASE`, with the same default |
 | `just engine <args>` | one of the engine's `xtask` commands, run from the pinned commit |
 
