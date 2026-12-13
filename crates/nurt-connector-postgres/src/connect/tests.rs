@@ -1,14 +1,16 @@
 pub(crate) mod server;
 
 use futures_util::FutureExt as _;
-use nurt_connector::ConnectorErrorKind;
 use nurt_connector::ConnectorErrorKind::{Auth, Config, Data, Internal, Transient};
+use nurt_connector::{ConnectorError, ConnectorErrorKind};
+use proptest::prelude::*;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use super::errors::{Failure, Objects, Whose, classify, source_transient};
 use super::{Dialer, Purpose};
 use crate::ConnectionConfig;
+use crate::tests::properties;
 
 fn server<'a>(sqlstate: &'a str, message: &'a str) -> Failure<'a> {
     Failure::Server {
@@ -36,6 +38,8 @@ fn sqlstate_map() -> Vec<(&'static str, ConnectorErrorKind, Option<&'static str>
         ("53000", Transient, Some("out_of_resources")),
         ("53200", Transient, Some("out_of_resources")),
         ("53400", Transient, Some("out_of_resources")),
+        // A statement past its timeout, or cancelled, as `pg_cancel_backend` cancels it: one
+        // state, which only the server's words tell apart, and the SDK's code names both.
         ("57014", Transient, Some("statement_timeout")),
         ("28000", Auth, Some("login_failed")),
         ("28P01", Auth, Some("login_failed")),
@@ -198,7 +202,7 @@ fn a_kept_statement_refused_for_what_it_was_prepared_against_is_stale() {
         );
     }
     // What a refusal holds beside its words, as a hint, stays with it.
-    let hinted = nurt_connector::ConnectorError::internal("refused").with_hint("connect again");
+    let hinted = ConnectorError::internal("refused").with_hint("connect again");
     assert_eq!(stale_from(hinted).hint(), Some("connect again"));
 }
 
@@ -413,6 +417,124 @@ fn the_objects_a_server_names_are_kept_and_nothing_else() {
         error.to_string(),
         r#"running: 22001 string_data_right_truncation; table "a \u{20}b", constraint "k\"\u{2026}""#
     );
+}
+
+/// The classes of `SQLSTATE` whose words a refusal keeps: those that name schema objects and
+/// conditions, and no value.
+const KEPT: [&str; 12] = [
+    "08", "0A", "23", "25", "2B", "40", "42", "53", "54", "55", "57", "58",
+];
+
+/// Each class of Postgres's `SQLSTATE`s.
+const CLASSES: [&str; 43] = [
+    "00", "01", "02", "03", "08", "09", "0A", "0B", "0F", "0L", "0P", "0Z", "20", "21", "22", "23",
+    "24", "25", "26", "27", "28", "2B", "2D", "2F", "34", "38", "39", "3B", "3D", "3F", "40", "42",
+    "44", "53", "54", "55", "57", "58", "72", "F0", "HV", "P0", "XX",
+];
+
+/// What a refusal's words hold that no refusal may say: a value of the refused statement's.
+const CANARY: &str = "nurt-canary-value";
+
+/// Any `count` characters, past ASCII among them.
+fn characters(count: usize) -> impl Strategy<Value = String> {
+    prop::collection::vec(any::<char>(), count)
+        .prop_map(|characters| characters.into_iter().collect())
+}
+
+/// A `SQLSTATE` of five characters: most often of a class of Postgres's, or a state the map names;
+/// else of the characters a state is of, or of any, so that a class may end inside a character.
+fn sqlstate() -> impl Strategy<Value = String> {
+    let states: Vec<&str> = sqlstate_map()
+        .into_iter()
+        .map(|(state, _, _)| state)
+        .collect();
+    prop_oneof![
+        3 => (prop::sample::select(CLASSES.to_vec()), "[0-9A-Z]{3}")
+            .prop_map(|(class, rest)| format!("{class}{rest}")),
+        1 => prop::sample::select(states).prop_map(ToOwned::to_owned),
+        1 => "[0-9A-Z]{5}",
+        1 => characters(5),
+    ]
+}
+
+/// Whose statement a server refused.
+fn whose() -> impl Strategy<Value = Whose> {
+    prop::sample::select(vec![Whose::Connection, Whose::Destination, Whose::Source])
+}
+
+/// What `error` says: its message, its debug form, its hint and each cause beneath it.
+fn said(error: &ConnectorError) -> String {
+    let mut said = vec![
+        error.to_string(),
+        format!("{error:?}"),
+        error.hint().unwrap_or_default().to_owned(),
+    ];
+    let mut cause = std::error::Error::source(error);
+    while let Some(next) = cause {
+        said.push(format!("{next} {next:?}"));
+        cause = std::error::Error::source(next);
+    }
+    said.join(" ")
+}
+
+proptest! {
+    #![proptest_config(properties(256))]
+
+    /// A server's words are kept where its refusal's class names no value, and nowhere else: in
+    /// no other class, nor in one of no class at all, does a word of them reach the error's
+    /// message, its debug form, its hint or a cause.
+    #[test]
+    fn a_refusal_keeps_the_server_s_words_only_in_a_class_that_names_no_value(
+        sqlstate in sqlstate(),
+        whose in whose(),
+        before in any::<String>(),
+        after in any::<String>(),
+    ) {
+        let message = format!("{before}{CANARY}{after}");
+        let error = classify(whose, "running a statement", server(&sqlstate, &message));
+        let class: String = sqlstate.chars().take(2).collect();
+        let kept = KEPT.contains(&class.as_str());
+        prop_assert_eq!(said(&error).contains(CANARY), kept, "{:?}: {}", sqlstate, said(&error));
+    }
+
+    /// Any `SQLSTATE` of any statement is classified by a kind and a code its words do not
+    /// change, as where it refused a login: a code wherever the kind is not `Internal`, and none
+    /// where it is; and the source retries exactly what it classifies as `Transient`.
+    #[test]
+    fn every_sqlstate_is_classified_by_a_kind_and_a_code_its_words_do_not_change(
+        sqlstate in sqlstate(),
+        whose in whose(),
+        message in any::<String>(),
+    ) {
+        let error = classify(whose, "running a statement", server(&sqlstate, &message));
+        let classified = (error.kind(), error.code());
+        let wordless = classify(whose, "running a statement", server(&sqlstate, ""));
+        prop_assert_eq!(classified, (wordless.kind(), wordless.code()), "{:?}", sqlstate);
+        let refused = classify(whose, "connecting", Failure::Refused(&sqlstate));
+        prop_assert_eq!(classified, (refused.kind(), refused.code()), "{:?}", sqlstate);
+        prop_assert_eq!(error.code().is_some(), error.kind() != Internal, "{:?}", sqlstate);
+        if whose == Whose::Source {
+            prop_assert_eq!(source_transient(&sqlstate), error.kind() == Transient);
+        }
+    }
+
+    /// Every state of class `22`, a data exception, and of class `23`, a constraint a value broke,
+    /// is the server's refusal of a value, `Data` coded `value_refused`, of any statement.
+    #[test]
+    fn every_state_of_classes_22_and_23_is_a_value_refused(
+        class in prop::sample::select(vec!["22", "23"]),
+        rest in prop_oneof!["[0-9A-Z]{3}", characters(3)],
+        whose in whose(),
+    ) {
+        let sqlstate = format!("{class}{rest}");
+        let error = classify(whose, "running a statement", server(&sqlstate, "the words"));
+        prop_assert_eq!(
+            (error.kind(), error.code()),
+            (Data, Some("value_refused")),
+            "{:?}",
+            sqlstate
+        );
+    }
 }
 
 #[tokio::test]
