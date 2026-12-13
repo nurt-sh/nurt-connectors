@@ -1,10 +1,16 @@
 //! The refusals and the readings of the connection's configuration.
 
+use std::fmt::Write as _;
+use std::net::{Ipv4Addr, Ipv6Addr};
+
 use nurt_connector::{ConnectorError, ConnectorErrorKind, Secret};
+use proptest::prelude::*;
+use proptest::test_runner::TestRunner;
 use schemars::schema_for;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::tests::properties;
 
 /// The configuration `value` says.
 fn config(value: Value) -> ConnectionConfig {
@@ -316,6 +322,166 @@ fn a_dsn_names_its_database_by_its_path_as_written() {
     ] {
         refused(json!({ "dsn": dsn }), DSN_INVALID, &[dsn]);
     }
+}
+
+/// Where a drawn connection's server is: a name of any characters, or an address; its `Debug`
+/// names none of them.
+#[derive(Clone)]
+enum Address {
+    Name(String),
+    V4(Ipv4Addr),
+    V6(Ipv6Addr),
+}
+
+/// The parts of a drawn connection, which a test never shows: its `Debug` names none of them.
+#[derive(Clone)]
+struct Parts {
+    address: Address,
+    port: Option<u16>,
+    database: Option<String>,
+    user: Option<String>,
+    password: Option<String>,
+    /// Whether the dsn escapes each byte of a part, or each but a URL's unreserved.
+    every: bool,
+}
+
+impl fmt::Debug for Address {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("Address").finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for Parts {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("Parts").finish_non_exhaustive()
+    }
+}
+
+/// A part of a connection: most often of the characters a URL reserves or escapes, else of any
+/// printable ASCII or any character; at times a step of a path, `.` or `..`, as written or as a
+/// URL's reader takes it escaped, or such a step beside a slash.
+fn part() -> impl Strategy<Value = String> {
+    let reserved: Vec<char> = ":/?#[]@!$&'()*+,;=% \"<>\\^`{|}~.-_".chars().collect();
+    let character = prop_oneof![
+        3 => prop::sample::select(reserved),
+        2 => prop::char::range('!', '~'),
+        1 => any::<char>(),
+    ];
+    let steps = vec![".", "..", "%2e", ".%2E", "./", "/.."];
+    prop_oneof![
+        6 => prop::collection::vec(character, 0..12)
+            .prop_map(|characters| characters.into_iter().collect()),
+        1 => prop::sample::select(steps).prop_map(ToOwned::to_owned),
+    ]
+}
+
+/// The parts of a connection, its server's name never empty.
+fn parts() -> impl Strategy<Value = Parts> {
+    let address = prop_oneof![
+        4 => part()
+            .prop_filter("a server's name", |name| !name.is_empty())
+            .prop_map(Address::Name),
+        1 => any::<Ipv4Addr>().prop_map(Address::V4),
+        1 => any::<Ipv6Addr>().prop_map(Address::V6),
+    ];
+    let texts = || prop::option::of(part());
+    (
+        address,
+        prop::option::of(any::<u16>()),
+        texts(),
+        texts(),
+        texts(),
+        any::<bool>(),
+    )
+        .prop_map(|(address, port, database, user, password, every)| Parts {
+            address,
+            port,
+            database,
+            user,
+            password,
+            every,
+        })
+}
+
+/// `text` as a dsn writes a part of it: each byte escaped where `every` says so, else each but a
+/// URL's unreserved.
+fn escaped(text: &str, every: bool) -> String {
+    let mut written = String::with_capacity(3 * text.len());
+    for byte in text.bytes() {
+        if !every && (byte.is_ascii_alphanumeric() || b"-._~".contains(&byte)) {
+            written.push(char::from(byte));
+        } else {
+            write!(written, "%{byte:02X}").unwrap();
+        }
+    }
+    written
+}
+
+/// The dsn that names `parts`: an address of IPv6 in brackets.
+fn dsn(parts: &Parts) -> String {
+    let part = |text: &String| escaped(text, parts.every);
+    let mut dsn = String::from("postgres://");
+    let user = parts.user.as_ref().map(part).unwrap_or_default();
+    match &parts.password {
+        Some(password) => write!(dsn, "{user}:{}@", part(password)).unwrap(),
+        None if parts.user.is_some() => write!(dsn, "{user}@").unwrap(),
+        None => {}
+    }
+    match &parts.address {
+        Address::Name(name) => dsn.push_str(&part(name)),
+        Address::V4(address) => write!(dsn, "{address}").unwrap(),
+        Address::V6(address) => write!(dsn, "[{address}]").unwrap(),
+    }
+    if let Some(port) = parts.port {
+        write!(dsn, ":{port}").unwrap();
+    }
+    if let Some(database) = &parts.database {
+        write!(dsn, "/{}", part(database)).unwrap();
+    }
+    dsn
+}
+
+/// A dsn names the target the same fields name: for drawn hosts, ports, databases, users and
+/// passwords, most often of the characters a URL reserves, each escaped as a URL escapes it or
+/// each byte escaped, and an address of IPv6 written as its reader writes it.
+///
+/// Nothing drawn reaches the test's output: a failure names the field that differs, and no value.
+#[test]
+fn a_dsn_names_the_target_of_the_same_fields() {
+    let resolved = |value: Value| -> Result<Target, TestCaseError> {
+        let config: ConnectionConfig = serde_json::from_value(value)
+            .map_err(|_| TestCaseError::fail("the fields are no configuration"))?;
+        config.resolved().map_err(|error| {
+            TestCaseError::fail(format!("a configuration refused, coded {:?}", error.code()))
+        })
+    };
+    TestRunner::new(properties(256))
+        .run(&parts(), |parts| {
+            let host = match &parts.address {
+                Address::Name(name) => name.clone(),
+                Address::V4(address) => address.to_string(),
+                Address::V6(address) => address.to_string(),
+            };
+            let fields = resolved(json!({
+                "host": host,
+                "port": parts.port,
+                "database": parts.database,
+                "user": parts.user,
+                "password": parts.password,
+            }))?;
+            let named = resolved(json!({ "dsn": dsn(&parts) }))?;
+            for (field, same) in [
+                ("host", named.host == fields.host),
+                ("port", named.port == fields.port),
+                ("database", named.database == fields.database),
+                ("user", named.user == fields.user),
+                ("password", named.password == fields.password),
+            ] {
+                prop_assert!(same, "the dsn names another {} than the fields", field);
+            }
+            Ok(())
+        })
+        .unwrap_or_else(|failure| panic!("{failure}"));
 }
 
 #[test]
