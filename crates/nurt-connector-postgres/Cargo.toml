@@ -43,12 +43,8 @@ mutants = 8
 # the differential test, which takes the server pass's time, 0.37 s a case.
 properties = { server-cases = 4000 }
 fuzz = ["postgres_copy_decode", "postgres_config", "postgres_login", "postgres_state"]
-# What the connector owes of the bar it meets (CONTRIBUTING.md, Definition of done), by the id
-# `just lint` names each by, which it holds to what is still unmet, so a line goes once its work
-# lands: the source's calls cut at every wait, a read, a plan, `connect` and `check`, in a module
-# named `cancel`. It owes beside them what review holds, as the blueprint says: the source's soak,
-# among others.
-owes = ["cancel:source"]
+# It owes nothing `just lint` checks of the bar it meets (CONTRIBUTING.md, Definition of done), so
+# it names no `owes`; what it owes of what review holds, as the source's soak, the blueprint says.
 
 [features]
 # What the benches reach, through `bench`: rows as one binary COPY in the destination's encoding,

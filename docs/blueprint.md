@@ -5,8 +5,8 @@ the bar of [CONTRIBUTING.md's definition of done](../CONTRIBUTING.md#definition-
 line of which says what checks it: `just lint`, a test or a job of CI, or review. Postgres is the
 first connector held to it. For each line, this page names the files that show it done for the
 Postgres destination, which is what to read and copy, and what the Postgres source has done of
-it and still owes it. What `just lint` checks that Postgres owes is named in its manifest's
-`owes` too, `cancel:source` alone; the rest it owes, review holds, and this page names. A path
+it and still owes it. Postgres owes nothing `just lint` checks, so its manifest names no
+`owes`; what it owes, review holds, and this page names. A path
 under `crates/` is in `crates/nurt-connector-postgres` unless it names another crate.
 
 The source has its configuration, its discovery, its `check`, the read direction of every Postgres
@@ -19,8 +19,8 @@ example reads a table into SQLite incrementally through `nurt` and the shipped b
 again after a reset of its position, its guide lists every error it
 returns, and its bench's record is a paper beside the destination's. What the source owes is what
 the table names under each line: change data capture, which four spikes open, the cases its
-performance paper leaves open, and of the bar's later lines its calls cut at every wait, its
-soak, its drawn values, and properties of the cursor it stored. What the
+performance paper leaves open, and of the bar's later lines its soak, its drawn values, and
+properties of the cursor it stored. What the
 destination owes are the fault classes beyond a cut connection, a restart and a kill, and a row's
 value planted where its errors could say it.
 
@@ -42,7 +42,7 @@ value planted where its errors could say it.
 | 14 | No mutant of a change survives its tests, nor of the whole package each night | `mutants = 8` in `Cargo.toml`; `.cargo/mutants.toml`, which leaves out the testkit, what `tests/` holds and the one mutant of the destination no test can tell from the code, with why; nightly's eight shards and its `mutants-diff` of the change since the last green night, each keeping `mutants.out`; `just mutants-diff` before a push | The same pass, over the whole package. Owed: the text of its statements, which no mutant changes, as a mutation of each statement's terms would |
 | 15 | Values drawn of every type a role reads or writes, round-tripped through it against the system | `src/types/tests/server/drawn.rs`: `postgres_reads_what_is_encoded` and `what_is_decoded_is_what_was_encoded`, each type's batches drawn 256 times a run and 4,000 times a night, the server cases `properties` in `Cargo.toml` declares | Owed: values drawn through a read; `every_type_round_trips_through_both_roles` in `tests/it/source/round_trip.rs` reads a fixed set of each type's values, and no drawn oracle holds the order a cursor reads in |
 | 16 | A differential test of what the connector writes or reads against a reference | `tests/it/destination/loads/differential.rs`, `the_same_commits_land_the_same_rows_in_sqlite_and_postgres`: drawn commits staged and committed alike through the engine's SQLite destination and this one, a table merged by key and one merged from a change stream, the same rows and tombstones in each, 64 cases a run and 4,000 a night | Owed: none is written of the source's reads |
-| 17 | Each role's calls cut at every wait by the engine's harness, in a module named `cancel` | `src/destination/session/tests/cancel.rs`: a flush, a commit and an open, each cut at every wait by `nurt_testkit::cancel::at_every_wait`, each run alone in CI and in each mutant's run | Owed, as `owes = ["cancel:source"]` in `Cargo.toml` names it, which `just lint` holds: a read resumed from a key, a cursor read, a plan from nothing and from state, `connect` and `check`, each cut at every wait |
+| 17 | Each role's calls cut at every wait by the engine's harness, in a module named `cancel` | `src/destination/session/tests/cancel.rs`: a flush, a commit and an open, each cut at every wait by `nurt_testkit::cancel::at_every_wait`, each run alone in CI and in each mutant's run | `tests/it/source/cancel.rs`: a read of a range resumed past a key, a read by a cursor column resumed past a value, a plan from empty state of a table its histogram splits, a plan from state, `connect` and `check`, each cut at every wait by `at_every_wait`, through the SDK's `Drain` for a read, each table made before the runs by the testkit's `before_runs`; after each cut no session of the source's in a transaction, no lock it holds and no more sessions than it reads with, and the next call reads every row once; each run alone in CI and in each mutant's run |
 | 18 | A soak of each role that runs continuously | `tests/it/soak.rs`, `a_followed_log_lands_every_offset_once_on_a_bounded_pool`: a log followed into an append and a merge table for as long as `NURT_SOAK_SECONDS` says, its connections held to its writers' and its session's, every offset landed once; `just soak` and nightly's hour | Owed: a table followed as it grows, its readers bounded, every row read once |
 | 19 | Properties of the pure code that plans, splits, encodes and decodes | proptest's properties in `src/types/decode/tests.rs`, `src/types/numeric/tests.rs`, `src/destination/dialect/tests.rs` and `src/destination/database/tests.rs`, beside the drawn round trips and the differential test; and of what both roles share: a DSN resolved as the same fields are, in `src/config/tests.rs`, the TLS material held to the dial's reader, in `src/connect/tls/tests.rs`, and the classification of every `SQLSTATE`, in `src/connect/tests.rs`; `just properties` and nightly's `properties` job | Its stored partition ids, which escape and read back and parse only to the range that writes them, in `src/source/part/tests.rs`; its range planner, whose ranges meet end to end, whose plans are sorted, contiguous and refuse an overlap, whose points rise within their bounds and whose weighing keeps the weight, in `src/source/ranges/tests.rs`; and the text of an array a read binds, which the server reads back and whose NUL it refuses as `value_refused`, in `src/source/query/tests/server.rs`. Owed: the cursor a read resumes from (`Position::starts`) |
 
@@ -107,8 +107,8 @@ workflow runs their checks, a change under `python/`; `just affected` prints wha
 reaches, and runs. `just lint`, through `xtask bar`, holds a connector to the bar beside: its
 table declares `certify`, `shipped`, `faults`, `soak`, `mutants`, `coverage` at the bar's floors
 or above, two `majors` or more where it names a `database`, and `fuzz` with its `<name>_config`
-target, and names in `owes`, by its id, each requirement it does not yet meet, as Postgres's
-names `cancel:source`.
+target, and names in `owes`, by its id, each requirement it does not yet meet, as
+`cancel:source` for a source whose calls no module named `cancel` cuts; Postgres names none.
 
 The recipes take the crate by its name or its connector's, as `just test <name>` and
 `just certify <name>`, refuse a name that is no package's, and read the same table, so none names
