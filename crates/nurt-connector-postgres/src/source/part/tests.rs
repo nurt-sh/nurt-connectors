@@ -11,8 +11,8 @@ use proptest::prelude::*;
 
 use super::whole as whole_of;
 use super::{
-    BOUND_BYTES, CURSOR, PARTITION_INVALID, Part, Range, TAG_BYTES, cursor, escaped, reordered,
-    tag, unescaped,
+    BOUND_BYTES, CURSOR, PARTITION_INVALID, Part, Range, TAG_BYTES, cursor, escaped, named,
+    reordered, tag, unescaped,
 };
 use crate::source::catalog::ordering::Ordering;
 use crate::source::catalog::{CursorColumn, Table, TableKind};
@@ -226,7 +226,8 @@ fn a_partition_s_id_alone_decides_its_part() {
 
 /// A table read by a cursor column, keyed or not, is read as one partition, which names the
 /// column's tag and the column, alone: `whole`, a range and the partition of another column, of
-/// whatever tag, are no partitions of it, and each is refused naming the partition it is read in.
+/// whatever tag, are no partitions of it, and each is refused, named by its kind, naming the
+/// partition it is read in.
 #[test]
 fn a_table_read_by_a_cursor_column_is_the_partition_of_its_cursor_alone() {
     let mut quoted = table(Vec::new(), Some(2));
@@ -241,21 +242,16 @@ fn a_table_read_by_a_cursor_column_is_the_partition_of_its_cursor_alone() {
         assert_eq!(cursor.id().as_str(), format!("cursor:{AT}:at"));
         assert_eq!(Part::of(&table, &cursor).unwrap(), Part::Cursor);
         let others = [
-            PartitionId::whole(),
-            id(&format!("whole:{K}")),
-            id(&format!("r:{K}:1:20")),
-            id(&format!("cursor:{K}:v")),
-            id("cursor:at"),
+            (PartitionId::whole(), "\"whole\""),
+            (id(&format!("whole:{K}")), "of the whole of its key"),
+            (id(&format!("r:{K}:1:20")), "of a range of its key"),
+            (id(&format!("cursor:{K}:v")), "of a cursor column"),
+            (id("cursor:at"), "of a cursor column"),
         ];
-        for other in others {
-            let error = Part::of(&table, &Partition::new(other.clone())).unwrap_err();
+        for (other, named) in others {
+            let error = Part::of(&table, &Partition::new(other)).unwrap_err();
             assert_eq!(error.kind(), ConnectorErrorKind::Data, "{error}");
             assert_eq!(error.code(), Some(PARTITION_INVALID), "{error}");
-            let named = if other.as_str().starts_with("r:") {
-                "of a range of its key".to_owned()
-            } else {
-                format!("\"{other}\"")
-            };
             assert_eq!(
                 error.to_string(),
                 format!(
@@ -265,6 +261,40 @@ fn a_table_read_by_a_cursor_column_is_the_partition_of_its_cursor_alone() {
             );
         }
     }
+}
+
+/// A refused partition is named by its kind, never by its id, which a stream's state holds: an
+/// id of each kind, and of none the source writes, that carries a value is refused by a table of
+/// each way of reading, quoting none of it; `whole`, which carries nothing, is named itself.
+#[test]
+fn a_refused_partition_is_named_by_its_kind_quoting_none_of_its_id() {
+    let held = "secret-7f";
+    let stale = "0123456789abcdef";
+    let ids = [
+        (format!("r:{stale}:{held}:"), "of a range of its key"),
+        (format!("whole:{held}"), "of the whole of its key"),
+        (format!("cursor:{stale}:{held}"), "of a cursor column"),
+        (format!("x:{held}"), "of an id the source does not write"),
+        (held.to_owned(), "of an id the source does not write"),
+    ];
+    let tables = [
+        table(vec![0], None),
+        table(Vec::new(), None),
+        table(vec![0], Some(2)),
+    ];
+    for table in &tables {
+        for (text, kind) in &ids {
+            let refused = id(text);
+            assert_eq!(named(&refused), *kind, "{text}");
+            let error = Part::of(table, &Partition::new(refused)).unwrap_err();
+            assert_eq!(error.code(), Some(PARTITION_INVALID), "{error}");
+            let message = error.to_string();
+            let said = format!("has no partition {kind}: ");
+            assert!(message.contains(&said), "{said} in {message}");
+            assert!(!message.contains(held), "{message}");
+        }
+    }
+    assert_eq!(named(&PartitionId::whole()), "\"whole\"");
 }
 
 /// Why a range of [`table`] keyed by `k` and `v` written under another ordering is none of its.
