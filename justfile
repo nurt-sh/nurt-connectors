@@ -74,12 +74,13 @@ lock:
 # The static checks of the whole repository, which every CI run runs, whatever it changes: the
 # lockfiles, STYLE.md and the links to the engine, each example's image, the formatting of each
 # workspace's Rust, the fuzzing crate's and the examples' included, and of TOML, typos, the
-# engine's lint, the advisories, the workflows, the scripts, and the bar each connector meets
-# (`xtask bar`): each package `nurt-connector-<name>` held to CONTRIBUTING.md's definition of done
-# in what its manifest and files show, each requirement by its id, as `cancel:source`, but for
-# what its manifest's `owes` names, which fails where it names one met, so it only shrinks. Each
-# runs whatever an earlier one found, and the recipe fails at the end naming each that failed
-# (scripts/steps.sh); none after `locked` brings a lockfile up to date
+# engine's lint, the advisories, each package a lockfile locks to a git repository held to a commit
+# on that repository's `main` (`xtask sources`), the workflows, the scripts, and the bar each
+# connector meets (`xtask bar`): each package `nurt-connector-<name>` held to CONTRIBUTING.md's
+# definition of done in what its manifest and files show, each requirement by its id, as
+# `cancel:source`, but for what its manifest's `owes` names, which fails where it names one met, so
+# it only shrinks. Each runs whatever an earlier one found, and the recipe fails at the end naming
+# each that failed (scripts/steps.sh); none after `locked` brings a lockfile up to date
 global-checks:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -94,6 +95,7 @@ global-checks:
     step typos
     step just engine lint --root .
     step just --no-deps deny
+    step cargo run --quiet -p xtask -- sources
     step actionlint
     step shellcheck .github/sandbox.sh .github/server.sh .github/required.sh
     step shellcheck --shell=bash scripts/*/server.sh scripts/fuzz.sh scripts/select.sh scripts/steps.sh scripts/untested.sh
@@ -166,7 +168,8 @@ commits:
     committed "$(git merge-base "$base" HEAD)..HEAD"
 
 # Check every workspace's locked dependencies, the fuzzing crate's and the examples' included, for
-# advisories, bans, licenses and sources; a lockfile behind its manifest fails
+# advisories, bans, licenses and sources; a lockfile behind its manifest fails. Which repositories a
+# git source may name is deny.toml's; which commit of one, `xtask sources` checks beside it
 deny: locked
     cargo deny --locked check
     cargo deny --locked --manifest-path fuzz/Cargo.toml --config deny.toml check

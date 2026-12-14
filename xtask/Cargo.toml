@@ -23,6 +23,5 @@ cargo_metadata.workspace = true # each workspace's packages, their dependencies 
 clap.workspace = true           # its commands and their arguments
 serde.workspace = true          # reads what a package declares, and writes the plan
 serde_json.workspace = true     # the plan as the workflows read it, and what cargo reports
-
-[dev-dependencies]
-tempfile.workspace = true # a repository of its own, for the tests of what git says changed
+tempfile.workspace = true       # the bare repository a git source's main is fetched into, and the tests' repositories
+toml_edit.workspace = true      # each lockfile's sources

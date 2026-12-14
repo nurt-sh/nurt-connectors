@@ -128,7 +128,8 @@ shows it ([ADR 0014](0014-a-change-stream-resumes-at-its-last-transactions-end.m
 
 **The crate comes from `nurt-sh/pgwire-replication`, a fork nurt maintains, with upstream
 later.** The connector pins the fork's `main` by commit, and `deny.toml`'s `allow-git` admits the
-fork's repository as it admits the engine's. A pin move is a commit of its own in this
+fork's repository as it admits the engine's; `xtask sources` admits the pin only at a commit on
+the fork's `main`, as it does the engine's. A pin move is a commit of its own in this
 repository. The fork carries seven patches, each one commit with its own tests, written in
 upstream's style so each can be offered as it is:
 

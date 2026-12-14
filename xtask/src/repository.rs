@@ -348,6 +348,19 @@ pub(crate) fn inputs(root: &Path, package: &str, inputs: &[String]) -> anyhow::R
     Ok(resolved)
 }
 
+/// The lockfile of each workspace of the repository at `root`, relative to it: its own, and those
+/// of the fuzz targets' workspace, [`FUZZ`], and the examples', [`RUST_EXAMPLES`], where each has
+/// a manifest, as [`Repository::load`] finds them.
+pub(crate) fn lockfiles(root: &Path) -> Vec<String> {
+    let mut lockfiles = vec!["Cargo.lock".to_owned()];
+    for workspace in [FUZZ, RUST_EXAMPLES] {
+        if root.join(workspace).join("Cargo.toml").is_file() {
+            lockfiles.push(format!("{workspace}Cargo.lock"));
+        }
+    }
+    lockfiles
+}
+
 /// What cargo reports of the workspace whose manifest is `manifest`, relative to `root`, without
 /// resolving its dependencies, which needs no network.
 fn metadata(root: &Path, manifest: &str) -> anyhow::Result<Metadata> {

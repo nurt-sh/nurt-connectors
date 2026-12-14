@@ -56,7 +56,7 @@ proptest = "1.11.0" # property tests of the type table, over the logical types t
 rusqlite = { version = "0.41.1", default-features = false, features = [
   "bundled",
 ] } # reads by SQL the tables the engine's SQLite destination keeps, in the differential test: its tombstones too, which its read-back refuses
-tempfile = "3.27.0" # the directories a test's SQLite databases, files and copied binaries live in, removed with it
+tempfile = "3.27.0" # the directories a test's SQLite databases, files and copied binaries live in, and the repository `xtask sources` fetches a main into, each removed with it
 tracing = { version = "0.1.44", default-features = false, features = [
   "std",
 ] } # the subscriber the secret scan hears every span and event of the engine and the connector with
@@ -80,6 +80,8 @@ percent-encoding = "2.3.2" # reads the characters a connection string's user and
 anyhow = "1.0.105"                                   # the errors of its commands
 cargo_metadata = "0.23.1"                            # each workspace's packages and what each declares
 clap = { version = "4.6.10", features = ["derive"] } # its commands and their arguments
+# Each lockfile read as TOML, for its git sources: the parser alone, as nothing is written.
+toml_edit = { version = "0.25.21", default-features = false, features = ["parse"] }
 
 [workspace.lints.rust]
 # Every target's root forbids unsafe code, which nothing below it can lift; the engine's lint

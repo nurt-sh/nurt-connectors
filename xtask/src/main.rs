@@ -1,5 +1,6 @@
 //! The repository's automation: what a change reaches, the jobs CI runs for it, and what the
-//! recipes run over (ADR 0007); and the bar each connector meets.
+//! recipes run over (ADR 0007); the bar each connector meets; and the commits the lockfiles lock
+//! git sources to, each on its repository's `main`.
 
 #![forbid(unsafe_code)]
 
@@ -11,6 +12,7 @@ mod needs;
 mod plan;
 mod repository;
 mod select;
+mod sources;
 
 #[cfg(test)]
 mod testing;
@@ -102,6 +104,10 @@ enum Command {
     /// Check that each connector meets the bar `CONTRIBUTING.md`'s definition of done sets, in what
     /// its manifest and its files show, but for what it owes, and print what each owes.
     Bar,
+    /// Check that each package a workspace's lockfile locks to a git repository is at a commit on
+    /// that repository's `main`, fetching each repository's `main` once, and print each
+    /// lockfile's commits.
+    Sources,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -145,6 +151,7 @@ fn main() -> anyhow::Result<()> {
         Command::Bench { package, bench } => select::bench(&repository, &package, &bench)?,
         Command::Examples { names } => select::examples_run(&repository, &names)?,
         Command::Bar => bar::check(&root, &repository)?,
+        Command::Sources => sources::check(&root)?,
     };
     io::stdout().write_all(printed.as_bytes())?;
     Ok(())
