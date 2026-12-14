@@ -96,7 +96,8 @@ Plan 2's constraints hold. These are the ones a change-stream task meets, each b
   branch's manifest names in `owes` what the part still lacks, each line removed by the task that
   meets it: the mechanism `CONTRIBUTING.md` gives, used where it cannot reach `main`.
 - `just mutants-diff` runs as the last step of every task that adds code, against the branch it
-  targets (`NURT_BASE=origin/feat/postgres-cdc` for the D and E tasks).
+  targets (`just mutants-diff origin/feat/postgres-cdc` for the D and E tasks, and `NURT_BASE`
+  set alike for `just commits`).
 
 ## Review focus
 
@@ -534,6 +535,8 @@ task on.
   /// SSLRequest, TLS through the connector's own `ClientConfig`, and the watch that ends a login
   /// the configuration does not allow; before any login.
   pub(crate) struct Opened { pub stream: Box<dyn Duplex>, pub binding: Option<EndPoint> }
+  /// What a protocol runs over: `AsyncRead + AsyncWrite + Unpin + Send`, plain or TLS.
+  pub(crate) trait Duplex: AsyncRead + AsyncWrite + Unpin + Send {}
   impl Dialer { pub(crate) async fn opened(&self) -> Result<Opened>; }
   // connect/binding.rs
   /// The `tls-server-end-point` digest of the server's certificate, by the hash its signature
@@ -627,8 +630,8 @@ task on.
 **Files:**
 - Modify: `src/source/config.rs`, `src/source.rs`, `src/source/catalog.rs` (a published table is
   no queried stream), `src/types/read.rs`, `fuzz/seeds/postgres/config/`
-- Create: `src/source/changes.rs` (the spec of a change stream), `src/source/changes/
-  published.rs`, their tests
+- Modify: `src/source/changes.rs` (the spec of a change stream)
+- Create: `src/source/changes/published.rs`, its tests
 - Test: `src/source/changes/published/tests/server.rs`, `tests/it/source/changes.rs`
 
 **Interfaces:**
@@ -667,8 +670,9 @@ task on.
   Postgres text, read `::text` in the snapshot and taken as `pgoutput` sends them in the changes.
   The reason: a stream's snapshot rows and its changes must land the same value, `pgoutput`
   protocol 1 sends text, and `to_json`'s forms of every element type, a type's own cast to `json`
-  among them, would have to be written again in the decoder ([Open questions](#open-questions-for-
-  the-owner)). `types::read` gives `reading_of_change(column, as_text) -> Reading`.
+  among them, would have to be written again in the decoder
+  ([Open questions](#open-questions-for-the-owner)). `types::read` gives
+  `reading_of_change(column, as_text) -> Reading`.
 - **What `connect` refuses,** each a `Config` error naming the publication, the table or the
   column, quoting no value, with the fix as its hint: `slot` without `publication` or the other
   way round; a slot name outside `[a-z0-9_]{1,63}` (`slot_name_invalid`); a publication that does
@@ -886,11 +890,12 @@ task on.
   ```
 - **The plan** (spec I3): from empty state, `Pairs::first()`, the key split by `ranges::split` as a
   queried read splits it (one partition for a keyless table), phase `SNAPSHOT`, each partition
-  started at `Snapshot { start: P, snapshot: P, key: None, done: false }`, and the stream held at
-  P with the hub (Task D6). From state in `SNAPSHOT`: the partitions state names and the stretches
-  they leave, as `ranges::replanned` does, never a new pair. Once every snapshot partition is
-  done: phase `CHANGES`, the one partition `changes`, unbounded, started at
-  `Changes { at: start }`, the start read from any snapshot partition's cursor.
+  started at `Snapshot { start: P, snapshot: P, key: None, done: false }` (Task D6 adds that the
+  plan holds the stream at P with the hub). From state in `SNAPSHOT`: the partitions state names
+  and the stretches they leave, as `ranges::replanned` does, never a new pair. Once every snapshot
+  partition is done: phase `CHANGES`, the one partition `changes`, unbounded, started at
+  `Changes { at: start }`, the start read from any snapshot partition's cursor, and
+  `Pairs::done(stream)`.
 - **The read:** a pooled connection imports the pair whose point the cursor's `snapshot` names
   (`BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT`), or, where that
   pair is gone, `Pairs::fresh()`, its checkpoints then naming the new point; it reads its range
@@ -917,8 +922,8 @@ task on.
 
 **Files:**
 - Create: `src/source/changes/hub.rs`, its tests
-- Modify: `src/source/changes.rs` (`read` of `changes`, `committed`, `acknowledged`),
-  `src/source.rs` (the hub and the acknowledged reader)
+- Modify: `src/source/changes.rs` (`plan` holds each stream with the hub; `read` of `changes`,
+  `committed`, `acknowledged`), `src/source.rs` (the hub and the acknowledged reader)
 - Test: `src/source/changes/hub/tests/server.rs`, `tests/it/source/changes/hub.rs`
 
 **Interfaces:**
@@ -1010,7 +1015,13 @@ expects, never at a fixed time, so each ends in seconds and runs in each mutant'
   confirming what `pgoutput` sends here, as the spec asks); `a_commit_at_the_point_is_applied`
   (a writer that commits as the pair is made, repeated until one commits at P: it lands once);
   `a_relation_sent_again_after_analyze_changes_nothing`; `a_stream_added_in_a_later_run_takes_a_
-  pair_beside_the_slot` (the slot never passes its start); `a_bounded_run_catches_up_and_ends`.
+  pair_beside_the_slot` (the slot never passes its start); `a_bounded_run_catches_up_and_ends`;
+  `a_table_that_never_changes_lets_the_slot_move_on` (two streams, one table written: the slot
+  follows the written one's tells, the quiet stream checkpointing at marks as the engine's
+  streaming commits, every 10 s, ask); `a_quiet_database_lets_the_slot_move_on` (writes only in
+  another database of the server: the slot moves on within two commit intervals, so it holds no
+  WAL of theirs). Where the engine commits no checkpoint that sealed no rows, stop: it is an
+  engine gap, and the spec's *Idle databases* rests on it.
   In `schema.rs`: `a_column_added_mid_stream_lands_from_its_transaction`;
   `a_column_retyped_mid_stream_follows_the_schema_policy`; `a_column_dropped_mid_stream_lands_
   null_from_its_transaction`. Where the engine refuses a change batch of a new schema, stop: it is
@@ -1053,8 +1064,8 @@ part's own test under `source::changes::` ends in seconds, as each mutant's run 
 
 **Files:** `src/source.rs` (`#[source(id = "sh.nurt.postgres", acknowledged)]`),
 `src/bin/nurt-connector-postgres-certify.rs` (`acknowledging_source_factory::<PostgresSource>()`),
-`tests/it/certify.rs`, `tests/it/wire.rs`, `crates/connectors-testkit/src/certify.rs` if a writer
-beside a certification is the testkit's to give.
+`tests/it/certify.rs`, `tests/it/wire.rs` (the writer is a task each test starts beside its
+placement's run, no part of the testkit's runner).
 
 - The certification database: one published table, keyed, analysed so its snapshot splits into
   two ranges or more, read with `batch_rows` 1,000 so each range checkpoints before its end, on a
