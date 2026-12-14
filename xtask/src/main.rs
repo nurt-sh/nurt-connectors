@@ -158,3 +158,5 @@ fn workspace_root() -> PathBuf {
         .expect("xtask sits one level below the repository root")
         .to_path_buf()
 }
+
+// A probe of the code-owner rule. Its pull request is closed unmerged.
