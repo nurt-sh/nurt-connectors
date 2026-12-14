@@ -20,7 +20,7 @@ mod refused;
 mod round_trip;
 
 use std::fmt::Write as _;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use connectors_testkit::{Database, Postgres};
 use nurt_connector::arrow_array::RecordBatch;
@@ -36,11 +36,56 @@ use nurt_connector_postgres::PostgresSource;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time;
+use tokio_postgres::Client;
 
 use super::config;
 
 /// The schema the loads and the round trip make the tables the source reads in.
 const SHOP: &str = "shop";
+
+/// The name the server shows for the source's connections.
+const APPLICATION: &str = "nurt-postgres-source";
+
+/// How long what a dropped call, or a connection cut, left of the source's on the server may take
+/// to go: its connection's driver, a task of the run's, sends what the call queued, a rollback
+/// among it, and ends the connection, or the server finds its client gone; and the server ends its
+/// session.
+const SETTLED_WITHIN: Duration = Duration::from_secs(10);
+
+/// What a dropped call can leave of the source's on its database's server: the sessions of the
+/// source's in a transaction, idle in it or at work; those of them idle in one; the locks its
+/// sessions hold; and its sessions.
+const LEFT: &str = "WITH sessions AS (SELECT pid, state, xact_start \
+         FROM pg_catalog.pg_stat_activity \
+         WHERE datname = pg_catalog.current_database() AND application_name = $1) \
+     SELECT (SELECT count(*) FROM sessions WHERE xact_start IS NOT NULL), \
+         (SELECT count(*) FROM sessions WHERE state LIKE 'idle in transaction%'), \
+         (SELECT count(*) FROM pg_catalog.pg_locks AS l JOIN sessions AS s ON s.pid = l.pid), \
+         (SELECT count(*) FROM sessions)";
+
+/// Waits until no session of the source's in `database`, as `watcher` sees it, is in a
+/// transaction, idle in it or at work, none holds a lock, and they are no more than `readers`, the
+/// connections it reads with, as what a dropped call or a cut connection left goes once its
+/// connection ends; fails where any is left after [`SETTLED_WITHIN`].
+pub(crate) async fn settled(watcher: &Client, database: &Database, readers: i64) {
+    let until = Instant::now() + SETTLED_WITHIN;
+    loop {
+        let left = watcher.query_one(LEFT, &[&APPLICATION]).await;
+        let left =
+            left.unwrap_or_else(|error| panic!("the source's sessions: {}", database.said(&error)));
+        let (busy, idle): (i64, i64) = (left.get(0), left.get(1));
+        let (locks, held): (i64, i64) = (left.get(2), left.get(3));
+        if busy == 0 && locks == 0 && held <= readers {
+            return;
+        }
+        assert!(
+            Instant::now() < until,
+            "{held} sessions of the source's, of {readers} it reads with, {busy} of them in a \
+             transaction, {idle} idle in it, and {locks} locks they hold, after {SETTLED_WITHIN:?}"
+        );
+        time::sleep(Duration::from_millis(10)).await;
+    }
+}
 
 /// What makes the type `odd`, a collatable type stored as `text` is, as `citext` is, and its
 /// default btree ordering by its text, by operators of names no built-in type's ordering holds,

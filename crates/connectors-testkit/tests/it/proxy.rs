@@ -5,7 +5,7 @@ use std::pin::pin;
 use std::time::{Duration, Instant};
 
 use connectors_testkit::{Counts, Cut, Database, Held, Postgres, Proxy};
-use futures_util::SinkExt as _;
+use futures_util::{SinkExt as _, StreamExt as _};
 use rustls::{ClientConfig, RootCertStore};
 use tokio::task::JoinHandle;
 use tokio::time;
@@ -101,14 +101,10 @@ async fn copy(client: &Client, rows: &'static [u8]) -> Result<u64, Error> {
 
 /// Waits until `held` holds a connection's messages.
 async fn holding(held: &Held) {
-    let holding = async {
-        while !held.held() {
-            time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    time::timeout(PATIENCE, holding)
+    time::timeout(PATIENCE, held.taken())
         .await
         .expect("the proxy holds a connection's messages");
+    assert!(held.held(), "a hold taken says it holds");
 }
 
 /// Waits until the server shows a `COPY` of a connection the proxy forwarded that waits for its
@@ -234,6 +230,29 @@ async fn a_cut_after_a_query_is_answered_returns_its_answer() {
     assert_eq!(answered(&named.expect("an answer")), ["42"]);
     cut(after.map(drop));
     assert!(armed.fired());
+}
+
+/// A cut before a statement falls on its Parse too, as the extended protocol sends a statement of
+/// parameters, and keeps it from the server; a cut after a statement is a simple query's alone.
+#[tokio::test]
+async fn a_cut_before_a_parse_keeps_its_statement_from_the_server() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let (database, proxy, client) = proxied(postgres).await;
+    let after = proxy.cut_when(Cut::AfterSent("INSERT INTO t VALUES ($1)"));
+    let inserted = client
+        .execute("INSERT INTO t VALUES ($1)", &[&7_i32])
+        .await
+        .expect("a statement a cut after does not take is answered");
+    assert_eq!(inserted, 1);
+    assert!(!after.fired(), "a Parse took a cut that falls after it");
+    let armed = proxy.cut_when(Cut::Before("INSERT INTO t VALUES ($1)"));
+    let refused = client.execute("INSERT INTO t VALUES ($1)", &[&8_i32]).await;
+    cut(refused.map(drop));
+    assert!(armed.fired(), "the cut fell on no Parse");
+    gone(&database).await;
+    assert_eq!(rows(&database).await, 1, "the server ran the cut statement");
 }
 
 #[tokio::test]
@@ -426,6 +445,88 @@ async fn a_hold_no_copy_took_holds_nothing() {
         .expect("the COPY is answered once released")
         .expect("the task ends");
     assert_eq!(copied.expect("the COPY lands"), 1);
+}
+
+/// A `COPY` whose data far outgrows what the sockets between the server and its client hold:
+/// 50,000 lines of 1,000 bytes and a newline, some 50 MB, so the server waits to write it while
+/// the proxy holds it back.
+const COPIED: &str = "COPY (SELECT repeat('x', 1000) FROM generate_series(1, 50000)) TO STDOUT";
+
+/// The bytes of [`COPIED`]'s data.
+const COPIED_BYTES: usize = 50_000 * 1_001;
+
+/// The bytes of a `COPY`'s data the proxy lets through before it holds the rest.
+const LET_THROUGH: usize = 1 << 20;
+
+/// A `COPY` of one line, `1`, of two bytes of data.
+const ONE: &str = "COPY (SELECT 1) TO STDOUT";
+
+/// Reads the whole of the `COPY ... TO STDOUT` `sql` through `client`: how many bytes of data it
+/// read.
+async fn copy_out(client: &Client, sql: &str) -> Result<usize, Error> {
+    let stream = client.copy_out(sql).await?;
+    let mut stream = pin!(stream);
+    let mut read = 0;
+    while let Some(chunk) = stream.next().await {
+        read += chunk?.len();
+    }
+    Ok(read)
+}
+
+/// Waits until the server shows a `COPY` of a connection the proxy forwarded that waits to write
+/// its data to its client.
+async fn writing_inside_a_copy(database: &Database) {
+    let admin = database.admin().await;
+    let waiting = async {
+        loop {
+            let copies: i64 = admin
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity WHERE application_name = $1 \
+                     AND datname = current_database() AND state = 'active' \
+                     AND query LIKE 'COPY %' AND wait_event = 'ClientWrite'",
+                    &[&PROXIED],
+                )
+                .await
+                .expect("the activity is read")
+                .get(0);
+            if copies > 0 {
+                return;
+            }
+            time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    time::timeout(PATIENCE, waiting)
+        .await
+        .expect("the server waits to write inside the COPY");
+}
+
+/// A hold of a `COPY ... TO STDOUT`'s data lets its first bytes through and holds the rest, so the
+/// server waits to write, until it is released; it holds no other connection's, nor a later one.
+#[tokio::test]
+async fn a_held_copy_out_holds_its_data_past_its_first_bytes_until_released() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let (database, proxy, client) = proxied(postgres).await;
+    let held = proxy.hold_copy_out(LET_THROUGH);
+    let copying = tokio::spawn(async move {
+        let copied = copy_out(&client, COPIED).await;
+        (client, copied)
+    });
+    holding(&held).await;
+    writing_inside_a_copy(&database).await;
+    let other = connect(&proxy.database()).await;
+    let others = copy_out(&other, ONE).await;
+    assert_eq!(others.expect("another connection's COPY is read"), 2);
+    assert!(!copying.is_finished(), "the held COPY was read whole");
+    held.release();
+    let (client, copied) = time::timeout(PATIENCE, copying)
+        .await
+        .expect("the COPY is read once released")
+        .expect("the task ends");
+    assert_eq!(copied.expect("the held COPY is read"), COPIED_BYTES);
+    let again = copy_out(&client, ONE).await;
+    assert_eq!(again.expect("a COPY after the release is read"), 2);
 }
 
 /// The statement a test prepares while the proxy holds its answer.

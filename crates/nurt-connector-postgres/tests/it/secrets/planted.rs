@@ -302,7 +302,7 @@ impl Planted {
 
 /// Runs `statement`, one of the test's own, as the database's superuser, marked so that the sink
 /// does not hear the driver log it: it holds what it plants.
-async fn own(database: &Database, statement: &str) {
+pub(super) async fn own(database: &Database, statement: &str) {
     database
         .admin()
         .await

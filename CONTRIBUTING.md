@@ -268,15 +268,16 @@ two kinds, and where a test goes follows from what it tests:
 - **The parts shared configuration selects by name** stay at the top level, each holding what it
   holds of either role: `certify::` and `wire::`, certification in process and over the wire, and
   `secrets::`, the secret scan, which take the longest limits; `faults::`, which `just faults`
-  and nightly's fault jobs repeat and each mutant's run leaves out; `soak::`, which runs alone;
-  and `shipped::`, the check of the shipped binary. Each is found by its name anchored at the top,
-  as `test(/^faults::/)`, so a fault test of the source's under `source::` would run in each
-  mutant's run and in none of the jobs that repeat the fault tests; and an unanchored name would
-  take in a role's own tests of that name, as `destination::commit::faults::`, which load little
-  and run in each mutant's run. A part that holds both roles' tests in files of their own holds
-  each role's in a module of its name, as `faults::destination::` and `faults::source::`; one
-  that holds them in one file names each test's role, as
-  `certify::the_source_is_certified_in_process`.
+  and nightly's fault jobs repeat and each mutant's run leaves out; `soak::`, a soak of each role
+  that runs continuously, which `just soak` runs beside each other and apart from every other
+  test; and `shipped::`, the check of the shipped binary. Each is found by its name anchored at
+  the top, as `test(/^faults::/)`, so a fault test of the source's under `source::` would run in
+  each mutant's run and in none of the jobs that repeat the fault tests; and an unanchored name
+  would take in a role's own tests of that name, as `destination::commit::faults::`, which load
+  little and run in each mutant's run. A part that holds both roles' tests in files of their own
+  holds each role's in a module of its name, as `faults::destination::` and `faults::source::`,
+  and `soak::destination::` and `soak::source::`; one that holds them in one file names each
+  test's role, as `certify::the_source_is_certified_in_process`.
 
 What both roles' tests use is in the crate root, `tests/it/main.rs`: for Postgres, the
 configuration of a database, a table filled to be split, the shipped binary and a pipeline run
@@ -383,8 +384,10 @@ Postgres, the first connector held to the bar.
     named `cancel`. *Checked by* `just lint` [`cancel:<role>`, a `cancel.rs` beneath a `tests`
     module of `src/<role>/`, or in `tests/it/<role>/`]; CI's runs and each mutant's, which run it
     alone; every call cut, by review.
-18. **A soak** of each role that runs continuously. *Checked by* `just lint` [`soak` declared, with
-    `tests/it/soak.rs`]; nightly's hour of it; each role's, by review.
+18. **A soak** of each role that runs continuously, each in a module of the role's name under
+    `soak::`. *Checked by* `just lint` [`soak:<role>`, `soak` declared, with
+    `tests/it/soak/<role>.rs`]; nightly's hour of them, which `just soak` runs beside each other;
+    what each soak holds, by review.
 19. **Properties** of the pure code that plans, splits, encodes and decodes. *Checked by* review;
     nightly's `properties`, which draws each that needs no server 10,000 times, within the hour
     of a package whose tests depend on proptest.

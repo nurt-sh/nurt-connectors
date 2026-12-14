@@ -46,7 +46,8 @@ mutants = 8
 properties = { server-cases = 4000 }
 fuzz = ["postgres_copy_decode", "postgres_config", "postgres_login", "postgres_state"]
 # It owes nothing `just lint` checks of the bar it meets (CONTRIBUTING.md, Definition of done), so
-# it names no `owes`; what it owes of what review holds, as the source's soak, the blueprint says.
+# it names no `owes`; what it owes of what review holds, as a differential test of the source's
+# reads, the blueprint says.
 
 [features]
 # What the benches reach, through `bench`: rows as one binary COPY in the destination's encoding,

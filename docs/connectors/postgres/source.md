@@ -528,9 +528,12 @@ one is refused, `cursor_invalid`, and the table is read again only after a reset
 
 Each range is read in a transaction of its own, which takes the table's lock while that range is
 read and checks the table as a read does, so its rows are as of its own snapshot, not one the
-table's ranges share. A row that stands, its key unchanged, while the ranges are read is read
-once; one whose key changes meanwhile may be read in both its ranges, or in neither, and one
-written meanwhile is read as its range is read after it or not.
+table's ranges share, whatever is written while it reads. A row that stands, its key unchanged,
+while the ranges are read is read once, as its range's snapshot holds it, before an update of it
+or after; one whose key changes meanwhile may be read in both its ranges, or in neither; one
+inserted meanwhile is read where its range is read after the insert, and not where before; and
+one deleted meanwhile is read where its range was read before the delete, and not where after. A
+read resumed past a key reads the rows past it as the table stands when it resumes.
 
 ### A cursor column
 
@@ -778,7 +781,7 @@ binary serves the destination too.
 
 Beside certification, the source's tests run it in pipelines, through the engine's own facade,
 into the destination and into the engine's reference SQLite destination, and hold each table a
-run leaves to the source's:
+run leaves to the source's, and run its calls under faults of their own:
 
 - **Each read mode into each write mode it feeds.** A table read in ranges of its key and one
   read by its cursor column, read in full twice, rows updated, deleted and added between, into
@@ -798,7 +801,28 @@ run leaves to the source's:
 - **Reads through faults.** That table of 200,000 rows, in its two ranges, appended while a
   fault falls on a read held unfinished at its `COPY`, from its prepare to its `COMMIT`, after a
   commit of rows already read, of either range: the read's backend ended by
-  `pg_terminate_backend`, the shipped binary serving the source killed where it is spawned, and
-  the server restarted. The run after each, or the engine's next attempt,
-  resumes from what the engine committed, and the table holds every row once, none missing, none
-  twice.
+  `pg_terminate_backend`, the shipped binary serving the source killed where it is spawned, the
+  server restarted, and the read's connections cut on the client's side, as a network fails,
+  while its client waits inside its `COPY` past its first 4 MiB. The run after each, or the
+  engine's next attempt, resumes from what the engine committed, and the table holds every row
+  once, none missing, none twice; each backend a cut left in its transaction is gone within
+  30 seconds, and with it its snapshot and its lock. The same table read through a network that
+  delays each message ten milliseconds each way lands every row once in one attempt, no timeout
+  firing that the configuration leaves at its default. A read of a view whose query waits at a row
+  for a lock, cancelled there by `pg_cancel_backend`, fails as `statement_timeout`, and the next
+  attempt lands every row once.
+- **Plans and discovery through faults.** A plan from empty state whose connection is cut as it
+  reads the histogram of the key and as it ranks the histogram's bounds, and a `connect` whose
+  connection is cut as discovery reads the relations, each fail as `connection_lost`, and the next
+  plan names the same ranges, and the next `connect` finds the table.
+- **A writer beside the reads.** Rows inserted, updated and deleted, and keys moved from one range
+  into the other, committed while reads of two ranges and a read by a cursor column run, and
+  between a read and its resumption: each range is read as of its own snapshot, a row that stood
+  once, a key moved into the range read after in both, one moved into the range read before in
+  neither; a range resumed past a key reads the rows past it as the table stands; and a read by a
+  cursor column past its last value reads a row whose value grew past it again, and never a row
+  committed below it.
+- **A soak.** A table a writer grows, followed by its cursor column for as long as `just soak`
+  runs, an hour each night: the source holds no more connections than its readers; once the
+  writer stops, the run lands its last row with the engine's next plan of the stream, within four
+  minutes, and the table it lands then holds each of the writer's rows once.

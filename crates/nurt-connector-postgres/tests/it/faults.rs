@@ -1,14 +1,16 @@
 //! Loads that converge through faults, each role's in a module of its name: the destination's,
 //! connections cut while rows are staged and around a commit's `COMMIT`, the server restarted,
 //! the server stalled past the statement timeout, the catalog altered, the connector's binary
-//! killed, and the disk the tables sit on filled (`destination`); and the source's, a read's
-//! backend ended, its binary killed and its server restarted (`source`).
+//! killed, the disk the tables sit on filled, and a load through a network that delays each
+//! message (`destination`); and the source's, a read's backend ended, its binary killed, its
+//! server restarted, and a read through a network that delays each message (`source`).
 //!
 //! They are here, not under each role's own module, because the shared configuration finds them
 //! by `^faults::`, which is anchored: the package's `faults` CI metadata, which the jobs that
 //! repeat them run, and the `mutants` profile of `.config/nextest.toml`, which leaves them out of
 //! each mutant's run (`CONTRIBUTING.md`, Layout). What both roles' faults use is here: a run with
-//! its fault injected ([`faulted`]), how its attempts failed and what each committed, and a
+//! its fault injected ([`faulted`]), or run with every event it told ([`ran`]), how its attempts
+//! failed and what each committed, a network that delays each message ([`delayed`]), and a
 //! connector's binary spawned and killed.
 
 mod destination;
@@ -18,8 +20,9 @@ use std::env;
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use connectors_testkit::Proxy;
 use nurt::{
     Access, ErrorKind, ErrorReport, Event, EventKind, Host, Kills, Outcome, PipelineBuilder, Side,
 };
@@ -43,6 +46,16 @@ impl Ending {
     /// Whether the run has ended, for a fault that says so with how the run ended.
     fn ended(&self) -> bool {
         *self.0.borrow()
+    }
+
+    /// What `work` comes to; a panic where the run ends first, before `what`.
+    async fn awaiting<T>(&self, what: &str, work: impl Future<Output = T>) -> T {
+        let mut ending = self.0.clone();
+        tokio::select! {
+            biased;
+            done = work => done,
+            _ = ending.wait_for(|ended| *ended) => panic!("the run ended before {what}"),
+        }
     }
 }
 
@@ -104,6 +117,58 @@ async fn faulted<T, F: Future<Output = T>>(
         told,
         fault,
     }
+}
+
+/// Builds `builder` on `host` and runs it to its end, with no fault: how it ended, and every event
+/// it told, read as the run tells them.
+async fn ran(host: &Host, builder: PipelineBuilder) -> (Outcome, Vec<Event>) {
+    let pipeline = within(builder.build(host))
+        .await
+        .expect("the pipeline builds");
+    let running = pipeline.start();
+    let mut events = running.events();
+    let telling = async {
+        let mut told = Vec::new();
+        while let Some(event) = events.next().await {
+            told.push(event.expect("no event is missed"));
+        }
+        told
+    };
+    tokio::join!(within(running), telling)
+}
+
+/// Holds each message of every connection made through `proxy` from now on for `delay`, each
+/// way, and asserts that a round trip through it then takes twice `delay` at least.
+async fn delayed(proxy: &Proxy, delay: Duration) {
+    proxy.delay(delay);
+    let client = proxy.database().admin().await;
+    let started = Instant::now();
+    client
+        .batch_execute("SELECT 1")
+        .await
+        .expect("a round trip through the proxy");
+    let took = started.elapsed();
+    assert!(
+        took >= 2 * delay,
+        "a round trip through the proxy took {took:?}, under twice {delay:?}"
+    );
+}
+
+/// Asserts that `outcome`, which told `told`, ran in one attempt and sent nothing again in place:
+/// no error met it, so no timeout fired, whether or not the configuration sets it.
+fn untroubled(outcome: &Outcome, told: &[Event]) {
+    let failed = failures(outcome);
+    assert!(failed.is_empty(), "attempts failed: {failed:?}");
+    let retried: Vec<(ErrorKind, bool, Option<String>)> = told
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::Retrying { error, .. } => Some(failure(error)),
+            _ => None,
+        })
+        .collect();
+    assert!(retried.is_empty(), "calls sent again: {retried:?}");
+    let attempts = outcome.report.attempts.len();
+    assert_eq!(attempts, 1, "the run's attempts");
 }
 
 /// Each attempt of `outcome` that failed, as its error's kind, whether it was retryable, and the
