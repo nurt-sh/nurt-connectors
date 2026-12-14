@@ -348,7 +348,7 @@ In `nurt-sh/pgwire-replication`, whose `main` is upstream's `2b6f49034` and hold
   run fails, naming the check, and opens nothing. A person merges it after review. Where upstream's
   change touches `.github/workflows/`, the job stops with a failure saying a person makes the
   merge by hand: `GITHUB_TOKEN` cannot push a change to a workflow, and the fork stores no other
-  token. A scheduled workflow GitHub disables after 60 days of a quiet repository is re-enabled
+  token (the owner's ruling, `decisions.md`). A scheduled workflow GitHub disables after 60 days of a quiet repository is re-enabled
   from the fork's Actions page; `NURT.md` says so.
 - [ ] **Step 4: `NURT.md`:** the fork is maintained by nurt, upstream later; the branches; that
   an upstream change merges only after review; that the connector pins `main` by commit and a pin
@@ -906,7 +906,8 @@ first task on.
   (`replica_identity_unusable`); a published table with a column named `_pg_committed_at`
   (`column_reserved`); a published table `tables` gives a `cursor` (`cursor_on_change_stream`);
   a server not at `wal_level` `logical` (`wal_level_not_logical`); a server in recovery
-  (`server_in_recovery`: a change stream reads a primary in this round). A column list is read
+  (`server_in_recovery`: a change stream reads a primary in this round, the owner's ruling; a
+  standby promoted to primary through a failover slot is read as a primary, Task E6). A column list is read
   as published: the stream holds those columns, and the snapshot reads them alone; a generated
   column is in the stream only where Postgres publishes it (`pg_publication_tables.attnames`).
 - **What `check` verifies beyond the queried source's:** the role may replicate (`rolreplication`
@@ -1671,16 +1672,18 @@ Settled by the spikes and the owner, beside the spec:
   hub reports through a checked session of its own when none streams; a stream declares its
   acknowledgment (D139) and its lag in bytes (D138); three more patches in the fork.
 
-## Open questions for the owner
+## Decided by the owner
 
-1. **A token for the fork's sync.** With `GITHUB_TOKEN` the sync cannot push an upstream change to
-   the fork's workflows, so such a change is merged by hand; and the pull request it opens starts
-   no workflow, so its checks run in the sync's own run and are linked, not shown on the pull
-   request. A GitHub App token stored in the fork would let the sync open every such pull request
-   and have its checks run on it as on any: do you want one?
-2. **Change streams read a primary alone in this round:** `check` refuses a server in recovery.
-   Reading from a standby (16 and later) needs an exported snapshot there, which no spike
-   measured.
+Recorded in `cdc-spikes/decisions.md`, 2026-12-14:
+
+1. **No token is stored on the fork.** The sync runs on `GITHUB_TOKEN`. Where upstream changes a
+   workflow file, which that token cannot push, the sync stops and asks for a merge by hand. A
+   pull request that token opens starts no workflow, so the sync's run calls `nurt.yml` itself
+   and opens the pull request once its checks pass, linking the run (Task A4).
+2. **Change streams read a primary this round.** `check` refuses a server in recovery
+   (`server_in_recovery`, Task D2). Reading changes on a standby (16 and later) needs a snapshot
+   exported there, which no spike has measured: it is later work. A promoted standby that carries
+   the stream through a failover slot (17 and later) is in scope (Task E6).
 
 ## What this plan leaves
 
