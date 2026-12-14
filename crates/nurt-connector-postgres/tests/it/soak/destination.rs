@@ -44,11 +44,17 @@ const STAGED_LIMIT: i64 = 30_000;
 /// power of two.
 ///
 /// A commit of the soak's few hundred rows deletes them from staging rather than emptying it, and
-/// leaves them dead for autovacuum, which visits a minute apart. Measured on 2026-12-14, Postgres
-/// 18, in a `just soak` of 120 s beside the source's soak: the largest staging table, the merge's,
-/// took 15,343,616 bytes at most, its index among them, while none held more than 567 rows. An
-/// hour of rows left dead would take hundreds of MiB.
-const STAGING_BYTES: i64 = 64 << 20;
+/// leaves them dead for autovacuum, which visits a minute apart. Each figure counts a table's
+/// index among its bytes, and each soak ran on Postgres 18 beside the source's soak, on
+/// 2026-12-14:
+///
+/// - the night's hour on CI's runner, ubuntu-24.04, nightly run 49185248273: the largest staging
+///   table at any sample took 21,528,576 bytes, and none held more than 1,576 rows;
+/// - a `just soak` of 120 s on a laptop: the largest took 15,343,616 bytes, the merge's, as its
+///   size at the end shows, and none held more than 567 rows.
+///
+/// An hour of rows left dead would still take hundreds of MiB.
+const STAGING_BYTES: i64 = 128 << 20;
 
 /// The streams, each into a table of its name: one appended, one merged by its key.
 const STREAMS: [&str; 2] = ["appended", "merged"];
