@@ -79,9 +79,9 @@ creation of the connector's that was abandoned or an operator, it is the pipelin
 the checks every start makes, the hub's reporting session's among them: that it is a logical slot
 of `pgoutput` on the source's database, neither temporary nor two-phase, not lost and held by no
 session, and that it stands where a read may start
-([ADR 0014](0014-a-change-stream-resumes-at-its-last-transactions-end.md)). A pair taken beside it starts every stream at or after the slot's position,
-so adopting it loses nothing, where dropping it would cost a fresh snapshot; and nothing a slot
-holds records who made it.
+([ADR 0014](0014-a-change-stream-resumes-at-its-last-transactions-end.md)). A pair taken beside
+it starts every stream at or after the slot's position, so adopting it loses nothing, where
+dropping it would cost a fresh snapshot; and nothing a slot holds records who made it.
 
 **A creation that waits is bounded twice, both times by the configuration's `timeouts.lock`, and
 never abandoned.**

@@ -27,10 +27,11 @@ Feedback below the slot's position is ignored.
 
 **Durability.** Postgres keeps a told position in memory, and writes the slot to disk only when
 its restart LSN or catalog xmin moves, or, from 17, at a clean shutdown, as Postgres's own source
-shows major by major. On 15 and 18, after an immediate stop, with or without a `CHECKPOINT` after the
-tell, the slot came back where it was last written, ten told transactions behind; after a clean
-restart it came back there on 15, and at the told position on 18. So after a crash on any major,
-or any restart on 15 and 16, the slot stands behind the cursor last told, never ahead of it.
+shows major by major. On 15 and 18, after an immediate stop, with or without a `CHECKPOINT`
+after the tell, the slot came back where it was last written, ten told transactions behind; after
+a clean restart it came back there on 15, and at the told position on 18. So after a crash on any
+major, or any restart on 15 and 16, the slot stands behind the cursor last told, never ahead of
+it.
 
 **Starting elsewhere than the slot's position.**
 

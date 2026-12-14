@@ -81,17 +81,17 @@ type by its text form under those settings; a column the type table reads as tex
 `as_text` lists, as that text, which equals the queried read's `format('%s', …)`.
 
 **An array the type table reads as JSON, with no composite anywhere in its type, is made JSON by
-the decoder, as `to_json` makes it.** The decoder parses `array_out`'s text by its element's delimiter, each dimension a nested
-JSON array, and renders each element by its base type, its domains looked through, as `to_json`
-sorts types: `true` and `false`; numbers bare where their text is a JSON number, else strings; a
-`timestamp`'s and a `timestamptz`'s text with `T` between its date and its time, and a
-`timestamptz`'s offset of hours given its minutes; `json` and `jsonb` as their text, verbatim;
-every other type as a JSON string of its text, escaped as `to_json` escapes. An array whose text
-names its bounds is refused, `value_unrepresentable`, as the queried read refuses it. An array's
-type is the one its Relation message names, never the table's column as it is now, and a type the
-catalog no longer has is refused. The side session is not taken for arrays: it is wrong for
-`xml`, depends on input settings the walsender's text does not, refuses values the table holds
-while quoting them, and costs a round trip a batch.
+the decoder, as `to_json` makes it.** The decoder parses `array_out`'s text by its element's
+delimiter, each dimension a nested JSON array, and renders each element by its base type, its
+domains looked through, as `to_json` sorts types: `true` and `false`; numbers bare where their
+text is a JSON number, else strings; a `timestamp`'s and a `timestamptz`'s text with `T` between
+its date and its time, and a `timestamptz`'s offset of hours given its minutes; `json` and `jsonb`
+as their text, verbatim; every other type as a JSON string of its text, escaped as `to_json`
+escapes. An array whose text names its bounds is refused, `value_unrepresentable`, as the queried
+read refuses it. An array's type is the one its Relation message names, never the table's column
+as it is now, and a type the catalog no longer has is refused. The side session is not taken for
+arrays: it is wrong for `xml`, depends on input settings the walsender's text does not, refuses
+values the table holds while quoting them, and costs a round trip a batch.
 
 **A top-level `money` is made its number by a side session,** `$1::money::numeric::text`, its
 parameter bound as text, a batch's values in one statement, on a session set as every session of
@@ -130,8 +130,8 @@ listed in `as_text` keeps its text, and one refused now would land JSON.
 
 ## Consequences
 
-- A table lands alike read by query and by changes, but for the two cases above, which the type
-  table names: a composite column needs `as_text` in a change stream.
+- A table lands alike read by query and by changes, but for the two cases above: a composite
+  column needs `as_text` in a change stream.
 - Arrays are made JSON by the decoder's code, held to the server's `to_json` by drawn values on
   every major the source supports, so a later major whose output functions or `to_json` print
   otherwise is found there, as Postgres 19 zero-pads `pg_lsn` alike in its text and in

@@ -7,8 +7,8 @@ Status: accepted, 2026-12-15.
 The Postgres source reads a table's changes through Postgres's logical replication protocol: a
 login with `replication=database`, the replication commands (`IDENTIFY_SYSTEM`,
 `TIMELINE_HISTORY`, `CREATE_REPLICATION_SLOT` with an exported snapshot),
-`START_REPLICATION … LOGICAL` with `pgoutput`, and standby status updates on a CopyBoth stream. `tokio-postgres`, which the connector's other connections use, speaks
-none of it.
+`START_REPLICATION … LOGICAL` with `pgoutput`, and standby status updates on a CopyBoth stream.
+`tokio-postgres`, which the connector's other connections use, speaks none of it.
 
 The engine's rules for a change source, and the connector's own, set the bar for whatever carries
 that protocol:
