@@ -37,10 +37,11 @@ and the spec differ, the spike wins; the differences are listed under
 
 **Base and order:** `main` after Testing 3 (connectors #51) has merged, and after Testing 4, which
 builds the pieces this plan and the queried source share
-([below](#what-this-plan-takes-from-testing-4)). Then, in order: this plan's Phase A (light, beside anything), the engine's PR 7 and
-its pin (Phase B, at the heavy gate after Testing 4), the fork's patches (Phase A, the fork's own
-CI), what lands on `main` first (Phase C), and the integration branch (Phases D and E). The engine
-is pinned at `70e8eec8cd2bfd256c598263575386738cf699c3` when this is written.
+([below](#what-this-plan-takes-from-testing-4)). Then, in order: this plan's Phase A (light,
+beside anything), the engine's PR 7 and its pin (Phase B, at the heavy gate after Testing 4), the
+fork's patches (Phase A, the fork's own CI), what lands on `main` first (Phase C), and the
+integration branch (Phases D and E). The engine is pinned at
+`70e8eec8cd2bfd256c598263575386738cf699c3` when this is written.
 
 **Read before writing code:** the engine's `AGENTS.md`, `CONTRIBUTING.md` and `STYLE.md`; this
 repository's `AGENTS.md`, `CONTRIBUTING.md` (the definition of done, the layout of tests) and
@@ -100,10 +101,14 @@ Plan 2's constraints hold. These are the ones a change-stream task meets, each b
 - **One integration branch, `feat/postgres-cdc`,** for Tasks D1 to E11:
   - cut once from `main`; each task a pull request into it, squash-merged; never rebased, never
     force-pushed, and `main` never merged into it;
-  - where `main` must come in (a pin move, a fix the branch needs), the branch is cut again from
-    `main` as `feat/postgres-cdc-<n>`, each of its squash commits taken across in order with
-    `git cherry-pick -x`, CI and a branch nightly run on it, and the open task pull requests
-    retargeted; the old branch is then retired;
+  - each task's pull request title, which becomes its squash commit's subject, is at most 64
+    characters, since GitHub appends ` (#N)` and `committed.toml` holds a subject to 72;
+  - where `main` must come in (a pin move, a fix the branch needs), and only between two tasks,
+    with no task pull request open, the branch is cut again from `main` as
+    `feat/postgres-cdc-<n>`, each of its squash commits taken across in order with
+    `git cherry-pick -x`, CI and a branch nightly run on it, and the next task's pull request
+    opened against it; the old branch is then retired. No open pull request is ever retargeted,
+    which would bring the old commits into its diff;
   - before anything that touches the branch's files merges on `main`, `git merge-tree` of it with
     the branch shows whether a re-cut will conflict, and where;
   - its first commit names in the manifest's `owes` the part's four requirements, each beside the
@@ -122,13 +127,14 @@ Inputs the spec implies and a user will meet; each has a test in the task that o
 1. **A publication the spec is silent on, or changed under a running stream:** a column list, a
    row filter, a `publish` set without updates, deletes or truncates, a partitioned table
    published without `publish_via_partition_root`, a mixed-case name, a missing one (Postgres 18
-   streams nothing from it, silently); a table dropped from the publication and added back, or
-   `publish` losing `delete`, between two plans. Each is read as published or refused with a
-   typed error naming it, never a silent loss (Tasks D2, D8).
+   streams nothing from it, silently); a publication of all tables, or of a schema's; a table
+   dropped from the publication and added back, or dropped and made again, or `publish` losing
+   `delete`, between two plans or two runs. Each is read as published or refused with a typed
+   error naming it, never a silent loss (Tasks D2, D8).
 2. **A commit at exactly P, and transactions straddling it.** In the snapshot iff
    `commit_lsn < P`; one committed at P is streamed and applied, never dropped (Tasks D4, E3).
 3. **A slot that is not this pipeline's own as it should be:** of another plugin, database or
-   kind, temporary or two-phase, moved, dropped, invalidated or held by another consumer between
+   kind, temporary or two-phase, moved, dropped, invalidated or held by another session between
    two reads; and a long-running or prepared transaction delaying a creation. Each is refused with
    its code (`slot_mismatch`, `retention_lost`, `slot_active`, the transient refusal of a read
    from before the slot, `slot_creation_waiting`), never a silent start elsewhere, and no slot or
@@ -185,8 +191,8 @@ below that uses one says so.
 
 | Id | Testing 4 builds | Change streams need of it | Used by |
 |---|---|---|---|
-| T4.1 | A TLS-terminating mode of the testkit's proxy, with the testkit's CA | that every cut, hold and record of the proxy, C5's replication awareness among them, works through it | C5, E5 |
-| T4.2 | `StandbyPair`: a primary and a streaming standby, promoted on demand | `wal_level=logical` on both; `dbname` in the standby's `primary_conninfo`; the standby's `max_*` at or above the primary's; from 17, `sync_replication_slots` on the standby and `synchronized_standby_slots` on the primary; `hot_standby_feedback` | E6 |
+| T4.1 | A TLS-terminating mode of the testkit's proxy, with the testkit's CA | as a design constraint, C5's arms work through it: every cut, hold and record of the proxy, C5's replication awareness among them. A login through it binds to the proxy's certificate, not the server's, so logins through it do not require channel binding, and a test holds that one requiring it fails, which is the protection binding gives | C5, E5 |
+| T4.2 | `StandbyPair`: a primary and a streaming standby, promoted on demand | `wal_level=logical` on both; `dbname` in the standby's `primary_conninfo`; the standby's `max_*` at or above the primary's; from 17, `sync_replication_slots` on the standby and `synchronized_standby_slots` on the primary; `hot_standby_feedback`; `promote` returning only once each failover slot the primary held is synchronized on the standby | E6 |
 | T4.3 | `Postgres::crash()`, an immediate stop and a start, on a `dedicated()` server alone | an immediate stop at a point the test chooses, the data kept, the server answering again as `crash()` returns; C4 adds the test that a logical slot comes back behind | C4, E4, E5 |
 | T4.4 | Liveness: the socket's keepalive and user timeout on every connection, `client_connection_check_interval`, and a silent network's aim | the socket options every connection takes stay in the one function the dial calls (`tune`), which C3's `opened()` calls too | D6, E5 |
 
@@ -266,6 +272,14 @@ inferences decide parts of this plan, so each is measured before the task that r
   the answer sizes. Where it can, ADR 0014 and Tasks D4 and E6 keep the timeline check; where it
   cannot, the check is dropped, E6 is worded for the position check alone, and the guide says
   what the check leaves: never a silent gap.
+- [ ] **Step 4: Does a walsender take the database's and the role's defaults,** `lc_monetary`
+  among them, as a plain session of the same role does? `ALTER DATABASE … SET` and `ALTER ROLE
+  … SET lc_monetary` to a currency of 0 decimals; a `money` value inserted; `pgoutput`'s text of
+  it against `format('%s', …)` on a plain session. The answer decides how `money` lands (Task
+  D3): where it does, the walsender leaves `lc_monetary` as the defaults set it, and every session
+  the source opens prints money alike; where it does not, the fallback is taken: `as_text` money,
+  and money inside an array or a composite, refused with a typed `Config` error,
+  `money_text_refused`, which the guide documents, and a top-level money converted as below.
 
 ### Task A3: Spike: arrays and composites in a change stream
 
@@ -283,12 +297,17 @@ code, on 15 and 19, its record landing on `main`.
   - whether the server's `to_json` uses a type's own cast to `json` (an extension's, as
     `hstore`'s), for an element and for a field;
   - `to_json`'s forms of dates and times, non-finite numbers, an array's dimensions and lower
-    bounds, domains, and nesting of arrays and composites in each other.
+    bounds, domains, and nesting of arrays and composites in each other;
+  - `money`: a top-level value's text, under the role's and the database's `lc_monetary`, made its
+    number by the side session (`$1::money::numeric::text`, which `money_in` reads under the same
+    locale), as the snapshot's `::numeric::text` makes it; and money inside an array or a
+    composite, under currencies of 0, 2 and 3 decimals.
 - [ ] **Step 2: Measure the two mechanisms** against the server's own `to_json` over drawn values
   of every element type the type table supports: (1) the decoder renders the literal as `to_json`
   would, composites' field names from the catalog; (2) the server converts it, the literal bound
   as a parameter on a side session, a batch's values in one statement. Each one's agreement and
-  its cost a change.
+  its cost a change. A top-level `money` takes the side session whichever is chosen, so the side
+  session is the decoder's in either case.
 - [ ] **Step 3: ADR 0016:** change streams read `pgoutput` protocol 1's text under the one list of
   settings (Task C1), for the reason A2's second step found; arrays and composites reach the
   queried read's JSON by the mechanism this spike chose, held to `to_json` by E3. **Or, where
@@ -313,10 +332,10 @@ In `nurt-sh/pgwire-replication`, whose `main` is upstream's `2b6f49034` and hold
   run on it, and nothing merges it by itself, as an unreviewed upstream change would be the
   supply-chain gap the fork closes. A pull request the sync opens with `GITHUB_TOKEN` starts no
   workflow of its own (GitHub runs none for an event that token makes), so the sync's run runs
-  the checks itself, through `nurt.yml` called on the merge, and opens the pull request only once
-  they pass, its body linking that run; a reviewer who wants them again dispatches `nurt.yml` on
-  the branch. `nurt.yml` therefore runs the fork's own tests too, as upstream's `ci.yml` runs
-  them, since `ci.yml` cannot be called.
+  the checks itself, through `nurt.yml` called on the merge's commit, and opens the pull request
+  only once they pass, its body linking that run; a reviewer who wants them again dispatches
+  `nurt.yml` with that branch as its `ref`. `nurt.yml` therefore runs the fork's own tests too,
+  as upstream's `ci.yml` runs them, since `ci.yml` cannot be called.
 - **`release.yml` goes.** It publishes to crates.io on a `v*` tag; the fork publishes nothing and
   the connector pins by commit. The file is deleted on `main`, and the workflow is disabled in
   the fork's settings too, so that a tag pushed by hand fires nothing whatever a merge brings.
@@ -330,32 +349,49 @@ In `nurt-sh/pgwire-replication`, whose `main` is upstream's `2b6f49034` and hold
 
 - [ ] **Step 1:** Protect `main` (no force push, no deletion, changes by pull request with a
   review). Create `upstream` at `2b6f49034`. Disable the `Release` workflow (`gh workflow
-  disable`).
-- [ ] **Step 2: `nurt.yml`**, `on: [pull_request, workflow_call, workflow_dispatch]`, actions
-  pinned by SHA as this repository pins them: `cargo fmt --check`; the crate's own checks as
-  `ci.yml` runs them (clippy of both feature sets, unit, doc and integration tests, docs);
-  clippy and the crate's tests with `--no-default-features --features scram`, the build the
-  connector uses; our patches'
-  integration tests (Tasks A5 to A11) against Postgres 15 and 19 started by the container CLI with
-  `wal_level=logical`, images by the digests the testkit names; `cargo deny check` with this
-  repository's `deny.toml`, fetched from `main` at run time, which needs no token, this
-  repository and the engine's being public. A job that builds the integration branch against the
-  candidate commit joins in Task E12.
-- [ ] **Step 3: `sync.yml`**, daily and on dispatch, from `main` (scheduled workflows run only
-  from the default branch): fetch upstream's default branch; where it moved, fast-forward
-  `upstream`, merge it into a branch `sync/upstream` cut from `main`, call `nurt.yml` on it, and,
-  once it passes, open or update a pull request to `main` linking the run; where it fails, the
-  run fails, naming the check, and opens nothing. A person merges it after review. Where upstream's
-  change touches `.github/workflows/`, the job stops with a failure saying a person makes the
-  merge by hand: `GITHUB_TOKEN` cannot push a change to a workflow, and the fork stores no other
-  token (the owner's ruling, `decisions.md`). A scheduled workflow GitHub disables after 60 days of a quiet repository is re-enabled
-  from the fork's Actions page; `NURT.md` says so.
-- [ ] **Step 4: `NURT.md`:** the fork is maintained by nurt, upstream later; the branches; that
+  disable`). The fork is public, as are this repository and the engine's, so no workflow needs a
+  token to read them.
+- [ ] **Step 2: The owner's settings step:** in the fork's settings, Actions may create pull
+  requests ("Allow GitHub Actions to create and approve pull requests"), which the sync's third
+  job needs; the coordinator's settings step (`settings.sh`) and the pull request plan's fourth
+  phase list it, as the owner sets a repository's settings.
+- [ ] **Step 3: `nurt.yml`**, `on: [pull_request, workflow_call, workflow_dispatch]`, with an input
+  `ref`, the commit or branch its jobs check out explicitly (`actions/checkout` with `ref:`): a
+  called workflow runs in its caller's context, whose default checkout is the caller's commit,
+  `main`'s for a scheduled run, so without it the sync would test `main` and open its pull request
+  green. Where no `ref` is given (a pull request's own run), the event's commit. Actions pinned by
+  SHA as this repository pins them; `permissions: contents: read`. It runs `cargo fmt --check`;
+  the crate's own checks as `ci.yml` runs them (clippy of both feature sets, unit, doc and
+  integration tests, docs); clippy and the crate's tests with `--no-default-features --features
+  scram`, the build the connector uses; our patches' integration tests (Tasks A5 to A11) against
+  Postgres 15 and 19 started by the container CLI with `wal_level=logical`, images by the digests
+  the testkit names; and `cargo deny check` with this repository's `deny.toml`, fetched from
+  `main` at run time. A job that builds the integration branch against the candidate commit joins
+  in Task E12.
+- [ ] **Step 4: `sync.yml`**, daily and on dispatch, from `main` (scheduled workflows run only
+  from the default branch), in three jobs:
+  1. **merge**, `permissions: contents: write`: fetch upstream's default branch; where it has not
+     moved, end, and the jobs after it are skipped; where it has, fast-forward `upstream`, merge it
+     into a branch `sync/upstream` cut from `main`, and push that branch; where upstream's change
+     touches `.github/workflows/`, fail, saying a person makes the merge by hand, as
+     `GITHUB_TOKEN` cannot push a change to a workflow and the fork stores no other token (the
+     owner's ruling, `decisions.md`);
+  2. **checks**, a job-level `uses: ./.github/workflows/nurt.yml` with `ref: sync/upstream`'s
+     commit the first job pushed, `permissions: contents: read`;
+  3. **pull request**, `needs` both, `permissions: pull-requests: write` and `contents: read`:
+     once the checks pass, open or update the pull request from `sync/upstream` to `main`, its
+     body linking the run; where they fail, nothing opens and the run fails, naming the check.
+
+  A person merges the pull request after review. A scheduled workflow GitHub disables after 60
+  days of a quiet repository is re-enabled from the fork's Actions page; `NURT.md` says so.
+- [ ] **Step 5: `NURT.md`:** the fork is maintained by nurt, upstream later; the branches; that
   an upstream change merges only after review; that the connector pins `main` by commit and a pin
   move is a commit of its own in nurt-connectors; that no patch is offered upstream without the
   owner.
-- [ ] **Step 5:** Open the pull request; dispatch `sync.yml` once, which finds upstream unmoved and
-  does nothing; merge after review.
+- [ ] **Step 6:** Open the pull request; dispatch `sync.yml` once, which finds upstream unmoved and
+  skips its checks and pull request; dispatch `nurt.yml` with `ref` set to a branch of a known
+  failing commit, made for the purpose, to see it check out that commit and fail; merge after
+  review.
 
 ### Tasks A5 to A11: The fork's seven patches
 
@@ -412,9 +448,12 @@ style. (a), (b), (c) and (e) follow the transport report's patched copy
   and where it is parked in `send_event_backpressured` (`worker.rs:663-724`) because its consumer
   holds it back, as a hub with a full queue does; a position not above it sends nothing.
 - [ ] Failing tests: `a_raised_position_is_sent_at_once` (status interval 15 s: the update the
-  test's proxy records, and `confirmed_flush_lsn`, follow the call within 200 ms);
-  `a_raised_position_is_sent_at_once_while_parked` (buffer 4, the consumer reading nothing while
-  a backlog arrives: the same); `a_position_not_raised_sends_nothing`. Run; fail. Implement; run;
+  test's proxy records, and `confirmed_flush_lsn`, follow the call within 2 s, far inside the
+  interval); `a_raised_position_is_sent_at_once_while_parked` (buffer 4, the consumer reading
+  nothing while a backlog arrives: the same); `a_raised_position_is_sent_at_once_while_draining_
+  a_backlog` (the consumer reading as fast as it can through a backlog of thousands of
+  transactions, so the worker stays in its drain phase between waits: the same);
+  `a_position_not_raised_sends_nothing`. Run; fail. Implement; run;
   pass. Commit `feat: send a raised applied position at once`.
 
 **Task A10: (g) `messages` optional** (`worker.rs:333-334`).
@@ -535,16 +574,19 @@ crate alike. The login watch both transports run under refuses it before the cli
 
 **Files:** `src/connect/login.rs`, its tests, `fuzz/fuzz_targets/postgres/login.rs`,
 `fuzz/seeds/postgres/login/`, `docs/connectors/postgres/destination.md` and `source.md` (the
-Errors tables)
+Errors tables, and the limits, where the bound is listed)
 
 - Produces: `login::MOST_ITERATIONS: u32 = 1_048_576` (2²⁰, 256 times Postgres's default of
-  4,096, about a second of one core at worst); a server-first message asking more ends the login
-  as `Auth`, `login_iterations_exceeded`, naming the bound and the count, before the client reads
-  it.
-- [ ] **Step 1: Failing tests:** `a_server_asking_more_iterations_than_the_bound_is_refused` (the
-  scripted server of `connect/tests/server/scripted.rs` asks 2²⁰ + 1: refused, and no client-final
-  message went out); `the_bound_itself_is_allowed`. Seeds `sasl_iterations_past_the_bound`,
-  `sasl_iterations_at_the_bound`; the target holds the refusal for any count past the bound.
+  4,096, about a second of one core at worst); a server-first message asking more, or a count no
+  `u32` holds, ends the login as `Auth`, `login_iterations_exceeded`, naming the bound and the
+  count, before the client reads it, its hint to set the role's password again under a
+  `scram_iterations` within the bound.
+- [ ] **Step 1: Failing tests,** of the watch's decision on a server-first message's bytes, so no
+  test runs 2²⁰ rounds: `a_server_asking_more_iterations_than_the_bound_is_refused` (2²⁰ + 1);
+  `a_count_past_a_u32_is_refused`; `the_bound_itself_is_allowed`; and one through the scripted
+  server of `connect/tests/server/scripted.rs`, asking 2²⁰ + 1, refused with no client-final
+  message sent. Seeds `sasl_iterations_past_the_bound`, `sasl_iterations_at_the_bound`,
+  `sasl_iterations_past_u32`; the target holds the refusal for any count past the bound.
 - [ ] **Step 2:** Run; fail. **Step 3:** Implement. **Step 4:** Run; pass; `just fuzz-check`.
 - [ ] **Step 5:** `just lint`, tests, `just mutants-diff`; commit
   `fix(postgres): refuse a SCRAM login that asks too many iterations`.
@@ -584,10 +626,14 @@ logical slot of it exists, which `DROP DATABASE … WITH (FORCE)` refuses, nor w
 it prepared is left.
 
 **Files:**
-- Modify: `crates/connectors-testkit/src/postgres/container.rs` (settings, the start script's
-  locales), `src/postgres/dropping.rs`, `src/postgres/database.rs`, `src/bench.rs`,
-  `scripts/postgres/untested-in-server.txt` if a phrase is new
-- Test: `crates/connectors-testkit/tests/it/postgres.rs`
+- Modify: `crates/connectors-testkit/src/postgres/container.rs` (the three lists of settings,
+  `TEST_SETTINGS`, `CERTIFICATE_SETTINGS` and `TMPFS_SETTINGS`, and the start script's locales),
+  `src/postgres/container/arguments.rs` (the tmpfs server's start script takes them too),
+  `src/postgres/dropping.rs`, `src/postgres/database.rs`, `src/postgres.rs`, `src/bench.rs`,
+  `src/bin/connectors-testkit-postgres.rs`, `scripts/postgres/server.sh`,
+  `scripts/postgres/untested-in-server.txt` if a phrase is new, `scripts/untested.sh` where it
+  names the servers whose logs it reads, `CONTRIBUTING.md` (the variable)
+- Test: `crates/connectors-testkit/tests/it/postgres.rs`, `just untested-check`
 
 **Interfaces:**
 - Produces:
@@ -603,13 +649,16 @@ it prepared is left.
   impl Postgres {
       /// A bench server that decodes logically, for the change stream's bench alone.
       pub async fn bench_replicating() -> Option<Self>;
-      /// The server the change streams' tests of a process share, where Task A2 finds a slot's
-      /// creation waits server-wide; started on first use, as `shared()` is.
+      /// The server the change streams' tests share, where Task A2 finds a slot's creation waits
+      /// server-wide: the one `NURT_TEST_POSTGRES_REPLICATING_URL` names, as `shared()` takes
+      /// `NURT_TEST_POSTGRES_URL`, or one a test process starts where none is named.
       pub async fn shared_replicating() -> Option<&'static Self>;
   }
   ```
 - Every test server runs with `wal_level=logical`, `max_replication_slots=128`,
-  `max_wal_senders=128` and `max_prepared_transactions=8`. The server group runs 24 tests at
+  `max_wal_senders=128` and `max_prepared_transactions=8`, whatever it is started for: the three
+  lists of `container.rs` and the tmpfs server's start script all hold them, so a test of change
+  streams finds them on any server a recipe or a test starts. The server group runs 24 tests at
   once; a change-stream test holds at most three senders and two slots; walsenders do not count
   against `max_connections` from Postgres 12 on. **The benches:** a timed round takes
   `Postgres::bench()`, whose `bench::SETTINGS` this leaves as they are, so the destination's and
@@ -620,11 +669,18 @@ it prepared is left.
   every xid holder of the server, a creation on the shared server would wait on the transactions
   of every other test there, the destination's staging and Testing 3's held commits among them:
   so the change streams' tests share a server of their own, `Postgres::shared_replicating()`,
-  started once a test process as `shared()` is and used by them alone, on which nothing holds a
-  transaction long but what a change-stream test holds itself; and a test that holds one open or
-  prepares one while slots are made, D4's creation tests among them, runs on a `dedicated()`
-  server. Where it does not wait server-wide, they take `shared()`, and only the tests that hold
-  an xid take `dedicated()`.
+  used by them alone, on which nothing holds a transaction long but what a change-stream test
+  holds itself; and a test that holds one open or prepares one while slots are made, D4's creation
+  tests among them, runs on a `dedicated()` server. Nextest runs each test in a process of its
+  own, so a server a process starts on first use would be one a test: as `shared()`'s server is,
+  this one is started for the run by `scripts/postgres/server.sh` through the testkit's binary,
+  which exports its URL and CA as `NURT_TEST_POSTGRES_REPLICATING_URL` and
+  `NURT_TEST_POSTGRES_REPLICATING_CA`, named by the layout's rule for a database's server
+  (`NURT_TEST_<DATABASE>_*`) and listed in `CONTRIBUTING.md`'s variables; the trap on the
+  recipe's exit removes it as it removes the other, and `postgres_server_log` writes both servers'
+  logs, so the mutation recipes scan each. Where a creation does not wait server-wide, the change
+  streams' tests take `shared()`, only the tests that hold an xid take `dedicated()`, and no
+  second server is started.
 - The start script generates two locales whose currencies have 0 and 3 decimals (as `ja_JP` and
   `ar_KW` have, held by the test below), for `lc_monetary`.
 
@@ -633,12 +689,16 @@ it prepared is left.
   `a_database_with_a_logical_slot_is_dropped` (a permanent slot made, held active by a session,
   and the database dropped with its clone: no database and no slot left);
   `a_database_with_a_prepared_transaction_is_dropped` (rolled back first, by its `gid`, the
-  testkit's own); `money_has_0_and_3_decimals_where_the_locales_say`
+  testkit's own); `a_tmpfs_server_decodes_logically`; where the second server is started,
+  `the_run_s_replicating_server_is_shared_and_its_log_read` (two test processes reach the one
+  server the variable names, and `postgres_server_log` writes its log);
+  `money_has_0_and_3_decimals_where_the_locales_say`
   (`scale('0'::money::numeric)` under each); `a_crash_leaves_a_slot_where_it_was_last_saved` (a
   `dedicated()` server, a slot told past its creation, then T4.3's `crash`: it reads back at its
   creation's position, as spike 3 found).
 - [ ] **Step 2:** Run; fail. **Step 3: Implement.** `Dropping` rolls back each prepared transaction
-  of the database, ends each walsender of it and drops its slots before the `DROP DATABASE`.
+  of the database, `ROLLBACK PREPARED` run on a connection to that database, as Postgres asks,
+  ends each walsender of it and drops its slots before the `DROP DATABASE`.
   **Step 4:** Run; pass. `just test testkit`, `just untested-check`.
 - [ ] **Step 5:** Commit `test(testkit): servers that decode logically`.
 
@@ -646,7 +706,10 @@ it prepared is left.
 
 The proxy reads the protocol and knows `COPY` out and in, but not a replication session's
 `CopyBoth`. It works in the clear and through Testing 4's TLS-terminating mode (T4.1), and so do
-these.
+these. A login through the TLS-terminating mode binds to the proxy's certificate, not the
+server's, so a connection through it is configured with `channel_binding: prefer`, never
+`require`: binding exists to refuse a server end that is not the server's, and a test holds that
+it does.
 
 **Files:**
 - Modify: `crates/connectors-testkit/src/postgres/proxy.rs`, `proxy/hold.rs`, `proxy/cut.rs`
@@ -661,6 +724,10 @@ these.
       /// `CREATE_REPLICATION_SLOT`, `IDENTIFY_SYSTEM`, `START_REPLICATION`, or a plan's or a read's
       /// first statement.
       pub fn hold_query(&self, sql: &'static str) -> Held;
+      /// Holds the answers to the next Parse whose statement's text starts with `sql`, on
+      /// whichever connection sends it, as `hold_answers_to_parse` holds the next Parse of any:
+      /// a plan's membership check held, and not a tell's that comes first.
+      pub fn hold_answers_to_parse_of(&self, sql: &'static str) -> Held;
       /// Cuts the next replication session once its server has sent `bytes` of WAL data, which
       /// falls inside a transaction where `bytes` does.
       pub fn cut_after(&self, bytes: usize) -> Armed;
@@ -677,7 +744,10 @@ these.
   held: the slot is inactive until released); `the_feedback_a_session_sends_is_recorded` (a
   session told two positions: both recorded, in order); `a_session_cut_mid_transaction_ends` (a
   transaction of 4 MiB of wide rows, `cut_after(1 MiB)`: the client's next receive fails, the
-  walsender is gone).
+  walsender is gone); `a_parse_hold_takes_only_the_statement_it_names` (two connections each
+  preparing a statement, the one named second: the first's answers pass, the second's are held).
+  Through T4.1 alone: `a_login_requiring_binding_through_the_proxy_fails` (a connection with
+  `channel_binding: require`: refused, as the end the proxy shows is not the server's).
 - [ ] **Step 2:** Run; fail. **Step 3:** Implement. **Step 4:** Run; pass.
 - [ ] **Step 5:** Commit `test(testkit): hold, cut and hear a replication session`.
 
@@ -755,7 +825,8 @@ first task on.
   /// A WAL position and the timeline it is on, which a cursor holds; the timeline is checked
   /// where Task A2 found a logical session can read a timeline's history. A mark's and a
   /// transaction's end take the streaming session's timeline, from its `IDENTIFY_SYSTEM`; a
-  /// pair's, its creating session's; where the slot stands, the server's. Where A2 finds no
+  /// pair's, its creating session's; where the slot stands, the server's timeline as a session's
+  /// `IDENTIFY_SYSTEM` names it, never another reading of it. Where A2 finds no
   /// history can be read, `Position` is `Lsn` alone and the cursors hold no timeline.
   #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
   pub(crate) struct Position { pub lsn: Lsn, pub timeline: u32 }
@@ -800,9 +871,10 @@ first task on.
   }
   ```
 - `Replicating` is the session's purpose: `application_name` `nurt-postgres-changes`,
-  `search_path` `pg_catalog`, `SHAPING` by `startup_options`, and beside them `lc_monetary` `C`,
-  a fixed form of `money` the decoder rescales to the server's own scale (Task D3); for a creating
-  session, `lock_timeout` at `timeouts.lock`.
+  `search_path` `pg_catalog`, `SHAPING` by `startup_options`; for a creating session,
+  `lock_timeout` at `timeouts.lock`. It leaves `lc_monetary` as the role's and the database's
+  defaults set it, as every session of the source does, so `money` prints alike in the snapshot
+  and the changes (Task A2's fourth step holds it).
 - The wrapper builds the crate's configuration only to connect and keeps none of it; sets every
   session's `ack_lsn` to the position the caller passes, never leaving it unset; asks for no
   logical messages (patch (g)); an event buffer of 4; a largest message of the engine's frame, a
@@ -821,7 +893,7 @@ first task on.
   another_session_imports`; `a_session_never_moves_the_slot_on_its_own` (a session started ahead
   of the slot with `acknowledged` at the slot's position, reading 12 s while a writer commits: the
   slot never moves, and the proxy's `feedback` holds only that position);
-  `a_told_position_is_the_slot_s_at_once` (told X: the slot shows X within 200 ms, and no update
+  `a_told_position_is_the_slot_s_at_once` (told X: the slot shows X within 2 s, and no update
   the proxy recorded is past X); `a_mixed_case_publication_streams` and
   `a_missing_publication_is_refused_on_every_major` (`publication_missing`);
   `a_held_back_session_lives_past_wal_sender_timeout` (`wal_sender_timeout` 2 s for the role, no
@@ -867,20 +939,39 @@ first task on.
   pub(crate) struct Published {
       pub table: Table,                 // its published columns only, in attnum order
       pub identity: Identity,           // Key (the primary key) or Full
-      /// Its row of `pg_publication_rel`, and the publication's `publish` flags, as found: a
-      /// table dropped from the publication and added back is another row.
+      /// How it is published, as found.
       pub membership: Membership,
   }
-  /// The oid of a table's `pg_publication_rel` row and the `publish` flags it was read under,
-  /// which a change stream's cursor carries from its first plan on, so a new run or a respawned
-  /// source holds the catalog to what the stream started under, not to what it found itself.
+  /// How a table is published, which a change stream's cursor carries from its first plan on, so
+  /// a new run or a respawned source holds the catalog to what the stream started under, not to
+  /// what it found itself: a table dropped and made again, or dropped from the publication and
+  /// added back, whichever way the publication names it, is another membership.
   #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-  pub(crate) struct Membership { pub relation: u32, pub publish: Publish }
+  pub(crate) struct Membership {
+      /// The table's oid.
+      pub table: u32,
+      /// Its row of `pg_publication_rel`, its schema's of `pg_publication_namespace`, or the
+      /// publication's own oid where it publishes all tables.
+      pub by: PublishedBy,
+      /// The publication's `pubinsert`, `pubupdate`, `pubdelete` and `pubtruncate`.
+      pub publish: Publish,
+      /// The publication's `pubviaroot`.
+      pub via_root: bool,
+      /// Whether a row filter, or a column list, applies to the table.
+      pub row_filter: bool,
+      pub column_list: bool,
+  }
+  #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+  pub(crate) enum PublishedBy { Table(u32), Schema(u32), AllTables(u32) }
   pub(crate) async fn published(tx: &Transaction<'_>, config: &PostgresSourceConfig)
       -> Result<Vec<Published>>;
-  /// Refuses, `stream_changed`, a table no longer published as `membership` says it was.
-  pub(crate) async fn holds(client: &Client, table: &Published, membership: Membership)
-      -> Result<()>;
+  /// Refuses a table no longer published as `membership` says it was, as `Config`, coded
+  /// `publication_changed`: a change between was never sent, so no retry heals it, and the guide
+  /// says the pipeline starts again with a new one. At a plan it runs `PLAN_HOLDS`, which reads
+  /// the table's columns beside its membership; at a tell, `TELL_HOLDS`, the membership alone.
+  pub(crate) async fn holds(client: &Client, table: &Published, membership: Membership,
+      at: Checked) -> Result<()>;
+  pub(crate) enum Checked { Plan, Tell }
   pub(crate) struct ChangeStream { published: Arc<Published>, .. }
   impl ReadStream<PostgresSource> for ChangeStream { type Cursor = ChangeCursor; .. }
   /// The column of a change stream that holds when its row's version began: a change's
@@ -907,18 +998,20 @@ first task on.
   (`column_reserved`); a published table `tables` gives a `cursor` (`cursor_on_change_stream`);
   a server not at `wal_level` `logical` (`wal_level_not_logical`); a server in recovery
   (`server_in_recovery`: a change stream reads a primary in this round, the owner's ruling; a
-  standby promoted to primary through a failover slot is read as a primary, Task E6). A column list is read
-  as published: the stream holds those columns, and the snapshot reads them alone; a generated
-  column is in the stream only where Postgres publishes it (`pg_publication_tables.attnames`).
+  standby promoted to primary through a failover slot is read as a primary, Task E6). A column
+  list is read as published: the stream holds those columns, and the snapshot reads them alone; a
+  generated column is in the stream only where Postgres publishes it
+  (`pg_publication_tables.attnames`). A publication of all tables, or of a schema's, is read as
+  one of tables: each table it publishes is a change stream.
 - **What `check` verifies beyond the queried source's:** the role may replicate (`rolreplication`
   or superuser, else `replication_denied`, hinting `ALTER ROLE … REPLICATION` with the role
-  unnamed); the publication and each change stream's table still stand as discovery found them,
-  its membership included (`stream_changed`); the slot, as every start checks it (Task D4): a
-  logical slot of `pgoutput` on `current_database()`, neither temporary nor `two_phase`
+  unnamed); each change stream's table still stands as discovery found it (`stream_changed`) and
+  is published as it was found (`publication_changed`); the slot, as every start checks it (Task
+  D4): a logical slot of `pgoutput` on `current_database()`, neither temporary nor `two_phase`
   (`slot_mismatch`), not lost (`retention_lost` for `wal_status` `lost`, `conflicting` from 16,
-  or an `invalidation_reason` from 17), held by no other session (`slot_active`, saying "another
-  consumer" and never its `application_name`), or absent with `create_slot` set (`slot_missing`
-  where it is not).
+  or an `invalidation_reason` from 17), held by no session (`slot_active`, saying a session holds
+  it and never its `application_name`), or absent with `create_slot` set (`slot_missing` where it
+  is not).
 
 - [ ] **Step 1: Failing configuration tests** (`source/config/tests.rs`):
   `a_publication_needs_a_slot_and_a_slot_a_publication`, `create_slot_is_off_by_default`,
@@ -930,18 +1023,22 @@ first task on.
   `each_publication_the_source_refuses_is_refused_by_name` (one case each above);
   `a_keyless_table_of_full_identity_is_a_change_stream_without_a_key`; `names_are_found_exactly`
   (a publication and tables named with quotes, both cases, dots and 63 bytes of multi-byte text);
-  `a_table_dropped_from_the_publication_and_added_back_does_not_hold`. In
+  `a_table_dropped_from_the_publication_and_added_back_does_not_hold`;
+  `a_publication_of_all_tables_and_one_of_a_schema_are_read_as_their_tables`. In
   `tests/it/source/changes.rs`: `connect_builds_a_change_stream_with_its_spec`;
   `check_passes_where_replicating_can`; `check_fails_where_the_role_cannot_replicate`;
   `check_refuses_each_slot_not_this_pipeline_s_own` (of another plugin, of another database,
   physical, temporary, `two_phase`, held by another session: each refused with its code, the
-  holder unnamed); `check_fails_where_the_slot_is_gone_and_none_is_created`;
+  holder unnamed); `check_says_slot_active_beside_the_pipeline_s_own_run` (a following run of the
+  pipeline holds the slot while `check` runs: `slot_active`, "a session holds it");
+  `check_fails_where_the_slot_is_gone_and_none_is_created`;
   `the_guides_grants_are_what_changes_need` (the guide's setup, run as written, gives a role
   `check` passes).
 - [ ] **Step 3:** Run; fail. **Step 4: Implement.** One catalog read of the publication
-  (`pg_publication`, `pg_publication_tables` with `attnames` and `rowfilter`,
-  `pg_publication_rel`), the tables' `relreplident` and keys, beside discovery's queries, every
-  name bound. **Step 5:** Run; pass.
+  (`pg_publication` with `puballtables` and `pubviaroot`, `pg_publication_tables` with `attnames`
+  and `rowfilter`, `pg_publication_rel` with `prqual` and `prattrs`, and
+  `pg_publication_namespace`), the tables' `relreplident` and keys, beside discovery's queries,
+  every name bound. **Step 5:** Run; pass.
 - [ ] **Step 6:** `just lint`, tests, `just fuzz-check`, `just mutants-diff`; commit
   `feat(postgres): discover a publication's tables as change streams`.
 
@@ -952,7 +1049,8 @@ refused unless `as_text` lists them.
 
 **Files:**
 - Create: `src/source/changes/decode.rs`, `src/source/changes/decode/text.rs`,
-  `src/source/changes/decode/structured.rs` (unless ADR 0016 takes the fallback), their tests;
+  `src/source/changes/decode/structured.rs` (its side session for `money` whatever ADR 0016
+  decides of arrays and composites), their tests;
   `fuzz/fuzz_targets/postgres/pgoutput.rs`, `pgoutput.options`, `fuzz/seeds/postgres/pgoutput/`
 - Modify: `fuzz/Cargo.toml`, the manifest's `fuzz`, `src/fuzzing.rs`, `docs/connectors/postgres/
   types.md` (how a change stream reads each row), `src/types/tests/guide.rs` (those rows held to
@@ -967,9 +1065,7 @@ refused unless `as_text` lists them.
   /// sent and the transaction it is in.
   pub(crate) struct Decoder { .. }
   impl Decoder {
-      /// `money_scale` is the server's, `scale('0'::money::numeric)` read once as the source
-      /// connects, on a session set as the snapshot's.
-      pub(crate) fn new(published: &[Arc<Published>], limits: Limits, money_scale: u8) -> Self;
+      pub(crate) fn new(published: &[Arc<Published>], limits: Limits) -> Self;
       pub(crate) fn begin(&mut self, commit: Lsn, time: i64) -> Result<()>;
       /// The change a message makes, of the stream it belongs to; none for a relation, a type,
       /// an origin, or a table no stream reads.
@@ -983,10 +1079,13 @@ refused unless `as_text` lists them.
       pub(crate) fn new(stream: &Published, rows: usize) -> Self;
       pub(crate) fn push(&mut self, change: Change) -> Result<()>;
       pub(crate) fn bytes(&self) -> usize;
-      /// The batch, its arrays and composites made JSON by `structured`, as ADR 0016 says.
+      /// The batch, its arrays and composites made JSON and its top-level `money` made numbers
+      /// by `structured`, as ADR 0016 says.
       pub(crate) async fn finish(self, structured: &mut Structured) -> Result<RecordBatch>;
   }
-  /// What makes an array's or a composite's text the JSON `to_json` gives, as ADR 0016 chose.
+  /// What makes an array's or a composite's text the JSON `to_json` gives, as ADR 0016 chose, and
+  /// a top-level `money`'s text its number: a side session of the source's, set as every session
+  /// of it is, a batch's values bound in one statement.
   pub(crate) struct Structured { .. }
   ```
 - What each message makes, as the spec says and spike 1 found:
@@ -1003,8 +1102,12 @@ refused unless `as_text` lists them.
   - `T`: a truncate row for each stream among its relations, no column but its op and seq.
   - `Y` and `O` make nothing; the session asks for no logical messages (patch (g)).
   - A value is its text read by its column's reading (`decode/text.rs`): the natives by their
-    text forms under `SHAPING`; `money` from its `C` locale text to its number at the server's
-    scale; `oid` as `int64`; an array or a composite by `Structured`; a value past a frame
+    text forms under `SHAPING`; a top-level `money`, printed under the role's and the database's
+    `lc_monetary` as every session of the source prints it, made its number by `Structured`'s side
+    session (`$1::money::numeric::text`), as the snapshot's `::numeric::text` makes it; money
+    `as_text` lists, or inside an array or a composite, as its text, the same in both phases (or,
+    where Task A2's fourth step took the fallback, refused `money_text_refused`); `oid` as
+    `int64`; an array or a composite by `Structured`; a value past a frame
     refused `limit_exceeded`, naming its column; a special value refused `value_unrepresentable`
     with its row's key, as the queried decoder refuses it; a column `as_text` lists, its text.
   - Malformed bytes of any kind are a `Data` error, never a panic; nothing a message says is
@@ -1016,11 +1119,13 @@ refused unless `as_text` lists them.
   `a_changed_key_with_a_value_left_unchanged_is_refused`, `an_unchanged_value_is_flagged`,
   `an_unchanged_value_under_full_identity_is_the_old_row_s`, `a_truncate_of_two_tables_is_a_row_
   each`, `a_table_no_stream_reads_makes_nothing`, `each_native_is_read_from_its_text`,
-  `money_is_read_at_the_server_s_scale` (scales 0, 2 and 3), `a_special_value_is_refused_naming_
-  its_key`, `a_value_past_a_frame_is_refused_naming_its_column`, `malformed_messages_are_data_
-  errors`; and, by ADR 0016's mechanism, `arrays_and_composites_are_made_json` over its spike's
-  cases (dimensions, lower bounds, nesting, non-finite numbers, dates and times). The guide test
-  of `types.md` holds the change streams' rows to the code both ways.
+  `money_lands_as_the_snapshot_lands_it` (a server test: currencies of 0, 2 and 3 decimals as the
+  role's and the database's defaults, top-level, `as_text` and in an array),
+  `a_special_value_is_refused_naming_its_key`, `a_value_past_a_frame_is_refused_naming_its_
+  column`, `malformed_messages_are_data_errors`; and, by ADR 0016's mechanism,
+  `arrays_and_composites_are_made_json` over its spike's cases (dimensions, lower bounds,
+  nesting, non-finite numbers, dates and times, money). The guide test of `types.md` holds the
+  change streams' rows to the code both ways.
 - [ ] **Step 2:** Run; fail. **Step 3:** Implement. **Step 4:** Run; pass.
 - [ ] **Step 5: The fuzz target `postgres_pgoutput`:** the fuzzed bytes split into a session's
   events, framed by `Begin` and `Commit`, through a `Decoder` of two published tables of every
@@ -1060,8 +1165,8 @@ refused unless `as_text` lists them.
   // slot.rs
   /// Refuses a slot not this pipeline's own as it should be, as `check` says (Task D2).
   pub(crate) async fn standing(client: &Client, slot: &SlotName) -> Result<Standing>;
-  /// Where the slot stands, on the server's timeline as `pg_control_checkpoint()` reads it beside
-  /// `confirmed_flush_lsn`, and the session holding it.
+  /// Where the slot stands, `confirmed_flush_lsn` on the server's timeline as the hub's last
+  /// `IDENTIFY_SYSTEM` named it, and the session holding it.
   pub(crate) struct Standing { pub confirmed: Position, pub active: Option<u32> }
   /// Refuses a read whose cursor the server cannot have issued, whose session is not the one
   /// holding the slot, or whose slot stands past `from`, before anything is told.
@@ -1074,8 +1179,9 @@ refused unless `as_text` lists them.
   history, a cursor on an ancestor timeline is accepted at or before its switch point
   (`TIMELINE_HISTORY`) and is `cursor_unissued` past it, the cursor holding its timeline; once
   started, the slot's `active_pid` must be the session's and its `confirmed_flush_lsn` at or before
-  the start, else transient, with a hint that another consumer moved the slot. A slot gone or lost
-  is `retention_lost`; one another session holds is transient, `slot_active`, "another consumer".
+  the start, else transient, with a hint that something moved the slot while no read held it. A
+  slot gone or lost is `retention_lost`; one a session holds is transient, `slot_active`, saying a
+  session holds it, never which.
 - **An adopted slot:** a permanent slot of the configured name, made by a failed creation or by
   anyone, is the slot, behind these checks; never dropped (ADR 0013).
 - **A creation is bounded twice, never by dropping its session** (spike 2): the creating session
@@ -1108,7 +1214,9 @@ refused unless `as_text` lists them.
   holder's `application_name`, a canary, nowhere); `a_cursor_past_the_server_s_wal_is_refused`;
   `a_dropped_slot_is_retention_lost`; and, where A2 found it can be read,
   `a_cursor_on_an_ancestor_timeline_is_taken_up_to_its_switch` (a dedicated server promoted from
-  a backup of itself is the cheapest second timeline; T4.2's pair otherwise).
+  a backup of itself is the cheapest second timeline, but carries no slot, as a backup holds none:
+  the test makes one there, and holds the check before a start alone; E6 holds it whole, on T4.2's
+  pair, whose failover slot survives the promotion).
 - [ ] **Step 2:** Run; fail. **Step 3:** Implement. **Step 4:** Run; pass, on every major.
 - [ ] **Step 5:** `just lint`, tests, `just mutants-diff`; commit
   `feat(postgres): make a slot's snapshots exactly, and check it before a read`.
@@ -1154,7 +1262,7 @@ refused unless `as_text` lists them.
   }`, both read from any snapshot partition's cursor, and `Pairs::done(stream)`. Every plan from
   state holds the catalog to the membership its cursors carry (`published::holds`), so a table
   dropped from the publication and added back between two runs, or between a kill and a respawn,
-  is refused `stream_changed` though discovery found it published again.
+  is refused `publication_changed` though discovery found it published again.
 - **The read:** a pooled connection imports the pair whose point the cursor's `snapshot` names
   (`BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT '<name>'`, the name
   first held to Postgres's own form, `^[0-9A-F]{8}-[0-9A-F]{8}-[0-9]+$`, else `Internal`), or,
@@ -1218,12 +1326,15 @@ refused unless `as_text` lists them.
   planned every stream of the attempt, which it does before any tell (`hold-back-report.md`,
   question 1); a tell for a stream this process never planned moves nothing. Before each tell it
   holds the catalog to the membership the told cursor carries (`published::holds`): a table
-  dropped from the publication and added back, or a `publish` that lost a kind of change, is
-  refused `stream_changed`, the slot unmoved, as the changes between were never sent. With a session streaming it passes the least
-  to `Streaming::tell`, which patch (f) sends at once; with none, it opens a session that starts
-  at the least with `acknowledged` at the least, through `slot::started`'s checks, and stops it
-  once the slot shows it. `tell` waits on `pg_replication_slots` for at most a second, then fails
-  transient, `slot_unconfirmed`, and the engine tells again with its next commit.
+  dropped from the publication and added back, or made again, or a `publish` that lost a kind of
+  change, is refused `publication_changed`, the slot unmoved, as the changes between were never
+  sent. With a session streaming it passes the least to `Streaming::tell`, which patch (f) sends
+  at once; with none, it opens a session that starts at the least with `acknowledged` at the
+  least, through `slot::started`'s checks, and stops it once the slot shows it. `tell` waits on
+  `pg_replication_slots` for at most five seconds, then fails transient, `slot_unconfirmed`, and
+  the engine tells again with its next commit; three tells of a stream failing in a row fail its
+  `changes` read, transient, which ends the attempt, so a slot that stops moving is said, not
+  left behind silently.
 - **Joining:** a subscription from below where the session reads restarts the session from the
   least subscriber's cursor, with `acknowledged` at the slot's position; each subscriber is handed
   a transaction iff its `commit_lsn` is at or past its own cursor.
@@ -1234,8 +1345,8 @@ refused unless `as_text` lists them.
   next mark and a table that never changes still moves on: a seal of no rows is reported moved
   and kept as a seal for the next commit (`nurt-engine/src/partition.rs:470-484`,
   `coordinator.rs:387-391`), which a run reading changes makes every 10 s
-  (`CommitPolicy::streaming`); Task D7 holds that such a commit tells it. A transaction larger than a batch is
-  pushed in several, with no checkpoint between.
+  (`CommitPolicy::streaming`); Task D7 holds that such a commit tells it. A transaction larger
+  than a batch is pushed in several, with no checkpoint between.
 - **Bounded:** each subscriber's queue holds at most the batch it builds and one more; a full one
   stops the hub reading, and the session lives on the crate's status updates (spike 1, case A).
   The hub holds the crate's 4 events of at most a frame each, and its subscribers' queues.
@@ -1313,11 +1424,12 @@ expects, never at a fixed time, so each ends in seconds and runs in each mutant'
 - Create: `tests/it/source/changes/lifecycle.rs`
 
 - A table dropped from the publication sends nothing more, and nothing says so on the stream; one
-  added back, or a `publish` that lost a kind of change, loses what passed between. Every plan
-  from state, and every tell (Task D6), holds the catalog to the membership the stream's cursors
-  carry from its first plan (Task D5), not to what this process's discovery found: a running
-  stream is refused `stream_changed` at its next tell, a resumed one at its plan, in this run or
-  any later one. A following run's re-plans reach the same check every interval, which no test reaches
+  added back or made again, or a `publish` that lost a kind of change, loses what passed between,
+  whether the publication names the table, its schema or all tables. Every plan from state, and
+  every tell (Task D6), holds the catalog to the membership the stream's cursors carry from its
+  first plan (Task D5), not to what this process's discovery found: a running stream is refused
+  `publication_changed` at its next tell, a resumed one at its plan, in this run or any later
+  one. A following run's re-plans reach the same check every interval, which no test reaches
   until D70 lets a test set the interval; the function's own tests hold it. The slot is created
   only by a plan from empty state; a read that finds it gone fails `retention_lost`, never
   creates it again.
@@ -1331,8 +1443,13 @@ expects, never at a fixed time, so each ends in seconds and runs in each mutant'
   the table dropped from the publication and added back, then a second run on a source connected
   anew: refused at its plan, from the membership its cursors carry); `a_publish_set_losing_
   deletes_is_refused`; `a_plan_refuses_a_table_no_longer_published` (the plan called directly);
-  `a_publication_dropped_is_refused`;
-  `the_connector_drops_no_slot` (a pipeline's last run ends: the slot stands).
+  `a_publication_dropped_is_refused`; under `FOR ALL TABLES`, which has no `pg_publication_rel`
+  row: `a_table_dropped_and_made_again_under_all_tables_is_refused` (its oid another),
+  `a_publish_set_losing_deletes_under_all_tables_is_refused` and `a_publication_changed_to_
+  name_its_tables_is_refused` (`ALTER PUBLICATION … SET TABLE`: published by a row now, not by
+  all tables); under `FOR TABLES IN SCHEMA`, `a_schema_dropped_from_the_publication_and_added_
+  back_is_refused`; and `the_connector_drops_no_slot` (a pipeline's last run ends: the slot
+  stands). Each refusal is `publication_changed`, `Config`, and not retried.
 - [ ] **Step 2:** Run; fail. **Step 3:** Implement. **Step 4:** Run; pass.
 - [ ] **Step 5:** `just lint`, tests, `just mutants-diff`; commit
   `feat(postgres): refuse a change stream whose slot or publication went`.
@@ -1438,8 +1555,11 @@ the real connector, served.
      nothing read;
   3. k of B's snapshot commits have landed;
   4. B's snapshot ended and committed, before the plan of its changes has an answer: the answers
-     to its membership check, a bound statement, held by the proxy (`hold_answers_to_parse`,
-     Testing 3's);
+     to its membership check, a bound statement, held by the proxy's hold matched by that
+     statement's text (`hold_answers_to_parse_of`, Task C5), so that A's tells, checking A's
+     membership meanwhile, pass: a plan's check is its own statement, `published::PLAN_HOLDS`,
+     which reads the table's columns beside its membership, and a tell's is another,
+     `published::TELL_HOLDS`, which reads the membership alone;
   5. B's changes planned, before its read: the hub's new session held at its `IDENTIFY_SYSTEM`;
   6. the hub's restart for B's join started on the slot (`active_pid` the new session's), before
      B's first tell;
@@ -1602,9 +1722,12 @@ the README's connectors table, `src/tests/guides.rs` only where a new code's par
   branch against the candidate commit (a `[patch."https://github.com/nurt-sh/pgwire-replication"]`
   to the checkout), and runs `just test postgres -E 'test(/changes/)'` at 15 and 19; it builds
   `main` once the branch has landed. Merge it after review.
-- [ ] **Step 2:** `owes` names nothing; `just bar` says Postgres meets the bar. `just ready`.
-- [ ] **Step 3:** A branch nightly on `feat/postgres-cdc`; read it against [Budgets](#budgets) and
-  set the caps, servers and shards it measures, each with its basis, before the merge.
+- [ ] **Step 2:** `owes` names nothing; `just bar` says Postgres meets the bar; `just ci` passes.
+- [ ] **Step 3:** A branch nightly on `feat/postgres-cdc`: its evidence is the night's own, the
+  mutant shards of the whole package (no mutant missed), the faults' twenty runs, the soaks, the
+  properties and the fuzz targets at every major, not a local `just ready`, whose mutants run only
+  against the last task's change. Read it against [Budgets](#budgets) and set the caps, servers
+  and shards it measures, each with its basis, before the merge.
 - [ ] **Step 4:** `git merge-tree` of the branch with `main`; where `main` moved, the branch is cut
   again as the branches section says. Open one pull request of the branch to `main`, its body
   listing each task commit and pull request it holds; squash-merge it once CI and the night are
@@ -1666,9 +1789,11 @@ Settled by the spikes and the owner, beside the spec:
   checks, not dropped (the rulings on this plan).
 - Beyond the spec, this plan and its rulings decide: a table lands alike read by query or by
   changes, arrays and composites as JSON, text by each type's output; one list of settings sets
-  every session, the walsender's too, and `money` lands at the server's own scale; snapshot rows'
-  change time is their pair's; the publications the source refuses, and a membership checked at
-  every plan and tell; the slot checks of every start; change streams read a primary alone; the
+  every session, the walsender's too, which leaves `lc_monetary` to the role's and the database's
+  defaults, so `money` lands at the server's own scale and in its own text in both phases;
+  snapshot rows' change time is their pair's; the publications the source refuses, and a
+  membership, whichever way a table is published, carried in its cursor and checked at every plan
+  and tell; the slot checks of every start; change streams read a primary alone; the
   hub reports through a checked session of its own when none streams; a stream declares its
   acknowledgment (D139) and its lag in bytes (D138); three more patches in the fork.
 
