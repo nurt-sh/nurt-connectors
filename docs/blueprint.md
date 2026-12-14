@@ -151,7 +151,9 @@ where Postgres's are, so a second connector adds files of its own and edits none
   the parts these select, `certify::`, `wire::` and `secrets::` take the longest limits, `soak::`
   runs alone, `shipped::` takes a release build's limit, and each mutant's run leaves `faults::`
   out; a module named `cancel`, of calls cut at every wait, runs alone in CI's runs and in each
-  mutant's; and
+  mutant's; a module named `drawn`, of properties that draw values against the system, shows its
+  output where it passes in nightly's properties, which names the count of each that draws fewer
+  cases than its package's; and
   mutation testing leaves out whatever a crate's `tests/` holds, its binaries in `tests/bin/`
   among it.
 - **CI.** No job names a connector, a database or a major. macOS runs no test that needs a
@@ -165,9 +167,7 @@ where a second connector needs the like, it adds its own line beside Postgres's:
 - **One connector's tests.** `.config/nextest.toml` gives Postgres's own longest tests their
   limit, its differential test (`destination::loads::differential::`) and the drawn round trips
   of its types (`types::tests::server::drawn::`): what one connector's tests need, by their names
-  in its crate. Its `properties` profile shows the output of the source's drawn properties
-  (`source::drawn::`) where they pass, so the night's log names the count each draws, three of
-  them fewer than the night's server cases (CONTRIBUTING's properties budget). Its `mutants` profile leaves the Postgres source's continuous run
+  in its crate. Its `mutants` profile leaves the Postgres source's continuous run
   (`source::loads::followed::`) out of each mutant's run, as it waits on the engine's plan of its
   streams every 60 s, an interval the engine's facade does not let a test set: the gap is the
   engine's, and closes there, which lets the run stay in. Its `server` group runs at most 24
