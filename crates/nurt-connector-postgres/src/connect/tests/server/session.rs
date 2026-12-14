@@ -1,5 +1,7 @@
 //! What a session is set to, and what an error from the server keeps of what it said.
 
+use std::time::Duration;
+
 use connectors_testkit::Postgres;
 use nurt_connector::ConnectorErrorKind;
 
@@ -99,6 +101,41 @@ async fn a_session_is_set_as_its_purpose_says() {
     };
     let odd = dialer.dial(&odd).await.expect("a connection");
     assert_eq!(show(&odd, "search_path").await, "\"a\"\"b,c\"");
+}
+
+/// The server's end of a session's socket is tuned as `timeouts.silence` says, two minutes by
+/// default, as the server reads it back from the socket itself.
+#[tokio::test]
+async fn a_session_s_server_end_bears_a_silent_network_as_long_as_its_silence() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    for (silence, tuned) in [
+        (120, ["60", "15", "4", "120000"]),
+        (10, ["5", "1", "4", "10000"]),
+    ] {
+        let mut config = configuration(&database, "localhost", &trusting(&database));
+        config.timeouts.silence = Duration::from_secs(silence);
+        let session = Dialer::new(&config)
+            .expect("a dialer")
+            .dial(&purpose(true))
+            .await
+            .expect("a connection");
+        let settings = [
+            "tcp_keepalives_idle",
+            "tcp_keepalives_interval",
+            "tcp_keepalives_count",
+            "tcp_user_timeout",
+        ];
+        for (setting, value) in settings.into_iter().zip(tuned) {
+            assert_eq!(
+                show(&session, setting).await,
+                value,
+                "{setting} of {silence}s"
+            );
+        }
+    }
 }
 
 #[tokio::test]

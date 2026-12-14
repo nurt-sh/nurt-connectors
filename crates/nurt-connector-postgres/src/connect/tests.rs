@@ -1,5 +1,7 @@
 pub(crate) mod server;
 
+use std::time::Duration;
+
 use futures_util::FutureExt as _;
 use nurt_connector::ConnectorErrorKind::{Auth, Config, Data, Internal, Transient};
 use nurt_connector::{ConnectorError, ConnectorErrorKind};
@@ -8,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use super::errors::{Failure, Objects, Whose, classify, source_transient};
-use super::{Dialer, Purpose};
+use super::{Dialer, Liveness, Purpose};
 use crate::ConnectionConfig;
 use crate::tests::properties;
 
@@ -544,26 +546,52 @@ async fn a_socket_is_tuned_to_notice_a_peer_that_is_gone() {
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
     let port = listener.local_addr().expect("an address").port();
-    let stream = TcpStream::connect(("127.0.0.1", port))
-        .await
-        .expect("a connection");
-    super::tune(&stream).expect("a tuned socket");
-    assert!(stream.nodelay().expect("nodelay"));
-    let socket = SockRef::from(&stream);
-    assert!(socket.keepalive().expect("keepalive"));
-    assert_eq!(
-        socket.tcp_keepalive_time().expect("a time"),
-        super::KEEPALIVE_IDLE
-    );
-    assert_eq!(
-        socket.tcp_keepalive_interval().expect("an interval"),
-        super::KEEPALIVE_INTERVAL
-    );
-    #[cfg(target_os = "linux")]
-    assert_eq!(
-        socket.tcp_user_timeout().expect("a user timeout"),
-        Some(super::USER_TIMEOUT)
-    );
+    for silence in [120, 10] {
+        let stream = TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("a connection");
+        let liveness = Liveness::of(Duration::from_secs(silence));
+        super::tune(&stream, liveness).expect("a tuned socket");
+        assert!(stream.nodelay().expect("nodelay"));
+        let socket = SockRef::from(&stream);
+        assert!(socket.keepalive().expect("keepalive"));
+        let tuned = Liveness {
+            idle: socket.tcp_keepalive_time().expect("a time"),
+            interval: socket.tcp_keepalive_interval().expect("an interval"),
+            probes: socket.tcp_keepalive_retries().expect("a count of probes"),
+            unacknowledged: liveness.unacknowledged,
+        };
+        assert_eq!(tuned, liveness, "{silence}s");
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            socket.tcp_user_timeout().expect("a user timeout"),
+            Some(liveness.unacknowledged),
+            "{silence}s"
+        );
+    }
+}
+
+/// An idle connection's last probe falls at the silence the configuration bears, or before it,
+/// in the whole seconds the systems count probes in, and data unacknowledged for it ends one: a
+/// silent network ends a connection within it, whether the connector waits or writes.
+#[test]
+fn a_silent_network_ends_a_connection_within_its_silence_either_way() {
+    let of = |seconds| Liveness::of(Duration::from_secs(seconds));
+    let liveness = |idle, interval, unacknowledged| Liveness {
+        idle: Duration::from_secs(idle),
+        interval: Duration::from_secs(interval),
+        probes: 4,
+        unacknowledged: Duration::from_secs(unacknowledged),
+    };
+    assert_eq!(of(120), liveness(60, 15, 120), "the default");
+    assert_eq!(of(10), liveness(5, 1, 10));
+    assert_eq!(of(8), liveness(4, 1, 8), "the least");
+    assert_eq!(of(8 * 3600), liveness(4 * 3600, 3600, 8 * 3600), "the most");
+    for seconds in [8, 9, 10, 13, 120, 121, 8 * 3600] {
+        let liveness = of(seconds);
+        let last = liveness.idle + liveness.interval * liveness.probes;
+        assert!(last <= liveness.unacknowledged, "{seconds}s: {last:?}");
+    }
 }
 
 /// A dialer of the server at `port` of the loopback address, configured with `fields` beside it,

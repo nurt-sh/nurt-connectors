@@ -624,6 +624,28 @@ fn defaults_are_the_safe_ones() {
         config.timeouts.idle_in_transaction,
         Duration::from_secs(300)
     );
+    assert_eq!(config.timeouts.silence, Duration::from_secs(120));
+}
+
+#[test]
+fn a_silence_is_from_eight_seconds_to_eight_hours() {
+    for (text, seconds) in [("8s", 8), ("10s", 10), ("2m", 120), ("8h", 8 * 3600)] {
+        let config = config(json!({"host": "h", "timeouts": {"silence": text}}));
+        assert_eq!(
+            config.timeouts.silence,
+            Duration::from_secs(seconds),
+            "{text}"
+        );
+    }
+    for refused in ["7999ms", "7s", "0s", "28801s", "9h"] {
+        let error = serde_json::from_value::<ConnectionConfig>(
+            json!({"host": "h", "timeouts": {"silence": refused}}),
+        )
+        .expect_err(refused)
+        .to_string();
+        assert!(error.contains("from 8s to 8h"), "{refused}: {error}");
+        assert!(!error.contains(refused), "{refused}: {error}");
+    }
 }
 
 #[test]
@@ -641,12 +663,16 @@ fn modes_are_kebab_case() {
 fn timeouts_are_written_as_a_document_writes_durations() {
     let config = config(json!({
         "host": "h",
-        "timeouts": {"connect": "250ms", "statement": "5m", "lock": "2h", "idle_in_transaction": "0s"}
+        "timeouts": {
+            "connect": "250ms", "statement": "5m", "lock": "2h", "idle_in_transaction": "0s",
+            "silence": "90s"
+        }
     }));
     assert_eq!(config.timeouts.connect, Duration::from_millis(250));
     assert_eq!(config.timeouts.statement, Duration::from_mins(5));
     assert_eq!(config.timeouts.lock, Duration::from_secs(7200));
     assert_eq!(config.timeouts.idle_in_transaction, Duration::ZERO);
+    assert_eq!(config.timeouts.silence, Duration::from_secs(90));
 }
 
 #[test]
@@ -846,6 +872,7 @@ fn every_default_in_the_schema_fits_its_schema() {
         ("statement", "30m"),
         ("lock", "30s"),
         ("idle_in_transaction", "5m"),
+        ("silence", "2m"),
     ] {
         assert_eq!(timeouts[name]["default"], text, "{name}");
         assert_eq!(
@@ -879,6 +906,7 @@ fn duration_of(name: &str) -> Duration {
         "connect" => timeouts.connect,
         "statement" => timeouts.statement,
         "lock" => timeouts.lock,
+        "silence" => timeouts.silence,
         _ => timeouts.idle_in_transaction,
     }
 }
