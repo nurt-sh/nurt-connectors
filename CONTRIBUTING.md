@@ -11,7 +11,9 @@ at that commit, and applies here as it does there. This file holds what is this 
 ## Workflow
 
 - Work on a branch and open a pull request; `main` accepts changes only through pull requests
-  whose checks pass.
+  whose checks pass. One that changes what the build trusts, as `.github/CODEOWNERS` lists it
+  (CI and its actions, the dependency policy and audits, the pinned tools, the toolchain and
+  cargo's settings), also needs its owner's review.
 - Commits follow [Conventional Commits](https://www.conventionalcommits.org) with a crate scope:
   `fix(postgres): release the connection on a failed commit`. Subjects are imperative,
   lowercase, at most 72 characters. Details go in the body, wrapped at 72.

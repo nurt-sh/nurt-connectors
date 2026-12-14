@@ -1,0 +1,11 @@
+# What decides what the build trusts: CI and the actions it runs, the dependency policy and its
+# audits, the pinned tools, the toolchain and cargo's own settings. A pull request that changes
+# any of it needs the review of its owner; everything else merges on green checks.
+/.github/              @netf
+deny.toml              @netf
+mise.toml              @netf
+mise.lock              @netf
+rust-toolchain.toml    @netf
+.cargo/                @netf
+/supply-chain/         @netf
+renovate.json          @netf
