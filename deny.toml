@@ -51,3 +51,5 @@ unknown-registry = "deny"
 unknown-git = "deny"
 # The engine, at the commit Cargo.toml pins.
 allow-git = ["https://github.com/nurt-sh/nurt"]
+
+# A probe of the code-owner rule. Its pull request is closed unmerged.
