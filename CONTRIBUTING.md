@@ -72,6 +72,10 @@ at that commit, and applies here as it does there. This file holds what is this 
   `set -u` in bash 3.2 refuses an empty one. `bench`, which runs on Linux alone, is the exception.
 - Variables steer the tests that need more than a build. `NURT_REQUIRE_POSTGRES=1` and
   `NURT_REQUIRE_SANDBOX=1` make a test fail, not skip, where no database or sandbox can be had.
+  A test of a network gone silent cuts a server of its own from a network of the runtime's, and
+  dials the server at its address there, which a process reaches where the runtime's networks
+  are the host's, as Docker's and rootful Podman's on Linux are, and not under rootless Podman or
+  Docker Desktop: there it skips, saying why, and fails where `NURT_REQUIRE_POSTGRES=1`.
   `NURT_CHECK_SHIPPED=1` runs the release build of each shipped binary, which `just shipped` runs
   after the engine's check of what each package ships, which it always runs.
   `NURT_CHECK_BENCHES=1` runs each case of every bench once, as a test; each of the destination's
@@ -160,7 +164,10 @@ at that commit, and applies here as it does there. This file holds what is this 
   nightly job that runs this workspace's tests, `mutants` for each mutant's, and `properties` for
   `just properties`, which leaves out the parts other jobs run that draw no case and ends a test
   at 45 minutes. Each ends a hung test, and its `server` group runs at most 24 tests at once,
-  which the one server's 500 connections hold. Their overrides and filters find a package's tests
+  which the one server's 500 connections hold, and its `own-servers` group at most three of the
+  fault tests that start servers of their own beside it, found by their modules `crashed`,
+  `silent`, `promoted` and `standby` under a role's `faults::`, as four cores hold them. Their
+  overrides and filters find a package's tests
   by the names [the layout of its tests](#integration-tests) gives them, in any package. `ci` and
   `mutants` run each cancellation test on the real clock (`cancel::`) alone: a load that rises
   beside one can fail it as a wait no run reached, a failure of the machine's that tests nothing

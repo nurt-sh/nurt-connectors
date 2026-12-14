@@ -3,8 +3,9 @@
 # parts shared configuration selects, `certify::`, `wire::`, `secrets::`, `faults::`, `soak::` and
 # `shipped::`, beside a module for each role's own tests, `destination::` and `source::`, and the
 # tests cut at every wait by the engine's harness are in a module named `cancel`
-# (CONTRIBUTING.md § Layout). The two filters that name a package select tests no convention can:
-# its own longest and its source's continuous run.
+# (CONTRIBUTING.md § Layout). The filters that name a package select tests no convention can:
+# the Postgres connector's own longest and its source's continuous run, and the testkit's tests of
+# the servers it starts beside the run's.
 
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 6 }
@@ -21,6 +22,11 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 # cores run the suite; a machine with fewer runs fewer.
 [test-groups]
 server = { max-threads = 24 }
+# The fault tests that start servers of their own beside the run's: a server they crash, one they
+# silence, or a primary and its standby, each a container of 6 GiB at most and its start's work.
+# Three at once hold six servers at most beside the run's, which a runner of four cores and
+# 16 GiB, CI's, holds without slowing every other test beside them.
+own-servers = { max-threads = 3 }
 
 # A soak loads for as long as `NURT_SOAK_SECONDS` says, outside the group, and is reported as slow,
 # never terminated: a package's soaks, one under `soak::<role>::` for each role that runs
@@ -31,6 +37,18 @@ filter = "binary(it) & test(/^soak::/)"
 test-group = "@global"
 slow-timeout = { period = "60s" }
 success-output = "immediate"
+
+# A fault test that starts servers of its own is found by its module, one a fault class whose
+# tests do: `crashed`, `silent`, `promoted` and `standby`, under each role's `faults::`.
+[[profile.default.overrides]]
+filter = "binary(it) & test(/^faults::[^:]+::(crashed|silent|promoted|standby)::/)"
+test-group = "own-servers"
+
+# The testkit's own tests of a primary and its standby, and of a server it silences, which no
+# convention of a connector's selects.
+[[profile.default.overrides]]
+filter = "package(connectors-testkit) & binary(it) & test(/^(standby|silence)::/)"
+test-group = "own-servers"
 
 [[profile.default.overrides]]
 filter = "all()"

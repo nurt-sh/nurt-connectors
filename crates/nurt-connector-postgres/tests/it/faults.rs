@@ -1,9 +1,12 @@
 //! Loads that converge through faults, each role's in a module of its name: the destination's,
-//! connections cut while rows are staged and around a commit's `COMMIT`, the server restarted,
-//! the server stalled past the statement timeout, the catalog altered, the connector's binary
-//! killed, the disk the tables sit on filled, and a load through a network that delays each
-//! message (`destination`); and the source's, a read's backend ended, its binary killed, its
-//! server restarted, and a read through a network that delays each message (`source`).
+//! connections cut while rows are staged and around a commit's `COMMIT`, in the clear and over
+//! TLS, the server restarted and crashed, the server stalled past the statement timeout, the
+//! catalog altered, the connector's binary killed, the disk the tables sit on filled, a load
+//! through a network that delays each message, one through a network gone silent, and one across
+//! a standby's promotion (`destination`); and the source's, a read's backend ended, its binary
+//! killed, its server restarted and crashed, its connections cut in the clear and over TLS, a read
+//! through a network that delays each message, one through a network gone silent, one across a
+//! promotion, and one of a standby that its replay cancels (`source`).
 //!
 //! They are here, not under each role's own module, because the shared configuration finds them
 //! by `^faults::`, which is anchored: the package's `faults` CI metadata, which the jobs that
@@ -56,6 +59,14 @@ impl Ending {
             done = work => done,
             _ = ending.wait_for(|ended| *ended) => panic!("the run ended before {what}"),
         }
+    }
+
+    /// Returns once the run has ended, as a fault that waits to see how long the run took to fail
+    /// waits.
+    async fn end(&self) {
+        let mut ending = self.0.clone();
+        // The sender lives as long as the run, which tells it ended before it goes.
+        ending.wait_for(|ended| *ended).await.ok();
     }
 }
 
@@ -118,6 +129,23 @@ async fn faulted<T, F: Future<Output = T>>(
         fault,
     }
 }
+
+/// How long a network gone silent takes to end a connection, at either end, in the faults that
+/// silence one: `timeouts.silence`, as each sets it, the least but two seconds, so each takes
+/// seconds where the default's two minutes would take minutes.
+const SILENCE: &str = "10s";
+
+/// How long after a silence the connector may take to notice it: the [`SILENCE`], at which its
+/// last probe falls or its data has gone unacknowledged, the second between the probes, at whose
+/// end the system looks, and ten seconds for a loaded machine.
+const NOTICED_WITHIN: Duration = Duration::from_secs(10 + 1 + 10);
+
+/// How long a backend may outlive a silence: the server's end notices as the connector's does,
+/// and the client check, every five seconds, ends a statement that waits or computes.
+const GONE_WITHIN: Duration = NOTICED_WITHIN.saturating_add(Duration::from_secs(5));
+
+/// How long a fault waits for the point it aims at, before it falls.
+const AIM_WITHIN: Duration = Duration::from_secs(60);
 
 /// Builds `builder` on `host` and runs it to its end, with no fault: how it ended, and every event
 /// it told, read as the run tells them.

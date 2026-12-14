@@ -40,14 +40,21 @@
 //! twice.
 //!
 //! Beside them, a read's `COPY` the server cancels (`cancelled`), a read's connections cut by the
-//! client's side mid-`COPY` (`cut`), a plan's and discovery's cut as they read the catalog
-//! (`planned`), a read through a network that delays each message (`delayed`), and a writer
-//! committing beside a read, held to what the guide says of each read (`written`).
+//! client's side mid-`COPY`, in the clear and over TLS through a proxy that ends it (`cut`), a
+//! plan's and discovery's cut as they read the catalog (`planned`), a read through a network that
+//! delays each message (`delayed`), a writer committing beside a read, held to what the guide says
+//! of each read (`written`), the server crashed mid-read (`crashed`), a read whose network goes
+//! silent (`silent`), a read across a standby's promotion (`promoted`), and a read of a standby
+//! that its replay cancels (`standby`).
 
 mod cancelled;
+mod crashed;
 mod cut;
 mod delayed;
 mod planned;
+mod promoted;
+mod silent;
+mod standby;
 mod written;
 
 use std::time::{Duration, Instant};
@@ -135,11 +142,16 @@ async fn items(database: &Database) {
 /// The source's configuration as it reaches `database` in the clear, as a proxy does: it reads
 /// `shop` with two readers, in batches of 1,000 rows.
 fn settings(database: &Database) -> Value {
-    let mut config = plain(database);
-    config["schemas"] = json!(["shop"]);
-    config["readers"] = json!(2);
-    config["batch_rows"] = json!(1000);
-    config
+    shop_read(plain(database))
+}
+
+/// `connection`, the configuration of a connection alone, reading `shop` with two readers, in
+/// batches of 1,000 rows.
+fn shop_read(mut connection: Value) -> Value {
+    connection["schemas"] = json!(["shop"]);
+    connection["readers"] = json!(2);
+    connection["batch_rows"] = json!(1000);
+    connection
 }
 
 /// The source, reaching `database` as [`settings`] say.

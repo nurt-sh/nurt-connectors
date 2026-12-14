@@ -8,19 +8,23 @@
 //! it or reads from it. The engine's next attempt resumes from what landed, and the table lands
 //! every row once; the source then leaves nothing on the server.
 //!
+//! The read runs in the clear through a proxy before its server, and over TLS through one that
+//! ends TLS itself, whose arms fall on the same messages.
+//!
 //! The aim waits for conditions alone: the hold taken, which falls where the read is past its
 //! first batches, and a commit landed, which those batches' checkpoints give the engine.
 
-use connectors_testkit::{Held, Postgres, Proxy};
+use connectors_testkit::{Database, Held, Postgres, Proxy};
+use nurt::{Connector, Side};
 use nurt_connector::codes::CONNECTION_LOST;
 
 use super::{
     APPLICATION, COMMIT_WAIT, ENDED_WAIT, ROWS, Watching, appending, every_row_once, host, items,
-    lost, source,
+    lost, shop_read, source,
 };
 use crate::faults::{Ending, committed_in, failures, faulted};
 use crate::source::settled;
-use crate::succeeded;
+use crate::{ID, succeeded, terminated};
 
 /// The bytes of a read's `COPY` the proxy lets through before it holds the rest: some twenty of
 /// its batches of 1,000 rows, each checkpointed as the next is pushed, of a range of 23 MiB.
@@ -78,14 +82,40 @@ async fn a_read_cut_mid_copy_leaves_nothing_behind_and_resumes_to_every_row_once
     let Some(postgres) = Postgres::shared().await else {
         return;
     };
-    let (database, landing) = (postgres.database().await, postgres.database().await);
+    let database = postgres.database().await;
     items(&database).await;
     let proxy = Proxy::before(&database).await;
-    let watching = Watching::of(&database, &landing).await;
+    let reader = source(&proxy.database());
+    cut_mid_copy_converges(postgres, &database, &proxy, reader).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_cut_mid_copy_over_tls_leaves_nothing_behind_and_resumes_to_every_row_once() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    items(&database).await;
+    let proxy = Proxy::terminating(&database).await;
+    let reader = Side::new(Connector::new(ID)).config(shop_read(terminated(&proxy.database())));
+    cut_mid_copy_converges(postgres, &database, &proxy, reader).await;
+}
+
+/// Runs `reader`, the source reaching `database`'s `shop.items` through `proxy`, appending to a
+/// database of `postgres`'s, while the proxy cuts a read mid-`COPY`; holds the landed table to
+/// every row once, and the source's server to nothing left of the read.
+async fn cut_mid_copy_converges(
+    postgres: &Postgres,
+    database: &Database,
+    proxy: &Proxy,
+    reader: Side,
+) {
+    let landing = postgres.database().await;
+    let watching = Watching::of(database, &landing).await;
     // Armed before any read begins: the first `COPY` past its first bytes takes it.
     let held = proxy.hold_copy_out(LET_THROUGH);
-    let fault = |ending| cut_mid_copy((&proxy, &held), &watching, ending);
-    let read = appending(source(&proxy.database()), &landing);
+    let fault = |ending| cut_mid_copy((proxy, &held), &watching, ending);
+    let read = appending(reader, &landing);
     let injected = Box::pin(faulted(&host(), read, fault)).await;
     // The held read, at least, was in its transaction as the cut fell.
     assert!(!injected.fault.is_empty(), "the cut left no read behind");
@@ -97,6 +127,6 @@ async fn a_read_cut_mid_copy_leaves_nothing_behind_and_resumes_to_every_row_once
     let outcome = succeeded(injected.outcome);
     assert_eq!(failures(&outcome), [lost(CONNECTION_LOST)]);
     assert_eq!(outcome.report.rows, ROWS, "each row is counted once");
-    every_row_once(&database, &landing).await;
-    settled(&watching.source_admin, &database, READERS).await;
+    every_row_once(database, &landing).await;
+    settled(&watching.source_admin, database, READERS).await;
 }

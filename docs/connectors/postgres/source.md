@@ -24,6 +24,12 @@ incrementally by its cursor column, through `nurt` and the shipped binary.
 The database must store text as UTF-8, and the server must accept TLS, as for
 [the destination](destination.md#the-database).
 
+The source writes nothing, so it reads a hot standby as it reads a primary, each read in a
+snapshot of what the standby has replayed. A standby cancels a read that holds up its replay for
+longer than `max_standby_streaming_delay`, as where the primary takes a lock the read's conflicts
+with, or removes rows the read's snapshot holds, which `hot_standby_feedback` prevents: the read
+fails as `serialization_failed`, which the engine retries ([errors](#errors)).
+
 ### The role
 
 The source needs a role that logs in, connects to the database, uses each schema it reads and

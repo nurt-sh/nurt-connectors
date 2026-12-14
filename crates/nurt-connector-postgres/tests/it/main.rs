@@ -117,6 +117,23 @@ fn config(database: &Database) -> Value {
     })
 }
 
+/// The configuration of a destination that reaches `database` over TLS through a proxy that ends
+/// TLS itself and passes the login through, as `Proxy::terminating` gives it: at the proxy's
+/// address, trusting the proxy's CA, with channel binding disabled, as the guide says such a
+/// proxy needs: it is a man in the middle by construction, and a login bound to its certificate
+/// the server refuses.
+fn terminated(database: &Database) -> Value {
+    json!({
+        "host": database.host,
+        "port": database.port,
+        "database": database.name,
+        "user": database.user,
+        "password": database.password,
+        "tls": { "ca": fs::read_to_string(&database.ca).expect("the proxy's CA file") },
+        "login": { "channel_binding": "disable" },
+    })
+}
+
 /// The configuration of a destination that reaches `database` in the clear, as a proxy reads it.
 fn plain(database: &Database) -> Value {
     json!({
