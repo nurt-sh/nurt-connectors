@@ -69,6 +69,8 @@ struct Shared {
     stalled: watch::Sender<bool>,
     /// How long each message is held, each way, on a connection made from now on.
     delay: Mutex<Duration>,
+    /// The server a connection made from now on is forwarded to: its host and its port.
+    upstream: Mutex<(String, u16)>,
     /// What every connection asked.
     tally: Tally,
 }
@@ -126,10 +128,10 @@ impl Proxy {
             cuts: watch::Sender::new(0),
             stalled: watch::Sender::new(false),
             delay: Mutex::new(Duration::ZERO),
+            upstream: Mutex::new((database.host.clone(), database.port)),
             tally: Tally::default(),
         });
-        let upstream = (database.host.clone(), database.port);
-        let accepting = tokio::spawn(accept(listener, upstream, Arc::clone(&shared)));
+        let accepting = tokio::spawn(accept(listener, Arc::clone(&shared)));
         Self {
             database: Database {
                 host: LOOPBACK.to_owned(),
@@ -176,6 +178,17 @@ impl Proxy {
     pub fn counts(&self) -> Counts {
         self.shared.tally.counts()
     }
+
+    /// Forwards each connection made from now on to `database`'s server, as an address that
+    /// moves with a failover moves to the promoted standby; a connection open now goes on to the
+    /// server it reaches.
+    ///
+    /// `database` is the same database on that server, as
+    /// [`StandbyPair::on_standby`](super::StandbyPair::on_standby) gives it, so what
+    /// [`database`](Self::database) gives goes on naming it.
+    pub fn point_at(&self, database: &Database) {
+        *self.shared.upstream.lock() = (database.host.clone(), database.port);
+    }
 }
 
 impl Drop for Proxy {
@@ -185,8 +198,9 @@ impl Drop for Proxy {
     }
 }
 
-/// Forwards each connection `listener` accepts to `upstream`, in a task the set ends with it.
-async fn accept(listener: TcpListener, upstream: (String, u16), shared: Arc<Shared>) {
+/// Forwards each connection `listener` accepts to the server the proxy points at as it accepts
+/// it, in a task the set ends with it.
+async fn accept(listener: TcpListener, shared: Arc<Shared>) {
     let mut connections = JoinSet::new();
     loop {
         let Ok((client, _)) = listener.accept().await else {
@@ -195,7 +209,8 @@ async fn accept(listener: TcpListener, upstream: (String, u16), shared: Arc<Shar
             continue;
         };
         let cuts = shared.cuts.subscribe();
-        connections.spawn(serve(client, upstream.clone(), Arc::clone(&shared), cuts));
+        let upstream = shared.upstream.lock().clone();
+        connections.spawn(serve(client, upstream, Arc::clone(&shared), cuts));
         while connections.try_join_next().is_some() {}
     }
 }

@@ -60,6 +60,12 @@ pub(crate) enum SetupError {
     /// The runtime could not create the named volume a bench server's data is on.
     #[error("creating the volume of the Postgres server's data failed: {0}")]
     Volume(CommandError),
+    /// The runtime could not create a network of the testkit's own, or join a container to one.
+    #[error("{what} failed: {source}")]
+    Network {
+        what: &'static str,
+        source: CommandError,
+    },
     /// No port to publish the server on was found.
     #[error("finding a free port failed: {0}")]
     FreePort(io::Error),

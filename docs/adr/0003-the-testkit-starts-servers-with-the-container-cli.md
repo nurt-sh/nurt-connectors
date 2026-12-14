@@ -59,9 +59,10 @@ restarts a server takes one of its own, `Postgres::dedicated`, which the run's s
 **Nothing outlives its run,** which the testkit sees to itself, as a library's reaper would. A
 container runs with a label naming the process that owns it, and without `--rm`, so one whose
 server ends while it starts keeps what it wrote, which the start reports at once. A watchdog
-removes the container, its volume and its private directory, which holds its CA and the CA's
-key, its server's key and its `pg_hba.conf`, once that process ends, however it ends; each start
-sweeps away the labelled containers and volumes, and the private directories, whose owner is
+removes the container, its volume, the process's networks, a primary and its standby's or a
+server's a test silences, and its private directory, which holds its CA and the CA's key, its
+server's key and its `pg_hba.conf`, once that process ends, however it ends; each start sweeps
+away the labelled containers, volumes and networks, and the private directories, whose owner is
 gone; and the binary removes its container when the recipe that started it ends or is killed.
 
 An owner is told by its process id, which the sweep looks up in its own pid namespace. The

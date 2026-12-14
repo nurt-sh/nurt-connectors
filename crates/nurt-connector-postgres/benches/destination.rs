@@ -423,7 +423,7 @@ impl Peaks {
 /// The server the cases run against.
 enum Server {
     /// The bench's own, which its process removes once the cases ran.
-    Own(Postgres),
+    Own(Box<Postgres>),
     /// The tests' shared one.
     Shared(&'static Postgres),
     /// None: none can run here, and the cases return.
@@ -443,7 +443,7 @@ impl Server {
             let own = runtime.block_on(Postgres::bench());
             let own = own.expect("a timed bench needs a server of its own, in a container");
             runtime.block_on(describe(&own));
-            Self::Own(own)
+            Self::Own(Box::new(own))
         } else if env::var(CHECK).as_deref() == Ok("1") {
             runtime
                 .block_on(Postgres::shared())

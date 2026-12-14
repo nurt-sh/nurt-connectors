@@ -1,5 +1,6 @@
 //! The container a Postgres server of the testkit runs in: finding a runtime, starting it, waiting
-//! for the server and removing it, with the named volume a bench server keeps its data on.
+//! for the server and removing it, with the named volume a bench server keeps its data on, and
+//! the network of its own a pair of servers, or a server a test silences, joins.
 
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -16,6 +17,8 @@ use tokio::time;
 use self::arguments::run_arguments;
 use self::cleanup::{sweep, watch};
 use self::memory::requested_memory;
+pub(super) use self::network::Network;
+pub(super) use self::place::{Place, STANDBY_SLOT};
 use self::ready::wait_ready;
 use super::error::{CommandError, SetupError};
 use super::{ClientCertificate, Credentials, Failure, Target, URL_VARIABLE, tls, token};
@@ -24,6 +27,8 @@ mod arguments;
 mod cgroup;
 mod cleanup;
 mod memory;
+mod network;
+mod place;
 mod ready;
 #[cfg(test)]
 mod tests;
@@ -126,12 +131,15 @@ pub(super) const CERTIFICATE_GROUP: &str = "nurt_testkit_certificate";
 
 /// One `host` line covers connections with TLS and without, which tests of both rely on.
 ///
-/// The first line that matches decides, so the two of the groups come before the general one.
+/// The first line that matches decides, so the two of the groups come before the general one. A
+/// physical replication connection, as a standby's, matches only a line that names
+/// `replication`, which the last does, for the superuser a pair's standby copies and streams as.
 const PG_HBA: &str = "local all all trust\n\
     host all +nurt_testkit_md5 all md5\n\
     host all +nurt_testkit_password all password\n\
     hostssl all +nurt_testkit_certificate all cert\n\
-    host all all all scram-sha-256\n";
+    host all all all scram-sha-256\n\
+    host replication all all scram-sha-256\n";
 
 /// What a server is started for, which decides its settings and where its data lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,6 +226,27 @@ impl Container {
         fs::remove_dir_all(&self.directory).ok();
     }
 
+    /// Stops the server as its image stops it, with a fast shutdown that ends every backend and
+    /// writes a checkpoint, and leaves its container stopped.
+    ///
+    /// A primary's walsenders send what it wrote, its last checkpoint included, before they end,
+    /// so a standby streaming from it holds all of it.
+    pub(super) async fn stop(&self) {
+        run(&self.runtime, &["stop", "--time", "30", &self.name])
+            .await
+            .expect("stopping the container failed");
+    }
+
+    /// The container's name, by which another container on a network it shares reaches it.
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The runtime that runs the container.
+    pub(super) fn runtime(&self) -> &OsStr {
+        &self.runtime
+    }
+
     /// The named volume the server's data is on, where it has one.
     pub(super) fn volume(&self) -> Option<&str> {
         self.volume.as_deref()
@@ -300,10 +329,26 @@ fn data_directory(major: u32) -> &'static str {
     }
 }
 
-/// Starts a server for `purpose` in a container of `runtime`'s, and waits until it answers.
+/// Starts a server for `purpose` in a container of `runtime`'s, alone on the runtime's default
+/// network, and waits until it answers.
 pub(super) async fn start(
     runtime: OsString,
     purpose: Purpose,
+) -> Result<(Target, Container), SetupError> {
+    start_in(runtime, purpose, Place::Alone, None).await
+}
+
+/// Starts a server for `purpose` in a container of `runtime`'s, where `place` puts it, its
+/// superuser's password `password` where it is given, a new one where it is not, and waits until
+/// it answers.
+///
+/// A pair's standby is given its primary's password: it copies the primary's data, the
+/// superuser's role among it, as it first starts.
+pub(super) async fn start_in(
+    runtime: OsString,
+    purpose: Purpose,
+    place: Place,
+    password: Option<&str>,
 ) -> Result<(Target, Container), SetupError> {
     let major = requested_major()?;
     let image = image(major)?;
@@ -339,14 +384,16 @@ pub(super) async fn start(
         image,
         owner,
         purpose,
-        settings: purpose.settings(),
+        settings: place.settings(purpose.settings(), major),
         data: data_directory(major),
         memory,
         cores,
+        place,
     };
+    let password = password.map_or_else(token, str::to_owned);
     let started = match watch(&container, owner) {
         Ok(()) => match create_volume(&container, owner).await {
-            Ok(()) => launch(&container, &launching, files.ca).await,
+            Ok(()) => launch(&container, &launching, files.ca, password).await,
             Err(reason) => Err(reason),
         },
         Err(reason) => Err(reason),
@@ -379,14 +426,17 @@ struct Launching {
     image: String,
     owner: u32,
     purpose: Purpose,
-    /// The settings the server runs with beyond its image's defaults, its purpose's.
-    settings: &'static [&'static str],
+    /// The settings the server runs with beyond its image's defaults: its purpose's, and its
+    /// place's.
+    settings: Vec<String>,
     /// Where its image keeps the server's data.
     data: &'static str,
     /// The memory limit of its container, in bytes.
     memory: u64,
     /// The CPUs its container runs on, as a CPU list; every CPU where none is given.
     cores: Option<String>,
+    /// The network it joins, and what it is there.
+    place: Place,
 }
 
 /// Creates the container's named volume, where it has one, labelled with its owner so the
@@ -405,12 +455,14 @@ async fn create_volume(container: &Container, owner: u32) -> Result<(), SetupErr
     .map_err(SetupError::Volume)
 }
 
+/// Runs the container, its superuser's password `password`, on a free port, tried again where
+/// another process took the port first, and waits for its server.
 async fn launch(
     container: &Container,
     launching: &Launching,
     ca: PathBuf,
+    password: String,
 ) -> Result<Target, SetupError> {
-    let password = token();
     let mut attempt = 1;
     let port = loop {
         let port = free_port()?;
@@ -445,9 +497,12 @@ async fn run_container(
     password: &str,
 ) -> Result<(), CommandError> {
     let mut command = Command::new(&container.runtime);
+    // A standby's copy and its stream log in as the primary's superuser, whose password is the
+    // standby's own: the runtime passes both from its own environment, never from its arguments.
     command
         .args(run_arguments(container, launching, port))
-        .env("POSTGRES_PASSWORD", password);
+        .env("POSTGRES_PASSWORD", password)
+        .env("PGPASSWORD", password);
     output(command, PULL_LIMIT).await.map(drop)
 }
 
