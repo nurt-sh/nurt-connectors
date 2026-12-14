@@ -126,7 +126,8 @@ major a number, and a package, an example or a fuzz target a name of lower-case 
   and the plan as `just affected` prints it to the run's summary;
 - the checks of the whole repository, which no change narrows: `lint`, `just global-checks`, the
   lockfiles, `STYLE.md` and the links to the engine, each example's image, the formatting of both
-  workspaces, typos, the engine's lint, the advisories, actionlint and shellcheck, on Linux alone
+  workspaces, typos, the engine's lint, the advisories, each git source's commit on its
+  repository's `main` (`xtask sources`), actionlint and shellcheck, on Linux alone
   as none depends on the system; `pins`, alone with the token; and `commits`;
 - `compile`, `just compile-checks` on each system over the packages reached that run on it,
   twenty a job: clippy, rustdoc and cargo-hack in one build, which shares the dependencies the

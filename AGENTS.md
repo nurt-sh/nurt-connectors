@@ -5,9 +5,10 @@ vocabulary and the definition of done, which `just lint` enforces in part.
 
 - The engine is pinned to one commit, named once in `Cargo.toml` for this repository's workspaces
   (`fuzz/` reaches it through its path dependency), and is never worked around: a gap in it is
-  fixed in the engine, then the pin moves, with `STYLE.md` copied again and every document's
-  `nurt-sh/nurt/blob/<commit>` link moved in the same commit (`just style-check` fails while they
-  differ). The examples are a workspace of their own, as a
+  fixed in the engine, merged to its `main`, then the pin moves to a commit of that `main`, which
+  `xtask sources` holds every git source of the lockfiles to, with `STYLE.md` copied again and
+  every document's `nurt-sh/nurt/blob/<commit>` link moved in the same commit (`just style-check`
+  fails while they differ). The examples are a workspace of their own, as a
   user's project is, and name the engine themselves in `examples/rust/Cargo.toml`. The build holds
   that naming equal: at another commit the examples do not compile, and `just locked` fails first
   where their lockfile was not brought along. A pin move changes both in its one commit. The CLI
