@@ -111,6 +111,15 @@ failure-output = "immediate-final"
 slow-timeout = { period = "300s", terminate-after = 9 }
 default-filter = "not ((binary(it) & test(/^(certify|wire|secrets|faults|soak|shipped)::/)) | test(/(^|::)cancel::/))"
 
+# A package keeps its properties that draw values against its system in a module named `drawn`,
+# and one of them that draws fewer cases than the night gives its package's says so as it runs:
+# their output is shown where they pass, so the night's log names each such count beside its test.
+# Every passing test's would add the test harness's own lines, some nine of each of the hundreds a
+# night runs.
+[[profile.properties.overrides]]
+filter = "test(/(^|::)drawn::/)"
+success-output = "final"
+
 [[profile.properties.overrides]]
 filter = "all()"
 slow-timeout = { period = "300s", terminate-after = 9 }

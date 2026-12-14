@@ -103,8 +103,19 @@ at that commit, and applies here as it does there. This file holds what is this 
   cases its package declares in `[package.metadata.nurt.ci]`, `properties = { server-cases = <n> }`,
   or its own default where it declares none. A connector sizes its own from its measured nights:
   the cases at which the properties job ends within three quarters of the hour, where nextest's
-  `properties` profile ends a test, as Postgres's 4,000 do. Where each is set: CI sets, in each job
-  that starts a server, the variables of the database its package declares, from the plan's row
+  `properties` profile ends a test, as Postgres's 4,000 do, and no test takes more than 25
+  minutes of it, nor holds another test past its own night's time. A property whose case costs
+  more than those minutes hold at its package's cases draws fewer: a limit of its own, written
+  once in the test beside its reason and its cost measured on CI's runner, which the test prints
+  where it holds the count down; it is a property that draws values against its system, which a
+  package keeps in a module named `drawn`, whose output nextest's `properties` profile shows where
+  it passes, so the night's log names the count. Three of Postgres's do, each of its source's
+  drawn reads (`source::drawn::`), which together held its differential test a fifth past its own
+  night's time at 4,000 cases: its refusals of special values, 500 cases, each of eight reads
+  refused, each of which ends the connection its read ran on; its cursor's order, 2,000 cases,
+  each some twenty reads; and its names, 250 cases, each of eight sets of names read through every
+  statement and the first landed through the engine's facade. Where each is set: CI sets, in each
+  job that starts a server, the variables of the database its package declares, from the plan's row
   (`.github/server.sh`): `NURT_POSTGRES_VERSION`, and `NURT_REQUIRE_POSTGRES` on Linux; it sets
   `NURT_REQUIRE_SANDBOX` in a package's test, certification and coverage jobs on Linux where the
   package declares the sandbox, as Postgres does, `NURT_CHECK_SHIPPED` through `just shipped` and
@@ -220,7 +231,7 @@ manifest's `database` names it.
 | What | Where |
 |---|---|
 | The crate | `crates/nurt-connector-<name>/` ([ADR 0002](docs/adr/0002-one-crate-a-connector.md)), its benches in its `benches/` |
-| Tests | a crate's integration tests in one binary, `tests/it/`, laid out by role and by the parts shared configuration selects, as [below](#integration-tests). The tests a call is cut in at every wait by the engine's harness are in a module named `cancel`, which CI's runs and each mutant's run run alone. What a crate's `tests/` holds, the binaries of `tests/bin/` among it, is test code, which mutation testing leaves out |
+| Tests | a crate's integration tests in one binary, `tests/it/`, laid out by role and by the parts shared configuration selects, as [below](#integration-tests). The tests a call is cut in at every wait by the engine's harness are in a module named `cancel`, which CI's runs and each mutant's run run alone; its properties that draw values against its system are in a module named `drawn`, whose output nightly's properties show where they pass. What a crate's `tests/` holds, the binaries of `tests/bin/` among it, is test code, which mutation testing leaves out |
 | The user's guide | `docs/connectors/<name>/`, which the connector's tests read, so a change to it runs them |
 | Perf papers | `docs/connectors/<name>/perf/`, one a bench, named after it, which no test reads |
 | Decision records | a connector's in `docs/connectors/<name>/adr/`, which no test reads, so a change to one runs only the checks of the whole repository, as a perf paper's does; and the repository's own, which every connector keeps to, in `docs/adr/`. No two records in the repository share a number, which the engine's lint holds, so a record named by its number is one record wherever it lies |
