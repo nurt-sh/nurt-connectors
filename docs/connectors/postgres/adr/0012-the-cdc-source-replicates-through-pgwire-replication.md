@@ -108,8 +108,9 @@ configuration only to connect, and keeps none of it. It sets every session's:
   disables the server's timeout;
 - startup options: the settings that shape a value's text, by the one list every session of the
   source is set by ([ADR 0010](0010-key-ranges-carry-their-bounds.md)), with `lc_monetary` left
-  to the role's and the database's defaults as every session leaves it, a `search_path` of
-  `pg_catalog`, and an `application_name` of its own;
+  to the role's and the database's defaults as every session leaves it, since the stream's text
+  is printed under them ([ADR 0016](0016-change-streams-read-pgoutput-s-text.md)), a
+  `search_path` of `pg_catalog`, and an `application_name` of its own;
 - logical messages: none asked for, as the source reads none.
 
 It double-quotes publication names, since `pgoutput` folds them like identifiers, and checks by
