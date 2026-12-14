@@ -1041,3 +1041,317 @@ expects, never at a fixed time, so each ends in seconds and runs in each mutant'
 - [ ] **Step 2:** Run; fail. **Step 3:** Implement. **Step 4:** Run; pass.
 - [ ] **Step 5:** `just lint`, tests, `just mutants-diff`; commit
   `feat(postgres): refuse a change stream whose slot or publication went`.
+
+---
+
+## Phase E — the bar, on `feat/postgres-cdc`
+
+Each task removes from `owes` the id it meets. Each long test is under `faults::` or `soak::`; a
+part's own test under `source::changes::` ends in seconds, as each mutant's run runs it.
+
+### Task E1: Certification
+
+**Files:** `src/source.rs` (`#[source(id = "sh.nurt.postgres", acknowledged)]`),
+`src/bin/nurt-connector-postgres-certify.rs` (`acknowledging_source_factory::<PostgresSource>()`),
+`tests/it/certify.rs`, `tests/it/wire.rs`, `crates/connectors-testkit/src/certify.rs` if a writer
+beside a certification is the testkit's to give.
+
+- The certification database: one published table, keyed, analysed so its snapshot splits into
+  two ranges or more, read with `batch_rows` 1,000 so each range checkpoints before its end, on a
+  slot of its own (`S-ACK` certifies one stream alone on its slot, where its position is exact);
+  a writer committing to it every 50 ms throughout, so `S-ACK` finds changes ahead of where the
+  stream stands. The pair is held for the whole snapshot phase (Task D4), so `S-RESUME`'s
+  resumed reads read under the point the first read did.
+- Expected report (spec, *Acceptance*): the source clauses pass, `S-BARRIER` and `S-ACK` among
+  them; `K-SOURCE` is unobserved, as ADR 0034 says of a source that cannot read again; the verdict
+  is `incomplete` by design. A clause that does not pass as expected is a finding for the report,
+  never a fixture to tune.
+
+- [ ] **Step 1: Failing tests:** `the_change_source_is_certified_in_process`,
+  `the_change_source_is_certified_spawned`, `the_change_source_is_certified_listening`, each with
+  the report above; the queried source's three still with theirs.
+- [ ] **Step 2:** Run; fail. **Step 3:** Fix what certification finds, in the source. **Step 4:**
+  Run; pass, at 15 and at 19 (`just certify postgres`).
+- [ ] **Step 5:** `just ready`; commit `test(postgres): certify the change source`.
+
+### Task E2: Cancellation
+
+**Files:** `tests/it/source/changes/cancel.rs` (meets `cancel:changes`).
+
+- [ ] **Step 1: Failing tests,** each call cut at every wait by `nurt_testkit::cancel::at_every_
+  wait`, its tables made before the runs by `before_runs`: a plan from empty state that creates
+  the slot; one that takes a temporary pair beside it; a plan from state; a snapshot range resumed
+  past a key; a `changes` read that subscribes and one that restarts the session for a stream
+  joining below; `committed` with a session and without; `check`; `connect`. After each cut: no
+  slot but the stream's own, no temporary slot, no walsender but the hub's, no source session in
+  a transaction, no lock it holds; and the next call reads every row once.
+- [ ] **Step 2:** Run; each fails where a cut leaks; fix the source. Run; pass.
+- [ ] **Step 3:** `just lint`, tests, `just mutants-diff`; commit
+  `test(postgres): cut the change source at every wait`.
+
+### Task E3: Drawn properties against the server
+
+**Files:** `tests/it/source/changes/drawn.rs`, `drawn/pairs.rs`, `drawn/positions.rs`,
+`drawn/values.rs`, `drawn/workloads.rs`; the manifest's `properties` comment.
+
+Each draws its cases from `nurt_testkit::cases`, a few a run, the package's `server-cases` a
+night, or fewer where its own limit, written in the test beside its reason and its measured cost
+on CI's runner, says so (see [Budgets](#budgets)).
+
+- [ ] **Step 1: Failing properties:**
+  - `pairs`: `a_pair_s_snapshot_and_its_stream_hold_every_transaction_once`: drawn writers (count,
+    pauses inside a transaction, rows), a pair made among them; every transaction is in the
+    snapshot iff its `commit_lsn < P`, the slot's stream from P holds exactly the others, and the
+    guard's rule on (`commit_lsn`, ordinal from 1) against (P, 0) applies exactly the changes the
+    snapshot lacks.
+  - `positions`: `a_stream_resumed_at_its_told_cursor_repeats_and_skips_nothing`: drawn cycles of
+    reads, tells (a transaction's end, or a mark) and restarts; the next session begins with
+    exactly the next transaction; a lower tell moves nothing.
+  - `values`: `a_change_lands_as_its_snapshot_row_lands`: drawn values of every type of the
+    change streams' table, `as_text` among them, in a table of a session whose `TimeZone`,
+    `DateStyle`, `IntervalStyle` and `lc_monetary` are not the source's: each value's snapshot
+    row, its insert and its update land equal, and equal what Postgres says it is in a session set
+    as the source's.
+  - `workloads`: `drawn_changes_land_as_postgres_holds_them`: drawn workloads over two tables of
+    inserts, updates, partial updates, key changes, deletes and truncates, some before the pair and
+    some during the snapshot, loaded into `merge` through the facade; the destination's tables
+    equal the source's, compared in Postgres (`EXCEPT` both ways on the text forms).
+- [ ] **Step 2:** Run; fix what they find. Run; pass.
+- [ ] **Step 3:** `just lint`, tests, `just mutants-diff` (test code: none); commit
+  `test(postgres): draw change streams against Postgres`.
+
+### Task E4: Faults: kills at every step of a join
+
+The test spike 4 left for this plan (`hold-back-report.md`, *Proposal for the fault test*), against
+the real connector, served.
+
+**Files:** `tests/it/faults/source/changes.rs` (meets `faults:changes`), `faults/source/changes/
+joined.rs`
+
+- The scene: a following pipeline of two tables, a writer committing to both throughout; stream A
+  already follows on the shared slot; a new run adds B, whose pair comes from a temporary slot,
+  P_B. The connector is spawned (`spawning`, as `faults.rs` gives it) and killed with its process
+  group by `Kills`.
+- Each step is a test of its own, so the night's twenty repetitions run them side by side: the
+  kill falls once (1) the temporary slot exists in `pg_replication_slots`; (2) B's snapshot read's
+  `BEGIN` is held by the proxy (`hold_query`), its plan returned and nothing read; (3) k of B's
+  snapshot commits have landed; (4) B's snapshot ended and committed, its `START_REPLICATION`
+  held; (5) the hub's restart for B's join held at its `START_REPLICATION`; (6) B's first tell
+  shown by the slot; and (7) a loss with no read in flight: the connector killed as a phase's last
+  read ends, before its commit lands, which D78 makes fail the attempt.
+- A second pass of each kills the server instead, `Postgres::crash`, which leaves the slot behind
+  (spike 3).
+- A third, `too_few_places_are_refused_at_the_start`: three change streams and
+  `resources.partitions` 3: `partitions_too_few` before anything is read, and the slot unmoved
+  (D75).
+
+- [ ] **Step 1: Failing tests,** asserting **always**, from `pg_replication_slots` every 50 ms, that
+  the shared slot's `confirmed_flush_lsn` is never past P_B until B's `changes` has been told a
+  cursor, and never past A's last told; **after every kill**, that no temporary slot outlives its
+  session, no permanent slot is left but the shared one, and the walsenders come back to the
+  run's own; **at the end**, every row once, the destination's tables equal to the source's.
+- [ ] **Step 2:** Run; fix what they find. Run; pass; `just faults postgres`.
+- [ ] **Step 3:** Commit `test(postgres): kill a change stream's join at every step`.
+
+### Task E5: Faults: each class the system has
+
+**Files:** `tests/it/faults/source/changes/{cancelled,cut,delayed,silent,restarted,
+dropped}.rs`
+
+Each converges to every row once, compared exactly, unless it says otherwise.
+
+- [ ] **Step 1: Failing tests:** the walsender ended by `pg_terminate_backend` mid-transaction, and
+  a snapshot's `COPY` cancelled by the server (`statement_timeout`, as Testing 3 holds the
+  queried read); the replication session cut mid-transaction (`cut_after`), in the clear and,
+  through `Proxy::raw`, over TLS; a network that delays each message 10 ms each way (one attempt,
+  no retry); a silent network (`stall` past `wal_sender_timeout`: the session's reads fail
+  `connection_lost` within `wal_sender_timeout` and a half, and the next attempt converges); the
+  server restarted cleanly and crashed (`restart`, `crash`), each mid-snapshot and mid-changes,
+  the slot standing at or behind the cursor last told and the read replaying nothing; the slot
+  dropped (`retention_lost`, the run failed, nothing landed twice); a slot creation behind an open
+  transaction (`slot_creation_waiting`, then it converges once the transaction ends).
+- [ ] **Step 2:** Run; fix what they find. Run; pass; `just faults postgres`.
+- [ ] **Step 3:** Commit `test(postgres): hold change streams through every fault`.
+
+### Task E6: Faults: a standby promoted
+
+**Files:** `tests/it/faults/source/changes/promoted.rs`
+
+- [ ] **Step 1: Failing tests,** on a `StandbyPair`: from 17, `a_promoted_standby_s_failover_slot_
+  carries_the_stream` (a following run, the standby promoted mid-changes, the source's
+  configuration pointed at the new primary: every row once, the synchronized slot at or behind
+  the last told, the guard absorbing what it replays); on 15 and 16,
+  `a_promotion_loses_the_slot_and_says_so` (`retention_lost`).
+- [ ] **Step 2:** Run; fix what they find. Run; pass at 16 and 17 locally.
+- [ ] **Step 3:** Commit `test(postgres): carry a change stream across a promotion`.
+
+### Task E7: Secrets and values
+
+**Files:** `tests/it/secrets.rs`, `tests/it/secrets/valued.rs`
+
+- [ ] **Step 1: Failing tests,** in the same scan, in process and spawned: the change source's
+  configuration with the planted password, DSN and client key, through a failed replication
+  login, a refused slot (`slot_active`, `retention_lost`), a creation that waits, a check that
+  fails, and its certification report: no plant anywhere, the crate's own log lines included
+  (patch (e)); a row's value planted in the WAL, as a change refused `value_unrepresentable` (an
+  infinite date inserted after the snapshot) and `key_change_incomplete`: the value held out of
+  every error, hint and log, at TRACE, the decoder's included. The scan's `RUST_LOG` hears target
+  `pgwire_replication`.
+- [ ] **Step 2:** Run; fix what leaks. Run; pass. Commit
+  `test(postgres): scan the change source for secrets and values`.
+
+### Task E8: The soak
+
+**Files:** `tests/it/soak/source/changes.rs` (meets `soak:changes`), `.config/nextest.toml` only
+if the three soaks side by side need it, the blueprint's row 18.
+
+- [ ] **Step 1:** `soak::source::changes::two_tables_are_followed_through_their_changes`: a writer
+  of inserts, updates, deletes and a truncate an hour on two tables at a steady rate, a following
+  run into `merge`, for `NURT_SOAK_SECONDS`; sampled throughout: one walsender of the source's,
+  its readers' sessions within `readers`, the slot's retained WAL
+  (`pg_current_wal_lsn() − confirmed_flush_lsn`) within a bound measured as Testing 3 measured
+  staging, from a 120 s local run and a branch night at full length, with its basis in the
+  comment; ending on a condition: the writer stops, the run goes on until the destination holds
+  the writer's last change, bounded, a failure saying how far it got; then the tables equal.
+- [ ] **Step 2:** `just soak` at 120 s; a branch night at full length; set the bound. Commit
+  `test(postgres): soak the change source`.
+
+### Task E9: The bench and its paper
+
+**Files:** `benches/changes.rs`, `benches/changes/*.rs`, `Cargo.toml` (`[[bench]]`),
+`crates/connectors-testkit/src/bench.rs` (a server that decodes logically for this bench),
+`docs/connectors/postgres/perf/changes.md` (meets `paper:changes`)
+
+- `source-changes` (spec, *Benchmarks*): changes a second, a million changes of the engine's ten
+  mixed columns over a table of a million rows, and push-to-landed latency at a 1 s commit; the
+  baseline `pg_recvlogical` reading the same slot's same range (`-o proto_version=1 -o
+  publication_names=…`, `--endpos`, to `/dev/null`) in the server's container through the runtime,
+  so it needs no client tools on the host. The bench states each case's share of the baseline.
+- [ ] **Step 1:** Write the bench; its cases run once each under `just bench-check`.
+- [ ] **Step 2:** Fix its rules before running: the default batch, status interval and queue
+  bytes, each the smallest of the values weighed within 3 % of the best, on two rounds, each
+  starting at the load gate.
+- [ ] **Step 3:** Run two rounds; apply the rules. Write the paper as the source's is: the system,
+  method, machine and commit, figures and ranges, where the time goes, limits. Commit
+  `perf(postgres): measure the change source against pg_recvlogical`.
+
+### Task E10: The example
+
+**Files:** `examples/postgres/replicate/` (`nurt.yaml`, `compose.yaml` with `wal_level=logical`,
+`setup.sql`, `README.md`), `examples/README.md`, the harness only where its Postgres stand-in
+lacks what the README's blocks run.
+
+- [ ] **Step 1:** `postgres/replicate`: a Postgres table into Postgres by change data capture,
+  through `nurt` and the shipped binary: `nurt check`; a run that reads the snapshot and its
+  changes and ends caught up; inserts, updates, deletes and an added column through `psql`;
+  another run that lands them; each followed by a count and a look at the landed rows. Each run
+  ends once caught up, as the harness runs each block to its end; the README says a following run
+  is the same document with `until: forever`. No reset: a change stream cannot be reset (ADR
+  0034), and the README says so.
+- [ ] **Step 2:** `just examples postgres`, `just compose-check`. Commit
+  `docs(postgres): an example of replicating Postgres into Postgres`.
+
+### Task E11: The guide, the type table and the blueprint
+
+**Files:** `docs/connectors/postgres/source.md`, `README.md`, `types.md`, `docs/blueprint.md`,
+the README's connectors table, `src/tests/guides.rs` only where a new code's part needs it.
+
+- [ ] **Step 1:** `source.md`, rewritten where change streams change it: setting up (`wal_level`,
+  the `REPLICATION` attribute, the publication and what it may not hold, the slot and
+  `create_slot`, the grants, as `the_guides_grants_are_what_changes_need` runs them); every new
+  field; what `check` verifies; how a change stream is read: its snapshot at a pair's point, its
+  changes, the sequences, the hub and its marks, what a shared slot keeps and costs (it stands at
+  the least of its streams, behind one where they differ, and holds its WAL meanwhile), slot
+  creation's waits, the limit of `resources.partitions − 1` streams, a slot that a restart leaves
+  behind; the type table's two rows for change streams; TOAST, key changes and replica identity
+  `FULL`; schema changes; the publications refused; a primary only; the Errors table with every
+  new code, held both ways by `the_source_s_guide_lists_every_code_that_reaches_its_user`;
+  certification's report.
+- [ ] **Step 2:** The blueprint: rows 1 to 19 for the change streams, each line's files, nothing
+  left owed of them; the part, for a later connector. Commit
+  `docs(postgres): the change source's guide`.
+
+### Task E12: Landing
+
+- [ ] **Step 1:** The fork: `nurt.yml` gains the job that builds this repository's `main` against
+  the candidate commit (a `[patch."https://github.com/nurt-sh/pgwire-replication"]` to the
+  checkout) and runs `just test postgres -E 'test(/changes/)'` at 15 and 19. Merge it.
+- [ ] **Step 2:** `owes` names nothing; `just bar` says Postgres meets the bar. `just ready`.
+- [ ] **Step 3:** A branch nightly on `feat/postgres-cdc`; read it against [Budgets](#budgets) and
+  set the caps and shards it measures, each with its basis, before the merge.
+- [ ] **Step 4:** Rebase onto `main`; open the pull request of the branch; merge by rebase once CI
+  and the night are green.
+
+---
+
+## Budgets
+
+Measured on the branch's nightly, set before the merge, never by lowering a package's
+`server-cases`:
+
+- **Soak** (night 4: 62 of 100 minutes, the two soaks side by side for 3,600 s each). The change
+  soak runs beside them on the shared server, a database of its own, so the job's time stays its
+  hour plus the build; the branch night checks the runner holds three, its samples within their
+  bounds, before the merge.
+- **Properties** (the hour a package's properties get, a test ended at 45 minutes). Each of
+  E3's four draws the package's `server-cases` unless its case costs more than the job's room
+  holds: then a limit of its own, written in the test with its reason and its cost per case on
+  CI's runner, printed where it holds the count down, as the queried source's three are. The four
+  together take at most the minutes the branch night shows the job has left under 45.
+- **Faults** (night 4: 18 m 26 s of 60, twenty repetitions). E4 to E6 add tests that each end
+  within a minute and run side by side in the server group; the branch night shows the job within
+  45 minutes, else the slowest is cut down, never left out of the twenty.
+- **Mutants** (8 shards). The night's shard times decide whether `mutants` rises.
+- **Fuzz:** two new targets, `postgres_pgoutput` and `postgres_binding`, join the nightly rotation
+  and `fuzz-check`, each with its corpus cached.
+
+## CI per connector
+
+The change streams add no workflow and no job by a connector's name. What runs is what the
+manifest declares: `fuzz` gains the two targets; `faults` and `soak`, selected by `^faults::`
+and `^soak::`, take the new modules as they are; the properties and the `drawn::` output
+convention take E3's; the testkit's servers decode logically for every package that declares
+Postgres. The fork's checks run in the fork. `xtask plan` and `.github/server.sh` change in
+nothing.
+
+## What the spikes change
+
+Settled by the spikes and the owner, beside the spec:
+
+- The transport is `pgwire-replication` from our maintained fork, without its TLS, on the
+  connector's own stream (spike 1, `decisions.md`).
+- A change's sequence is (`commit_lsn`, ordinal from 1); a snapshot row's is (P, 0), P the
+  creation's `consistent_point` (spike 2).
+- A changes cursor is the Commit's `end_lsn`; a read starts at its cursor explicitly, never at the
+  slot's position; the check of a slot standing past a read runs after `START_REPLICATION`, while
+  the session holds the slot, not before it, which races; a cursor past the server's WAL is
+  refused (spike 3).
+- The engine's order holds and no slot a stream is needed; D75, D76 and D78 are fixed in the
+  engine (spike 4).
+- A slot creation waits for every transaction holding an xid and is bounded twice, never by a
+  dropped connection (spike 2); an orphaned permanent slot is the slot, not dropped (this plan).
+- Beyond the spec, this plan decides: arrays and composites in change streams land as text;
+  the walsender session pins the source's settings and `lc_monetary`; snapshot rows' change time
+  is their pair's; the publications the source refuses; change streams read a primary alone;
+  the hub reports through a session of its own when none streams; a stream declares its
+  acknowledgment (D139) and its lag in bytes (D138).
+
+## Open questions for the owner
+
+1. **Arrays and composites in change streams land as their Postgres text,** where a queried read
+   lands them as JSON. JSON would need the decoder to write `to_json`'s form of every element
+   type again, a type's own cast to `json` among them, held to the server by a drawn property.
+   Text is exact and consistent within a stream; is it what you want for this round?
+2. **The fork's sync merges an upstream change to its workflows by hand,** as `GITHUB_TOKEN` cannot
+   push one. A GitHub App token stored in the fork would make it automatic: do you want one?
+3. **Change streams read a primary alone in this round:** `check` refuses a server in recovery.
+   Reading from a standby (16 and later) needs an exported snapshot there, which no spike
+   measured.
+
+## What this plan leaves
+
+- D77 (an attempt on `plan`), D44 (a plan's share of the partition limit), PR 6's events and
+  re-plan interval, and PR 5's test drivers, each adopted at a later pin move.
+- Reading changes from a standby; publications with row filters; arrays and composites as JSON in
+  change streams.
+- Offering the fork's patches upstream, after the owner says so.
