@@ -189,12 +189,13 @@ at that commit, and applies here as it does there. This file holds what is this 
   of CI, fails while one is behind. A package a lockfile locks to a git repository, as each of the
   engine's crates, is admitted only at a commit on that repository's `main`, which went through
   its review: `xtask sources`, among the checks of the whole repository, fetches each
-  repository's `main` alone, once, with no tags and no token, and admits the full hash after a
-  source's `#`, never its `rev`, only where `git rev-list` of that branch lists it. A commit of
-  another branch or of a fork, which GitHub serves under the repository's own URL, is refused, as
-  is a source whose `#` names no full hash; a repository whose `main` cannot be fetched fails the
-  check with no verdict. Which repositories a source may name at all is `deny.toml`'s
-  `allow-git`, which `just deny` checks.
+  repository's `main` alone, once, with no tags and no token, over https or, in its tests, from a
+  file, git refusing any other transport, and admits the full hash after a source's `#`, never its
+  `rev`, only where `git rev-list` of that branch lists it. A commit of another branch or of a
+  fork, which GitHub serves under the repository's own URL, is refused, as is a source whose `#`
+  names no full hash; a repository whose `main` cannot be fetched, over another transport among
+  others, fails the check with no verdict. Which repositories a source may name at all is
+  `deny.toml`'s `allow-git`, which `just deny` checks.
 - The engine is pinned to one commit of its `main`, named once in `Cargo.toml` for this
   repository's workspaces, the fuzzing crate's through its path dependency. The examples'
   workspace, the embedding example and the harness, is a workspace of its own, as a user's project

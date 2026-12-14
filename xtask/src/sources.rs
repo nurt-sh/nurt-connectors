@@ -230,6 +230,8 @@ fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
         // would wait on a terminal no one answers; and no object is fetched on demand.
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
+        // A lockfile's URL reaches `git fetch`: only https (GitHub) and file (tests) are fetched.
+        .env("GIT_ALLOW_PROTOCOL", "https:file")
         .output()
         .context("running git")?;
     ensure!(

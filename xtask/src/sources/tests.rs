@@ -292,6 +292,33 @@ fn a_repository_with_no_main_reaches_no_verdict() {
 }
 
 #[test]
+fn a_repository_reached_but_by_https_or_a_file_reaches_no_verdict_and_runs_nothing() {
+    let served = served();
+    let ran = served.dir.path().join("ran");
+    // `ext::` runs the command it names, in which `% ` is a space within an argument.
+    let ext = format!("ext::sh -c touch% {}", ran.display());
+    // A port of the loopback no server listens on, so nothing leaves the machine either way.
+    let ssh = "ssh://127.0.0.1:1/served.git".to_owned();
+    for (url, transport) in [(ext, "ext"), (ssh, "ssh")] {
+        let message = failure(&[("elsewhere", source(&url, "main", &served.main[3]))]);
+        assert!(
+            message.starts_with(&format!(
+                "no verdict was reached on these repositories, as their main could not be \
+                 fetched and listed:\n  {url}: git fetch"
+            )),
+            "{message}"
+        );
+        // git refuses the transport before it starts it.
+        assert!(
+            message.contains(&format!("transport '{transport}' not allowed")),
+            "{message}"
+        );
+        assert!(!message.contains("refuses"), "{message}");
+    }
+    assert!(!ran.exists(), "the command of an `ext::` URL ran");
+}
+
+#[test]
 fn a_refusal_and_a_repository_with_no_verdict_are_each_named() {
     let served = served();
     let missing = format!("file://{}/missing.git", served.dir.path().display());
