@@ -183,6 +183,27 @@ impl Container {
             .expect("the server did not come back");
     }
 
+    /// Stops the server at once, as `pg_ctl stop -m immediate` does, waits for its container to
+    /// end, starts it again, keeping its data but what a tmpfs held, and waits for the server.
+    ///
+    /// `SIGQUIT` reaches the server's postmaster, the container's first process: it ends every
+    /// backend without a checkpoint, and kills one that has not ended within five seconds, as a
+    /// backend blocked on a full socket may not.
+    pub(super) async fn crash(&self, target: &Target) {
+        run(&self.runtime, &["kill", "--signal", "QUIT", &self.name])
+            .await
+            .expect("stopping the server at once failed");
+        run(&self.runtime, &["wait", &self.name])
+            .await
+            .expect("waiting for the stopped server's container to end failed");
+        run(&self.runtime, &["start", &self.name])
+            .await
+            .expect("starting the container again failed");
+        wait_ready(target, self)
+            .await
+            .expect("the server did not come back");
+    }
+
     /// Removes the container, then its named volume, which no container then holds, and its
     /// files.
     pub(super) async fn remove(&self) {

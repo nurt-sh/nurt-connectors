@@ -51,6 +51,9 @@ pub struct Postgres {
     container: Option<Container>,
     /// Whether each database the server makes keeps its tables on its tmpfs.
     on_tmpfs: bool,
+    /// Whether the server is a test's own, which the testkit started for it alone, rather than
+    /// the server the tests of a process share.
+    own: bool,
 }
 
 /// Why there is no server to share.
@@ -163,6 +166,34 @@ impl Postgres {
         container.restart(&self.target).await;
     }
 
+    /// Stops the server at once, at the point the caller chooses, as `pg_ctl stop -m immediate`
+    /// does, and starts it again: the server answers again as this returns, its data kept.
+    ///
+    /// It is a crash of the server's processes, not of the machine: each backend ends without a
+    /// word to its client but the server's last message, no checkpoint is written, and the
+    /// server recovers from its write-ahead log as it starts. The system's page cache keeps what
+    /// the processes wrote, so a server that syncs nothing to disk, as a test's does, loses no
+    /// transaction it answered was committed; one it had not answered may have landed or not.
+    /// What the server counted, as `pg_stat_user_tables` shows it, is lost with the crash, where
+    /// a [`restart`](Self::restart) keeps it.
+    ///
+    /// # Panics
+    ///
+    /// Where the server is not the caller's own, as the server [`shared`](Self::shared) gives is
+    /// not, and where it does not come back.
+    pub async fn crash(&self) {
+        assert!(
+            self.own,
+            "crash needs a server of the test's own, which `dedicated` starts: the shared \
+             server's other tests would lose their sessions with it"
+        );
+        let container = self
+            .container
+            .as_ref()
+            .expect("a server of the test's own is one the testkit started");
+        container.crash(&self.target).await;
+    }
+
     /// Removes the container of a server the testkit started, and its files; where it did not
     /// start the server, nothing.
     ///
@@ -260,6 +291,7 @@ pub(crate) async fn started(purpose: Purpose) -> Result<Postgres, Failure> {
     let runtime = find_runtime().await?;
     let (target, container) = start(runtime, purpose).await.map_err(Failure::Broken)?;
     let mut postgres = prepared(target, Some(container)).await?;
+    postgres.own = true;
     if let Purpose::Tmpfs { .. } = purpose {
         tmpfs::tablespace(&mut postgres).await?;
     }
@@ -317,6 +349,7 @@ async fn prepared(target: Target, container: Option<Container>) -> Result<Postgr
         major,
         container,
         on_tmpfs: false,
+        own: false,
     })
 }
 
