@@ -5,6 +5,9 @@
 //! Each fails as a connection lost, `Transient` coded `connection_lost`, which the engine's next
 //! attempt mends: the next plan names the same ranges, the next `connect` finds the table, and the
 //! source then leaves no session in a transaction, no lock and no more sessions than its readers.
+//! The table's statistics hold still between the plans, as `items` makes it, analysed and never
+//! again by autovacuum: a plan from empty state splits at bounds of its histogram, which another
+//! analysis would move.
 //!
 //! The proxy cuts the connection as the statement's Parse comes, before it reaches the server: the
 //! aim is the statement itself, by the start of its text, so it falls where it is meant to however
