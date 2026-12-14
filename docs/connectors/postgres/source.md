@@ -24,6 +24,12 @@ incrementally by its cursor column, through `nurt` and the shipped binary.
 The database must store text as UTF-8, and the server must accept TLS, as for
 [the destination](destination.md#the-database).
 
+The source writes nothing, so it reads a hot standby as it reads a primary, each read in a
+snapshot of what the standby has replayed. A standby cancels a read that holds up its replay for
+longer than `max_standby_streaming_delay`, as where the primary takes a lock the read's conflicts
+with, or removes rows the read's snapshot holds, which `hot_standby_feedback` prevents: the read
+fails as `serialization_failed`, which the engine retries ([errors](#errors)).
+
 ### The role
 
 The source needs a role that logs in, connects to the database, uses each schema it reads and
@@ -117,10 +123,14 @@ The connection's fields are [the destination's](destination.md#the-connection), 
 defaults and refusals: `host`, `port`, `database`, `user` and `password`, or `dsn` in their place;
 `tls.mode`, `tls.ca`, `tls.client_cert` and `tls.client_key`; `login.channel_binding`,
 `login.allow_md5` and `login.allow_cleartext`; `timeouts.connect`, `timeouts.statement`,
-`timeouts.lock` and `timeouts.idle_in_transaction`; and `allow_plaintext`. A read waits at most
-`timeouts.lock` for its table's lock, and then lifts `timeouts.statement` and
-`timeouts.idle_in_transaction` for its own transaction ([reading a table](#reading-a-table)).
-Beside them:
+`timeouts.lock`, `timeouts.idle_in_transaction` and `timeouts.silence`; and `allow_plaintext`.
+A read waits at most `timeouts.lock` for its table's lock, and then lifts `timeouts.statement`
+and `timeouts.idle_in_transaction` for its own transaction ([reading a table](#reading-a-table)).
+None of those ends a read whose network went silent: its connection does, at both ends, as each
+of [the destination's](destination.md#connections) does, so the read fails as `connection_lost`
+within `timeouts.silence` of the silence, two minutes by default, and its backend, with its
+snapshot and its lock, is gone within that and five seconds, whether it was sending rows,
+waiting on a lock or computing a view's rows. Beside them:
 
 | Field | Default | What it is |
 |---|---|---|

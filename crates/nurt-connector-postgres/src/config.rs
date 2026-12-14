@@ -117,6 +117,33 @@ pub struct Timeouts {
     #[serde(deserialize_with = "units::duration::deserialize")]
     #[schemars(schema_with = "DurationText::json_schema")]
     pub idle_in_transaction: Duration,
+    /// Bearing a network gone silent, which answers neither end, before either ends the
+    /// connection: from 8 seconds to 8 hours; 2 minutes.
+    #[serde(deserialize_with = "silence")]
+    #[schemars(schema_with = "DurationText::json_schema")]
+    pub silence: Duration,
+}
+
+/// The shortest `timeouts.silence`: its eighth, the time between two probes of an idle peer, is
+/// a second, which the systems count probes in.
+pub(crate) const SILENCE_LEAST: Duration = Duration::from_secs(8);
+
+/// The longest `timeouts.silence`: its half, the time a connection is idle before its first
+/// probe, is within what the systems take, nine hours and some.
+pub(crate) const SILENCE_MOST: Duration = Duration::from_hours(8);
+
+/// A `timeouts.silence`, as a document writes a duration, from [`SILENCE_LEAST`] to
+/// [`SILENCE_MOST`]; a refusal names the bounds and never the value.
+fn silence<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
+    let silence = units::duration::deserialize(deserializer)?;
+    if (SILENCE_LEAST..=SILENCE_MOST).contains(&silence) {
+        Ok(silence)
+    } else {
+        Err(serde::de::Error::custom(
+            "a silence is from 8s to 8h: no system probes a connection more often than every \
+             second, nor waits more than nine hours before it first does",
+        ))
+    }
 }
 
 /// Writes each timeout's default into the schema as the text a document writes, where the
@@ -127,6 +154,7 @@ fn timeout_defaults(schema: &mut schemars::Schema) {
         ("statement", "30m"),
         ("lock", "30s"),
         ("idle_in_transaction", "5m"),
+        ("silence", "2m"),
     ] {
         let property = schema
             .pointer_mut(&format!("/properties/{name}"))
@@ -142,6 +170,7 @@ impl Default for Timeouts {
             statement: Duration::from_mins(30),
             lock: Duration::from_secs(30),
             idle_in_transaction: Duration::from_mins(5),
+            silence: Duration::from_mins(2),
         }
     }
 }

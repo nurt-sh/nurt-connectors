@@ -553,6 +553,75 @@ async fn restart_keeps_the_data() {
     postgres.remove().await;
 }
 
+/// The rows the server counted inserted into `kept` of `database`, once it has counted those of
+/// a session that ended, which it counts once the session's backend has gone; waited for until
+/// there are `at_least`, for a minute at most.
+async fn counted_inserts(database: &Database, at_least: i64) -> i64 {
+    let admin = database.admin().await;
+    let until = time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let counted: i64 = admin
+            .query_one(
+                "SELECT coalesce(sum(n_tup_ins), 0)::bigint FROM pg_stat_user_tables \
+                 WHERE relname = 'kept'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if counted >= at_least || time::Instant::now() >= until {
+            return counted;
+        }
+        time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A crash keeps every transaction the server answered was committed, ends every session, an
+/// open transaction's lost with it, and answers again as it returns.
+///
+/// It is a crash, not a clean stop: the server's counts of a table are lost with it, which a
+/// restart keeps.
+#[tokio::test]
+async fn a_crash_keeps_what_was_committed_and_loses_what_a_clean_stop_keeps() {
+    let Some(postgres) = Postgres::dedicated().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    database
+        .execute("CREATE TABLE kept (n integer); INSERT INTO kept VALUES (1)")
+        .await;
+    assert_eq!(counted_inserts(&database, 1).await, 1, "counted before");
+    postgres.restart().await;
+    assert_eq!(counted_inserts(&database, 1).await, 1, "kept by a restart");
+    let open = database.admin().await;
+    let begun = open.batch_execute("BEGIN; INSERT INTO kept VALUES (2)");
+    begun.await.unwrap();
+    postgres.crash().await;
+    assert!(
+        open.simple_query("SELECT 1").await.is_err(),
+        "a session outlived the crash"
+    );
+    let admin = database.admin().await;
+    let rows = admin.query("SELECT n FROM kept", &[]).await.unwrap();
+    let kept: Vec<i32> = rows.iter().map(|row| row.get(0)).collect();
+    assert_eq!(
+        kept,
+        [1],
+        "what was committed, and not the open transaction's"
+    );
+    assert_eq!(counted_inserts(&database, 0).await, 0, "lost with a crash");
+    postgres.remove().await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "crash needs a server of the test's own")]
+async fn the_shared_server_is_not_crashed() {
+    let Some(postgres) = Postgres::shared().await else {
+        panic!("crash needs a server of the test's own, and there is no server to refuse it");
+    };
+    postgres.crash().await;
+}
+
 #[tokio::test]
 async fn a_database_on_a_tmpfs_fills_it_until_its_tables_move_off() {
     // Eight MiB, and 16,000 rows of a kilobyte each, about twice what fits.

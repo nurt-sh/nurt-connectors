@@ -37,7 +37,9 @@ nurt-certify.workspace = true # the target certification reaches a connector's b
 nurt-host.workspace = true # the sandbox a spawned binary runs in
 nurt-testkit.workspace = true # the CA and certificates a listening binary serves with, and the guard that ends it with the test
 parking_lot.workspace = true # the cut a proxy holds armed, a lock that is never held across an await
-rcgen.workspace = true # the test CA and server certificate
+rcgen.workspace = true # the test CA and server certificate, and a TLS-ending proxy's own
+rustls.workspace = true # a TLS-ending proxy's server and client configurations, with the engine's provider (aws-lc-rs)
+tokio-rustls.workspace = true # a TLS-ending proxy's handshakes, with its clients and with the server
 serde_json.workspace = true # the configuration a probe's destination connects with
 tokio = { workspace = true, features = [
   "io-util",
@@ -54,5 +56,4 @@ tokio-postgres.workspace = true # reaches the server
 
 [dev-dependencies]
 futures-util.workspace = true          # the sink a COPY through the proxy is sent into
-rustls.workspace = true                # a client that trusts only the testkit's CA
 tokio-postgres-rustls.workspace = true # dials the server with verification on

@@ -22,20 +22,20 @@ use crate::faults::{Ending, failures, faulted};
 use crate::succeeded;
 
 /// How many rows `shop.items` holds.
-const ROWS: u64 = 10_000;
+pub(super) const ROWS: u64 = 10_000;
 
 /// The row of `shop.items` at which the view's query waits for the lock.
 const HELD_AT: u64 = 5_000;
 
 /// The advisory lock the test holds, and the view's query waits for at [`HELD_AT`].
-const LOCK: i64 = 7_102_026;
+pub(super) const LOCK: i64 = 7_102_026;
 
 /// The table `shop.held` lands in, appended to.
-const LANDED: &str = "public.shop__held";
+pub(super) const LANDED: &str = "public.shop__held";
 
 /// Makes, in `database`, `shop.items` of [`ROWS`] rows, and the view `shop.held` of its rows,
 /// whose query waits at [`HELD_AT`] for a share of the advisory lock [`LOCK`]; each the role's.
-async fn held(database: &Database) {
+pub(super) async fn held(database: &Database) {
     database.schema("shop").await;
     let user = &database.user;
     database
@@ -61,7 +61,7 @@ async fn held(database: &Database) {
 
 /// The backend of a read of the source's that waits for an advisory lock inside its `COPY`, where
 /// one does, as `watching` sees it.
-async fn waiting_in_its_copy(watching: &Watching<'_>) -> Option<i32> {
+pub(super) async fn waiting_in_its_copy(watching: &Watching<'_>) -> Option<i32> {
     let row = watching
         .source_admin
         .query_opt(
@@ -77,7 +77,7 @@ async fn waiting_in_its_copy(watching: &Watching<'_>) -> Option<i32> {
 }
 
 /// Whether `backend` still waits for a lock, as `watching` sees it.
-async fn still_waiting(watching: &Watching<'_>, backend: i32) -> bool {
+pub(super) async fn still_waiting(watching: &Watching<'_>, backend: i32) -> bool {
     let row = watching
         .source_admin
         .query_one(

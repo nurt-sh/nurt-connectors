@@ -1,24 +1,30 @@
 //! A TCP proxy in front of a [`Database`], which cuts its connections, holds their bytes back or
 //! delays them where a test says, and counts what their clients ask.
 //!
-//! It reads the protocol's messages in the clear, so it declines a client's request for TLS or
-//! for GSS encryption, as a server that offers neither does: the client goes on in the clear, or
-//! gives up. It is a test fixture, not a way a connector reaches a server.
+//! It reads the protocol's messages in the clear. A proxy [`before`](Proxy::before) a database
+//! declines a client's request for TLS, as a server that offers none does: the client goes on in
+//! the clear, or gives up. One [`terminating`](Proxy::terminating) TLS grants it with a
+//! certificate of its own CA's and speaks TLS to the server, and reads the same messages between.
+//! Either declines a request for GSS encryption. It is a test fixture, not a way a connector
+//! reaches a server.
 
 mod cut;
 mod delay;
 mod hold;
+mod link;
+#[cfg(test)]
+mod tests;
+mod tls;
 mod trips;
 
 use std::future;
-use std::io;
+use std::io::{self, Cursor};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
-use tokio::net::tcp::OwnedWriteHalf;
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
@@ -29,8 +35,10 @@ pub use self::cut::{Armed, Cut};
 use self::delay::delayed;
 pub use self::hold::Held;
 use self::hold::Hold;
+use self::link::{Asks, Link};
+use self::tls::{Stream, Terminating, Upstream, dialed, negotiated};
 pub use self::trips::Counts;
-use self::trips::{Tally, Trip};
+use self::trips::Tally;
 use super::Database;
 
 /// The address the proxy listens on.
@@ -38,10 +46,6 @@ const LOOPBACK: &str = "127.0.0.1";
 
 /// How long the proxy waits after it failed to accept a connection, before it tries again.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
-
-/// The codes a client sends in place of its startup message to ask for TLS, and for GSS
-/// encryption.
-const ENCRYPTION_REQUESTS: [u32; 2] = [80_877_103, 80_877_104];
 
 /// A TCP proxy in front of a [`Database`], which a test tells when to cut its connections.
 #[derive(Debug)]
@@ -69,6 +73,10 @@ struct Shared {
     stalled: watch::Sender<bool>,
     /// How long each message is held, each way, on a connection made from now on.
     delay: Mutex<Duration>,
+    /// The server a connection made from now on is forwarded to.
+    upstream: Mutex<Upstream>,
+    /// What the proxy serves a client's TLS with, where it ends TLS itself.
+    terminating: Option<Terminating>,
     /// What every connection asked.
     tally: Tally,
 }
@@ -105,12 +113,44 @@ impl Shared {
 }
 
 impl Proxy {
-    /// A proxy that forwards each connection made to it to `database`, until it is dropped.
+    /// A proxy that forwards each connection made to it to `database`, until it is dropped, in
+    /// the clear: it declines a client's request for TLS.
     ///
     /// # Panics
     ///
     /// Where it cannot listen on a port of the loopback address.
     pub async fn before(database: &Database) -> Self {
+        Self::listening(database, None).await
+    }
+
+    /// A proxy that forwards each connection made to it to `database`, until it is dropped, and
+    /// ends TLS itself: it grants a client's request for TLS with a certificate for `localhost`
+    /// and `127.0.0.1` that a CA of its own signed, and speaks TLS to the server, which it checks
+    /// against `database`'s CA, whatever the client asked.
+    ///
+    /// Every arm of the proxy's falls on the messages between as it falls on a proxy's
+    /// [before](Self::before) a database. What [`database`](Self::database) gives names the
+    /// proxy's CA. The proxy is a man in the
+    /// middle by construction, which channel binding exists to refuse: a login a client binds to
+    /// the proxy's certificate the server, holding its own, refuses, whether the client prefers
+    /// binding or requires it, so a client through the proxy logs in with binding disabled. A
+    /// client that asks for no TLS goes on in the clear to the proxy.
+    ///
+    /// # Panics
+    ///
+    /// Where it cannot listen on a port of the loopback address, or its CA and certificate cannot
+    /// be made.
+    pub async fn terminating(database: &Database) -> Self {
+        let terminating = Terminating::new();
+        let ca = terminating.ca();
+        let mut proxy = Self::listening(database, Some(terminating)).await;
+        proxy.database.ca = ca;
+        proxy
+    }
+
+    /// A proxy before `database`, ending TLS itself where `terminating` says what it serves a
+    /// client's TLS with.
+    async fn listening(database: &Database, terminating: Option<Terminating>) -> Self {
         let listener = TcpListener::bind((LOOPBACK, 0))
             .await
             .expect("the proxy listens on the loopback address");
@@ -126,10 +166,11 @@ impl Proxy {
             cuts: watch::Sender::new(0),
             stalled: watch::Sender::new(false),
             delay: Mutex::new(Duration::ZERO),
+            upstream: Mutex::new(upstream(database)),
+            terminating,
             tally: Tally::default(),
         });
-        let upstream = (database.host.clone(), database.port);
-        let accepting = tokio::spawn(accept(listener, upstream, Arc::clone(&shared)));
+        let accepting = tokio::spawn(accept(listener, Arc::clone(&shared)));
         Self {
             database: Database {
                 host: LOOPBACK.to_owned(),
@@ -151,7 +192,8 @@ impl Proxy {
         self.shared.cuts.send_modify(|cuts| *cuts += 1);
     }
 
-    /// Holds every byte back while `stalled`.
+    /// Holds every message back while `stalled`, from a connection's startup message on: a
+    /// request for encryption, and a TLS handshake, before it are answered.
     ///
     /// A stall can fall between the messages a client sent at once, and leave the server
     /// waiting between them: a statement's timeout can pass there, where the client's driver
@@ -167,7 +209,9 @@ impl Proxy {
     /// The runtime's timer has a millisecond's granularity: a hold ends no sooner than the end of
     /// the millisecond its delay falls in, so it lasts longer than `delay`. A zero `delay` holds
     /// nothing and sets no timer: a connection goes on as through an undelayed proxy. Cuts, holds
-    /// and stalls fall on messages as the delay lets them go.
+    /// and stalls fall on messages as the delay lets them go. A request for encryption, and a
+    /// TLS handshake, which come before the messages, are answered as they come, the startup
+    /// message held from then on.
     pub fn delay(&self, delay: Duration) {
         *self.shared.delay.lock() = delay;
     }
@@ -175,6 +219,26 @@ impl Proxy {
     /// What the clients of every connection made through the proxy asked, so far.
     pub fn counts(&self) -> Counts {
         self.shared.tally.counts()
+    }
+
+    /// Forwards each connection made from now on to `database`'s server, as an address that
+    /// moves with a failover moves to the promoted standby; a connection open now goes on to the
+    /// server it reaches.
+    ///
+    /// `database` is the same database on that server, as
+    /// [`StandbyPair::on_standby`](super::StandbyPair::on_standby) gives it, so what
+    /// [`database`](Self::database) gives goes on naming it.
+    pub fn point_at(&self, database: &Database) {
+        *self.shared.upstream.lock() = upstream(database);
+    }
+}
+
+/// The server `database` names, as a proxy forwards to it.
+fn upstream(database: &Database) -> Upstream {
+    Upstream {
+        host: database.host.clone(),
+        port: database.port,
+        ca: database.ca.clone(),
     }
 }
 
@@ -185,8 +249,9 @@ impl Drop for Proxy {
     }
 }
 
-/// Forwards each connection `listener` accepts to `upstream`, in a task the set ends with it.
-async fn accept(listener: TcpListener, upstream: (String, u16), shared: Arc<Shared>) {
+/// Forwards each connection `listener` accepts to the server the proxy points at as it accepts
+/// it, in a task the set ends with it.
+async fn accept(listener: TcpListener, shared: Arc<Shared>) {
     let mut connections = JoinSet::new();
     loop {
         let Ok((client, _)) = listener.accept().await else {
@@ -195,7 +260,8 @@ async fn accept(listener: TcpListener, upstream: (String, u16), shared: Arc<Shar
             continue;
         };
         let cuts = shared.cuts.subscribe();
-        connections.spawn(serve(client, upstream.clone(), Arc::clone(&shared), cuts));
+        let upstream = shared.upstream.lock().clone();
+        connections.spawn(serve(client, upstream, Arc::clone(&shared), cuts));
         while connections.try_join_next().is_some() {}
     }
 }
@@ -204,11 +270,11 @@ async fn accept(listener: TcpListener, upstream: (String, u16), shared: Arc<Shar
 /// cuts it.
 async fn serve(
     client: TcpStream,
-    upstream: (String, u16),
+    upstream: Upstream,
     shared: Arc<Shared>,
     mut cuts: watch::Receiver<u64>,
 ) {
-    let Ok(server) = TcpStream::connect(upstream).await else {
+    let Ok(server) = TcpStream::connect((upstream.host.as_str(), upstream.port)).await else {
         return;
     };
     for stream in [&client, &server] {
@@ -217,90 +283,41 @@ async fn serve(
     tokio::select! {
         biased;
         _ = cuts.changed() => {}
-        _ = forward_both(client, server, &shared) => {}
+        _ = connected(client, server, &upstream, &shared) => {}
     }
 }
 
-/// The answers, by number, at which a connection's cuts fall, which its two directions share.
+/// Begins the connection each way, the client's requests for encryption answered and the
+/// server's TLS made where the proxy ends TLS, then forwards its messages both ways, the
+/// client's startup message first, until one direction ends.
+async fn connected(
+    client: TcpStream,
+    server: TcpStream,
+    upstream: &Upstream,
+    shared: &Shared,
+) -> io::Result<()> {
+    let terminating = shared.terminating.as_ref();
+    let (client, startup) = negotiated(client, terminating).await?;
+    let server = dialed(server, upstream, terminating).await?;
+    forward_both(client, server, startup, shared).await
+}
+
+/// Forwards the client's startup message, `startup`, read already, then each message both ways,
+/// until one direction ends; each message once the proxy's delay has passed since it arrived,
+/// where it has one.
 ///
-/// The server answers the startup message, each query, each sync and each function call with one
-/// `ReadyForQuery`, but for a sync it reads in copy-in mode, which it ignores (see [`Asks`]).
-#[derive(Debug, Default)]
-struct Link {
-    /// The answer that is held back, after which the connection is cut; 0 for none.
-    held: AtomicU64,
-    /// The answer after which, returned, the connection is cut; 0 for none.
-    last: AtomicU64,
-    /// How many times the server entered copy-in mode, as its `CopyInResponse` says.
-    copies: AtomicU64,
-    /// What the cut that falls on an answer tells once it fires, set where its query is taken,
-    /// before the query is forwarded.
-    fired: Mutex<Option<Arc<AtomicBool>>>,
-    /// The round trip the client is in, which its two directions share.
-    trip: Mutex<Trip>,
-    /// The hold of the server's answers its client took with a Parse, which the server's next
-    /// message waits for.
-    answers: Mutex<Option<Arc<Hold>>>,
-}
-
-impl Link {
-    /// Tells the cut that falls on an answer, where one does, that it fired.
-    fn fire(&self) {
-        if let Some(fired) = self.fired.lock().take() {
-            fired.store(true, Ordering::SeqCst);
-        }
-    }
-}
-
-/// What a client asked that the server answers with one `ReadyForQuery` each, counted as the
-/// server counts it.
-#[derive(Debug)]
-struct Asks {
-    /// The asks so far, the startup message's included, which is answered once the login is done.
-    asked: u64,
-    /// The syncs sent since the last Execute, while nothing else has been.
-    synced: Option<u64>,
-    /// The times the server entered copy-in mode that are counted here.
-    copies: u64,
-}
-
-impl Asks {
-    /// Counts a message of type `kind` the client sends.
-    ///
-    /// A copy-in the extended protocol starts enters copy-in mode at its Execute, so the server
-    /// ignores each sync sent right after it. The copy's first data, its end or its failure takes
-    /// those syncs back, where the server's `CopyInResponse` says the copy began: a `COPY` that
-    /// failed at its Execute entered no copy-in mode and answered them.
-    fn count(&mut self, kind: u8, link: &Link) {
-        match kind {
-            b'Q' | b'F' => {
-                self.asked += 1;
-                self.synced = None;
-            }
-            b'S' => {
-                self.asked += 1;
-                self.synced = self.synced.map(|synced| synced + 1);
-            }
-            b'E' => self.synced = Some(0),
-            b'H' => {}
-            b'd' | b'c' | b'f' => {
-                let entered = link.copies.load(Ordering::SeqCst);
-                if entered > self.copies {
-                    self.copies = entered;
-                    self.asked -= self.synced.unwrap_or(0);
-                }
-                self.synced = None;
-            }
-            _ => self.synced = None,
-        }
-    }
-}
-
-/// Forwards the client's startup message, then each message both ways, until one direction ends;
-/// each message once the proxy's delay has passed since it arrived, where it has one.
-async fn forward_both(client: TcpStream, server: TcpStream, shared: &Shared) -> io::Result<()> {
-    let (client_read, client_write) = client.into_split();
-    let (server_read, server_write) = server.into_split();
+/// Each stream is the socket itself or TLS over it, which the messages pass alike.
+async fn forward_both(
+    client: Stream,
+    server: Stream,
+    startup: Vec<u8>,
+    shared: &Shared,
+) -> io::Result<()> {
+    let (client_read, client_write) = tokio::io::split(client);
+    let (server_read, server_write) = tokio::io::split(server);
+    // The startup message comes first, as from the client; the server's direction starts bare.
+    let client_read = Cursor::new(startup).chain(client_read);
+    let server_read = Cursor::new(Vec::new()).chain(server_read);
     let writes = [client_write, server_write];
     let delay = *shared.delay.lock();
     if delay.is_zero() {
@@ -326,19 +343,14 @@ async fn forward_both(client: TcpStream, server: TcpStream, shared: &Shared) -> 
 
 /// Forwards the client's startup message, read from `client_read`, then each message both ways,
 /// until one direction ends.
-async fn forward_messages<R: AsyncRead + Unpin>(
+async fn forward_messages<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     [client_read, server_read]: [R; 2],
-    [mut client_write, mut server_write]: [OwnedWriteHalf; 2],
+    [client_write, mut server_write]: [W; 2],
     shared: &Shared,
 ) -> io::Result<()> {
     let mut client_read = BufReader::new(client_read);
     let mut stalled = shared.stalled.subscribe();
-    startup(
-        &mut client_read,
-        [&mut client_write, &mut server_write],
-        &mut stalled,
-    )
-    .await?;
+    startup(&mut client_read, &mut server_write, &mut stalled).await?;
     let link = Link::default();
     let server_read = BufReader::new(server_read);
     tokio::select! {
@@ -348,26 +360,18 @@ async fn forward_messages<R: AsyncRead + Unpin>(
     }
 }
 
-/// Forwards the client's startup message, which has no type byte, to the server; declines each
-/// request for encryption before it.
+/// Forwards the client's startup message, which has no type byte, to the server.
 async fn startup(
     from: &mut (impl AsyncRead + Unpin),
-    [client, server]: [&mut OwnedWriteHalf; 2],
+    server: &mut (impl AsyncWrite + Unpin),
     stalled: &mut watch::Receiver<bool>,
 ) -> io::Result<()> {
-    loop {
-        let mut length = [0; 4];
-        from.read_exact(&mut length).await?;
-        let mut message = length.to_vec();
-        message.resize(length_of(length, 8)?, 0);
-        from.read_exact(&mut message[4..]).await?;
-        let code = u32::from_be_bytes([message[4], message[5], message[6], message[7]]);
-        if message.len() == 8 && ENCRYPTION_REQUESTS.contains(&code) {
-            forward(client, b"N", stalled).await?;
-            continue;
-        }
-        return forward(server, &message, stalled).await;
-    }
+    let mut length = [0; 4];
+    from.read_exact(&mut length).await?;
+    let mut message = length.to_vec();
+    message.resize(length_of(length, 8)?, 0);
+    from.read_exact(&mut message[4..]).await?;
+    forward(server, &message, stalled).await
 }
 
 /// Forwards the client's messages to the server, but where a query or a Parse takes a cut that
@@ -375,7 +379,7 @@ async fn startup(
 /// Parse that takes a hold of the answers goes on, and hands the hold to the other direction.
 async fn frontend(
     mut from: impl AsyncRead + Unpin,
-    mut to: OwnedWriteHalf,
+    mut to: impl AsyncWrite + Unpin,
     (shared, link): (&Shared, &Link),
     mut stalled: watch::Receiver<bool>,
 ) -> io::Result<()> {
@@ -439,7 +443,7 @@ async fn frontend(
 /// come.
 async fn backend(
     mut from: impl AsyncRead + Unpin,
-    mut to: OwnedWriteHalf,
+    mut to: impl AsyncWrite + Unpin,
     (shared, link): (&Shared, &Link),
     mut stalled: watch::Receiver<bool>,
 ) -> io::Result<()> {
@@ -511,9 +515,13 @@ fn length_of(field: [u8; 4], least: usize) -> io::Result<usize> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "a message's length is wrong"))
 }
 
-/// Writes `bytes` to `to`, once the proxy is not stalled.
+/// Writes `bytes` to `to`, once the proxy is not stalled, and flushes them.
+///
+/// TLS takes what it is given before it has sent all of it, where the socket is full, and holds
+/// the rest until the next write or flush: a message the peer waits for, with no other behind it,
+/// would never come whole.
 async fn forward(
-    to: &mut OwnedWriteHalf,
+    to: &mut (impl AsyncWrite + Unpin),
     bytes: &[u8],
     stalled: &mut watch::Receiver<bool>,
 ) -> io::Result<()> {
@@ -522,5 +530,6 @@ async fn forward(
         .await
         .map(drop)
         .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
-    to.write_all(bytes).await
+    to.write_all(bytes).await?;
+    to.flush().await
 }

@@ -9,9 +9,9 @@ use super::cleanup::{is_alive, owner_of, sweep_directories, watch};
 use super::memory::memory_size;
 use super::ready::{State, state};
 use super::{
-    Container, IMAGES, Launching, NAME_PREFIX, PG_HBA, Purpose, READY_LIMIT, TMPFS_DIRECTORY,
-    data_directory, find_runtime, image, is_port_clash, launch, private_directory, requested_major,
-    run_within,
+    Container, IMAGES, Launching, NAME_PREFIX, PG_HBA, Place, Purpose, READY_LIMIT, STANDBY_SLOT,
+    TMPFS_DIRECTORY, data_directory, find_runtime, image, is_port_clash, launch, private_directory,
+    requested_major, run_within,
 };
 use crate::Postgres;
 use crate::postgres::{missing, tls, token};
@@ -32,14 +32,21 @@ fn container(purpose: Purpose) -> Container {
 /// What a container for `purpose` is started from, its memory limit `asked` where that is given,
 /// on every CPU.
 fn launching(purpose: Purpose, asked: Option<u64>) -> Launching {
+    launching_in(purpose, asked, Place::Alone, 18)
+}
+
+/// What a container for `purpose` is started from where `place` puts it, as a server of the major
+/// `major`, its memory limit `asked` where that is given, on every CPU.
+fn launching_in(purpose: Purpose, asked: Option<u64>, place: Place, major: u32) -> Launching {
     Launching {
-        image: image(18).unwrap(),
+        image: image(major).unwrap(),
         owner: 1,
         purpose,
-        settings: purpose.settings(),
-        data: data_directory(18),
+        settings: place.settings(purpose.settings(), major),
+        data: data_directory(major),
         memory: purpose.memory(asked).unwrap(),
         cores: None,
+        place,
     }
 }
 
@@ -255,6 +262,110 @@ fn only_a_tmpfs_server_mounts_a_tmpfs_and_only_a_bench_server_keeps_a_volume() {
     );
 }
 
+/// The pair's places, on the network `pair`, the primary's container named `primary`.
+fn pair_places() -> [Place; 2] {
+    [
+        Place::Primary {
+            network: "pair".to_owned(),
+        },
+        Place::Standby {
+            network: "pair".to_owned(),
+            primary: "primary".to_owned(),
+        },
+    ]
+}
+
+/// Each of `settings` but those `common` holds too, the place's own.
+fn own(settings: Vec<String>, common: &[&str]) -> Vec<String> {
+    settings
+        .into_iter()
+        .filter(|setting| !common.contains(&setting.as_str()))
+        .collect()
+}
+
+#[test]
+fn a_pair_decodes_logically_its_standby_streams_and_from_17_keeps_failover_slots() {
+    let common = Purpose::Test.settings();
+    let [primary, standby] = pair_places();
+    let conninfo = format!(
+        "primary_conninfo=host=primary port=5432 user=postgres dbname=postgres \
+         application_name={STANDBY_SLOT}"
+    );
+    let streaming = [
+        "wal_level=logical".to_owned(),
+        "hot_standby=on".to_owned(),
+        "hot_standby_feedback=on".to_owned(),
+        conninfo,
+        format!("primary_slot_name={STANDBY_SLOT}"),
+    ];
+    for major in [15, 16] {
+        assert_eq!(
+            own(primary.settings(common, major), common),
+            ["wal_level=logical"]
+        );
+        assert_eq!(own(standby.settings(common, major), common), streaming);
+    }
+    for major in [17, 18, 19] {
+        assert_eq!(
+            own(primary.settings(common, major), common),
+            [
+                "wal_level=logical".to_owned(),
+                format!("synchronized_standby_slots={STANDBY_SLOT}")
+            ]
+        );
+        let mut synchronizing = streaming.to_vec();
+        synchronizing.push("sync_replication_slots=on".to_owned());
+        assert_eq!(own(standby.settings(common, major), common), synchronizing);
+    }
+    // The standby's limits are the primary's: each runs with every setting of its purpose.
+    for place in pair_places() {
+        let settings = place.settings(common, 18);
+        assert!(
+            common
+                .iter()
+                .all(|setting| settings.contains(&(*setting).to_owned()))
+        );
+    }
+    assert_eq!(Place::Alone.settings(common, 18), common);
+}
+
+#[test]
+fn a_pair_runs_on_its_network_and_only_its_standby_copies_its_primary() {
+    let run = |place: Place| {
+        run_arguments(
+            &container(Purpose::Test),
+            &launching_in(Purpose::Test, None, place, 18),
+            5432,
+        )
+    };
+    let alone = run(Place::Alone);
+    assert_eq!(options(&alone, "--network"), [] as [String; 0]);
+    assert_eq!(options(&alone, "--env"), ["POSTGRES_PASSWORD"]);
+    let [primary, standby] = pair_places().map(run);
+    assert_eq!(options(&primary, "--network"), ["pair"]);
+    assert_eq!(options(&primary, "--env"), ["POSTGRES_PASSWORD"]);
+    assert_eq!(options(&standby, "--network"), ["pair"]);
+    assert_eq!(
+        options(&standby, "--env"),
+        ["POSTGRES_PASSWORD", "PGPASSWORD"]
+    );
+    let copies = |arguments: &[String]| {
+        arguments
+            .iter()
+            .any(|argument| argument.contains("pg_basebackup --host=primary "))
+    };
+    assert_eq!(
+        [copies(&alone), copies(&primary), copies(&standby)],
+        [false, false, true]
+    );
+    // The password is the runtime's to pass, never an argument.
+    assert!(
+        standby
+            .iter()
+            .all(|argument| !argument.contains("password="))
+    );
+}
+
 #[tokio::test]
 async fn a_container_that_ends_while_it_starts_fails_at_once_saying_why() {
     let runtime = match find_runtime().await {
@@ -281,13 +392,14 @@ async fn a_container_that_ends_while_it_starts_fails_at_once_saying_why() {
         image: image(major).unwrap(),
         owner,
         purpose: Purpose::Test,
-        settings: &["max_connections=many"],
+        settings: vec!["max_connections=many".to_owned()],
         data: data_directory(major),
         memory: Purpose::Test.memory(None).unwrap(),
         cores: None,
+        place: Place::Alone,
     };
     let began = Instant::now();
-    let launched = launch(&container, &launching, files.ca).await;
+    let launched = launch(&container, &launching, files.ca, token()).await;
     let took = began.elapsed();
     container.remove().await;
     let error = launched.unwrap_err().to_string();

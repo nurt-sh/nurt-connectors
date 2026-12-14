@@ -1,8 +1,10 @@
 //! Loads into the destination that converge through faults: connections cut while rows are staged
 //! and around a commit's `COMMIT`, the server restarted, the server stalled past the statement
 //! timeout, the catalog altered, the connector's binary killed (`killed`), the disk the tables
-//! sit on filled (`disk`), a `COPY` and a commit the server cancels (`cancelled`), and a network
-//! that delays each message (`delayed`).
+//! sit on filled (`disk`), a `COPY` and a commit the server cancels (`cancelled`), a network
+//! that delays each message (`delayed`), connections cut over TLS through a proxy that ends it
+//! (`tls`), a network gone silent (`silent`), the server crashed (`crashed`), and a standby
+//! promoted in the primary's place (`promoted`).
 //!
 //! Each test merges [`ROWS`] generated rows, more where it fills a disk, with a commit due every
 //! 10,000, injects its fault once the table is created, or lets the load fill the disk, lets the
@@ -18,9 +20,13 @@
 //! session's tests end their connections with `pg_terminate_backend` itself.
 
 mod cancelled;
+mod crashed;
 mod delayed;
 mod disk;
 mod killed;
+mod promoted;
+mod silent;
+mod tls;
 
 use std::time::Duration;
 

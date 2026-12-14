@@ -90,14 +90,22 @@ fn succeeded(outcome: Outcome) -> Outcome {
 const FILLED_ROWS: u64 = 200_000;
 
 /// What makes `table`, named as SQL names it, in a schema the test made: [`FILLED_ROWS`] rows of
-/// 192 bytes of text each, which does not compress, filling its pages, analysed, so that a plan
-/// splits it by their bytes, as it splits a user's table.
+/// 192 bytes of text each, which does not compress, filling its pages, analysed, and never again
+/// by autovacuum, so that a plan splits it by their bytes, as it splits a user's table, at the
+/// same keys each time.
 ///
 /// It takes 46 MiB of pages, as `pg_table_size` counts them, which a plan reads in two ranges, and
 /// 38 MB of `COPY` in its bodies alone.
+///
+/// A plan splits at bounds of the histogram of the table's key, which an `ANALYZE` draws from
+/// 30,000 rows sampled at random. The analysis here runs in the inserts' transaction, whose rows
+/// count as changed once it commits, so autovacuum would analyse the table again at a time of its
+/// own within its minute's nap, and a plan after it would split the table at other keys than one
+/// before.
 fn filled(table: &str) -> String {
     format!(
-        "CREATE TABLE {table} (id bigint PRIMARY KEY, body text NOT NULL); \
+        "CREATE TABLE {table} (id bigint PRIMARY KEY, body text NOT NULL) \
+             WITH (autovacuum_enabled = false); \
          INSERT INTO {table} SELECT i, repeat(md5(i::text), 6) \
              FROM generate_series(1, {FILLED_ROWS}) AS i; \
          ANALYZE {table}"
@@ -114,6 +122,23 @@ fn config(database: &Database) -> Value {
         "user": database.user,
         "password": database.password,
         "tls": { "ca": fs::read_to_string(&database.ca).expect("the CA file") },
+    })
+}
+
+/// The configuration of a destination that reaches `database` over TLS through a proxy that ends
+/// TLS itself and passes the login through, as `Proxy::terminating` gives it: at the proxy's
+/// address, trusting the proxy's CA, with channel binding disabled, as the guide says such a
+/// proxy needs: it is a man in the middle by construction, and a login bound to its certificate
+/// the server refuses.
+fn terminated(database: &Database) -> Value {
+    json!({
+        "host": database.host,
+        "port": database.port,
+        "database": database.name,
+        "user": database.user,
+        "password": database.password,
+        "tls": { "ca": fs::read_to_string(&database.ca).expect("the proxy's CA file") },
+        "login": { "channel_binding": "disable" },
     })
 }
 

@@ -91,6 +91,23 @@ connection for each open session, for schema changes and commits, and at most `w
 shared by its sessions' table writers to stage rows. The server's `max_connections` must leave
 room for them.
 
+A network that goes silent, dropping what either end sends without closing the connection, ends
+the connection at both ends within `timeouts.silence`, two minutes by default, where the
+systems' own defaults wait two hours for an idle peer. The connector's socket probes an idle peer
+once the connection has been idle half of it, a minute by default, then every eighth of it, 15
+seconds, each in whole seconds, and ends the connection at the fourth probe unanswered; on Linux
+it also ends one whose data goes unacknowledged for all of it. So a statement the destination
+waits on or writes fails as `connection_lost` within `timeouts.silence` of the silence, and the
+engine's retry dials again. Each connection sets the server's end alike, `tcp_keepalives_idle`,
+`tcp_keepalives_interval`, `tcp_keepalives_count` and `tcp_user_timeout`, 60, 15, 4 and two
+minutes by default, so the server ends its backend within it too, and the client check ends a
+statement that waits on a lock or computes, rather than sending, at its next check: what the
+statement held, its locks and its snapshot, is freed within `timeouts.silence` and five seconds
+of the silence. A server whose platform cannot set one of them, as one on Windows cannot set
+`tcp_user_timeout`, says so in its own log, naming the socket's option alone, and goes on
+without it. A shorter `timeouts.silence` notices a failed network sooner, and ends a connection
+a network merely paused for that long; `8s` is the least, at which probes come every second.
+
 A connection keeps prepared, by their text, at most 256 of the statements whose text is the same
 from one use to the next, whose plan reads no statistics and whose values are the destination's
 own: the reads of the destination's catalog and of the server's, the locks, the `COPY` of a
@@ -169,6 +186,7 @@ destination:
 | `timeouts.statement` | `30m` | Running one statement |
 | `timeouts.lock` | `30s` | Waiting for one lock |
 | `timeouts.idle_in_transaction` | `5m` | Holding a transaction open without a statement |
+| `timeouts.silence` | `2m` | Bearing a network gone silent, which answers neither end, before either ends the connection ([connections](#connections)): from `8s` to `8h` |
 | `allow_plaintext` | `false` | Allow `tls.mode` `disable` |
 
 The connection is either the five fields or `dsn`. TLS material is PEM text, never a path: a
@@ -179,6 +197,14 @@ the `EC PARAMETERS` that `openssl ecparam` writes before a key. Every other bloc
 `BEGIN` and `END` lines each at the start of its line, and of its field's kind: certificates in
 `tls.ca` and `tls.client_cert`, and in `tls.client_key` an unencrypted key, of PKCS #8, PKCS #1 or
 SEC1. A timeout is written as a document writes a duration: `"250ms"`, `"30s"`, `"5m"`.
+
+A login binds to the TLS it runs over where `login.channel_binding` lets it and the server offers
+it, as one over TLS does, which keeps a man in the middle out. A proxy that ends the connector's
+TLS and passes the login through to the server over TLS of its own shows the connector its own
+certificate: the login is bound to that one, and the server refuses it, `login_failed`, whether
+binding is preferred or required. A proxy placed so on purpose, one that passes the login through
+rather than logging in to the server itself, needs `login.channel_binding` `disable`, and the
+connection is then as safe as the proxy and its path to the server.
 
 ### The destination
 

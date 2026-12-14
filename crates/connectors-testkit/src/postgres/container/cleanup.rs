@@ -1,6 +1,6 @@
-//! What removes a container of the testkit, its named volume and its private directory once the
-//! process that started them is gone: a watchdog each start leaves running, and a sweep each start
-//! makes of what an earlier process left.
+//! What removes a container of the testkit, its named volume, the networks of the testkit's it is
+//! on and its private directory once the process that started them is gone: a watchdog each start
+//! leaves running, and a sweep each start makes of what an earlier process left.
 //!
 //! An owner is told by its process id, looked up in this process's own pid namespace: the
 //! processes that share a runtime's daemon are taken to share one pid namespace (ADR 0003).
@@ -17,14 +17,15 @@ use super::{Container, LABEL, NAME_PREFIX, run};
 use crate::postgres::error::SetupError;
 
 /// Waits for the owning process to end, then removes what it left: its containers, then its
-/// named volumes, which no container then holds, and its files.
+/// named volumes and its networks, which no container then holds, and its files.
 const WATCHDOG: &str = r#"while kill -0 "$1" 2>/dev/null; do sleep 1; done
 for id in $("$2" ps -aq --filter "label=$3"); do "$2" rm -f -v "$id" >/dev/null 2>&1; done
 for volume in $("$2" volume ls -q --filter "label=$3"); do "$2" volume rm -f "$volume" >/dev/null 2>&1; done
+for network in $("$2" network ls -q --filter "label=$3"); do "$2" network rm "$network" >/dev/null 2>&1; done
 rm -rf "$4""#;
 
-/// Starts a process that removes the container, its volume and the files once this one has
-/// ended, however it ended.
+/// Starts a process that removes the container, its volume, the networks of the process's and the
+/// files once this one has ended, however it ended.
 ///
 /// It is in a process group of its own, so an interrupt of the terminal's does not reach it.
 pub(super) fn watch(container: &Container, owner: u32) -> Result<(), SetupError> {
@@ -43,7 +44,8 @@ pub(super) fn watch(container: &Container, owner: u32) -> Result<(), SetupError>
 }
 
 /// Removes the containers of processes that are gone, which their own cleanup did not, then their
-/// named volumes, which no container then holds, then their private directories.
+/// named volumes and their networks, which no container then holds, then their private
+/// directories.
 pub(super) async fn sweep(runtime: &OsStr) {
     let filter = format!("label={LABEL}");
     let containers = run(
@@ -74,6 +76,23 @@ pub(super) async fn sweep(runtime: &OsStr) {
     for name in volumes.as_deref().unwrap_or_default().lines() {
         if left(name).await {
             run(runtime, &["volume", "rm", "--force", name]).await.ok();
+        }
+    }
+    let networks = run(
+        runtime,
+        &[
+            "network",
+            "ls",
+            "--filter",
+            &filter,
+            "--format",
+            "{{.Name}}",
+        ],
+    )
+    .await;
+    for name in networks.as_deref().unwrap_or_default().lines() {
+        if left(name).await {
+            run(runtime, &["network", "rm", name]).await.ok();
         }
     }
     sweep_directories(&env::temp_dir()).await;

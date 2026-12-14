@@ -188,7 +188,7 @@ impl Dialer {
             .map_err(|_| lost())?;
         for address in addresses {
             if let Ok(stream) = TcpStream::connect(address).await {
-                tune(&stream).map_err(|_| lost())?;
+                tune(&stream, Liveness::of(self.timeouts.silence)).map_err(|_| lost())?;
                 return Ok(stream);
             }
         }
@@ -196,27 +196,55 @@ impl Dialer {
     }
 }
 
-/// How long a connection is idle before the first probe of a peer that may have gone, and how
-/// long between probes; the driver's own are two hours, which this replaces.
-const KEEPALIVE_IDLE: Duration = Duration::from_secs(60);
-const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
-/// How long written data may go unacknowledged before the system ends the connection.
-#[cfg(target_os = "linux")]
-const USER_TIMEOUT: Duration = Duration::from_secs(120);
+/// How many probes of an idle peer go unanswered before a connection ends.
+const KEEPALIVE_PROBES: u32 = 4;
+
+/// How each end of a connection notices a network gone silent, which answers neither, within
+/// `timeouts.silence`, where the systems' own defaults wait two hours for an idle peer and a
+/// quarter of an hour for data unacknowledged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Liveness {
+    /// How long a connection is idle before the first probe of a peer that may have gone.
+    idle: Duration,
+    /// How long between probes.
+    interval: Duration,
+    /// How many probes go unanswered before the connection ends.
+    probes: u32,
+    /// How long written data, or a probe, may go unacknowledged before the system ends the
+    /// connection, where the system bounds it.
+    unacknowledged: Duration,
+}
+
+impl Liveness {
+    /// The liveness of `silence`: the first probe at its half, then [`KEEPALIVE_PROBES`] an
+    /// eighth of it apart, each in whole seconds, as the systems count them, so the last falls at
+    /// `silence` or before; and data unacknowledged for `silence`.
+    fn of(silence: Duration) -> Self {
+        let seconds = |duration: Duration| Duration::from_secs(duration.as_secs().max(1));
+        Self {
+            idle: seconds(silence / 2),
+            interval: seconds(silence / 8),
+            probes: KEEPALIVE_PROBES,
+            unacknowledged: silence,
+        }
+    }
+}
 
 /// Sets the socket as every connection's is: no delay, keepalive probes, and on Linux a user
-/// timeout, so that a peer that vanished without a word ends the connection, and with it the
-/// statement that waits on it, in minutes, not in the system's default of a quarter of an hour.
-fn tune(stream: &TcpStream) -> io::Result<()> {
+/// timeout, as `liveness` says, so that a network gone silent ends the connection, and with it
+/// the statement that waits on it, within `timeouts.silence`, whether the connector writes or
+/// waits.
+fn tune(stream: &TcpStream, liveness: Liveness) -> io::Result<()> {
     stream.set_nodelay(true)?;
     let socket = SockRef::from(stream);
     socket.set_tcp_keepalive(
         &TcpKeepalive::new()
-            .with_time(KEEPALIVE_IDLE)
-            .with_interval(KEEPALIVE_INTERVAL),
+            .with_time(liveness.idle)
+            .with_interval(liveness.interval)
+            .with_retries(liveness.probes),
     )?;
     #[cfg(target_os = "linux")]
-    socket.set_tcp_user_timeout(Some(USER_TIMEOUT))?;
+    socket.set_tcp_user_timeout(Some(liveness.unacknowledged))?;
     Ok(())
 }
 
@@ -400,12 +428,19 @@ fn unchecked(code: Option<&SqlState>) -> bool {
 /// setting's value is rendered as it is set, as the search path's: the names the catalog renders,
 /// as `format_type` renders a type, which the type mapping reads, are then as a server renders
 /// them by default, whoever's session reads them.
+///
+/// The server's end of the connection is tuned as the connector's socket is ([`tune`]), so a
+/// backend whose network went silent ends within `timeouts.silence` too, its snapshot and its
+/// locks with it: the client check ([`check_client`]) sees only a connection its system knows is
+/// gone, which a silent network never tells it. A server whose platform cannot set one of these
+/// says so in its own log, naming the socket's option alone, and goes on.
 fn settings(purpose: &Purpose, timeouts: &Timeouts) -> String {
     let milliseconds = |duration: Duration| {
         duration
             .as_millis()
             .min(u128::from(i32::MAX.unsigned_abs()))
     };
+    let liveness = Liveness::of(timeouts.silence);
     let read_only = if purpose.read_only { "on" } else { "off" };
     // Left as the server sets it where a purpose lets row-level security filter its reads.
     let row_security = if purpose.row_security {
@@ -428,12 +463,20 @@ fn settings(purpose: &Purpose, timeouts: &Timeouts) -> String {
          SET IntervalStyle TO 'iso_8601'; \
          SET extra_float_digits TO 3; \
          SET bytea_output TO 'hex'; \
+         SET tcp_keepalives_idle TO {keepalive_idle}; \
+         SET tcp_keepalives_interval TO {keepalive_interval}; \
+         SET tcp_keepalives_count TO {probes}; \
+         SET tcp_user_timeout TO {user_timeout}; \
          SET jit TO off{row_security}",
         schema = quoted(&purpose.search_path),
         name = purpose.application_name.replace('\'', "''"),
         statement = milliseconds(timeouts.statement),
         lock = milliseconds(timeouts.lock),
         idle = milliseconds(timeouts.idle_in_transaction),
+        keepalive_idle = liveness.idle.as_secs(),
+        keepalive_interval = liveness.interval.as_secs(),
+        probes = liveness.probes,
+        user_timeout = milliseconds(liveness.unacknowledged),
     )
 }
 

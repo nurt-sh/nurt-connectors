@@ -1,7 +1,9 @@
 //! A Postgres server tests share, a container the testkit starts or one it is told of, and one a
-//! test or a bench starts for itself alone.
+//! test or a bench starts for itself alone: a server a test silences among them, and a primary
+//! and a standby that streams from it.
 
 use std::collections::hash_map::RandomState;
+use std::ffi::OsString;
 use std::hash::BuildHasher as _;
 use std::path::Path;
 use std::{env, process};
@@ -11,11 +13,14 @@ use tokio_postgres::Client;
 
 pub use self::certificates::ClientCertificate;
 pub(crate) use self::container::Purpose;
-use self::container::{Container, as_asked, find_runtime, requested_major, start};
+use self::container::{
+    Container, Network, Place, as_asked, find_runtime, requested_major, start, start_in,
+};
 pub use self::database::{Database, Login};
 pub use self::error::Refused;
 use self::error::{SetupError, quoted, told};
 pub use self::proxy::{Armed, Counts, Cut, Held, Proxy};
+pub use self::standby::StandbyPair;
 use self::target::{Credentials, Target, attached, connect};
 
 mod certificates;
@@ -24,6 +29,8 @@ mod database;
 mod dropping;
 mod error;
 mod proxy;
+mod silence;
+mod standby;
 mod target;
 mod tls;
 mod tmpfs;
@@ -51,6 +58,11 @@ pub struct Postgres {
     container: Option<Container>,
     /// Whether each database the server makes keeps its tables on its tmpfs.
     on_tmpfs: bool,
+    /// Whether the server is a test's own, which the testkit started for it alone, rather than
+    /// the server the tests of a process share.
+    own: bool,
+    /// The network of its own a test may cut the server from, where it was started on one.
+    network: Option<Network>,
 }
 
 /// Why there is no server to share.
@@ -163,14 +175,45 @@ impl Postgres {
         container.restart(&self.target).await;
     }
 
-    /// Removes the container of a server the testkit started, and its files; where it did not
-    /// start the server, nothing.
+    /// Stops the server at once, at the point the caller chooses, as `pg_ctl stop -m immediate`
+    /// does, and starts it again: the server answers again as this returns, its data kept.
     ///
-    /// The server's container is removed when the process that started it ends, whether or not
-    /// this is called.
+    /// It is a crash of the server's processes, not of the machine: each backend ends without a
+    /// word to its client but the server's last message, no checkpoint is written, and the
+    /// server recovers from its write-ahead log as it starts. The system's page cache keeps what
+    /// the processes wrote, so a server that syncs nothing to disk, as a test's does, loses no
+    /// transaction it answered was committed; one it had not answered may have landed or not.
+    /// What the server counted, as `pg_stat_user_tables` shows it, is lost with the crash, where
+    /// a [`restart`](Self::restart) keeps it.
+    ///
+    /// # Panics
+    ///
+    /// Where the server is not the caller's own, as the server [`shared`](Self::shared) gives is
+    /// not, and where it does not come back.
+    pub async fn crash(&self) {
+        assert!(
+            self.own,
+            "crash needs a server of the test's own, which `dedicated` starts: the shared \
+             server's other tests would lose their sessions with it"
+        );
+        let container = self
+            .container
+            .as_ref()
+            .expect("a server of the test's own is one the testkit started");
+        container.crash(&self.target).await;
+    }
+
+    /// Removes the container of a server the testkit started, and its files, and then the network
+    /// of its own where it has one; where it did not start the server, nothing.
+    ///
+    /// The server's container and its network are removed when the process that started them
+    /// ends, whether or not this is called.
     pub async fn remove(&self) {
         if let Some(container) = &self.container {
             container.remove().await;
+        }
+        if let Some(network) = &self.network {
+            network.remove().await;
         }
     }
 
@@ -258,11 +301,27 @@ async fn open() -> Result<Postgres, Failure> {
 /// tablespace on the tmpfs where `purpose` gives it one.
 pub(crate) async fn started(purpose: Purpose) -> Result<Postgres, Failure> {
     let runtime = find_runtime().await?;
-    let (target, container) = start(runtime, purpose).await.map_err(Failure::Broken)?;
-    let mut postgres = prepared(target, Some(container)).await?;
+    let mut postgres = started_in(runtime, purpose, Place::Alone, None).await?;
     if let Purpose::Tmpfs { .. } = purpose {
         tmpfs::tablespace(&mut postgres).await?;
     }
+    Ok(postgres)
+}
+
+/// A server of the caller's own, which the testkit starts in a container of `runtime`'s for
+/// `purpose` where `place` puts it, its superuser's password `password` where it is given, a new
+/// one where it is not.
+async fn started_in(
+    runtime: OsString,
+    purpose: Purpose,
+    place: Place,
+    password: Option<&str>,
+) -> Result<Postgres, Failure> {
+    let (target, container) = start_in(runtime, purpose, place, password)
+        .await
+        .map_err(Failure::Broken)?;
+    let mut postgres = prepared(target, Some(container)).await?;
+    postgres.own = true;
     Ok(postgres)
 }
 
@@ -282,13 +341,14 @@ async fn prepared(target: Target, container: Option<Container>) -> Result<Postgr
         .map_err(|error| broken("connecting to the Postgres server", error))?;
     let row = client
         .query_one(
-            "SELECT current_setting('server_version_num')::int / 10000",
+            "SELECT current_setting('server_version_num')::int / 10000, pg_is_in_recovery()",
             &[],
         )
         .await
         .map_err(|error| broken("reading the server's version", error))?;
-    let major: i32 = row
+    let (major, standby): (i32, bool) = row
         .try_get(0)
+        .and_then(|major| Ok((major, row.try_get(1)?)))
         .map_err(|error| broken("reading the server's version", error))?;
     let major = u32::try_from(major).expect("a server version is positive");
     if let Some(container) = &container
@@ -298,12 +358,18 @@ async fn prepared(target: Target, container: Option<Container>) -> Result<Postgr
         return Err(Failure::Broken(refused));
     }
     // The roles whose members log in the ways of `Login`; a server not started by the testkit
-    // has no `pg_hba.conf` lines for them, which only a test of `database_with` would find.
-    for group in [
-        container::MD5_GROUP,
-        container::PASSWORD_GROUP,
-        container::CERTIFICATE_GROUP,
-    ] {
+    // has no `pg_hba.conf` lines for them, which only a test of `database_with` would find. A
+    // standby holds its primary's, which it takes no write to make.
+    let groups: &[&str] = if standby {
+        &[]
+    } else {
+        &[
+            container::MD5_GROUP,
+            container::PASSWORD_GROUP,
+            container::CERTIFICATE_GROUP,
+        ]
+    };
+    for group in groups {
         client
             .batch_execute(&format!(
                 "DO $$ BEGIN CREATE ROLE {group} NOLOGIN; \
@@ -317,6 +383,8 @@ async fn prepared(target: Target, container: Option<Container>) -> Result<Postgr
         major,
         container,
         on_tmpfs: false,
+        own: false,
+        network: None,
     })
 }
 

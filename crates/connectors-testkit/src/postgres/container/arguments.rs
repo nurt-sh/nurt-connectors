@@ -1,6 +1,6 @@
 //! The arguments the runtime's `run` starts a server's container with.
 
-use super::{Container, LABEL, Launching, Purpose, START_SCRIPT, TMPFS_DIRECTORY, TMPFS_MOUNT};
+use super::{Container, LABEL, Launching, Place, Purpose, TMPFS_DIRECTORY, TMPFS_MOUNT};
 
 /// Bytes: the most of `/dev/shm` a server's container holds, 1 GiB, or a quarter of its memory
 /// limit where that is less.
@@ -14,8 +14,10 @@ use super::{Container, LABEL, Launching, Purpose, START_SCRIPT, TMPFS_DIRECTORY,
 /// written, so it is kept to a quarter of it.
 const SHM_BYTES: u64 = 1 << 30;
 
-/// The arguments the runtime's `run` starts the container with, publishing the server on `port`;
-/// the container takes the superuser's password from the runtime's own `POSTGRES_PASSWORD`.
+/// The arguments the runtime's `run` starts the container with, publishing the server on `port`,
+/// on its place's network where it has one; the container takes the superuser's password from
+/// the runtime's own `POSTGRES_PASSWORD`, and a pair's standby, which logs in to its primary as
+/// that superuser, from the runtime's `PGPASSWORD` too.
 pub(super) fn run_arguments(
     container: &Container,
     launching: &Launching,
@@ -60,15 +62,13 @@ pub(super) fn run_arguments(
     if let Some(cores) = &launching.cores {
         arguments.extend(["--cpuset-cpus", cores.as_str()]);
     }
-    let (tmpfs, script) = match launching.purpose {
-        Purpose::Tmpfs { bytes } => (
-            Some(format!("{TMPFS_MOUNT}:size={bytes}")),
-            format!(
-                "install -d -m 700 -o postgres -g postgres {TMPFS_DIRECTORY} && {START_SCRIPT}"
-            ),
-        ),
-        Purpose::Test | Purpose::Certificates | Purpose::Bench => (None, START_SCRIPT.to_owned()),
-    };
+    if let Some(network) = launching.place.network() {
+        arguments.extend(["--network", network]);
+    }
+    if let Place::Standby { .. } = launching.place {
+        arguments.extend(["--env", "PGPASSWORD"]);
+    }
+    let (tmpfs, script) = started(launching);
     if let Some(tmpfs) = &tmpfs {
         arguments.extend(["--tmpfs", tmpfs.as_str()]);
     }
@@ -80,8 +80,21 @@ pub(super) fn run_arguments(
         script.as_str(),
         "sh",
     ]);
-    for setting in launching.settings {
-        arguments.extend(["-c", setting]);
+    for setting in &launching.settings {
+        arguments.extend(["-c", setting.as_str()]);
     }
     arguments.into_iter().map(str::to_owned).collect()
+}
+
+/// The tmpfs the container mounts, where its purpose gives it one, and the script its shell
+/// runs: its place's, after the tmpfs's directory is made where it has one.
+fn started(launching: &Launching) -> (Option<String>, String) {
+    let script = launching.place.script();
+    match launching.purpose {
+        Purpose::Tmpfs { bytes } => (
+            Some(format!("{TMPFS_MOUNT}:size={bytes}")),
+            format!("install -d -m 700 -o postgres -g postgres {TMPFS_DIRECTORY} && {script}"),
+        ),
+        Purpose::Test | Purpose::Certificates | Purpose::Bench => (None, script),
+    }
 }
