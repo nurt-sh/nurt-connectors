@@ -17,3 +17,4 @@ mod postgres;
 mod proxy;
 mod silence;
 mod standby;
+mod terminating;

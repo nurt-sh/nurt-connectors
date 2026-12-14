@@ -1,6 +1,8 @@
 //! Dialing over TLS: what the connector verifies, and what it refuses.
 
-use connectors_testkit::{Database, Login, Postgres};
+use std::fs;
+
+use connectors_testkit::{Database, Login, Postgres, Proxy};
 use nurt_connector::ConnectorErrorKind;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair, generate_simple_self_signed};
 use serde_json::json;
@@ -240,6 +242,44 @@ async fn a_client_certificate_logs_in_where_the_server_trusts_it() {
     assert_eq!(error.code(), Some("tls_handshake_failed"), "{error}");
     assert!(error.to_string().contains("UnknownCA"), "{error}");
     postgres.remove().await;
+}
+
+/// Channel binding binds a login to the certificate the connector sees, which through a proxy that
+/// ends TLS and passes the login through is the proxy's, not the server's: the server refuses the
+/// proof, whether the login prefers binding or requires it, `Auth` coded `login_failed`, so no
+/// connection is made through a man in the middle; one with binding disabled logs in, as the
+/// guide says a login through such a proxy must be.
+#[tokio::test]
+async fn a_login_bound_through_a_proxy_that_ends_tls_is_refused() {
+    let Some(postgres) = Postgres::shared().await else {
+        return;
+    };
+    let database = postgres.database().await;
+    let proxy = Proxy::terminating(&database).await;
+    let through = proxy.database();
+    let binding = |mode: &str| -> ConnectionConfig {
+        serde_json::from_value(json!({
+            "host": through.host,
+            "port": through.port,
+            "database": through.name,
+            "user": through.user,
+            "password": through.password,
+            "tls": { "ca": fs::read_to_string(&through.ca).expect("the proxy's CA") },
+            "login": { "channel_binding": mode },
+        }))
+        .expect("a configuration")
+    };
+    for mode in ["prefer", "require"] {
+        let error = dial(&binding(mode))
+            .await
+            .expect_err("a login bound to the proxy's certificate");
+        assert_eq!(error.kind(), ConnectorErrorKind::Auth, "{mode}: {error}");
+        assert_eq!(error.code(), Some("login_failed"), "{mode}: {error}");
+    }
+    let client = dial(&binding("disable"))
+        .await
+        .expect("a login that binds nothing");
+    client.batch_execute("SELECT 1").await.expect("an answer");
 }
 
 #[test]

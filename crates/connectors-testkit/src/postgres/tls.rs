@@ -1,5 +1,6 @@
-//! The test CA and the server certificate a container's Postgres serves TLS with, and the
-//! certificates of clients the CA signs.
+//! The test CA and the server certificate a container's Postgres serves TLS with, the
+//! certificates of clients the CA signs, and the CA and certificate a proxy that ends TLS serves
+//! its clients with.
 
 use std::path::{Path, PathBuf};
 use std::{fs, io};
@@ -69,6 +70,47 @@ struct Made {
     ca_key: String,
     certificate: String,
     key: String,
+}
+
+/// The certificate a proxy that ends TLS serves its clients with, and its key, both DER.
+pub(super) struct Served {
+    pub(super) certificate: Vec<u8>,
+    pub(super) key: Vec<u8>,
+}
+
+/// Makes a CA of a proxy's own, writes its certificate into `directory` as `ca.pem`, and returns
+/// the certificate it signed for the name `localhost` and the address `127.0.0.1`, where the
+/// proxy listens.
+///
+/// The keys are P-256 elliptic-curve keys, as a server's and a middlebox's are: a client that
+/// binds its login to the certificate it sees binds it to this one, which the server, holding
+/// another, refuses.
+pub(super) fn proxy(directory: &Path) -> Result<Served, SetupError> {
+    let made = || -> Result<(String, Served), rcgen::Error> {
+        let ca_key = KeyPair::generate()?;
+        let ca_params = authority()?;
+        let ca = ca_params.self_signed(&ca_key)?;
+        let issuer = Issuer::new(ca_params, ca_key);
+        let key = KeyPair::generate()?;
+        let mut params =
+            CertificateParams::new(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])?;
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        params
+            .distinguished_name
+            .push(DnType::CommonName, "nurt-connectors testkit proxy");
+        let certificate = params.signed_by(&key, &issuer)?;
+        let served = Served {
+            certificate: certificate.der().to_vec(),
+            key: key.serialize_der(),
+        };
+        Ok((ca.pem(), served))
+    };
+    let (ca, served) = made().map_err(SetupError::Certificates)?;
+    fs::write(directory.join("ca.pem"), ca).map_err(|source| SetupError::CertificateFiles {
+        directory: directory.to_owned(),
+        source,
+    })?;
+    Ok(served)
 }
 
 /// What the CA's certificate says of it, which an issuer of its key signs with.

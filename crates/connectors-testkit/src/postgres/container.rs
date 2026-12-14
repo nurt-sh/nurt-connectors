@@ -409,7 +409,9 @@ pub(super) async fn start_in(
 
 /// A directory of this process's own that only its user can enter, made new so that none put there
 /// beforehand, or a link in its place, can redirect what is written into it.
-fn private_directory() -> Result<PathBuf, SetupError> {
+///
+/// Its name says its owner, as a container's does, so the sweep removes it once the owner is gone.
+pub(super) fn private_directory() -> Result<PathBuf, SetupError> {
     let path = env::temp_dir().join(format!("{NAME_PREFIX}{}-{}", process::id(), token()));
     DirBuilder::new()
         .mode(0o700)

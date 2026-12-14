@@ -6,7 +6,7 @@
 //! its own from it, [`Postgres::database`], or one made in a locale it names,
 //! [`Postgres::database_in`], dropped with its role as the test returns or panics, and may reach
 //! it through a [`Proxy`] that cuts, holds or delays its connections and counts what their clients
-//! ask. A test that restarts or
+//! ask, in the clear or ending their TLS itself, [`Proxy::terminating`]. A test that restarts or
 //! crashes its server starts one of its own, [`Postgres::dedicated`], one that fills a disk starts
 //! one whose databases keep their tables on a small tmpfs, [`Postgres::on_tmpfs`], one that logs
 //! in by a client's certificate starts one that asks for it, [`Postgres::asking_for_certificates`],

@@ -198,6 +198,14 @@ the `EC PARAMETERS` that `openssl ecparam` writes before a key. Every other bloc
 `tls.ca` and `tls.client_cert`, and in `tls.client_key` an unencrypted key, of PKCS #8, PKCS #1 or
 SEC1. A timeout is written as a document writes a duration: `"250ms"`, `"30s"`, `"5m"`.
 
+A login binds to the TLS it runs over where `login.channel_binding` lets it and the server offers
+it, as one over TLS does, which keeps a man in the middle out. A proxy that ends the connector's
+TLS and passes the login through to the server over TLS of its own shows the connector its own
+certificate: the login is bound to that one, and the server refuses it, `login_failed`, whether
+binding is preferred or required. A proxy placed so on purpose, one that passes the login through
+rather than logging in to the server itself, needs `login.channel_binding` `disable`, and the
+connection is then as safe as the proxy and its path to the server.
+
 ### The destination
 
 | Field | Default | What it is |
